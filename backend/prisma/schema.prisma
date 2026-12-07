@@ -1,0 +1,552 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  ADMIN
+  OPS
+  FINANCE
+  PROCUREMENT
+  CASHIER
+}
+
+enum ColdRoomZone {
+  CARCASS_CHILLER
+  PRIMAL_AGING
+  BLAST_FREEZER
+  DISPATCH_CHILLER
+}
+
+enum ProductCategory {
+  BEEF
+  GOAT_LAMB
+  VALUE_ADDED
+}
+
+enum SellingUnit {
+  KG
+  TRAY
+  CARTON
+}
+
+enum TaxCategory {
+  EXEMPT
+  VAT_16
+}
+
+enum CustomerTier {
+  INTERNAL_BRANCH
+  KEY_SUPERMARKET
+  CORPORATE_HOTEL
+  SMALL_BUTCHERY
+}
+
+enum OrderStatus {
+  PENDING_CREDIT_OVERRIDE
+  APPROVED
+  PACKING
+  DISPATCHED
+  DELIVERED
+  CANCELLED
+}
+
+enum PaymentMode {
+  CREDIT
+  MPESA
+  CASH
+  BANK
+}
+
+enum PurchaseOrderStatus {
+  PENDING_FINANCE_APPROVAL
+  APPROVED
+  RECEIVED
+  REJECTED
+}
+
+enum DeliveryStatus {
+  STAGED
+  IN_TRANSIT
+  DELIVERED
+  ISSUE
+}
+
+enum WastageStatus {
+  APPLIED
+  PENDING_OPS_APPROVAL
+  REJECTED
+}
+
+enum ApprovalType {
+  PO_OVER_250K
+  WASTAGE_OVER_15KG
+  CREDIT_OVERRIDE
+  CREDIT_LIMIT_CHANGE
+}
+
+enum ApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum LedgerEntryType {
+  INVOICE_CHARGE
+  PAYMENT_RECEIPT
+  CREDIT_NOTE
+  SUPPLIER_GRN
+  SUPPLIER_PAYMENT
+  EXPENSE
+}
+
+model Branch {
+  id             String   @id @default(cuid())
+  code           String   @unique
+  name           String
+  city           String
+  isCentralPlant Boolean  @default(false)
+  address        String
+  managerName    String
+  phone          String
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  coldRooms      ColdRoom[]
+  staffUsers     StaffUser[]
+  stockBatches   StockBatch[]
+  customers      Customer[]
+  orders         Order[]
+  purchaseOrders PurchaseOrder[]
+  dispatches     DeliveryDispatch[]
+  expenses       ExpenseRecord[]
+}
+
+model StaffUser {
+  id           String    @id @default(cuid())
+  name         String
+  email        String    @unique
+  phone        String
+  passwordHash String
+  role         Role
+  active       Boolean   @default(true)
+  lastLoginAt  DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  branchId     String
+  branch       Branch    @relation(fields: [branchId], references: [id])
+
+  orders       Order[]
+  payments     PaymentRecord[]
+  auditLogs    AuditLog[]
+}
+
+model ColdRoom {
+  id           String       @id @default(cuid())
+  name         String
+  zoneType     ColdRoomZone
+  targetTempC  Decimal      @db.Decimal(5, 2)
+  currentTempC Decimal      @db.Decimal(5, 2)
+  humidityPct  Int
+  capacityKg   Decimal      @db.Decimal(12, 3)
+  status       String       @default("optimal")
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+
+  branchId     String
+  branch       Branch       @relation(fields: [branchId], references: [id])
+
+  batches      StockBatch[]
+  grns         GoodsReceivedNote[]
+  runs         ProcessingRun[]
+  wastages     WastageAdjustment[]
+}
+
+model Product {
+  id                String          @id @default(cuid())
+  sku               String          @unique
+  name              String
+  category          ProductCategory
+  isRawInput        Boolean         @default(false)
+  unit              SellingUnit
+  unitWeightKg      Decimal         @db.Decimal(10, 3)
+  standardCostPerKg Decimal         @db.Decimal(14, 2)
+  reorderLevelKg    Decimal         @db.Decimal(12, 3)
+  taxCategory       TaxCategory     @default(EXEMPT)
+  etimsItemCode     String
+  imageUrl          String?
+  active            Boolean         @default(true)
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+
+  tierPrices        ProductTierPrice[]
+  batches           StockBatch[]
+  orderItems        OrderItem[]
+  poItems           PurchaseOrderItem[]
+  processingInputs  ProcessingRun[]     @relation("RawInputProduct")
+  processingOutputs ProcessingOutput[]
+  wastages          WastageAdjustment[]
+}
+
+model ProductTierPrice {
+  id        String       @id @default(cuid())
+  productId String
+  tier      CustomerTier
+  priceKes  Decimal      @db.Decimal(14, 2)
+  updatedAt DateTime     @updatedAt
+
+  product   Product      @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@unique([productId, tier])
+}
+
+model StockBatch {
+  id            String   @id @default(cuid())
+  batchCode     String   @unique
+  initialKg     Decimal  @db.Decimal(12, 3)
+  remainingKg   Decimal  @db.Decimal(12, 3)
+  reservedKg    Decimal  @db.Decimal(12, 3) @default(0)
+  unitCostPerKg Decimal  @db.Decimal(14, 2)
+  receivedDate  DateTime
+  expiryDate    DateTime
+  sourceType    String
+  qualityGrade  String
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  productId     String
+  product       Product  @relation(fields: [productId], references: [id])
+  branchId      String
+  branch        Branch   @relation(fields: [branchId], references: [id])
+  coldRoomId    String
+  coldRoom      ColdRoom @relation(fields: [coldRoomId], references: [id])
+
+  processingRuns ProcessingRun[]
+  wastages       WastageAdjustment[]
+
+  @@index([productId, expiryDate])
+}
+
+model Customer {
+  id                String       @id @default(cuid())
+  code              String       @unique
+  name              String
+  tier              CustomerTier
+  city              String
+  route             String
+  phone             String
+  kraPin            String?
+  creditLimitKes    Decimal      @db.Decimal(14, 2) @default(0)
+  currentBalanceKes Decimal      @db.Decimal(14, 2) @default(0)
+  overdueDays       Int          @default(0)
+  active            Boolean      @default(true)
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+
+  branchId          String
+  branch            Branch       @relation(fields: [branchId], references: [id])
+
+  orders            Order[]
+  payments          PaymentRecord[]
+  dispatches        DeliveryDispatch[]
+}
+
+model Order {
+  id                 String      @id @default(cuid())
+  orderNumber        String      @unique
+  status             OrderStatus @default(APPROVED)
+  paymentMode        PaymentMode
+  deliveryDate       DateTime
+  subtotalKes        Decimal     @db.Decimal(14, 2)
+  vatKes             Decimal     @db.Decimal(14, 2)
+  totalKes           Decimal     @db.Decimal(14, 2)
+  creditFlagReason   String?
+  overrideApprovedBy String?
+  etimsControlCode   String?
+  etimsMetadata      Json?
+  notes              String?
+  createdAt          DateTime    @default(now())
+  updatedAt          DateTime    @updatedAt
+
+  customerId         String
+  customer           Customer    @relation(fields: [customerId], references: [id])
+  branchId           String
+  branch             Branch      @relation(fields: [branchId], references: [id])
+  createdById        String
+  createdBy          StaffUser   @relation(fields: [createdById], references: [id])
+
+  items              OrderItem[]
+  dispatches         DeliveryDispatch[]
+  payments           PaymentRecord[]
+}
+
+model OrderItem {
+  id           String      @id @default(cuid())
+  quantity     Decimal     @db.Decimal(12, 3)
+  weightKg     Decimal     @db.Decimal(12, 3)
+  unitPriceKes Decimal     @db.Decimal(14, 2)
+  lineTotalKes Decimal     @db.Decimal(14, 2)
+  taxCategory  TaxCategory
+  vatKes       Decimal     @db.Decimal(14, 2)
+
+  orderId      String
+  order        Order       @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  productId    String
+  product      Product     @relation(fields: [productId], references: [id])
+}
+
+model ProcessingRun {
+  id                String   @id @default(cuid())
+  runCode           String   @unique
+  operatorName      String
+  inputWeightKg     Decimal  @db.Decimal(12, 3)
+  inputCostTotalKes Decimal  @db.Decimal(14, 2)
+  trimWasteKg       Decimal  @db.Decimal(12, 3)
+  shrinkageLossKg   Decimal  @db.Decimal(12, 3)
+  yieldPercent      Decimal  @db.Decimal(6, 2)
+  notes             String?
+  createdAt         DateTime @default(now())
+
+  coldRoomId        String
+  coldRoom          ColdRoom @relation(fields: [coldRoomId], references: [id])
+  inputBatchId      String
+  inputBatch        StockBatch @relation(fields: [inputBatchId], references: [id])
+  inputProductId    String
+  inputProduct      Product  @relation("RawInputProduct", fields: [inputProductId], references: [id])
+
+  outputs           ProcessingOutput[]
+}
+
+model ProcessingOutput {
+  id                 String  @id @default(cuid())
+  outputWeightKg     Decimal @db.Decimal(12, 3)
+  trayCount          Int
+  allocatedCostPerKg Decimal @db.Decimal(14, 2)
+  allocatedTotalKes  Decimal @db.Decimal(14, 2)
+
+  runId              String
+  run                ProcessingRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+  productId          String
+  product            Product       @relation(fields: [productId], references: [id])
+}
+
+model Supplier {
+  id                String   @id @default(cuid())
+  code              String   @unique
+  name              String
+  region            String
+  specialty         String
+  phone             String
+  kraPin            String?
+  payableBalanceKes Decimal  @db.Decimal(14, 2) @default(0)
+  rating            Decimal  @db.Decimal(3, 2)  @default(4.5)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  purchaseOrders    PurchaseOrder[]
+  grns              GoodsReceivedNote[]
+}
+
+model PurchaseOrder {
+  id                  String              @id @default(cuid())
+  poNumber            String              @unique
+  status              PurchaseOrderStatus @default(PENDING_FINANCE_APPROVAL)
+  expectedDate        DateTime
+  createdByName       String
+  approvedByName      String?
+  totalKes            Decimal             @db.Decimal(14, 2)
+  notes               String?
+  createdAt           DateTime            @default(now())
+  updatedAt           DateTime            @updatedAt
+
+  supplierId          String
+  supplier            Supplier            @relation(fields: [supplierId], references: [id])
+  destinationBranchId String
+  destinationBranch   Branch              @relation(fields: [destinationBranchId], references: [id])
+
+  items               PurchaseOrderItem[]
+  grns                GoodsReceivedNote[]
+}
+
+model PurchaseOrderItem {
+  id            String  @id @default(cuid())
+  orderedKg     Decimal @db.Decimal(12, 3)
+  unitCostPerKg Decimal @db.Decimal(14, 2)
+  lineTotalKes  Decimal @db.Decimal(14, 2)
+
+  poId          String
+  po            PurchaseOrder @relation(fields: [poId], references: [id], onDelete: Cascade)
+  productId     String
+  product       Product       @relation(fields: [productId], references: [id])
+}
+
+model GoodsReceivedNote {
+  id             String   @id @default(cuid())
+  grnNumber      String   @unique
+  receivedByName String
+  qualityPassed  Boolean
+  qualityGrade   String
+  tempAtIntakeC  Decimal  @db.Decimal(5, 2)
+  totalWeightKg  Decimal  @db.Decimal(12, 3)
+  totalValueKes  Decimal  @db.Decimal(14, 2)
+  batchCode      String
+  expiryDate     DateTime
+  receivedAt     DateTime @default(now())
+
+  poId           String
+  po             PurchaseOrder @relation(fields: [poId], references: [id])
+  supplierId     String
+  supplier       Supplier      @relation(fields: [supplierId], references: [id])
+  coldRoomId     String
+  coldRoom       ColdRoom      @relation(fields: [coldRoomId], references: [id])
+}
+
+model WastageAdjustment {
+  id             String        @id @default(cuid())
+  code           String        @unique
+  quantityKg     Decimal       @db.Decimal(12, 3)
+  reason         String
+  reportedByName String
+  status         WastageStatus @default(PENDING_OPS_APPROVAL)
+  approvedByName String?
+  createdAt      DateTime      @default(now())
+
+  batchId        String
+  batch          StockBatch    @relation(fields: [batchId], references: [id])
+  productId      String
+  product        Product       @relation(fields: [productId], references: [id])
+  coldRoomId     String
+  coldRoom       ColdRoom      @relation(fields: [coldRoomId], references: [id])
+}
+
+model DeliveryDispatch {
+  id              String         @id @default(cuid())
+  dispatchNumber  String         @unique
+  destinationCity String
+  route           String
+  vehicleReg      String
+  driverName      String
+  driverPhone     String
+  coldBoxTempC    Decimal        @db.Decimal(5, 2)
+  departureTime   DateTime       @default(now())
+  etaText         String
+  deliveredAt     DateTime?
+  receiverName    String?
+  status          DeliveryStatus @default(STAGED)
+  notes           String?
+  gpsPluginSlot   Json?
+
+  orderId         String
+  order           Order          @relation(fields: [orderId], references: [id])
+  customerId      String
+  customer        Customer       @relation(fields: [customerId], references: [id])
+  originBranchId  String
+  originBranch    Branch         @relation(fields: [originBranchId], references: [id])
+}
+
+model PaymentRecord {
+  id            String      @id @default(cuid())
+  receiptNumber String      @unique
+  amountKes     Decimal     @db.Decimal(14, 2)
+  method        PaymentMode
+  referenceCode String
+  paymentType   String
+  note          String?
+  itemsSummary  String?
+  mpesaMetadata Json?
+  recordedAt    DateTime    @default(now())
+
+  customerId    String
+  customer      Customer    @relation(fields: [customerId], references: [id])
+  orderId       String?
+  order         Order?      @relation(fields: [orderId], references: [id])
+  recordedById  String
+  recordedBy    StaffUser   @relation(fields: [recordedById], references: [id])
+}
+
+model FinancialLedgerEntry {
+  id            String          @id @default(cuid())
+  entryType     LedgerEntryType
+  referenceCode String
+  amountKes     Decimal         @db.Decimal(14, 2)
+  customerId    String?
+  supplierId    String?
+  branchId      String?
+  note          String?
+  createdAt     DateTime        @default(now())
+
+  @@index([entryType, createdAt])
+}
+
+model ExpenseRecord {
+  id             String   @id @default(cuid())
+  code           String   @unique
+  category       String
+  description    String
+  amountKes      Decimal  @db.Decimal(14, 2)
+  recordedByName String
+  expenseDate    DateTime @default(now())
+
+  branchId       String
+  branch         Branch   @relation(fields: [branchId], references: [id])
+}
+
+model ApprovalRequest {
+  id              String         @id @default(cuid())
+  type            ApprovalType
+  title           String
+  subtitle        String
+  metricBadge     String
+  requestedByName String
+  requiredRole    Role
+  status          ApprovalStatus @default(PENDING)
+  referenceId     String
+  proposedAmount  Decimal?       @db.Decimal(14, 2)
+  decidedByName   String?
+  decidedAt       DateTime?
+  createdAt       DateTime       @default(now())
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  actorRole Role
+  actorName String
+  module    String
+  action    String
+  summary   String
+  oldValue  String?
+  newValue  String?
+  createdAt DateTime @default(now())
+
+  actorId   String?
+  actor     StaffUser? @relation(fields: [actorId], references: [id])
+
+  @@index([module, createdAt])
+}
+
+model MpesaStkRequest {
+  id                 String   @id @default(cuid())
+  merchantRequestId  String
+  checkoutRequestId  String   @unique
+  phoneNumber        String
+  amountKes          Decimal  @db.Decimal(14, 2)
+  accountReference   String
+  status             String   @default("PENDING") // PENDING | COMPLETED | FAILED
+  resultCode         Int?
+  resultDesc         String?
+  mpesaReceiptNumber String?
+  customerId         String
+  orderId            String?
+  recordedById       String
+  rawCallbackPayload Json?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  @@index([customerId, createdAt])
+}
+

@@ -1,0 +1,143 @@
+import { Role } from '@prisma/client';
+import { Router } from 'express';
+import { z } from 'zod';
+import { hashPassword } from '../lib/password.js';
+import { prisma } from '../lib/prisma.js';
+import { requireAuth, requireRoles } from '../middleware/auth.js';
+import { AppError } from '../middleware/errorHandler.js';
+import { validateBody } from '../middleware/validate.js';
+
+export const usersRouter = Router();
+
+usersRouter.use(requireAuth, requireRoles(Role.ADMIN));
+
+const createUserSchema = z.object({
+  name: z.string().min(2).max(120),
+  email: z.string().email(),
+  phone: z.string().min(9).max(30),
+  password: z.string().min(8, 'Password must be at least 8 characters'),
+  role: z.nativeEnum(Role),
+  branchId: z.string().min(1),
+});
+
+const toggleStatusSchema = z.object({
+  active: z.boolean(),
+});
+
+usersRouter.get('/', async (_req, res, next) => {
+  try {
+    const users = await prisma.staffUser.findMany({
+      orderBy: { createdAt: 'desc' },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        phone: true,
+        role: true,
+        active: true,
+        lastLoginAt: true,
+        branchId: true,
+        branch: { select: { code: true, name: true, city: true } },
+      },
+    });
+    res.json({ users });
+  } catch (err) {
+    next(err);
+  }
+});
+
+usersRouter.post('/', validateBody(createUserSchema), async (req, res, next) => {
+  try {
+    const data = req.body as z.infer<typeof createUserSchema>;
+    const actor = req.user!;
+    const passwordHash = await hashPassword(data.password);
+
+    const created = await prisma.$transaction(async (tx) => {
+      const user = await tx.staffUser.create({
+        data: {
+          name: data.name.trim(),
+          email: data.email.trim().toLowerCase(),
+          phone: data.phone.trim(),
+          passwordHash,
+          role: data.role,
+          branchId: data.branchId,
+        },
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          phone: true,
+          role: true,
+          active: true,
+          branchId: true,
+        },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          actorId: actor.sub,
+          actorRole: actor.role,
+          actorName: actor.name,
+          module: 'users',
+          action: 'USER_PROVISIONED',
+          summary: `Provisioned ${user.name} (${user.role}).`,
+          oldValue: 'None',
+          newValue: `${user.email} (${user.role})`,
+        },
+      });
+
+      return user;
+    });
+
+    res.status(201).json({ user: created });
+  } catch (err) {
+    next(err);
+  }
+});
+
+usersRouter.patch('/:id/status', validateBody(toggleStatusSchema), async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const { active } = req.body as z.infer<typeof toggleStatusSchema>;
+    const actor = req.user!;
+
+    if (id === actor.sub && !active) {
+      throw new AppError(400, 'CANNOT_SUSPEND_SELF', 'Admin cannot suspend their own active session.');
+    }
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const prev = await tx.staffUser.findUniqueOrThrow({ where: { id } });
+      const user = await tx.staffUser.update({
+        where: { id },
+        data: { active },
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          role: true,
+          active: true,
+        },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          actorId: actor.sub,
+          actorRole: actor.role,
+          actorName: actor.name,
+          module: 'users',
+          action: 'USER_STATUS_CHANGED',
+          summary: `${active ? 'Reactivated' : 'Suspended'} ${user.name}.`,
+          oldValue: prev.active ? 'Active' : 'Suspended',
+          newValue: active ? 'Active' : 'Suspended',
+        },
+      });
+
+      return user;
+    });
+
+    res.json({ user: updated });
+  } catch (err) {
+    next(err);
+  }
+});
+

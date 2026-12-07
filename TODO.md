@@ -1,0 +1,44 @@
+# TODO — Victoria Butchery Management System
+
+## Phase 1A — Frontend Shell, Design System & Operational Flow
+- [x] Project scaffolding (`frontend/`, `README.md`, `CHANGELOG.md`, `TODO.md`)
+- [x] Custom culinary & Nakuru plant imagery + bespoke Victoria Butchery SVG crest
+- [x] Dark Merlot & Cream-Burgundy Light theme system + `Playfair Display` / `Inter` fonts
+- [x] Connected Nakuru-hub demo store (branches, cuts, cold rooms, batches, processing yields, orders, POs, approvals, audit log)
+- [x] Responsive Desktop Sidebar + Mobile Bottom Tab Bar + Demo Role Switcher
+- [x] Role-specific Dashboards (Admin, Ops Manager, Finance Manager, Procurement Officer, Cashier)
+- [x] Interactive **Orders** module (credit check + stock check + tier pricing)
+- [x] Interactive **Stock & Cold Rooms** module (batch tracking, expiry alerts, cold room temps, >15 kg wastage approval)
+- [x] Interactive **Processing & Packaging** module (carcass/primal -> cuts yield %, shrinkage/loss, cost-per-cut)
+- [x] Interactive **Purchases & Suppliers** module (PO > KSh 250,000 Finance approval trigger, GRN intake)
+
+## Phase 1B — Commercial, Cashier, Governance & Branded Documents
+- [x] **Deliveries** module (manual dispatch board designed for future GPS plug-in)
+- [x] **Customers & Credit** module (4 tiers, soft-block + >30-day overdue hard lock, Finance override queue)
+- [x] **Payments & Cashier** module (M-Pesa/Cash/Bank recording, quick sales, balance check)
+- [x] **Accounts & Reports** module (P&L per product/customer/route/branch, Excel/CSV & print PDF)
+- [x] **Users & Roles** and **Audit Trail** modules
+- [x] Branded printable **Invoices** (eTIMS-ready placeholders), **Receipts**, **Purchase Orders**, **Delivery Notes**, and **Daily Summary Reports**
+
+## Phase 2 — Backend, PostgreSQL, Migrations & Auth/RBAC
+- [x] Initialize `backend/` (Express + TypeScript + Prisma + PostgreSQL + Zod)
+- [x] Schema with `NUMERIC` currency/weights, append-only ledger, eTIMS invoice columns, audit log
+- [x] Hashed-password auth (`bcrypt`), `httpOnly` cookie/JWT sessions, server-side RBAC
+- [x] Initial SQL migration & Kenyan seed script (`prisma/seed.ts` — ready to apply once `DATABASE_URL` points to running Postgres/Neon)
+
+## Phase 3 — Live Connected APIs & Automated Tests
+- [x] Replace demo store with live API integration & optimistic/loading states (dual Demo/Live server mode + `LiveLoginModal`)
+- [x] Transactional stock reservation, yield calculation, and approval workflows
+- [x] Automated test suite (orders reduce stock, payments reduce balance, credit blocks, RBAC — 13/13 passing)
+
+## Phase 4 — M-Pesa Daraja, eTIMS Check & Production Deployment
+- [x] Discuss KRA eTIMS & Daraja requirements with user before coding
+- [x] M-Pesa Daraja STK Push + idempotent callback reconciliation + sandbox simulator
+- [x] KRA eTIMS payload adapter & Tax Invoice payload preview
+- [x] Vite chunk splitting, Vercel + EU-Frankfurt Docker/Railway/Render deployment configs & Bearer fallback
+
+## Post-Launch / Optional Next Milestones
+- [ ] Run `npx prisma migrate deploy && npm run prisma:seed` against live PostgreSQL/Neon EU instance
+- [ ] Plug in live Safaricom Daraja consumer keys & KRA eTIMS OSCU/VSCU serial credentials
+- [ ] Optional future add-on: plug GPS telemetry feed into `DeliveryDispatch.gpsPluginSlot`
+

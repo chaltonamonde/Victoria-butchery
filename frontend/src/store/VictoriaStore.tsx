@@ -1,0 +1,2027 @@
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react';
+import {
+  mapDeliveryStatusToApi,
+  mapOrderStatusToApi,
+  mapPaymentModeToApi,
+  mapServerRole,
+  mapTierToApi,
+  victoriaApi,
+  type ApiBootstrapState,
+  type LiveAuthUser,
+} from '../api/victoriaApi';
+import {
+  VictoriaStoreContext,
+  type ActionResult,
+  type AddCustomerInput,
+  type AddStaffUserInput,
+  type AssignDispatchInput,
+  type CreateOrderInput,
+  type CreatePOInput,
+  type QuickSaleInput,
+  type RecordExpenseInput,
+  type RecordGRNInput,
+  type RecordPaymentInput,
+  type RecordProcessingInput,
+  type RecordWastageInput,
+  type SendStkPushInput,
+  type VictoriaStoreContextValue,
+} from './storeContext';
+import {
+  INITIAL_APPROVALS,
+  INITIAL_AUDIT_LOG,
+  INITIAL_BRANCHES,
+  INITIAL_COLD_ROOMS,
+  INITIAL_CUSTOMERS,
+  INITIAL_DELIVERIES,
+  INITIAL_EXPENSES,
+  INITIAL_GRNS,
+  INITIAL_ORDERS,
+  INITIAL_PAYMENTS,
+  INITIAL_PROCESSING_RUNS,
+  INITIAL_PRODUCTS,
+  INITIAL_PURCHASE_ORDERS,
+  INITIAL_STOCK_BATCHES,
+  INITIAL_SUPPLIERS,
+  INITIAL_USERS,
+  INITIAL_WASTAGE_ADJUSTMENTS,
+  ROLE_DEFINITIONS,
+} from '../data/seedData';
+import type {
+  ApprovalRequest,
+  AuditEntry,
+  Branch,
+  ColdRoom,
+  Customer,
+  DeliveryDispatch,
+  DeliveryStatus,
+  ExpenseRecord,
+  GoodsReceivedNote,
+  ModuleId,
+  MpesaStkRequestItem,
+  Order,
+  OrderItem,
+  OrderStatus,
+  PaymentRecord,
+  PrintableDocument,
+  ProcessingOutputLine,
+  ProcessingRun,
+  Product,
+  PurchaseOrder,
+  PurchaseOrderItem,
+  RoleId,
+  StaffUser,
+  StockBatch,
+  Supplier,
+  ThemeMode,
+  ToastItem,
+  WastageAdjustment,
+} from '../types/domain';
+import { formatKes, formatKg } from '../utils/formatters';
+
+function makeId(prefix: string): string {
+  return `${prefix}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
+  const [sessionMode, setSessionMode] = useState<'demo' | 'live'>('demo');
+  const [liveUser, setLiveUser] = useState<LiveAuthUser | null>(null);
+  const [isSyncingApi, setIsSyncingApi] = useState(false);
+  const [role, setRoleState] = useState<RoleId>('ops');
+  const [isSwitchingRole, setIsSwitchingRole] = useState(false);
+  const [activeModule, setActiveModuleState] = useState<ModuleId>('dashboard');
+  const [theme, setTheme] = useState<ThemeMode>(() => {
+    try {
+      const saved = localStorage.getItem('vb_theme');
+      return saved === 'light' ? 'light' : 'dark';
+    } catch {
+      return 'dark';
+    }
+  });
+
+  const [branches, setBranches] = useState<Branch[]>(INITIAL_BRANCHES);
+  const [coldRooms, setColdRooms] = useState<ColdRoom[]>(INITIAL_COLD_ROOMS);
+  const [products, setProducts] = useState<Product[]>(INITIAL_PRODUCTS);
+  const [stockBatches, setStockBatches] = useState<StockBatch[]>(INITIAL_STOCK_BATCHES);
+  const [customers, setCustomers] = useState<Customer[]>(INITIAL_CUSTOMERS);
+  const [orders, setOrders] = useState<Order[]>(INITIAL_ORDERS);
+  const [processingRuns, setProcessingRuns] = useState<ProcessingRun[]>(INITIAL_PROCESSING_RUNS);
+  const [suppliers, setSuppliers] = useState<Supplier[]>(INITIAL_SUPPLIERS);
+  const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrder[]>(INITIAL_PURCHASE_ORDERS);
+  const [grns, setGrns] = useState<GoodsReceivedNote[]>(INITIAL_GRNS);
+  const [wastageAdjustments, setWastageAdjustments] = useState<WastageAdjustment[]>(
+    INITIAL_WASTAGE_ADJUSTMENTS
+  );
+  const [deliveries, setDeliveries] = useState<DeliveryDispatch[]>(INITIAL_DELIVERIES);
+  const [payments, setPayments] = useState<PaymentRecord[]>(INITIAL_PAYMENTS);
+  const [mpesaRequests, setMpesaRequests] = useState<MpesaStkRequestItem[]>([]);
+  const [expenses, setExpenses] = useState<ExpenseRecord[]>(INITIAL_EXPENSES);
+  const [staffUsers, setStaffUsers] = useState<StaffUser[]>(INITIAL_USERS);
+  const [approvals, setApprovals] = useState<ApprovalRequest[]>(INITIAL_APPROVALS);
+  const [auditLog, setAuditLog] = useState<AuditEntry[]>(INITIAL_AUDIT_LOG);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [activeDocument, setActiveDocument] = useState<PrintableDocument | null>(null);
+
+  const openDocument = useCallback((doc: PrintableDocument) => setActiveDocument(doc), []);
+  const closeDocument = useCallback(() => setActiveDocument(null), []);
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    try {
+      localStorage.setItem('vb_theme', theme);
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [theme]);
+
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const pushToast = useCallback(
+    (toast: Omit<ToastItem, 'id'>) => {
+      const id = makeId('tst');
+      setToasts((prev) => [...prev.slice(-3), { ...toast, id }]);
+      window.setTimeout(() => {
+        dismissToast(id);
+      }, 4800);
+    },
+    [dismissToast]
+  );
+
+  const toggleTheme = useCallback(() => {
+    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+  }, []);
+
+  const roleMeta = ROLE_DEFINITIONS[role];
+
+  const applyBootstrapState = useCallback((data: ApiBootstrapState) => {
+    setBranches(data.branches);
+    setColdRooms(data.coldRooms);
+    setProducts(data.products);
+    setStockBatches(data.stockBatches);
+    setCustomers(data.customers);
+    setOrders(data.orders);
+    setProcessingRuns(data.processingRuns);
+    setSuppliers(data.suppliers);
+    setPurchaseOrders(data.purchaseOrders);
+    setGrns(data.grns);
+    setWastageAdjustments(data.wastageAdjustments);
+    setDeliveries(data.deliveries);
+    setPayments(data.payments);
+    setMpesaRequests(data.mpesaRequests);
+    setExpenses(data.expenses);
+    setStaffUsers(data.staffUsers);
+    setApprovals(data.approvals);
+    setAuditLog(data.auditLog);
+  }, []);
+
+  const setRole = useCallback(
+    (nextRole: RoleId) => {
+      if (sessionMode === 'live') {
+        pushToast({
+          tone: 'warning',
+          title: 'Demo Switcher Disabled in Live Mode',
+          description: 'Sign out and log in as another staff user to change server roles.',
+        });
+        return;
+      }
+      if (nextRole === role) return;
+      setIsSwitchingRole(true);
+      setRoleState(nextRole);
+      const nextMeta = ROLE_DEFINITIONS[nextRole];
+      setActiveModuleState((current) =>
+        nextMeta.allowedModules.includes(current) ? current : 'dashboard'
+      );
+      window.setTimeout(() => {
+        setIsSwitchingRole(false);
+      }, 240);
+      pushToast({
+        tone: 'info',
+        title: `Switched to ${nextMeta.label}`,
+        description: `${nextMeta.userName} · ${nextMeta.branchName}`,
+      });
+    },
+    [pushToast, role, sessionMode]
+  );
+
+  const setActiveModule = useCallback(
+    (mod: ModuleId) => {
+      if (!roleMeta.allowedModules.includes(mod)) {
+        pushToast({
+          tone: 'warning',
+          title: 'Access restricted for this role',
+          description: `${roleMeta.label} does not have permission to open ${mod}.`,
+        });
+        return;
+      }
+      setActiveModuleState(mod);
+    },
+    [pushToast, roleMeta]
+  );
+
+  const appendAudit = useCallback(
+    (entry: Omit<AuditEntry, 'id' | 'timestamp' | 'actorRole' | 'actorName'>) => {
+      setAuditLog((prev) => [
+        {
+          id: makeId('aud'),
+          timestamp: new Date().toISOString(),
+          actorRole: role,
+          actorName: ROLE_DEFINITIONS[role].userName,
+          ...entry,
+        },
+        ...prev,
+      ]);
+    },
+    [role]
+  );
+
+  const getProduct = useCallback((id: string) => products.find((p) => p.id === id), [products]);
+  const getCustomer = useCallback((id: string) => customers.find((c) => c.id === id), [customers]);
+  const getBranch = useCallback((id: string) => branches.find((b) => b.id === id), [branches]);
+  const getColdRoom = useCallback((id: string) => coldRooms.find((c) => c.id === id), [coldRooms]);
+  const getSupplier = useCallback((id: string) => suppliers.find((s) => s.id === id), [suppliers]);
+  const getOrder = useCallback((id: string) => orders.find((o) => o.id === id), [orders]);
+
+  const getAvailableStockKg = useCallback(
+    (productId: string) =>
+      stockBatches
+        .filter((b) => b.productId === productId)
+        .reduce((sum, b) => sum + Math.max(0, b.remainingKg - b.reservedKg), 0),
+    [stockBatches]
+  );
+
+  const getTotalStockKg = useCallback(
+    (productId: string) =>
+      stockBatches
+        .filter((b) => b.productId === productId)
+        .reduce((sum, b) => sum + Math.max(0, b.remainingKg), 0),
+    [stockBatches]
+  );
+
+  const createOrder = useCallback(
+    (input: CreateOrderInput): ActionResult => {
+      if (!roleMeta.canEditStockAndOrders && role !== 'cashier') {
+        return { ok: false, message: 'Finance Manager role has read-only access to order creation.' };
+      }
+
+      const customer = customers.find((c) => c.id === input.customerId);
+      if (!customer) return { ok: false, message: 'Please select a valid customer.' };
+
+      const validLines = input.lines.filter((l) => l.quantityUnits > 0);
+      if (validLines.length === 0) {
+        return { ok: false, message: 'Add at least one cut or product line to the order.' };
+      }
+
+      const items: OrderItem[] = [];
+      for (const line of validLines) {
+        const product = products.find((p) => p.id === line.productId);
+        if (!product) continue;
+        const neededKg = line.quantityUnits * product.unitWeightKg;
+        const availableKg = getAvailableStockKg(product.id);
+        if (neededKg > availableKg) {
+          return {
+            ok: false,
+            message: `Insufficient unreserved stock for ${product.name}: requested ${formatKg(
+              neededKg
+            )}, available ${formatKg(availableKg)}.`,
+          };
+        }
+        const unitPrice = product.tierPrices[customer.tier];
+        const lineTotal = line.quantityUnits * unitPrice;
+        const vatKes = product.taxCategory === 'VAT_16' ? Math.round(lineTotal * 0.16) : 0;
+        items.push({
+          productId: product.id,
+          quantityUnits: line.quantityUnits,
+          weightKg: neededKg,
+          unitPriceKes: unitPrice,
+          lineTotalKes: lineTotal,
+          taxCategory: product.taxCategory,
+          vatKes,
+        });
+      }
+
+      const subtotalKes = items.reduce((s, i) => s + i.lineTotalKes, 0);
+      const vatKes = items.reduce((s, i) => s + i.vatKes, 0);
+      const totalKes = subtotalKes + vatKes;
+
+      // Credit rule check: hard block if > 30 days overdue on credit orders
+      if (input.paymentMode === 'credit' && customer.overdueDays > 30) {
+        const msg = `HARD BLOCK: ${customer.name} has invoices ${customer.overdueDays} days overdue (>30-day limit). Collect payment before creating credit orders.`;
+        pushToast({ tone: 'danger', title: 'Credit Hard Block Triggered', description: msg });
+        return { ok: false, message: msg };
+      }
+
+      const projectedBalance = customer.currentBalance + totalKes;
+      const exceedsLimit =
+        input.paymentMode === 'credit' && projectedBalance > customer.creditLimit;
+
+      const orderNumber = `VB-ORD-2026-${String(421 + orders.length).padStart(4, '0')}`;
+      const orderId = makeId('ord');
+      const status: OrderStatus = exceedsLimit ? 'pending_credit_override' : 'approved';
+      const creditFlagReason = exceedsLimit
+        ? `Projected balance (${formatKes(projectedBalance)}) exceeds limit (${formatKes(
+            customer.creditLimit
+          )}) by ${formatKes(projectedBalance - customer.creditLimit)}.`
+        : undefined;
+
+      // Reserve FEFO batches
+      setStockBatches((prev) => {
+        const next = prev.map((b) => ({ ...b }));
+        for (const item of items) {
+          let toReserve = item.weightKg;
+          const matching = next
+            .filter((b) => b.productId === item.productId && b.remainingKg - b.reservedKg > 0)
+            .sort((a, b) => a.expiryDate.localeCompare(b.expiryDate));
+          for (const batch of matching) {
+            if (toReserve <= 0) break;
+            const free = batch.remainingKg - batch.reservedKg;
+            const take = Math.min(free, toReserve);
+            batch.reservedKg += take;
+            toReserve -= take;
+          }
+        }
+        return next;
+      });
+
+      const newOrder: Order = {
+        id: orderId,
+        orderNumber,
+        customerId: customer.id,
+        branchId: input.branchId,
+        createdByRole: role,
+        createdByName: roleMeta.userName,
+        createdAt: new Date().toISOString(),
+        deliveryDate: input.deliveryDate,
+        status,
+        paymentMode: input.paymentMode,
+        items,
+        subtotalKes,
+        vatKes,
+        totalKes,
+        creditFlagReason,
+        etimsControlCode: `ETIMS-PENDING-${orderNumber.slice(-4)}`,
+        notes: input.notes,
+      };
+
+      setOrders((prev) => [newOrder, ...prev]);
+
+      if (exceedsLimit) {
+        setApprovals((prev) => [
+          {
+            id: makeId('apr'),
+            type: 'credit_override',
+            title: `Credit Override — ${customer.name} (${orderNumber})`,
+            subtitle: `Order ${formatKes(totalKes)} exceeds ${formatKes(customer.creditLimit)} credit limit`,
+            metricBadge: formatKes(totalKes),
+            requestedBy: roleMeta.userName,
+            requestedAt: new Date().toISOString(),
+            requiredRole: 'finance',
+            status: 'pending',
+            referenceId: orderId,
+          },
+          ...prev,
+        ]);
+        appendAudit({
+          module: 'orders',
+          action: 'ORDER_CREDIT_FLAGGED',
+          summary: `Created ${orderNumber} for ${customer.name}; stock reserved & flagged for Finance override.`,
+          oldValue: `Balance ${formatKes(customer.currentBalance)}`,
+          newValue: `Projected ${formatKes(projectedBalance)} (Pending Override)`,
+        });
+        pushToast({
+          tone: 'warning',
+          title: `${orderNumber} Flagged for Finance Override`,
+          description: creditFlagReason,
+        });
+      } else {
+        appendAudit({
+          module: 'orders',
+          action: 'ORDER_CREATED',
+          summary: `Created ${orderNumber} for ${customer.name} (${formatKes(totalKes)}) and reserved cold-room stock.`,
+          oldValue: 'Stock unreserved',
+          newValue: `Reserved ${formatKg(items.reduce((s, i) => s + i.weightKg, 0))}`,
+        });
+        pushToast({
+          tone: 'success',
+          title: `Order ${orderNumber} Created`,
+          description: `Stock reserved at tier pricing (${formatKes(totalKes)}).`,
+        });
+      }
+
+      return { ok: true, message: `Order ${orderNumber} recorded.` };
+    },
+    [
+      appendAudit,
+      customers,
+      getAvailableStockKg,
+      orders.length,
+      products,
+      pushToast,
+      role,
+      roleMeta,
+    ]
+  );
+
+  const advanceOrderStatus = useCallback(
+    (orderId: string, nextStatus: OrderStatus): ActionResult => {
+      if (!roleMeta.canEditStockAndOrders) {
+        return {
+          ok: false,
+          message: `${roleMeta.label} cannot modify dispatch or packing statuses.`,
+        };
+      }
+      const order = orders.find((o) => o.id === orderId);
+      if (!order) return { ok: false, message: 'Order not found.' };
+      if (order.status === 'pending_credit_override') {
+        return {
+          ok: false,
+          message: 'Blocked: Finance Manager must approve credit override before releasing.',
+        };
+      }
+
+      const wasNotDeducted = order.status === 'approved' || order.status === 'packing';
+      const becomesDeducted = nextStatus === 'dispatched' || nextStatus === 'delivered';
+
+      if (wasNotDeducted && becomesDeducted) {
+        // Deduct physical remaining stock and release reservation, update customer receivable
+        setStockBatches((prev) => {
+          const next = prev.map((b) => ({ ...b }));
+          for (const item of order.items) {
+            let toDeduct = item.weightKg;
+            const matching = next
+              .filter((b) => b.productId === item.productId && b.remainingKg > 0)
+              .sort((a, b) => a.expiryDate.localeCompare(b.expiryDate));
+            for (const batch of matching) {
+              if (toDeduct <= 0) break;
+              const take = Math.min(batch.remainingKg, toDeduct);
+              batch.remainingKg = Math.max(0, batch.remainingKg - take);
+              batch.reservedKg = Math.max(0, batch.reservedKg - Math.min(batch.reservedKg, take));
+              toDeduct -= take;
+            }
+          }
+          return next;
+        });
+
+        if (order.paymentMode === 'credit') {
+          setCustomers((prev) =>
+            prev.map((c) =>
+              c.id === order.customerId
+                ? { ...c, currentBalance: c.currentBalance + order.totalKes }
+                : c
+            )
+          );
+        }
+      }
+
+      setOrders((prev) =>
+        prev.map((o) => (o.id === orderId ? { ...o, status: nextStatus } : o))
+      );
+
+      appendAudit({
+        module: 'orders',
+        action: `ORDER_${nextStatus.toUpperCase()}`,
+        summary: `Updated ${order.orderNumber} from ${order.status} to ${nextStatus}.`,
+        oldValue: order.status,
+        newValue: nextStatus,
+      });
+
+      pushToast({
+        tone: 'success',
+        title: `${order.orderNumber} -> ${nextStatus.toUpperCase()}`,
+        description:
+          wasNotDeducted && becomesDeducted
+            ? 'Cold-room stock deducted and receivable posted to customer ledger.'
+            : 'Order workflow updated.',
+      });
+
+      return { ok: true, message: 'Order updated.' };
+    },
+    [appendAudit, orders, pushToast, roleMeta]
+  );
+
+  const recordWastage = useCallback(
+    (input: RecordWastageInput): ActionResult => {
+      if (!roleMeta.canEditStockAndOrders) {
+        return { ok: false, message: 'This role cannot submit stock wastage adjustments.' };
+      }
+      const batch = stockBatches.find((b) => b.id === input.batchId);
+      if (!batch) return { ok: false, message: 'Select a valid batch.' };
+      if (input.quantityKg <= 0 || input.quantityKg > batch.remainingKg - batch.reservedKg) {
+        return {
+          ok: false,
+          message: `Enter a valid quantity up to ${formatKg(
+            batch.remainingKg - batch.reservedKg
+          )} unreserved.`,
+        };
+      }
+
+      const product = products.find((p) => p.id === batch.productId);
+      const needsOpsApproval = input.quantityKg > 15 && !roleMeta.canApproveWastageOver15kg;
+      const code = `WST-2026-${String(45 + wastageAdjustments.length).padStart(3, '0')}`;
+      const wstId = makeId('wst');
+
+      if (!needsOpsApproval) {
+        setStockBatches((prev) =>
+          prev.map((b) =>
+            b.id === batch.id
+              ? { ...b, remainingKg: Math.max(0, Number((b.remainingKg - input.quantityKg).toFixed(2))) }
+              : b
+          )
+        );
+      }
+
+      const entry: WastageAdjustment = {
+        id: wstId,
+        code,
+        batchId: batch.id,
+        productId: batch.productId,
+        coldRoomId: batch.coldRoomId,
+        quantityKg: input.quantityKg,
+        reason: input.reason.trim() || 'Cold-room trim / shrinkage adjustment',
+        reportedBy: roleMeta.userName,
+        createdAt: new Date().toISOString(),
+        status: needsOpsApproval ? 'pending_ops_approval' : 'applied',
+        approvedBy: needsOpsApproval
+          ? undefined
+          : input.quantityKg > 15
+            ? `${roleMeta.userName} (Direct Ops/Admin)`
+            : 'Auto-applied (<= 15 kg)',
+      };
+
+      setWastageAdjustments((prev) => [entry, ...prev]);
+
+      if (needsOpsApproval) {
+        setApprovals((prev) => [
+          {
+            id: makeId('apr'),
+            type: 'wastage_over_15kg',
+            title: `Wastage Write-off — ${product?.name ?? batch.batchCode}`,
+            subtitle: `${input.reason.trim()} (>15 kg threshold requires Ops Manager)`,
+            metricBadge: formatKg(input.quantityKg),
+            requestedBy: roleMeta.userName,
+            requestedAt: new Date().toISOString(),
+            requiredRole: 'ops',
+            status: 'pending',
+            referenceId: wstId,
+          },
+          ...prev,
+        ]);
+        appendAudit({
+          module: 'stock',
+          action: 'WASTAGE_APPROVAL_REQUESTED',
+          summary: `Logged ${formatKg(input.quantityKg)} wastage on ${batch.batchCode} (>15 kg routed to Ops Manager).`,
+          oldValue: `Remaining ${formatKg(batch.remainingKg)}`,
+          newValue: `Pending write-off ${formatKg(input.quantityKg)}`,
+        });
+        pushToast({
+          tone: 'warning',
+          title: `${code} Sent for Ops Manager Approval`,
+          description: `Adjustments above 15 kg require Ops Manager sign-off before stock deduction.`,
+        });
+      } else {
+        appendAudit({
+          module: 'stock',
+          action: 'WASTAGE_APPLIED',
+          summary: `Deducted ${formatKg(input.quantityKg)} wastage from ${batch.batchCode}.`,
+          oldValue: `Remaining ${formatKg(batch.remainingKg)}`,
+          newValue: `Remaining ${formatKg(batch.remainingKg - input.quantityKg)}`,
+        });
+        pushToast({
+          tone: 'success',
+          title: `${code} Applied to Stock`,
+          description: `${formatKg(input.quantityKg)} deducted from ${batch.batchCode}.`,
+        });
+      }
+
+      return { ok: true, message: `${code} logged.` };
+    },
+    [appendAudit, products, pushToast, roleMeta, stockBatches, wastageAdjustments.length]
+  );
+
+  const recordProcessingRun = useCallback(
+    (input: RecordProcessingInput): ActionResult => {
+      if (!roleMeta.canEditStockAndOrders) {
+        return { ok: false, message: 'This role cannot execute processing runs.' };
+      }
+      const batch = stockBatches.find((b) => b.id === input.inputBatchId);
+      if (!batch) return { ok: false, message: 'Select a valid raw carcass/primal batch.' };
+      const available = batch.remainingKg - batch.reservedKg;
+      if (input.inputWeightKg <= 0 || input.inputWeightKg > available) {
+        return {
+          ok: false,
+          message: `Input weight exceeds available batch balance (${formatKg(available)}).`,
+        };
+      }
+
+      const validOutputs = input.outputs.filter((o) => o.outputWeightKg > 0);
+      if (validOutputs.length === 0) {
+        return { ok: false, message: 'Enter at least one output cut weight.' };
+      }
+
+      const totalOutputKg = validOutputs.reduce((s, o) => s + o.outputWeightKg, 0);
+      if (totalOutputKg + input.trimWasteKg > input.inputWeightKg) {
+        return {
+          ok: false,
+          message: 'Output cuts + trim waste cannot exceed total raw input weight.',
+        };
+      }
+
+      const shrinkageLossKg = Number(
+        Math.max(0, input.inputWeightKg - totalOutputKg - input.trimWasteKg).toFixed(2)
+      );
+      const yieldPercent = Number(((totalOutputKg / input.inputWeightKg) * 100).toFixed(2));
+      const inputCostTotalKes = Math.round(input.inputWeightKg * batch.unitCostPerKg);
+
+      // Market-value-weighted joint cost allocation across finished cuts
+      const weightedValues = validOutputs.map((out) => {
+        const prod = products.find((p) => p.id === out.productId);
+        const refPrice = prod ? prod.tierPrices.key_supermarket / prod.unitWeightKg : 750;
+        return out.outputWeightKg * refPrice;
+      });
+      const totalMarketValue = weightedValues.reduce((s, v) => s + v, 0) || 1;
+
+      const outputLines: ProcessingOutputLine[] = validOutputs.map((out, idx) => {
+        const share = weightedValues[idx] / totalMarketValue;
+        const allocatedTotalKes = Math.round(inputCostTotalKes * share);
+        const allocatedCostPerKg = Number((allocatedTotalKes / out.outputWeightKg).toFixed(2));
+        return {
+          productId: out.productId,
+          outputWeightKg: out.outputWeightKg,
+          trayCount: out.trayCount || Math.round(out.outputWeightKg),
+          allocatedCostPerKg,
+          allocatedTotalKes,
+        };
+      });
+
+      const runCode = `CUT-NKR-${String(1208 + processingRuns.length)}`;
+
+      // Deduct raw batch and add new processed cut batches
+      setStockBatches((prev) => {
+        const updated = prev.map((b) =>
+          b.id === batch.id
+            ? { ...b, remainingKg: Number((b.remainingKg - input.inputWeightKg).toFixed(2)) }
+            : b
+        );
+        const newBatches: StockBatch[] = outputLines.map((line, i) => ({
+          id: makeId('bat'),
+          batchCode: `PRC-${runCode.slice(-4)}-${i + 1}`,
+          productId: line.productId,
+          branchId: 'br-nakuru-hq',
+          coldRoomId: input.targetColdRoomId,
+          initialKg: line.outputWeightKg,
+          remainingKg: line.outputWeightKg,
+          reservedKg: 0,
+          unitCostPerKg: line.allocatedCostPerKg,
+          receivedDate: '2026-12-07',
+          expiryDate: '2026-12-16',
+          sourceType: 'processing',
+          qualityGrade: batch.qualityGrade,
+        }));
+        return [...newBatches, ...updated];
+      });
+
+      const newRun: ProcessingRun = {
+        id: makeId('prc'),
+        runCode,
+        createdAt: new Date().toISOString(),
+        operator: roleMeta.userName,
+        coldRoomId: input.targetColdRoomId,
+        inputBatchId: batch.id,
+        inputProductId: batch.productId,
+        inputWeightKg: input.inputWeightKg,
+        inputCostTotalKes,
+        outputs: outputLines,
+        trimWasteKg: input.trimWasteKg,
+        shrinkageLossKg,
+        yieldPercent,
+        notes: input.notes,
+      };
+
+      setProcessingRuns((prev) => [newRun, ...prev]);
+
+      appendAudit({
+        module: 'processing',
+        action: 'PROCESSING_RUN_COMPLETED',
+        summary: `${runCode}: Processed ${formatKg(input.inputWeightKg)} into ${formatKg(
+          totalOutputKg
+        )} saleable cuts (${yieldPercent}% yield, ${formatKg(shrinkageLossKg)} shrinkage).`,
+        oldValue: `${batch.batchCode} -${formatKg(input.inputWeightKg)}`,
+        newValue: `${outputLines.length} new packed cut batches created`,
+      });
+
+      pushToast({
+        tone: 'success',
+        title: `Processing Run ${runCode} Completed`,
+        description: `Yield ${yieldPercent}% · Cost per cut calculated & stock added to cold room.`,
+      });
+
+      return { ok: true, message: `${runCode} recorded.` };
+    },
+    [appendAudit, processingRuns.length, products, pushToast, roleMeta, stockBatches]
+  );
+
+  const createPurchaseOrder = useCallback(
+    (input: CreatePOInput): ActionResult => {
+      if (!roleMeta.canEditStockAndOrders) {
+        return { ok: false, message: 'This role cannot raise purchase orders.' };
+      }
+      const supplier = suppliers.find((s) => s.id === input.supplierId);
+      if (!supplier) return { ok: false, message: 'Select a valid supplier.' };
+
+      const validItems: PurchaseOrderItem[] = input.items
+        .filter((i) => i.orderedKg > 0 && i.unitCostPerKg > 0)
+        .map((i) => ({
+          productId: i.productId,
+          orderedKg: i.orderedKg,
+          unitCostPerKg: i.unitCostPerKg,
+          lineTotalKes: Math.round(i.orderedKg * i.unitCostPerKg),
+        }));
+
+      if (validItems.length === 0) {
+        return { ok: false, message: 'Add at least one meat line with kg and cost.' };
+      }
+
+      const totalKes = validItems.reduce((s, i) => s + i.lineTotalKes, 0);
+      const needsFinance = totalKes > 250000;
+      const poNumber = `VB-PO-2026-${String(195 + purchaseOrders.length).padStart(4, '0')}`;
+      const poId = makeId('po');
+
+      const newPo: PurchaseOrder = {
+        id: poId,
+        poNumber,
+        supplierId: supplier.id,
+        destinationBranchId: input.destinationBranchId,
+        createdAt: new Date().toISOString(),
+        expectedDate: input.expectedDate,
+        createdBy: roleMeta.userName,
+        status: needsFinance ? 'pending_finance_approval' : 'approved',
+        items: validItems,
+        totalKes,
+        approvedBy: needsFinance ? undefined : 'Auto-approved (<= KSh 250k)',
+        notes: input.notes,
+      };
+
+      setPurchaseOrders((prev) => [newPo, ...prev]);
+
+      if (needsFinance) {
+        setApprovals((prev) => [
+          {
+            id: makeId('apr'),
+            type: 'po_over_250k',
+            title: `Approve PO ${poNumber} — ${supplier.name}`,
+            subtitle: `Total exceeds KSh 250,000 Finance approval limit`,
+            metricBadge: formatKes(totalKes),
+            requestedBy: roleMeta.userName,
+            requestedAt: new Date().toISOString(),
+            requiredRole: 'finance',
+            status: 'pending',
+            referenceId: poId,
+          },
+          ...prev,
+        ]);
+        appendAudit({
+          module: 'purchases',
+          action: 'PO_APPROVAL_REQUESTED',
+          summary: `Created ${poNumber} (${formatKes(totalKes)}) with ${supplier.name}; routed to Finance Manager.`,
+          oldValue: 'Draft',
+          newValue: 'Pending Finance (>KSh 250k)',
+        });
+        pushToast({
+          tone: 'warning',
+          title: `${poNumber} Routed to Finance Manager`,
+          description: `Amount ${formatKes(totalKes)} exceeds the KSh 250,000 approval limit.`,
+        });
+      } else {
+        appendAudit({
+          module: 'purchases',
+          action: 'PO_CREATED_APPROVED',
+          summary: `Created & auto-approved ${poNumber} (${formatKes(totalKes)}) with ${supplier.name}.`,
+          oldValue: 'Draft',
+          newValue: 'Approved for Delivery',
+        });
+        pushToast({
+          tone: 'success',
+          title: `${poNumber} Approved & Issued`,
+          description: `Ready for GRN cold-room intake (${formatKes(totalKes)}).`,
+        });
+      }
+
+      return { ok: true, message: `${poNumber} created.` };
+    },
+    [appendAudit, purchaseOrders.length, pushToast, roleMeta, suppliers]
+  );
+
+  const recordGoodsReceived = useCallback(
+    (input: RecordGRNInput): ActionResult => {
+      if (!roleMeta.canEditStockAndOrders) {
+        return { ok: false, message: 'This role cannot record Goods Received Notes.' };
+      }
+      const po = purchaseOrders.find((p) => p.id === input.poId);
+      if (!po) return { ok: false, message: 'Purchase Order not found.' };
+      if (po.status !== 'approved') {
+        return { ok: false, message: 'Only Finance-approved Purchase Orders can be received.' };
+      }
+      if (!input.qualityPassed) {
+        return {
+          ok: false,
+          message: 'Quality check failed — reject batch at dock or quarantine before stocking.',
+        };
+      }
+
+      const mainItem = po.items[0];
+      const unitCost = mainItem.unitCostPerKg;
+      const totalValueKes = Math.round(input.receivedWeightKg * unitCost);
+      const batchCode = `NKR-GRN-${String(12 + grns.length).padStart(2, '0')}`;
+      const grnNumber = `VB-GRN-2026-${String(813 + grns.length).padStart(4, '0')}`;
+      const supplier = suppliers.find((s) => s.id === po.supplierId);
+
+      // Increase cold-room stock
+      setStockBatches((prev) => [
+        {
+          id: makeId('bat'),
+          batchCode,
+          productId: mainItem.productId,
+          branchId: po.destinationBranchId,
+          coldRoomId: input.coldRoomId,
+          initialKg: input.receivedWeightKg,
+          remainingKg: input.receivedWeightKg,
+          reservedKg: 0,
+          unitCostPerKg: unitCost,
+          receivedDate: '2026-12-07',
+          expiryDate: input.expiryDate,
+          sourceType: 'grn',
+          qualityGrade: input.qualityGrade,
+        },
+        ...prev,
+      ]);
+
+      // Increase supplier payable balance
+      setSuppliers((prev) =>
+        prev.map((s) =>
+          s.id === po.supplierId
+            ? { ...s, payableBalanceKes: s.payableBalanceKes + totalValueKes }
+            : s
+        )
+      );
+
+      // Mark PO received
+      setPurchaseOrders((prev) =>
+        prev.map((p) => (p.id === po.id ? { ...p, status: 'received' } : p))
+      );
+
+      const newGrn: GoodsReceivedNote = {
+        id: makeId('grn'),
+        grnNumber,
+        poId: po.id,
+        supplierId: po.supplierId,
+        coldRoomId: input.coldRoomId,
+        receivedAt: new Date().toISOString(),
+        receivedBy: roleMeta.userName,
+        qualityPassed: true,
+        qualityGrade: input.qualityGrade,
+        tempAtIntakeC: input.tempAtIntakeC,
+        totalWeightKg: input.receivedWeightKg,
+        totalValueKes,
+        batchCode,
+        expiryDate: input.expiryDate,
+      };
+      setGrns((prev) => [newGrn, ...prev]);
+
+      appendAudit({
+        module: 'purchases',
+        action: 'GRN_RECEIVED_STOCKED',
+        summary: `${grnNumber} stocked ${formatKg(input.receivedWeightKg)} (${batchCode}) from ${
+          supplier?.name ?? 'Supplier'
+        } and posted ${formatKes(totalValueKes)} payable.`,
+        oldValue: `PO ${po.poNumber} Approved`,
+        newValue: `Batch ${batchCode} stocked · Payable +${formatKes(totalValueKes)}`,
+      });
+
+      pushToast({
+        tone: 'success',
+        title: `${grnNumber} Logged & Stocked`,
+        description: `Added ${formatKg(input.receivedWeightKg)} (${batchCode}) & updated supplier payable.`,
+      });
+
+      return { ok: true, message: `${grnNumber} completed.` };
+    },
+    [appendAudit, grns.length, purchaseOrders, pushToast, roleMeta, suppliers]
+  );
+
+  const resolveApproval = useCallback(
+    (approvalId: string, decision: 'approved' | 'rejected'): ActionResult => {
+      const req = approvals.find((a) => a.id === approvalId);
+      if (!req || req.status !== 'pending') {
+        return { ok: false, message: 'Approval request already handled.' };
+      }
+
+      if (req.requiredRole === 'finance' && !roleMeta.canApprovePOOver250k && role !== 'admin') {
+        return { ok: false, message: 'Only Finance Manager or Admin can decide this request.' };
+      }
+      if (req.requiredRole === 'ops' && !roleMeta.canApproveWastageOver15kg && role !== 'admin') {
+        return {
+          ok: false,
+          message: 'Only Operations Manager or Admin can decide wastage > 15 kg.',
+        };
+      }
+
+      setApprovals((prev) =>
+        prev.map((a) => (a.id === approvalId ? { ...a, status: decision } : a))
+      );
+
+      if (req.type === 'po_over_250k') {
+        setPurchaseOrders((prev) =>
+          prev.map((po) =>
+            po.id === req.referenceId
+              ? {
+                  ...po,
+                  status: decision === 'approved' ? 'approved' : 'rejected',
+                  approvedBy: roleMeta.userName,
+                }
+              : po
+          )
+        );
+      } else if (req.type === 'credit_override') {
+        setOrders((prev) =>
+          prev.map((ord) =>
+            ord.id === req.referenceId
+              ? {
+                  ...ord,
+                  status: decision === 'approved' ? 'approved' : 'cancelled',
+                  overrideApprovedBy: roleMeta.userName,
+                }
+              : ord
+          )
+        );
+        if (decision === 'rejected') {
+          // Release reserved stock if rejected
+          const ord = orders.find((o) => o.id === req.referenceId);
+          if (ord) {
+            setStockBatches((prev) => {
+              const next = prev.map((b) => ({ ...b }));
+              for (const item of ord.items) {
+                let toRelease = item.weightKg;
+                for (const batch of next.filter((b) => b.productId === item.productId)) {
+                  if (toRelease <= 0) break;
+                  const rel = Math.min(batch.reservedKg, toRelease);
+                  batch.reservedKg -= rel;
+                  toRelease -= rel;
+                }
+              }
+              return next;
+            });
+          }
+        }
+      } else if (req.type === 'wastage_over_15kg') {
+        const wst = wastageAdjustments.find((w) => w.id === req.referenceId);
+        setWastageAdjustments((prev) =>
+          prev.map((w) =>
+            w.id === req.referenceId
+              ? {
+                  ...w,
+                  status: decision === 'approved' ? 'applied' : 'rejected',
+                  approvedBy: roleMeta.userName,
+                }
+              : w
+          )
+        );
+        if (decision === 'approved' && wst) {
+          setStockBatches((prev) =>
+            prev.map((b) =>
+              b.id === wst.batchId
+                ? {
+                    ...b,
+                    remainingKg: Math.max(0, Number((b.remainingKg - wst.quantityKg).toFixed(2))),
+                  }
+                : b
+            )
+          );
+        }
+      } else if (req.type === 'credit_limit_change') {
+        if (decision === 'approved' && typeof req.proposedNumber === 'number') {
+          const targetLimit = req.proposedNumber;
+          setCustomers((prev) =>
+            prev.map((c) => (c.id === req.referenceId ? { ...c, creditLimit: targetLimit } : c))
+          );
+        }
+      }
+
+      appendAudit({
+        module:
+          req.type === 'po_over_250k'
+            ? 'purchases'
+            : req.type === 'credit_override'
+              ? 'orders'
+              : req.type === 'credit_limit_change'
+                ? 'customers'
+                : 'stock',
+        action: `APPROVAL_${decision.toUpperCase()}`,
+        summary: `${roleMeta.userName} ${decision} "${req.title}".`,
+        oldValue: 'Pending Approval',
+        newValue: decision === 'approved' ? `Approved by ${roleMeta.userName}` : 'Rejected',
+      });
+
+      pushToast({
+        tone: decision === 'approved' ? 'success' : 'warning',
+        title: `${decision === 'approved' ? 'Approved' : 'Rejected'}: ${req.metricBadge}`,
+        description: req.title,
+      });
+
+      return { ok: true, message: `Request ${decision}.` };
+    },
+    [approvals, appendAudit, orders, pushToast, role, roleMeta, wastageAdjustments]
+  );
+
+  const assignDispatch = useCallback(
+    (input: AssignDispatchInput): ActionResult => {
+      if (!roleMeta.canEditStockAndOrders) {
+        return { ok: false, message: 'Only Operations Manager or Admin can assign dispatches.' };
+      }
+      const order = orders.find((o) => o.id === input.orderId);
+      if (!order) return { ok: false, message: 'Order not found.' };
+      if (order.status === 'pending_credit_override') {
+        return {
+          ok: false,
+          message: 'Blocked: Order is awaiting Finance credit override approval.',
+        };
+      }
+      const customer = customers.find((c) => c.id === order.customerId);
+      if (!customer) return { ok: false, message: 'Customer record missing.' };
+
+      const dispatchNumber = `VB-DSP-2026-${String(303 + deliveries.length).padStart(4, '0')}`;
+      const newDispatch: DeliveryDispatch = {
+        id: makeId('dsp'),
+        dispatchNumber,
+        orderId: order.id,
+        customerId: customer.id,
+        originBranchId: 'br-nakuru-hq',
+        destinationCity: customer.city,
+        route: customer.route,
+        vehicleReg: input.vehicleReg.trim(),
+        driverName: input.driverName.trim(),
+        driverPhone: input.driverPhone.trim(),
+        coldBoxTempC: input.coldBoxTempC,
+        departureTime: new Date().toISOString(),
+        etaText: input.etaText.trim() || 'In Transit',
+        status: 'in_transit',
+        notes: input.notes?.trim(),
+        gpsPluginSlot: { connected: false, providerName: null },
+      };
+
+      setDeliveries((prev) => [newDispatch, ...prev]);
+
+      // Advance order to dispatched (deducts FEFO stock & posts balance if needed)
+      if (order.status === 'approved' || order.status === 'packing') {
+        advanceOrderStatus(order.id, 'dispatched');
+      }
+
+      appendAudit({
+        module: 'deliveries',
+        action: 'DISPATCH_ASSIGNED',
+        summary: `Assigned ${dispatchNumber} (${input.vehicleReg}) for ${order.orderNumber} -> ${customer.city}.`,
+        oldValue: 'Unassigned',
+        newValue: `${input.driverName} (${input.vehicleReg})`,
+      });
+
+      pushToast({
+        tone: 'success',
+        title: `Dispatch ${dispatchNumber} In Transit`,
+        description: `${order.orderNumber} loaded onto ${input.vehicleReg} (${input.driverName}).`,
+      });
+      return { ok: true, message: `${dispatchNumber} assigned.` };
+    },
+    [
+      advanceOrderStatus,
+      appendAudit,
+      customers,
+      deliveries.length,
+      orders,
+      pushToast,
+      roleMeta.canEditStockAndOrders,
+    ]
+  );
+
+  const updateDeliveryStatus = useCallback(
+    (dispatchId: string, status: DeliveryStatus, receiverName?: string): ActionResult => {
+      if (!roleMeta.canEditStockAndOrders) {
+        return { ok: false, message: 'Only Operations Manager or Admin can update dispatch status.' };
+      }
+      const dispatch = deliveries.find((d) => d.id === dispatchId);
+      if (!dispatch) return { ok: false, message: 'Dispatch record not found.' };
+
+      setDeliveries((prev) =>
+        prev.map((d) =>
+          d.id === dispatchId
+            ? {
+                ...d,
+                status,
+                deliveredAt: status === 'delivered' ? new Date().toISOString() : d.deliveredAt,
+                receiverName: receiverName?.trim() || d.receiverName,
+                etaText: status === 'delivered' ? 'Delivered & Signed' : d.etaText,
+              }
+            : d
+        )
+      );
+
+      if (status === 'delivered') {
+        const order = orders.find((o) => o.id === dispatch.orderId);
+        if (order && order.status !== 'delivered') {
+          advanceOrderStatus(order.id, 'delivered');
+        }
+      }
+
+      appendAudit({
+        module: 'deliveries',
+        action: `DELIVERY_${status.toUpperCase()}`,
+        summary: `Updated ${dispatch.dispatchNumber} to ${status}${
+          receiverName ? ` (Signed by ${receiverName})` : ''
+        }.`,
+        oldValue: dispatch.status,
+        newValue: status,
+      });
+
+      pushToast({
+        tone: status === 'issue' ? 'warning' : 'success',
+        title: `${dispatch.dispatchNumber} -> ${status.toUpperCase()}`,
+        description: receiverName ? `Signed by ${receiverName}` : undefined,
+      });
+      return { ok: true, message: 'Delivery updated.' };
+    },
+    [advanceOrderStatus, appendAudit, deliveries, orders, pushToast, roleMeta.canEditStockAndOrders]
+  );
+
+  const recordPayment = useCallback(
+    (input: RecordPaymentInput): ActionResult => {
+      if (role !== 'cashier' && role !== 'finance' && role !== 'admin') {
+        return { ok: false, message: 'Only Cashier, Finance Manager, or Admin can record payments.' };
+      }
+      const customer = customers.find((c) => c.id === input.customerId);
+      if (!customer) return { ok: false, message: 'Select a valid customer.' };
+      if (input.amountKes <= 0) return { ok: false, message: 'Payment amount must exceed KSh 0.' };
+
+      const receiptNumber = `VB-RCP-2026-${String(1107 + payments.length).padStart(4, '0')}`;
+      const newBalance = Math.max(0, customer.currentBalance - input.amountKes);
+      const clearedArrears = newBalance <= 0 || input.amountKes >= customer.currentBalance * 0.5;
+
+      const payment: PaymentRecord = {
+        id: makeId('pay'),
+        receiptNumber,
+        customerId: customer.id,
+        orderId: input.orderId || undefined,
+        amountKes: input.amountKes,
+        method: input.method,
+        referenceCode: input.referenceCode.trim() || `${input.method.toUpperCase()}-${Date.now().toString().slice(-6)}`,
+        type: 'account_settlement',
+        recordedBy: roleMeta.userName,
+        recordedAt: new Date().toISOString(),
+        note: input.note?.trim(),
+      };
+
+      setPayments((prev) => [payment, ...prev]);
+      setCustomers((prev) =>
+        prev.map((c) =>
+          c.id === customer.id
+            ? {
+                ...c,
+                currentBalance: newBalance,
+                overdueDays: clearedArrears ? 0 : c.overdueDays,
+              }
+            : c
+        )
+      );
+
+      appendAudit({
+        module: 'payments',
+        action: 'PAYMENT_RECORDED',
+        summary: `Issued ${receiptNumber} (${input.method.toUpperCase()} ${formatKes(
+          input.amountKes
+        )}) for ${customer.name}.`,
+        oldValue: `Balance ${formatKes(customer.currentBalance)}`,
+        newValue: `Balance ${formatKes(newBalance)}`,
+      });
+
+      pushToast({
+        tone: 'success',
+        title: `Receipt ${receiptNumber} Issued`,
+        description: `${customer.name} balance reduced to ${formatKes(newBalance)}.`,
+      });
+
+      return { ok: true, message: receiptNumber };
+    },
+    [appendAudit, customers, payments.length, pushToast, role, roleMeta.userName]
+  );
+
+  const createQuickSale = useCallback(
+    (input: QuickSaleInput): ActionResult => {
+      if (role !== 'cashier' && role !== 'finance' && role !== 'admin') {
+        return { ok: false, message: 'Only Cashier, Finance, or Admin can run counter quick sales.' };
+      }
+      const customer = customers.find((c) => c.id === input.customerId);
+      if (!customer) return { ok: false, message: 'Select a customer.' };
+      const validLines = input.lines.filter((l) => l.quantityUnits > 0);
+      if (validLines.length === 0) return { ok: false, message: 'Add at least one cut line.' };
+
+      const items: OrderItem[] = [];
+      for (const line of validLines) {
+        const prod = products.find((p) => p.id === line.productId);
+        if (!prod) continue;
+        const neededKg = line.quantityUnits * prod.unitWeightKg;
+        const avail = getAvailableStockKg(prod.id);
+        if (neededKg > avail) {
+          return {
+            ok: false,
+            message: `Insufficient stock for ${prod.name} (${formatKg(avail)} available).`,
+          };
+        }
+        const unitPrice = prod.tierPrices[customer.tier];
+        const lineTotal = unitPrice * line.quantityUnits;
+        const vatKes = prod.taxCategory === 'VAT_16' ? Math.round(lineTotal * 0.16) : 0;
+        items.push({
+          productId: prod.id,
+          quantityUnits: line.quantityUnits,
+          weightKg: neededKg,
+          unitPriceKes: unitPrice,
+          lineTotalKes: lineTotal,
+          taxCategory: prod.taxCategory,
+          vatKes,
+        });
+      }
+
+      const subtotalKes = items.reduce((s, i) => s + i.lineTotalKes, 0);
+      const vatKes = items.reduce((s, i) => s + i.vatKes, 0);
+      const totalKes = subtotalKes + vatKes;
+
+      // Deduct physical FEFO stock immediately
+      setStockBatches((prev) => {
+        const next = prev.map((b) => ({ ...b }));
+        for (const item of items) {
+          let toDeduct = item.weightKg;
+          const matching = next
+            .filter((b) => b.productId === item.productId && b.remainingKg - b.reservedKg > 0)
+            .sort((a, b) => a.expiryDate.localeCompare(b.expiryDate));
+          for (const batch of matching) {
+            if (toDeduct <= 0) break;
+            const take = Math.min(batch.remainingKg - batch.reservedKg, toDeduct);
+            batch.remainingKg = Math.max(0, batch.remainingKg - take);
+            toDeduct -= take;
+          }
+        }
+        return next;
+      });
+
+      const orderNumber = `VB-POS-2026-${String(421 + orders.length).padStart(4, '0')}`;
+      const orderId = makeId('ord');
+      const receiptNumber = `VB-RCP-2026-${String(1107 + payments.length).padStart(4, '0')}`;
+
+      const posOrder: Order = {
+        id: orderId,
+        orderNumber,
+        customerId: customer.id,
+        branchId: input.branchId,
+        createdByRole: role,
+        createdByName: roleMeta.userName,
+        createdAt: new Date().toISOString(),
+        deliveryDate: '2026-12-07',
+        status: 'delivered',
+        paymentMode: input.method,
+        items,
+        subtotalKes,
+        vatKes,
+        totalKes,
+        etimsControlCode: `ETIMS-PENDING-${orderNumber.slice(-4)}`,
+        notes: `Quick counter sale paid via ${input.method.toUpperCase()} (${receiptNumber}).`,
+      };
+
+      const summaryText = items
+        .map((i) => `${i.quantityUnits} ${getProduct(i.productId)?.unit ?? 'units'} ${getProduct(i.productId)?.name ?? ''}`)
+        .join(', ');
+
+      const receipt: PaymentRecord = {
+        id: makeId('pay'),
+        receiptNumber,
+        customerId: customer.id,
+        orderId,
+        amountKes: totalKes,
+        method: input.method,
+        referenceCode: input.referenceCode.trim() || `${input.method.toUpperCase()}-POS`,
+        type: 'quick_sale',
+        recordedBy: roleMeta.userName,
+        recordedAt: new Date().toISOString(),
+        note: `Quick counter sale ${orderNumber}`,
+        itemsSummary: summaryText,
+      };
+
+      setOrders((prev) => [posOrder, ...prev]);
+      setPayments((prev) => [receipt, ...prev]);
+
+      appendAudit({
+        module: 'payments',
+        action: 'QUICK_SALE_COMPLETED',
+        summary: `Completed Quick Sale ${orderNumber} (${formatKes(totalKes)}) & issued ${receiptNumber}.`,
+        oldValue: 'Counter Stock',
+        newValue: `Paid ${input.method.toUpperCase()} ${formatKes(totalKes)}`,
+      });
+
+      pushToast({
+        tone: 'success',
+        title: `Quick Sale ${receiptNumber} Paid`,
+        description: `${formatKes(totalKes)} collected via ${input.method.toUpperCase()}; stock deducted.`,
+      });
+
+      return { ok: true, message: receiptNumber };
+    },
+    [
+      appendAudit,
+      customers,
+      getAvailableStockKg,
+      getProduct,
+      orders.length,
+      payments.length,
+      products,
+      pushToast,
+      role,
+      roleMeta.userName,
+    ]
+  );
+
+  const updateCustomerCreditLimit = useCallback(
+    (customerId: string, newLimit: number): ActionResult => {
+      if (role === 'cashier' || role === 'ops' || role === 'procurement') {
+        return {
+          ok: false,
+          message: 'Cashier & Ops roles cannot edit customer credit limits. Only Finance Manager or Admin can update credit limits.',
+        };
+      }
+      const customer = customers.find((c) => c.id === customerId);
+      if (!customer) return { ok: false, message: 'Customer not found.' };
+      if (newLimit < 0) return { ok: false, message: 'Credit limit cannot be negative.' };
+
+      setCustomers((prev) =>
+        prev.map((c) => (c.id === customerId ? { ...c, creditLimit: newLimit } : c))
+      );
+
+      appendAudit({
+        module: 'customers',
+        action: 'CREDIT_LIMIT_UPDATED',
+        summary: `Updated credit limit for ${customer.name}.`,
+        oldValue: formatKes(customer.creditLimit),
+        newValue: formatKes(newLimit),
+      });
+
+      pushToast({
+        tone: 'success',
+        title: `Credit Limit Updated`,
+        description: `${customer.name}: ${formatKes(customer.creditLimit)} -> ${formatKes(newLimit)}`,
+      });
+
+      return { ok: true, message: 'Credit limit updated.' };
+    },
+    [appendAudit, customers, pushToast, role]
+  );
+
+  const addCustomer = useCallback(
+    (input: AddCustomerInput): ActionResult => {
+      if (role === 'cashier') {
+        return { ok: false, message: 'Cashier role cannot create new customer credit accounts.' };
+      }
+      if (!input.name.trim()) return { ok: false, message: 'Customer name is required.' };
+      const code = `CLT-${String(101 + customers.length).padStart(3, '0')}`;
+      const created: Customer = {
+        id: makeId('cust'),
+        code,
+        name: input.name.trim(),
+        tier: input.tier,
+        city: input.city.trim(),
+        route: input.route.trim(),
+        branchId: input.branchId,
+        phone: input.phone.trim(),
+        kraPin: input.kraPin.trim().toUpperCase() || 'PENDING-PIN',
+        creditLimit: roleMeta.canEditFinance ? input.creditLimit : 0,
+        currentBalance: 0,
+        overdueDays: 0,
+      };
+      setCustomers((prev) => [created, ...prev]);
+
+      appendAudit({
+        module: 'customers',
+        action: 'CUSTOMER_ONBOARDED',
+        summary: `Added ${created.name} (${created.tier}) on route ${created.route}.`,
+        oldValue: 'New',
+        newValue: `Limit ${formatKes(created.creditLimit)}`,
+      });
+
+      pushToast({
+        tone: 'success',
+        title: `Customer ${created.name} Added`,
+        description: `Code ${code} · Tier pricing active.`,
+      });
+      return { ok: true, message: code };
+    },
+    [appendAudit, customers.length, pushToast, role, roleMeta.canEditFinance]
+  );
+
+  const recordExpense = useCallback(
+    (input: RecordExpenseInput): ActionResult => {
+      if (!roleMeta.canEditFinance) {
+        return { ok: false, message: 'Only Finance Manager or Admin can log company expenses.' };
+      }
+      if (input.amountKes <= 0 || !input.description.trim()) {
+        return { ok: false, message: 'Enter valid expense description and amount.' };
+      }
+      const code = `EXP-2026-${String(314 + expenses.length).padStart(3, '0')}`;
+      const newExp: ExpenseRecord = {
+        id: makeId('exp'),
+        code,
+        date: '2026-12-07',
+        category: input.category,
+        branchId: input.branchId,
+        description: input.description.trim(),
+        amountKes: input.amountKes,
+        recordedBy: roleMeta.userName,
+      };
+      setExpenses((prev) => [newExp, ...prev]);
+
+      appendAudit({
+        module: 'reports',
+        action: 'EXPENSE_RECORDED',
+        summary: `Logged ${code}: ${newExp.description} (${formatKes(input.amountKes)}).`,
+        oldValue: 'Operating Ledger',
+        newValue: `-${formatKes(input.amountKes)}`,
+      });
+
+      pushToast({
+        tone: 'success',
+        title: `Expense ${code} Recorded`,
+        description: `${formatKes(input.amountKes)} added to P&L expense ledger.`,
+      });
+      return { ok: true, message: code };
+    },
+    [appendAudit, expenses.length, pushToast, roleMeta.canEditFinance, roleMeta.userName]
+  );
+
+  const addStaffUser = useCallback(
+    (input: AddStaffUserInput): ActionResult => {
+      if (role !== 'admin') {
+        return { ok: false, message: 'Only Owner / Admin can provision user accounts.' };
+      }
+      if (!input.name.trim() || !input.email.trim()) {
+        return { ok: false, message: 'Name and email are required.' };
+      }
+      const created: StaffUser = {
+        id: makeId('usr'),
+        name: input.name.trim(),
+        email: input.email.trim().toLowerCase(),
+        phone: input.phone.trim(),
+        role: input.role,
+        branchId: input.branchId,
+        active: true,
+        lastActiveAt: new Date().toISOString(),
+      };
+      setStaffUsers((prev) => [created, ...prev]);
+
+      appendAudit({
+        module: 'users',
+        action: 'USER_PROVISIONED',
+        summary: `Provisioned ${created.name} as ${ROLE_DEFINITIONS[created.role].label}.`,
+        oldValue: 'None',
+        newValue: `${created.email} (${created.role})`,
+      });
+
+      pushToast({
+        tone: 'success',
+        title: `Staff Account Created`,
+        description: `${created.name} (${ROLE_DEFINITIONS[created.role].shortLabel})`,
+      });
+      return { ok: true, message: created.id };
+    },
+    [appendAudit, pushToast, role]
+  );
+
+  const toggleStaffActive = useCallback(
+    (userId: string): ActionResult => {
+      if (role !== 'admin') {
+        return { ok: false, message: 'Only Owner / Admin can change user active status.' };
+      }
+      const target = staffUsers.find((u) => u.id === userId);
+      if (!target) return { ok: false, message: 'User not found.' };
+      setStaffUsers((prev) =>
+        prev.map((u) => (u.id === userId ? { ...u, active: !u.active } : u))
+      );
+      appendAudit({
+        module: 'users',
+        action: 'USER_STATUS_CHANGED',
+        summary: `${target.active ? 'Suspended' : 'Reactivated'} ${target.name}.`,
+        oldValue: target.active ? 'Active' : 'Suspended',
+        newValue: target.active ? 'Suspended' : 'Active',
+      });
+      return { ok: true, message: 'Updated.' };
+    },
+    [appendAudit, role, staffUsers]
+  );
+
+  const resetDemoData = useCallback(() => {
+    if (sessionMode === 'live') return;
+    setBranches(INITIAL_BRANCHES);
+    setProducts(INITIAL_PRODUCTS);
+    setColdRooms(INITIAL_COLD_ROOMS);
+    setStockBatches(INITIAL_STOCK_BATCHES);
+    setCustomers(INITIAL_CUSTOMERS);
+    setOrders(INITIAL_ORDERS);
+    setProcessingRuns(INITIAL_PROCESSING_RUNS);
+    setSuppliers(INITIAL_SUPPLIERS);
+    setPurchaseOrders(INITIAL_PURCHASE_ORDERS);
+    setGrns(INITIAL_GRNS);
+    setWastageAdjustments(INITIAL_WASTAGE_ADJUSTMENTS);
+    setDeliveries(INITIAL_DELIVERIES);
+    setPayments(INITIAL_PAYMENTS);
+    setMpesaRequests([]);
+    setExpenses(INITIAL_EXPENSES);
+    setStaffUsers(INITIAL_USERS);
+    setApprovals(INITIAL_APPROVALS);
+    setAuditLog(INITIAL_AUDIT_LOG);
+    setActiveDocument(null);
+    pushToast({
+      tone: 'info',
+      title: 'Demo Data Reset',
+      description: 'Restored Nakuru HQ baseline cold-room, order, dispatch, and financial records.',
+    });
+  }, [pushToast, sessionMode]);
+
+  const loginToLiveServer = useCallback(
+    async (email: string, password: string) => {
+      setIsSyncingApi(true);
+      try {
+        const res = await victoriaApi.login(email, password);
+        const mappedRole = mapServerRole(res.user.role);
+        const bootstrap = await victoriaApi.fetchBootstrap();
+        applyBootstrapState(bootstrap);
+        setLiveUser(res.user);
+        setSessionMode('live');
+        setRoleState(mappedRole);
+        setActiveModuleState('dashboard');
+        pushToast({
+          tone: 'success',
+          title: `Live Session Active: ${res.user.name}`,
+          description: `Connected to PostgreSQL backend as ${ROLE_DEFINITIONS[mappedRole].label}.`,
+        });
+      } finally {
+        setIsSyncingApi(false);
+      }
+    },
+    [applyBootstrapState, pushToast]
+  );
+
+  const logoutToDemo = useCallback(async () => {
+    try {
+      await victoriaApi.logout();
+    } catch {
+      // ignore network error on logout
+    }
+    setSessionMode('demo');
+    setLiveUser(null);
+    setBranches(INITIAL_BRANCHES);
+    setProducts(INITIAL_PRODUCTS);
+    setColdRooms(INITIAL_COLD_ROOMS);
+    setStockBatches(INITIAL_STOCK_BATCHES);
+    setCustomers(INITIAL_CUSTOMERS);
+    setOrders(INITIAL_ORDERS);
+    setProcessingRuns(INITIAL_PROCESSING_RUNS);
+    setSuppliers(INITIAL_SUPPLIERS);
+    setPurchaseOrders(INITIAL_PURCHASE_ORDERS);
+    setGrns(INITIAL_GRNS);
+    setWastageAdjustments(INITIAL_WASTAGE_ADJUSTMENTS);
+    setDeliveries(INITIAL_DELIVERIES);
+    setPayments(INITIAL_PAYMENTS);
+    setMpesaRequests([]);
+    setExpenses(INITIAL_EXPENSES);
+    setStaffUsers(INITIAL_USERS);
+    setApprovals(INITIAL_APPROVALS);
+    setAuditLog(INITIAL_AUDIT_LOG);
+    setRoleState('ops');
+    setActiveModuleState('dashboard');
+    pushToast({
+      tone: 'info',
+      title: 'Returned to Demo Mode',
+      description: 'Client preview data restored.',
+    });
+  }, [pushToast]);
+
+  const runLiveMutation = useCallback(
+    async (fn: () => Promise<unknown>, successTitle: string) => {
+      setIsSyncingApi(true);
+      try {
+        await fn();
+        const fresh = await victoriaApi.fetchBootstrap();
+        applyBootstrapState(fresh);
+        pushToast({ tone: 'success', title: successTitle });
+      } catch (err) {
+        pushToast({
+          tone: 'danger',
+          title: 'Server Rejected Action',
+          description: err instanceof Error ? err.message : 'Request failed.',
+        });
+      } finally {
+        setIsSyncingApi(false);
+      }
+    },
+    [applyBootstrapState, pushToast]
+  );
+
+  const sendMpesaStkPushDemo = useCallback(
+    (input: SendStkPushInput): ActionResult => {
+      if (role !== 'cashier' && role !== 'finance' && role !== 'admin') {
+        return { ok: false, message: 'Only Cashier, Finance Manager, or Admin can send STK Push.' };
+      }
+      const customer = customers.find((c) => c.id === input.customerId);
+      if (!customer) return { ok: false, message: 'Select a valid customer.' };
+      const digits = input.phoneNumber.replace(/[\s\-()+]/g, '');
+      const phone254 =
+        digits.startsWith('0') && digits.length === 10 ? `254${digits.slice(1)}` : digits;
+      if (!/^254[71]\d{8}$/.test(phone254)) {
+        return {
+          ok: false,
+          message: 'Enter a valid Kenyan mobile number (e.g. 0712345678 or 254712345678).',
+        };
+      }
+      if (input.amountKes <= 0) {
+        return { ok: false, message: 'STK Push amount must exceed KSh 0.' };
+      }
+
+      const checkoutRequestId = `ws_CO_VB_${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+      const req: MpesaStkRequestItem = {
+        id: makeId('stk'),
+        checkoutRequestId,
+        customerId: customer.id,
+        orderId: input.orderId || undefined,
+        phoneNumber: phone254,
+        amountKes: input.amountKes,
+        status: 'PENDING',
+        createdAt: new Date().toISOString(),
+      };
+      setMpesaRequests((prev) => [req, ...prev]);
+
+      appendAudit({
+        module: 'payments',
+        action: 'MPESA_STK_INITIATED',
+        summary: `Queued M-Pesa STK Push to ${phone254} for ${customer.name} (${formatKes(
+          input.amountKes
+        )}).`,
+        oldValue: 'Pending Prompt',
+        newValue: checkoutRequestId,
+      });
+
+      pushToast({
+        tone: 'info',
+        title: `M-Pesa Prompt Sent to ${phone254}`,
+        description: `Use "Simulate PIN Paid" below to confirm callback for ${formatKes(
+          input.amountKes
+        )}.`,
+      });
+      return { ok: true, message: checkoutRequestId };
+    },
+    [appendAudit, customers, pushToast, role]
+  );
+
+  const simulateMpesaCallbackDemo = useCallback(
+    (checkoutRequestId: string, succeed: boolean): ActionResult => {
+      const target = mpesaRequests.find((r) => r.checkoutRequestId === checkoutRequestId);
+      if (!target || target.status !== 'PENDING') {
+        return { ok: false, message: 'STK Push request already resolved.' };
+      }
+      if (!succeed) {
+        setMpesaRequests((prev) =>
+          prev.map((r) =>
+            r.checkoutRequestId === checkoutRequestId
+              ? { ...r, status: 'FAILED', resultDesc: 'Customer cancelled M-Pesa prompt (1032).' }
+              : r
+          )
+        );
+        appendAudit({
+          module: 'payments',
+          action: 'MPESA_STK_FAILED',
+          summary: `Customer cancelled STK ${checkoutRequestId}.`,
+          oldValue: 'PENDING',
+          newValue: 'FAILED (1032)',
+        });
+        pushToast({
+          tone: 'warning',
+          title: 'M-Pesa STK Cancelled (1032)',
+          description: 'Customer balance unchanged.',
+        });
+        return { ok: true, message: 'Cancelled' };
+      }
+
+      const mpesaRef = `SBX${Math.random().toString(36).slice(2, 9).toUpperCase()}`;
+      setMpesaRequests((prev) =>
+        prev.map((r) =>
+          r.checkoutRequestId === checkoutRequestId
+            ? {
+                ...r,
+                status: 'COMPLETED',
+                mpesaReceiptNumber: mpesaRef,
+                resultDesc: 'The service request is processed successfully.',
+              }
+            : r
+        )
+      );
+      recordPayment({
+        customerId: target.customerId,
+        orderId: target.orderId,
+        amountKes: target.amountKes,
+        method: 'mpesa',
+        referenceCode: mpesaRef,
+        note: `Daraja STK Push (${target.phoneNumber})`,
+      });
+      return { ok: true, message: mpesaRef };
+    },
+    [appendAudit, mpesaRequests, pushToast, recordPayment]
+  );
+
+  const value = useMemo<VictoriaStoreContextValue>(
+    () => {
+      const liveWrap = <TArgs extends unknown[]>(
+        localFn: (...args: TArgs) => ActionResult,
+        liveRunner: (...args: TArgs) => Promise<unknown>,
+        successTitle: string
+      ) => {
+        return (...args: TArgs): ActionResult => {
+          if (sessionMode === 'live') {
+            void runLiveMutation(() => liveRunner(...args), successTitle);
+            return { ok: true, message: 'Syncing with server...' };
+          }
+          return localFn(...args);
+        };
+      };
+
+      const effectiveRoleMeta =
+        sessionMode === 'live' && liveUser
+          ? {
+              ...roleMeta,
+              userName: liveUser.name,
+              branchName: liveUser.branch.name,
+            }
+          : roleMeta;
+
+      return {
+        sessionMode,
+        liveUser,
+        isSyncingApi,
+        loginToLiveServer,
+        logoutToDemo,
+        role,
+        roleMeta: effectiveRoleMeta,
+        setRole,
+        isSwitchingRole,
+        activeModule,
+        setActiveModule,
+        theme,
+        toggleTheme,
+        branches,
+        coldRooms,
+        products,
+        stockBatches,
+        customers,
+        orders,
+        processingRuns,
+        suppliers,
+        purchaseOrders,
+        grns,
+        wastageAdjustments,
+        deliveries,
+        payments,
+        mpesaRequests,
+        expenses,
+        staffUsers,
+        approvals,
+        auditLog,
+        toasts,
+        activeDocument,
+        openDocument,
+        closeDocument,
+        dismissToast,
+        pushToast,
+        getAvailableStockKg,
+        getTotalStockKg,
+        getProduct,
+        getCustomer,
+        getBranch,
+        getColdRoom,
+        getSupplier,
+        getOrder,
+        createOrder: liveWrap(
+          createOrder,
+          (input) =>
+            victoriaApi.createOrder({
+              customerId: input.customerId,
+              branchId: input.branchId,
+              deliveryDate: input.deliveryDate,
+              paymentMode: mapPaymentModeToApi(input.paymentMode),
+              notes: input.notes,
+              lines: input.lines,
+            }),
+          'Order Saved to PostgreSQL'
+        ),
+        advanceOrderStatus: liveWrap(
+          advanceOrderStatus,
+          (orderId, status) =>
+            victoriaApi.advanceOrderStatus(orderId, status),
+          'Order Status Updated'
+        ),
+        recordWastage: liveWrap(
+          recordWastage,
+          (input) => victoriaApi.recordWastage(input),
+          'Wastage Adjustment Logged'
+        ),
+        recordProcessingRun: liveWrap(
+          recordProcessingRun,
+          (input) => victoriaApi.recordProcessingRun(input),
+          'Processing Run Completed'
+        ),
+        createPurchaseOrder: liveWrap(
+          createPurchaseOrder,
+          (input) => victoriaApi.createPurchaseOrder(input),
+          'Purchase Order Saved'
+        ),
+        recordGoodsReceived: liveWrap(
+          recordGoodsReceived,
+          (input) => victoriaApi.recordGrn(input),
+          'GRN Logged & Stocked'
+        ),
+        assignDispatch: liveWrap(
+          assignDispatch,
+          (input) => victoriaApi.assignDispatch(input),
+          'Truck Dispatch Assigned'
+        ),
+        updateDeliveryStatus: liveWrap(
+          updateDeliveryStatus,
+          (dispatchId, status, receiverName) =>
+            victoriaApi.updateDeliveryStatus(dispatchId, status, receiverName),
+          'Delivery Status Updated'
+        ),
+        recordPayment: liveWrap(
+          recordPayment,
+          (input) =>
+            victoriaApi.recordPayment({
+              ...input,
+              method: input.method.toUpperCase(),
+            }),
+          'Payment Receipt Issued'
+        ),
+        createQuickSale: liveWrap(
+          createQuickSale,
+          (input) =>
+            victoriaApi.createQuickSale({
+              ...input,
+              method: input.method.toUpperCase(),
+            }),
+          'Quick Sale Completed'
+        ),
+        updateCustomerCreditLimit: liveWrap(
+          updateCustomerCreditLimit,
+          (customerId, newLimit) =>
+            victoriaApi.updateCustomerCreditLimit(customerId, newLimit),
+          'Credit Limit Updated'
+        ),
+        addCustomer: liveWrap(
+          addCustomer,
+          (input) =>
+            victoriaApi.addCustomer({
+              name: input.name,
+              tier: mapTierToApi(input.tier),
+              city: input.city,
+              route: input.route,
+              branchId: input.branchId,
+              phone: input.phone,
+              kraPin: input.kraPin,
+              creditLimitKes: input.creditLimit,
+            }),
+          'Customer Onboarded'
+        ),
+        recordExpense: liveWrap(
+          recordExpense,
+          (input) => victoriaApi.recordExpense(input),
+          'Expense Recorded'
+        ),
+        addStaffUser: liveWrap(
+          addStaffUser,
+          (input) =>
+            victoriaApi.addStaffUser({
+              name: input.name,
+              email: input.email,
+              phone: input.phone,
+              password: input.password || 'Victoria#2026!',
+              role: input.role.toUpperCase(),
+              branchId: input.branchId,
+            }),
+          'Staff Account Created'
+        ),
+        toggleStaffActive: liveWrap(
+          toggleStaffActive,
+          (userId) => {
+            const target = staffUsers.find((u) => u.id === userId);
+            return victoriaApi.toggleStaffStatus(userId, !(target?.active ?? true));
+          },
+          'Staff Status Updated'
+        ),
+        resolveApproval: liveWrap(
+          resolveApproval,
+          (approvalId, decision) => victoriaApi.decideApproval(approvalId, decision),
+          'Approval Decision Saved'
+        ),
+        sendMpesaStkPush: liveWrap(
+          sendMpesaStkPushDemo,
+          (input) => victoriaApi.initiateMpesaStk(input),
+          'M-Pesa STK Push Sent to Phone'
+        ),
+        simulateMpesaCallback: liveWrap(
+          simulateMpesaCallbackDemo,
+          (checkoutRequestId, succeed) =>
+            victoriaApi.simulateMpesaCallback(checkoutRequestId, succeed),
+          'M-Pesa Callback Reconciled'
+        ),
+        resetDemoData,
+      };
+    },
+    [
+      activeDocument,
+      activeModule,
+      addCustomer,
+      addStaffUser,
+      advanceOrderStatus,
+      approvals,
+      assignDispatch,
+      auditLog,
+      branches,
+      closeDocument,
+      coldRooms,
+      createOrder,
+      createPurchaseOrder,
+      createQuickSale,
+      customers,
+      deliveries,
+      dismissToast,
+      expenses,
+      getAvailableStockKg,
+      getBranch,
+      getColdRoom,
+      getCustomer,
+      getOrder,
+      getProduct,
+      getSupplier,
+      getTotalStockKg,
+      grns,
+      isSwitchingRole,
+      isSyncingApi,
+      liveUser,
+      loginToLiveServer,
+      logoutToDemo,
+      mpesaRequests,
+      openDocument,
+      orders,
+      payments,
+      processingRuns,
+      products,
+      purchaseOrders,
+      pushToast,
+      recordExpense,
+      recordGoodsReceived,
+      recordPayment,
+      recordProcessingRun,
+      recordWastage,
+      resetDemoData,
+      resolveApproval,
+      role,
+      roleMeta,
+      runLiveMutation,
+      sendMpesaStkPushDemo,
+      sessionMode,
+      setActiveModule,
+      setRole,
+      simulateMpesaCallbackDemo,
+      staffUsers,
+      stockBatches,
+      suppliers,
+      theme,
+      toasts,
+      toggleStaffActive,
+      toggleTheme,
+      updateCustomerCreditLimit,
+      updateDeliveryStatus,
+      wastageAdjustments,
+    ]
+  );
+
+  void mapOrderStatusToApi;
+  void mapDeliveryStatusToApi;
+
+  return (
+    <VictoriaStoreContext.Provider value={value}>{children}</VictoriaStoreContext.Provider>
+  );
+}
+

@@ -1,0 +1,128 @@
+import { CustomerTier, Role } from '@prisma/client';
+import { Router } from 'express';
+import { z } from 'zod';
+import { writeAuditLog } from '../lib/audit.js';
+import { prisma } from '../lib/prisma.js';
+import { hasCapability } from '../lib/rbac.js';
+import { requireAuth, requireCapability } from '../middleware/auth.js';
+import { AppError } from '../middleware/errorHandler.js';
+import { validateBody } from '../middleware/validate.js';
+
+export const customersRouter = Router();
+
+customersRouter.use(requireAuth);
+
+const createCustomerSchema = z.object({
+  name: z.string().min(2).max(150),
+  tier: z.nativeEnum(CustomerTier),
+  city: z.string().min(2).max(80),
+  route: z.string().min(2).max(160),
+  branchId: z.string().min(1),
+  phone: z.string().min(8).max(30),
+  kraPin: z.string().max(30).optional(),
+  creditLimitKes: z.number().min(0).default(0),
+});
+
+const updateLimitSchema = z.object({
+  creditLimitKes: z.number().min(0),
+});
+
+customersRouter.get('/', async (_req, res, next) => {
+  try {
+    const customers = await prisma.customer.findMany({
+      where: { active: true },
+      orderBy: { name: 'asc' },
+    });
+    res.json({ customers });
+  } catch (err) {
+    next(err);
+  }
+});
+
+customersRouter.post('/', validateBody(createCustomerSchema), async (req, res, next) => {
+  try {
+    const actor = req.user!;
+    if (actor.role === Role.CASHIER) {
+      throw new AppError(403, 'FORBIDDEN', 'Cashier role cannot create customer credit accounts.');
+    }
+
+    const input = req.body as z.infer<typeof createCustomerSchema>;
+    const allowedLimit = hasCapability(actor.role, 'canEditFinance') ? input.creditLimitKes : 0;
+
+    const customer = await prisma.$transaction(async (tx) => {
+      const count = await tx.customer.count();
+      const code = `CLT-${String(101 + count).padStart(3, '0')}`;
+      const created = await tx.customer.create({
+        data: {
+          code,
+          name: input.name.trim(),
+          tier: input.tier,
+          city: input.city.trim(),
+          route: input.route.trim(),
+          branchId: input.branchId,
+          phone: input.phone.trim(),
+          kraPin: input.kraPin?.trim().toUpperCase(),
+          creditLimitKes: allowedLimit,
+          currentBalanceKes: 0,
+          overdueDays: 0,
+        },
+      });
+
+      await writeAuditLog(tx, {
+        actorId: actor.sub,
+        actorRole: actor.role,
+        actorName: actor.name,
+        module: 'customers',
+        action: 'CUSTOMER_ONBOARDED',
+        summary: `Onboarded ${created.name} (${created.tier}).`,
+        oldValue: 'New',
+        newValue: `Limit KSh ${allowedLimit.toLocaleString()}`,
+      });
+
+      return created;
+    });
+
+    res.status(201).json({ customer });
+  } catch (err) {
+    next(err);
+  }
+});
+
+customersRouter.patch(
+  '/:id/credit-limit',
+  requireCapability('canEditFinance'),
+  validateBody(updateLimitSchema),
+  async (req, res, next) => {
+    try {
+      const { id } = req.params;
+      const { creditLimitKes } = req.body as z.infer<typeof updateLimitSchema>;
+      const actor = req.user!;
+
+      const updated = await prisma.$transaction(async (tx) => {
+        const prev = await tx.customer.findUniqueOrThrow({ where: { id } });
+        const saved = await tx.customer.update({
+          where: { id },
+          data: { creditLimitKes },
+        });
+
+        await writeAuditLog(tx, {
+          actorId: actor.sub,
+          actorRole: actor.role,
+          actorName: actor.name,
+          module: 'customers',
+          action: 'CREDIT_LIMIT_UPDATED',
+          summary: `Updated credit limit for ${prev.name}.`,
+          oldValue: `KSh ${Number(prev.creditLimitKes).toLocaleString()}`,
+          newValue: `KSh ${creditLimitKes.toLocaleString()}`,
+        });
+
+        return saved;
+      });
+
+      res.json({ customer: updated });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+

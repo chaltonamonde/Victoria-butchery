@@ -1,0 +1,17 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: victoria-butchery-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: victoria
+      POSTGRES_PASSWORD: victoria_dev_secret
+      POSTGRES_DB: victoria_butchery
+    ports:
+      - "5433:5432"
+    volumes:
+      - vb_pgdata:/var/lib/postgresql/data
+
+volumes:
+  vb_pgdata:
+

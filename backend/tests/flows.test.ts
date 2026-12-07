@@ -1,0 +1,453 @@
+import {
+  ApprovalStatus,
+  ApprovalType,
+  CustomerTier,
+  OrderStatus,
+  PaymentMode,
+  PurchaseOrderStatus,
+  Role,
+  TaxCategory,
+} from '@prisma/client';
+import request from 'supertest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  calculateProcessingAllocation,
+  evaluateOrderCreditGuard,
+} from '../src/lib/domainRules.js';
+import { signAuthToken } from '../src/lib/jwt.js';
+
+// Stateful in-memory Prisma double to verify transactional stock deduction, balance updates & RBAC
+const dbState = {
+  customer: {
+    id: 'cust-1',
+    code: 'KEY-001',
+    name: 'Naivas Supermarkets Ltd',
+    tier: CustomerTier.KEY_SUPERMARKET,
+    city: 'Nairobi',
+    route: 'Nakuru -> Nairobi',
+    branchId: 'br-1',
+    creditLimitKes: 500000,
+    currentBalanceKes: 300000,
+    overdueDays: 5,
+  },
+  product: {
+    id: 'prd-ribeye',
+    sku: 'BF-RIBEYE-PRM',
+    name: 'Prime Beef Ribeye',
+    unit: 'KG',
+    unitWeightKg: 1,
+    standardCostPerKg: 890,
+    taxCategory: TaxCategory.EXEMPT,
+    tierPrices: [{ tier: CustomerTier.KEY_SUPERMARKET, priceKes: 1000 }],
+  },
+  batch: {
+    id: 'bat-1',
+    batchCode: 'PRC-RIB-01',
+    productId: 'prd-ribeye',
+    branchId: 'br-1',
+    coldRoomId: 'cr-1',
+    remainingKg: 200,
+    reservedKg: 0,
+    unitCostPerKg: 890,
+    expiryDate: new Date('2026-12-16'),
+  },
+  order: {
+    id: 'ord-1',
+    orderNumber: 'VB-ORD-2026-0421',
+    customerId: 'cust-1',
+    branchId: 'br-1',
+    status: OrderStatus.APPROVED as OrderStatus,
+    paymentMode: PaymentMode.CREDIT,
+    totalKes: 50000,
+    items: [{ productId: 'prd-ribeye', weightKg: 50 }],
+  },
+  supplier: {
+    id: 'sup-1',
+    name: 'Marula Highlands Ranch',
+    payableBalanceKes: 100000,
+  },
+  po: {
+    id: 'po-1',
+    poNumber: 'VB-PO-2026-0195',
+    supplierId: 'sup-1',
+    destinationBranchId: 'br-1',
+    status: PurchaseOrderStatus.APPROVED as PurchaseOrderStatus,
+    items: [{ productId: 'prd-ribeye', orderedKg: 100, unitCostPerKg: 495 }],
+  },
+  approval: {
+    id: 'apr-po-1',
+    type: ApprovalType.PO_OVER_250K,
+    title: 'Approve PO > 250k',
+    requiredRole: Role.FINANCE,
+    status: ApprovalStatus.PENDING,
+    referenceId: 'po-1',
+  },
+  createdOrders: [] as unknown[],
+  createdApprovals: [] as unknown[],
+  createdWastages: [] as unknown[],
+  createdPos: [] as unknown[],
+  createdBatches: [] as unknown[],
+  createdPayments: [] as unknown[],
+  createdLedger: [] as unknown[],
+  auditEntries: [] as unknown[],
+};
+
+const txMock = {
+  customer: {
+    findUniqueOrThrow: vi.fn(async () => dbState.customer),
+    update: vi.fn(async ({ data }: { data: Partial<typeof dbState.customer> }) => {
+      Object.assign(dbState.customer, data);
+      return dbState.customer;
+    }),
+  },
+  product: {
+    findUniqueOrThrow: vi.fn(async () => dbState.product),
+  },
+  stockBatch: {
+    findMany: vi.fn(async () => [dbState.batch]),
+    findUniqueOrThrow: vi.fn(async () => ({ ...dbState.batch, product: dbState.product })),
+    update: vi.fn(async ({ data }: { data: Partial<typeof dbState.batch> }) => {
+      Object.assign(dbState.batch, data);
+      return dbState.batch;
+    }),
+    create: vi.fn(async ({ data }: { data: unknown }) => {
+      dbState.createdBatches.push(data);
+      return data;
+    }),
+  },
+  order: {
+    count: vi.fn(async () => 0),
+    findUniqueOrThrow: vi.fn(async () => dbState.order),
+    create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+      const created = { id: 'ord-new', ...data };
+      dbState.createdOrders.push(created);
+      return created;
+    }),
+    update: vi.fn(async ({ data }: { data: Partial<typeof dbState.order> }) => {
+      Object.assign(dbState.order, data);
+      return dbState.order;
+    }),
+  },
+  wastageAdjustment: {
+    count: vi.fn(async () => 0),
+    create: vi.fn(async ({ data }: { data: unknown }) => {
+      const w = { id: 'wst-new', ...(data as object) };
+      dbState.createdWastages.push(w);
+      return w;
+    }),
+    findUniqueOrThrow: vi.fn(async () => ({ id: 'wst-new', batchId: 'bat-1', quantityKg: 20 })),
+    update: vi.fn(async ({ data }: { data: unknown }) => data),
+  },
+  supplier: {
+    findUniqueOrThrow: vi.fn(async () => dbState.supplier),
+    update: vi.fn(async ({ data }: { data: Partial<typeof dbState.supplier> }) => {
+      Object.assign(dbState.supplier, data);
+      return dbState.supplier;
+    }),
+  },
+  purchaseOrder: {
+    count: vi.fn(async () => 0),
+    findUniqueOrThrow: vi.fn(async () => ({ ...dbState.po, supplier: dbState.supplier })),
+    create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+      const created = { id: 'po-new', ...data };
+      dbState.createdPos.push(created);
+      return created;
+    }),
+    update: vi.fn(async ({ data }: { data: Partial<typeof dbState.po> }) => {
+      Object.assign(dbState.po, data);
+      return dbState.po;
+    }),
+  },
+  goodsReceivedNote: {
+    count: vi.fn(async () => 0),
+    create: vi.fn(async ({ data }: { data: unknown }) => ({ id: 'grn-new', ...(data as object) })),
+  },
+  paymentRecord: {
+    count: vi.fn(async () => 0),
+    create: vi.fn(async ({ data }: { data: unknown }) => {
+      const rec = { id: 'pay-new', ...(data as object) };
+      dbState.createdPayments.push(rec);
+      return rec;
+    }),
+  },
+  approvalRequest: {
+    findUniqueOrThrow: vi.fn(async () => dbState.approval),
+    create: vi.fn(async ({ data }: { data: unknown }) => {
+      dbState.createdApprovals.push(data);
+      return data;
+    }),
+    update: vi.fn(async ({ data }: { data: Partial<typeof dbState.approval> }) => {
+      Object.assign(dbState.approval, data);
+      return dbState.approval;
+    }),
+  },
+  financialLedgerEntry: {
+    create: vi.fn(async ({ data }: { data: unknown }) => {
+      dbState.createdLedger.push(data);
+      return data;
+    }),
+  },
+  auditLog: {
+    create: vi.fn(async ({ data }: { data: unknown }) => {
+      dbState.auditEntries.push(data);
+      return data;
+    }),
+  },
+};
+
+vi.mock('../src/lib/prisma.js', () => ({
+  prisma: {
+    $transaction: async (fn: (tx: typeof txMock) => Promise<unknown>) => fn(txMock),
+    order: { findMany: vi.fn(async () => []) },
+    expenseRecord: { findMany: vi.fn(async () => []) },
+    customer: { findMany: vi.fn(async () => []) },
+    supplier: { findMany: vi.fn(async () => []) },
+  },
+}));
+
+const { createApp } = await import('../src/app.js');
+
+function tokenFor(role: Role) {
+  return signAuthToken({
+    sub: `usr-${role.toLowerCase()}`,
+    email: `${role.toLowerCase()}@victoriabutchery.co.ke`,
+    name: `${role} User`,
+    role,
+    branchId: 'br-1',
+  });
+}
+
+describe('Critical Business Flows — Stock, Payments, Approvals & Permissions', () => {
+  const app = createApp();
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    dbState.customer.creditLimitKes = 500000;
+    dbState.customer.currentBalanceKes = 300000;
+    dbState.customer.overdueDays = 5;
+    dbState.batch.remainingKg = 200;
+    dbState.batch.reservedKg = 0;
+    dbState.order.status = OrderStatus.APPROVED;
+    dbState.supplier.payableBalanceKes = 100000;
+    dbState.po.status = PurchaseOrderStatus.APPROVED;
+    dbState.approval.status = ApprovalStatus.PENDING;
+    dbState.createdOrders = [];
+    dbState.createdApprovals = [];
+    dbState.createdWastages = [];
+    dbState.createdPos = [];
+    dbState.createdBatches = [];
+    dbState.createdPayments = [];
+    dbState.createdLedger = [];
+    dbState.auditEntries = [];
+  });
+
+  it('reserves stock on order creation and deducts stock + posts receivable on dispatch', async () => {
+    const opsToken = tokenFor(Role.OPS);
+
+    const createRes = await request(app)
+      .post('/api/orders')
+      .set('Authorization', `Bearer ${opsToken}`)
+      .send({
+        customerId: 'cust-1',
+        branchId: 'br-1',
+        deliveryDate: '2026-12-08',
+        paymentMode: 'CREDIT',
+        lines: [{ productId: 'prd-ribeye', quantityUnits: 50 }],
+      });
+
+    expect(createRes.status).toBe(201);
+    expect(createRes.body.order.status).toBe('APPROVED');
+    expect(dbState.batch.reservedKg).toBe(50);
+    expect(dbState.batch.remainingKg).toBe(200);
+
+    // Advance order to DISPATCHED -> physical remainingKg reduces & balance increases
+    const dispatchRes = await request(app)
+      .patch('/api/orders/ord-1/status')
+      .set('Authorization', `Bearer ${opsToken}`)
+      .send({ status: 'DISPATCHED' });
+
+    expect(dispatchRes.status).toBe(200);
+    expect(dbState.batch.remainingKg).toBe(150);
+    expect(dbState.batch.reservedKg).toBe(0);
+    expect(dbState.customer.currentBalanceKes).toBe(350000);
+    expect(dbState.createdLedger.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('hard-blocks credit orders >30 days overdue and soft-blocks orders exceeding credit limit', async () => {
+    const opsToken = tokenFor(Role.OPS);
+
+    // 1. Overdue > 30 days hard lock
+    dbState.customer.overdueDays = 37;
+    const hardRes = await request(app)
+      .post('/api/orders')
+      .set('Authorization', `Bearer ${opsToken}`)
+      .send({
+        customerId: 'cust-1',
+        branchId: 'br-1',
+        deliveryDate: '2026-12-08',
+        paymentMode: 'CREDIT',
+        lines: [{ productId: 'prd-ribeye', quantityUnits: 10 }],
+      });
+
+    expect(hardRes.status).toBe(422);
+    expect(hardRes.body.error.code).toBe('CREDIT_HARD_LOCK');
+
+    // 2. Over limit soft block -> Finance override request
+    dbState.customer.overdueDays = 10;
+    dbState.customer.currentBalanceKes = 470000;
+    const softRes = await request(app)
+      .post('/api/orders')
+      .set('Authorization', `Bearer ${opsToken}`)
+      .send({
+        customerId: 'cust-1',
+        branchId: 'br-1',
+        deliveryDate: '2026-12-08',
+        paymentMode: 'CREDIT',
+        lines: [{ productId: 'prd-ribeye', quantityUnits: 60 }], // 60k -> 530k > 500k
+      });
+
+    expect(softRes.status).toBe(201);
+    expect(softRes.body.order.status).toBe('PENDING_CREDIT_OVERRIDE');
+    expect(dbState.createdApprovals).toHaveLength(1);
+  });
+
+  it('reduces customer balance on Cashier payment and deducts stock on Quick Sale', async () => {
+    const cashierToken = tokenFor(Role.CASHIER);
+    dbState.customer.currentBalanceKes = 200000;
+    dbState.customer.overdueDays = 35;
+
+    const payRes = await request(app)
+      .post('/api/payments')
+      .set('Authorization', `Bearer ${cashierToken}`)
+      .send({
+        customerId: 'cust-1',
+        amountKes: 150000,
+        method: 'MPESA',
+        referenceCode: 'UBK7H92KLM',
+      });
+
+    expect(payRes.status).toBe(201);
+    expect(dbState.customer.currentBalanceKes).toBe(50000);
+    expect(dbState.customer.overdueDays).toBe(0);
+    expect(dbState.createdPayments).toHaveLength(1);
+
+    const posRes = await request(app)
+      .post('/api/payments/quick-sale')
+      .set('Authorization', `Bearer ${cashierToken}`)
+      .send({
+        customerId: 'cust-1',
+        branchId: 'br-1',
+        method: 'CASH',
+        referenceCode: 'CASH-NKR-01',
+        lines: [{ productId: 'prd-ribeye', quantityUnits: 25 }],
+      });
+
+    expect(posRes.status).toBe(201);
+    expect(dbState.batch.remainingKg).toBe(175);
+  });
+
+  it('routes POs > KSh 250,000 to Finance and records stock + payable upon GRN', async () => {
+    const procToken = tokenFor(Role.PROCUREMENT);
+    const financeToken = tokenFor(Role.FINANCE);
+
+    const poRes = await request(app)
+      .post('/api/purchases/orders')
+      .set('Authorization', `Bearer ${procToken}`)
+      .send({
+        supplierId: 'sup-1',
+        destinationBranchId: 'br-1',
+        expectedDate: '2026-12-09',
+        items: [{ productId: 'prd-ribeye', orderedKg: 700, unitCostPerKg: 500 }], // 350,000 > 250k
+      });
+
+    expect(poRes.status).toBe(201);
+    expect(poRes.body.purchaseOrder.status).toBe('PENDING_FINANCE_APPROVAL');
+    expect(dbState.createdApprovals).toHaveLength(1);
+
+    // Ops Manager cannot approve >250k PO (403)
+    const opsTry = await request(app)
+      .post('/api/approvals/apr-po-1/decision')
+      .set('Authorization', `Bearer ${tokenFor(Role.OPS)}`)
+      .send({ decision: 'APPROVED' });
+    expect(opsTry.status).toBe(403);
+
+    // Finance approves
+    const finApprove = await request(app)
+      .post('/api/approvals/apr-po-1/decision')
+      .set('Authorization', `Bearer ${financeToken}`)
+      .send({ decision: 'APPROVED' });
+    expect(finApprove.status).toBe(200);
+
+    // Procurement records GRN -> increases stock & supplier payable
+    dbState.po.status = PurchaseOrderStatus.APPROVED;
+    const grnRes = await request(app)
+      .post('/api/purchases/grn')
+      .set('Authorization', `Bearer ${procToken}`)
+      .send({
+        poId: 'po-1',
+        coldRoomId: 'cr-1',
+        receivedWeightKg: 100,
+        tempAtIntakeC: 1.5,
+        qualityGrade: 'Prime A',
+        qualityPassed: true,
+        expiryDate: '2026-12-20',
+      });
+
+    expect(grnRes.status).toBe(201);
+    expect(dbState.createdBatches).toHaveLength(1);
+    expect(dbState.supplier.payableBalanceKes).toBe(149500);
+  });
+
+  it('routes wastage > 15 kg for Ops approval when logged by Procurement and blocks Cashier from credit edits', async () => {
+    const procToken = tokenFor(Role.PROCUREMENT);
+    const cashierToken = tokenFor(Role.CASHIER);
+
+    const wstRes = await request(app)
+      .post('/api/stock/wastage')
+      .set('Authorization', `Bearer ${procToken}`)
+      .send({
+        batchId: 'bat-1',
+        quantityKg: 20,
+        reason: 'Door frost spoilage > 15 kg',
+      });
+
+    expect(wstRes.status).toBe(201);
+    expect(wstRes.body.wastage.status).toBe('PENDING_OPS_APPROVAL');
+    expect(dbState.batch.remainingKg).toBe(200); // not deducted until Ops approves
+
+    const cashierLimitTry = await request(app)
+      .patch('/api/customers/cust-1/credit-limit')
+      .set('Authorization', `Bearer ${cashierToken}`)
+      .send({ creditLimitKes: 999999 });
+    expect(cashierLimitTry.status).toBe(403);
+  });
+
+  it('calculates processing yields and preserves 100% of raw input cost across output cuts', () => {
+    const res = calculateProcessingAllocation({
+      inputWeightKg: 500,
+      inputCostTotalKes: 250000,
+      trimWasteKg: 90,
+      outputs: [
+        { productId: 'ribeye', outputWeightKg: 80, trayCount: 80, referencePricePerKg: 1180 },
+        { productId: 'chuck', outputWeightKg: 310, trayCount: 310, referencePricePerKg: 710 },
+      ],
+    });
+
+    expect(res.totalOutputKg).toBe(390);
+    expect(res.shrinkageLossKg).toBe(20);
+    expect(res.yieldPercent).toBe(78);
+    const allocatedSum = res.allocatedOutputs.reduce((s, o) => s + o.allocatedTotalKes, 0);
+    expect(allocatedSum).toBe(250000);
+
+    const creditCheck = evaluateOrderCreditGuard({
+      paymentMode: PaymentMode.CREDIT,
+      overdueDays: 31,
+      currentBalanceKes: 0,
+      creditLimitKes: 500000,
+      orderTotalKes: 1000,
+      hardLockOverdueDays: 30,
+    });
+    expect(creditCheck.status).toBe('HARD_BLOCK_OVERDUE');
+  });
+});
+

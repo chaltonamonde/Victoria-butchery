@@ -1,0 +1,533 @@
+import type {
+  ApprovalRequest,
+  AuditEntry,
+  Branch,
+  ColdRoom,
+  Customer,
+  CustomerTier,
+  DeliveryDispatch,
+  DeliveryStatus,
+  ExpenseCategory,
+  ExpenseRecord,
+  GoodsReceivedNote,
+  ModuleId,
+  MpesaStkRequestItem,
+  Order,
+  OrderStatus,
+  PaymentMode,
+  PaymentRecord,
+  ProcessingRun,
+  Product,
+  ProductCategory,
+  PurchaseOrder,
+  PurchaseOrderStatus,
+  RoleId,
+  SellingUnit,
+  StaffUser,
+  StockBatch,
+  Supplier,
+  WastageAdjustment,
+} from '../types/domain';
+
+const API_BASE =
+  (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/+$/, '') ||
+  'http://localhost:4000/api';
+
+let sessionBearerToken: string | null = null;
+
+export function clearBearerToken() {
+  sessionBearerToken = null;
+}
+
+export interface LiveAuthUser {
+  id: string;
+  name: string;
+  email: string;
+  phone: string;
+  role: string;
+  branch: { id: string; code: string; name: string; city: string };
+}
+
+export interface ApiBootstrapState {
+  branches: Branch[];
+  coldRooms: ColdRoom[];
+  products: Product[];
+  stockBatches: StockBatch[];
+  customers: Customer[];
+  orders: Order[];
+  processingRuns: ProcessingRun[];
+  suppliers: Supplier[];
+  purchaseOrders: PurchaseOrder[];
+  grns: GoodsReceivedNote[];
+  wastageAdjustments: WastageAdjustment[];
+  deliveries: DeliveryDispatch[];
+  payments: PaymentRecord[];
+  mpesaRequests: MpesaStkRequestItem[];
+  expenses: ExpenseRecord[];
+  staffUsers: StaffUser[];
+  approvals: ApprovalRequest[];
+  auditLog: AuditEntry[];
+}
+
+export async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const res = await fetch(`${API_BASE}${path}`, {
+    ...init,
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(sessionBearerToken ? { Authorization: `Bearer ${sessionBearerToken}` } : {}),
+      ...(init.headers ?? {}),
+    },
+  });
+
+  const payload = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const msg =
+      (payload as { error?: { message?: string } })?.error?.message ||
+      `Request failed (${res.status})`;
+    throw new Error(msg);
+  }
+  return payload as T;
+}
+
+export function mapServerRole(role: string): RoleId {
+  const lower = role.toLowerCase();
+  if (
+    lower === 'admin' ||
+    lower === 'ops' ||
+    lower === 'finance' ||
+    lower === 'procurement' ||
+    lower === 'cashier'
+  ) {
+    return lower;
+  }
+  return 'ops';
+}
+
+export function mapTierToApi(tier: CustomerTier): string {
+  return tier.toUpperCase();
+}
+
+export function mapPaymentModeToApi(mode: PaymentMode): string {
+  return mode.toUpperCase();
+}
+
+export function mapOrderStatusToApi(status: OrderStatus): string {
+  return status.toUpperCase();
+}
+
+export function mapDeliveryStatusToApi(status: DeliveryStatus): string {
+  return status.toUpperCase();
+}
+
+export function mapBootstrapResponse(raw: Record<string, unknown[]>): ApiBootstrapState {
+  const branches: Branch[] = (raw.branches ?? []).map((b: any) => ({
+    id: b.id,
+    code: b.code,
+    name: b.name,
+    city: b.city,
+    isCentralPlant: Boolean(b.isCentralPlant),
+    address: b.address,
+    manager: b.managerName,
+    phone: b.phone,
+  }));
+
+  const coldRooms: ColdRoom[] = (raw.coldRooms ?? []).map((cr: any) => ({
+    id: cr.id,
+    branchId: cr.branchId,
+    name: cr.name,
+    zoneType: String(cr.zoneType).toLowerCase() as ColdRoom['zoneType'],
+    targetTempC: Number(cr.targetTempC),
+    currentTempC: Number(cr.currentTempC),
+    humidityPct: Number(cr.humidityPct),
+    capacityKg: Number(cr.capacityKg),
+    status: cr.status === 'attention' ? 'attention' : 'optimal',
+    sensorPulseOk: true,
+  }));
+
+  const products: Product[] = (raw.products ?? []).map((p: any) => {
+    const tierPrices: Record<CustomerTier, number> = {
+      internal_branch: 0,
+      key_supermarket: 0,
+      corporate_hotel: 0,
+      small_butchery: 0,
+    };
+    for (const tp of p.tierPrices ?? []) {
+      const k = String(tp.tier).toLowerCase() as CustomerTier;
+      tierPrices[k] = Number(tp.priceKes);
+    }
+    return {
+      id: p.id,
+      sku: p.sku,
+      name: p.name,
+      category: String(p.category).toLowerCase() as ProductCategory,
+      isRawInput: Boolean(p.isRawInput),
+      unit: String(p.unit).toLowerCase() as SellingUnit,
+      unitWeightKg: Number(p.unitWeightKg),
+      standardCostPerKg: Number(p.standardCostPerKg ?? 0),
+      reorderLevelKg: Number(p.reorderLevelKg),
+      taxCategory: p.taxCategory === 'VAT_16' ? 'VAT_16' : 'EXEMPT',
+      etimsItemCode: p.etimsItemCode,
+      imageUrl: p.imageUrl || './images/beef-primal.jpg',
+      tierPrices,
+    };
+  });
+
+  const stockBatches: StockBatch[] = (raw.stockBatches ?? []).map((b: any) => ({
+    id: b.id,
+    batchCode: b.batchCode,
+    productId: b.productId,
+    branchId: b.branchId,
+    coldRoomId: b.coldRoomId,
+    initialKg: Number(b.initialKg),
+    remainingKg: Number(b.remainingKg),
+    reservedKg: Number(b.reservedKg),
+    unitCostPerKg: Number(b.unitCostPerKg),
+    receivedDate: String(b.receivedDate).slice(0, 10),
+    expiryDate: String(b.expiryDate).slice(0, 10),
+    sourceType: b.sourceType === 'processing' ? 'processing' : 'grn',
+    qualityGrade: b.qualityGrade,
+  }));
+
+  const customers: Customer[] = (raw.customers ?? []).map((c: any) => ({
+    id: c.id,
+    code: c.code,
+    name: c.name,
+    tier: String(c.tier).toLowerCase() as CustomerTier,
+    city: c.city,
+    route: c.route,
+    branchId: c.branchId,
+    phone: c.phone,
+    kraPin: c.kraPin || 'PENDING-PIN',
+    creditLimit: Number(c.creditLimitKes),
+    currentBalance: Number(c.currentBalanceKes),
+    overdueDays: Number(c.overdueDays),
+  }));
+
+  const orders: Order[] = (raw.orders ?? []).map((o: any) => ({
+    id: o.id,
+    orderNumber: o.orderNumber,
+    customerId: o.customerId,
+    branchId: o.branchId,
+    createdByRole: mapServerRole(o.createdBy?.role ?? 'ops'),
+    createdByName: o.createdBy?.name ?? 'Staff',
+    createdAt: o.createdAt,
+    deliveryDate: String(o.deliveryDate).slice(0, 10),
+    status: String(o.status).toLowerCase() as OrderStatus,
+    paymentMode: String(o.paymentMode).toLowerCase() as PaymentMode,
+    items: (o.items ?? []).map((i: any) => ({
+      productId: i.productId,
+      quantityUnits: Number(i.quantity),
+      weightKg: Number(i.weightKg),
+      unitPriceKes: Number(i.unitPriceKes),
+      lineTotalKes: Number(i.lineTotalKes),
+      taxCategory: i.taxCategory === 'VAT_16' ? 'VAT_16' : 'EXEMPT',
+      vatKes: Number(i.vatKes),
+    })),
+    subtotalKes: Number(o.subtotalKes),
+    vatKes: Number(o.vatKes),
+    totalKes: Number(o.totalKes),
+    creditFlagReason: o.creditFlagReason ?? undefined,
+    overrideApprovedBy: o.overrideApprovedBy ?? undefined,
+    etimsControlCode: o.etimsControlCode ?? undefined,
+    notes: o.notes ?? undefined,
+  }));
+
+  const processingRuns: ProcessingRun[] = (raw.processingRuns ?? []).map((r: any) => ({
+    id: r.id,
+    runCode: r.runCode,
+    createdAt: r.createdAt,
+    operator: r.operatorName,
+    coldRoomId: r.coldRoomId,
+    inputBatchId: r.inputBatchId,
+    inputProductId: r.inputProductId,
+    inputWeightKg: Number(r.inputWeightKg),
+    inputCostTotalKes: Number(r.inputCostTotalKes),
+    outputs: (r.outputs ?? []).map((o: any) => ({
+      productId: o.productId,
+      outputWeightKg: Number(o.outputWeightKg),
+      trayCount: Number(o.trayCount),
+      allocatedCostPerKg: Number(o.allocatedCostPerKg),
+      allocatedTotalKes: Number(o.allocatedTotalKes),
+    })),
+    trimWasteKg: Number(r.trimWasteKg),
+    shrinkageLossKg: Number(r.shrinkageLossKg),
+    yieldPercent: Number(r.yieldPercent),
+    notes: r.notes ?? undefined,
+  }));
+
+  const suppliers: Supplier[] = (raw.suppliers ?? []).map((s: any) => ({
+    id: s.id,
+    code: s.code,
+    name: s.name,
+    region: s.region,
+    specialty: s.specialty,
+    phone: s.phone,
+    kraPin: s.kraPin || '',
+    payableBalanceKes: Number(s.payableBalanceKes),
+    rating: Number(s.rating),
+  }));
+
+  const purchaseOrders: PurchaseOrder[] = (raw.purchaseOrders ?? []).map((po: any) => ({
+    id: po.id,
+    poNumber: po.poNumber,
+    supplierId: po.supplierId,
+    destinationBranchId: po.destinationBranchId,
+    createdAt: po.createdAt,
+    expectedDate: String(po.expectedDate).slice(0, 10),
+    createdBy: po.createdByName,
+    status: String(po.status).toLowerCase() as PurchaseOrderStatus,
+    items: (po.items ?? []).map((i: any) => ({
+      productId: i.productId,
+      orderedKg: Number(i.orderedKg),
+      unitCostPerKg: Number(i.unitCostPerKg),
+      lineTotalKes: Number(i.lineTotalKes),
+    })),
+    totalKes: Number(po.totalKes),
+    approvedBy: po.approvedByName ?? undefined,
+    notes: po.notes ?? undefined,
+  }));
+
+  const grns: GoodsReceivedNote[] = (raw.grns ?? []).map((g: any) => ({
+    id: g.id,
+    grnNumber: g.grnNumber,
+    poId: g.poId,
+    supplierId: g.supplierId,
+    coldRoomId: g.coldRoomId,
+    receivedAt: g.receivedAt,
+    receivedBy: g.receivedByName,
+    qualityPassed: Boolean(g.qualityPassed),
+    qualityGrade: g.qualityGrade,
+    tempAtIntakeC: Number(g.tempAtIntakeC),
+    totalWeightKg: Number(g.totalWeightKg),
+    totalValueKes: Number(g.totalValueKes),
+    batchCode: g.batchCode,
+    expiryDate: String(g.expiryDate).slice(0, 10),
+  }));
+
+  const wastageAdjustments: WastageAdjustment[] = (raw.wastageAdjustments ?? []).map(
+    (w: any) => ({
+      id: w.id,
+      code: w.code,
+      batchId: w.batchId,
+      productId: w.productId,
+      coldRoomId: w.coldRoomId,
+      quantityKg: Number(w.quantityKg),
+      reason: w.reason,
+      reportedBy: w.reportedByName,
+      createdAt: w.createdAt,
+      status: String(w.status).toLowerCase() as WastageAdjustment['status'],
+      approvedBy: w.approvedByName ?? undefined,
+    })
+  );
+
+  const deliveries: DeliveryDispatch[] = (raw.deliveries ?? []).map((d: any) => ({
+    id: d.id,
+    dispatchNumber: d.dispatchNumber,
+    orderId: d.orderId,
+    customerId: d.customerId,
+    originBranchId: d.originBranchId,
+    destinationCity: d.destinationCity,
+    route: d.route,
+    vehicleReg: d.vehicleReg,
+    driverName: d.driverName,
+    driverPhone: d.driverPhone,
+    coldBoxTempC: Number(d.coldBoxTempC),
+    departureTime: d.departureTime,
+    etaText: d.etaText,
+    deliveredAt: d.deliveredAt ?? undefined,
+    receiverName: d.receiverName ?? undefined,
+    status: String(d.status).toLowerCase() as DeliveryStatus,
+    notes: d.notes ?? undefined,
+    gpsPluginSlot: { connected: false, providerName: null },
+  }));
+
+  const payments: PaymentRecord[] = (raw.payments ?? []).map((p: any) => ({
+    id: p.id,
+    receiptNumber: p.receiptNumber,
+    customerId: p.customerId,
+    orderId: p.orderId ?? undefined,
+    amountKes: Number(p.amountKes),
+    method: String(p.method).toLowerCase() as PaymentRecord['method'],
+    referenceCode: p.referenceCode,
+    type: p.paymentType === 'quick_sale' ? 'quick_sale' : 'account_settlement',
+    recordedBy: p.recordedBy?.name ?? 'Cashier',
+    recordedAt: p.recordedAt,
+    note: p.note ?? undefined,
+    itemsSummary: p.itemsSummary ?? undefined,
+  }));
+
+  const mpesaRequests: MpesaStkRequestItem[] = (raw.mpesaRequests ?? []).map((m: any) => ({
+    id: m.id,
+    checkoutRequestId: m.checkoutRequestId,
+    customerId: m.customerId,
+    orderId: m.orderId ?? undefined,
+    phoneNumber: m.phoneNumber,
+    amountKes: Number(m.amountKes),
+    status: m.status === 'COMPLETED' ? 'COMPLETED' : m.status === 'FAILED' ? 'FAILED' : 'PENDING',
+    mpesaReceiptNumber: m.mpesaReceiptNumber ?? undefined,
+    resultDesc: m.resultDesc ?? undefined,
+    createdAt: m.createdAt,
+  }));
+
+  const expenses: ExpenseRecord[] = (raw.expenses ?? []).map((e: any) => ({
+    id: e.id,
+    code: e.code,
+    date: String(e.expenseDate).slice(0, 10),
+    category: e.category as ExpenseCategory,
+    branchId: e.branchId,
+    description: e.description,
+    amountKes: Number(e.amountKes),
+    recordedBy: e.recordedByName,
+  }));
+
+  const staffUsers: StaffUser[] = (raw.staffUsers ?? []).map((u: any) => ({
+    id: u.id,
+    name: u.name,
+    email: u.email,
+    phone: u.phone,
+    role: mapServerRole(u.role),
+    branchId: u.branchId,
+    active: Boolean(u.active),
+    lastActiveAt: u.lastLoginAt ?? new Date().toISOString(),
+  }));
+
+  const approvals: ApprovalRequest[] = (raw.approvals ?? []).map((a: any) => ({
+    id: a.id,
+    type: String(a.type).toLowerCase() as ApprovalRequest['type'],
+    title: a.title,
+    subtitle: a.subtitle,
+    metricBadge: a.metricBadge,
+    requestedBy: a.requestedByName,
+    requestedAt: a.createdAt,
+    requiredRole: mapServerRole(a.requiredRole) === 'ops' ? 'ops' : 'finance',
+    status: String(a.status).toLowerCase() as ApprovalRequest['status'],
+    referenceId: a.referenceId,
+    proposedNumber: a.proposedAmount ? Number(a.proposedAmount) : undefined,
+  }));
+
+  const auditLog: AuditEntry[] = (raw.auditLog ?? []).map((a: any) => ({
+    id: a.id,
+    timestamp: a.createdAt,
+    actorRole: mapServerRole(a.actorRole),
+    actorName: a.actorName,
+    module: a.module as ModuleId,
+    action: a.action,
+    summary: a.summary,
+    oldValue: a.oldValue ?? undefined,
+    newValue: a.newValue ?? undefined,
+  }));
+
+  return {
+    branches,
+    coldRooms,
+    products,
+    stockBatches,
+    customers,
+    orders,
+    processingRuns,
+    suppliers,
+    purchaseOrders,
+    grns,
+    wastageAdjustments,
+    deliveries,
+    payments,
+    mpesaRequests,
+    expenses,
+    staffUsers,
+    approvals,
+    auditLog,
+  };
+}
+
+export const victoriaApi = {
+  baseUrl: API_BASE,
+  login: async (email: string, password: string) => {
+    const res = await apiRequest<{ user: LiveAuthUser; token?: string }>('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password }),
+    });
+    sessionBearerToken = res.token ?? null;
+    return res;
+  },
+  logout: async () => {
+    try {
+      return await apiRequest<{ ok: boolean }>('/auth/logout', { method: 'POST' });
+    } finally {
+      clearBearerToken();
+    }
+  },
+  fetchBootstrap: async (): Promise<ApiBootstrapState> => {
+    const raw = await apiRequest<Record<string, unknown[]>>('/bootstrap');
+    return mapBootstrapResponse(raw);
+  },
+  initiateMpesaStk: (body: {
+    customerId: string;
+    orderId?: string;
+    phoneNumber: string;
+    amountKes: number;
+  }) =>
+    apiRequest<{
+      stkRequest: MpesaStkRequestItem;
+      simulated: boolean;
+      customerMessage: string;
+    }>('/payments/mpesa/stk-push', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  simulateMpesaCallback: (checkoutRequestId: string, succeed: boolean) =>
+    apiRequest('/payments/mpesa/simulate-callback', {
+      method: 'POST',
+      body: JSON.stringify({ checkoutRequestId, succeed }),
+    }),
+  fetchOrderEtimsPreview: (orderId: string) =>
+    apiRequest(`/orders/${orderId}/etims-preview`),
+  createOrder: (body: unknown) =>
+    apiRequest('/orders', { method: 'POST', body: JSON.stringify(body) }),
+  advanceOrderStatus: (orderId: string, status: OrderStatus) =>
+    apiRequest(`/orders/${orderId}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status: mapOrderStatusToApi(status) }),
+    }),
+  recordWastage: (body: unknown) =>
+    apiRequest('/stock/wastage', { method: 'POST', body: JSON.stringify(body) }),
+  recordProcessingRun: (body: unknown) =>
+    apiRequest('/processing/runs', { method: 'POST', body: JSON.stringify(body) }),
+  createPurchaseOrder: (body: unknown) =>
+    apiRequest('/purchases/orders', { method: 'POST', body: JSON.stringify(body) }),
+  recordGrn: (body: unknown) =>
+    apiRequest('/purchases/grn', { method: 'POST', body: JSON.stringify(body) }),
+  assignDispatch: (body: unknown) =>
+    apiRequest('/deliveries', { method: 'POST', body: JSON.stringify(body) }),
+  updateDeliveryStatus: (dispatchId: string, status: DeliveryStatus, receiverName?: string) =>
+    apiRequest(`/deliveries/${dispatchId}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status: mapDeliveryStatusToApi(status), receiverName }),
+    }),
+  recordPayment: (body: unknown) =>
+    apiRequest('/payments', { method: 'POST', body: JSON.stringify(body) }),
+  createQuickSale: (body: unknown) =>
+    apiRequest('/payments/quick-sale', { method: 'POST', body: JSON.stringify(body) }),
+  updateCustomerCreditLimit: (customerId: string, creditLimitKes: number) =>
+    apiRequest(`/customers/${customerId}/credit-limit`, {
+      method: 'PATCH',
+      body: JSON.stringify({ creditLimitKes }),
+    }),
+  addCustomer: (body: unknown) =>
+    apiRequest('/customers', { method: 'POST', body: JSON.stringify(body) }),
+  recordExpense: (body: unknown) =>
+    apiRequest('/reports/expenses', { method: 'POST', body: JSON.stringify(body) }),
+  addStaffUser: (body: unknown) =>
+    apiRequest('/users', { method: 'POST', body: JSON.stringify(body) }),
+  toggleStaffStatus: (userId: string, active: boolean) =>
+    apiRequest(`/users/${userId}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ active }),
+    }),
+  decideApproval: (approvalId: string, decision: 'approved' | 'rejected') =>
+    apiRequest(`/approvals/${approvalId}/decision`, {
+      method: 'POST',
+      body: JSON.stringify({ decision: decision.toUpperCase() }),
+    }),
+};
+

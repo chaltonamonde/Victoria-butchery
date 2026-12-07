@@ -1,0 +1,614 @@
+import {
+  Building2,
+  CheckCircle2,
+  Edit3,
+  Lock,
+  Plus,
+  Search,
+  ShieldAlert,
+  Tag,
+} from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { useVictoriaStore } from '../../store/storeContext';
+import type { Customer, CustomerTier } from '../../types/domain';
+import { formatKes, TIER_LABELS } from '../../utils/formatters';
+import { EmptyState, ModalShell, StatusPill } from '../ui/MotionPrimitives';
+
+export function CustomersCreditModule() {
+  const {
+    role,
+    roleMeta,
+    customers,
+    products,
+    branches,
+    addCustomer,
+    updateCustomerCreditLimit,
+  } = useVictoriaStore();
+
+  const [tierFilter, setTierFilter] = useState<'all' | CustomerTier>('all');
+  const [search, setSearch] = useState('');
+  const [showPriceMatrix, setShowPriceMatrix] = useState(false);
+
+  const [addOpen, setAddOpen] = useState(false);
+  const [limitTarget, setLimitTarget] = useState<Customer | null>(null);
+  const [newLimit, setNewLimit] = useState(0);
+
+  // Add Customer form state
+  const [name, setName] = useState('');
+  const [tier, setTier] = useState<CustomerTier>('small_butchery');
+  const [city, setCity] = useState('Nakuru');
+  const [route, setRoute] = useState('Nakuru Town Circuit');
+  const [branchId, setBranchId] = useState('br-nakuru-hq');
+  const [phone, setPhone] = useState('+254 7');
+  const [kraPin, setKraPin] = useState('');
+  const [creditLimit, setCreditLimit] = useState(150000);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const canEditLimits = roleMeta.canEditFinance;
+  const canOnboard = role !== 'cashier';
+
+  const filteredCustomers = useMemo(() => {
+    return customers.filter((c) => {
+      if (tierFilter !== 'all' && c.tier !== tierFilter) return false;
+      if (!search.trim()) return true;
+      const q = search.toLowerCase();
+      return (
+        c.name.toLowerCase().includes(q) ||
+        c.city.toLowerCase().includes(q) ||
+        c.code.toLowerCase().includes(q) ||
+        c.kraPin.toLowerCase().includes(q)
+      );
+    });
+  }, [customers, search, tierFilter]);
+
+  const handleAddCustomer = (e: React.FormEvent) => {
+    e.preventDefault();
+    setFormError(null);
+    const res = addCustomer({
+      name,
+      tier,
+      city,
+      route,
+      branchId,
+      phone,
+      kraPin,
+      creditLimit,
+    });
+    if (!res.ok) {
+      setFormError(res.message);
+      return;
+    }
+    setAddOpen(false);
+    setName('');
+    setKraPin('');
+  };
+
+  const handleUpdateLimit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!limitTarget) return;
+    const res = updateCustomerCreditLimit(limitTarget.id, newLimit);
+    if (res.ok) {
+      setLimitTarget(null);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Top Toolbar */}
+      <section className="vb-card rounded-2xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="flex flex-wrap items-center gap-3 flex-1">
+          <div className="relative flex-1 min-w-[220px] max-w-md">
+            <Search
+              className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2"
+              style={{ color: 'var(--vb-text-soft)' }}
+            />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search Naivas, Quickmart, Nakuru, KRA PIN..."
+              className="w-full pl-10 pr-4 py-2 rounded-xl border text-sm focus:outline-none"
+              style={{
+                backgroundColor: 'var(--vb-bg-elevated)',
+                borderColor: 'var(--vb-line)',
+                color: 'var(--vb-text)',
+              }}
+            />
+          </div>
+
+          <select
+            value={tierFilter}
+            onChange={(e) => setTierFilter(e.target.value as 'all' | CustomerTier)}
+            className="px-3 py-2 rounded-xl border text-xs font-semibold cursor-pointer"
+            style={{
+              backgroundColor: 'var(--vb-bg-elevated)',
+              borderColor: 'var(--vb-line)',
+              color: 'var(--vb-text)',
+            }}
+          >
+            <option value="all">All 4 Pricing Tiers ({customers.length})</option>
+            <option value="internal_branch">Internal Branches</option>
+            <option value="key_supermarket">Key Supermarkets</option>
+            <option value="corporate_hotel">Corporate / Hotels</option>
+            <option value="small_butchery">Small Butcheries</option>
+          </select>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => setShowPriceMatrix((prev) => !prev)}
+            className="px-3.5 py-2 rounded-xl text-xs font-semibold border inline-flex items-center gap-1.5 cursor-pointer"
+            style={{
+              borderColor: 'var(--vb-line-gold)',
+              backgroundColor: 'var(--vb-gold-soft)',
+              color: 'var(--vb-gold-bright)',
+            }}
+          >
+            <Tag className="w-3.5 h-3.5" />
+            {showPriceMatrix ? 'Hide Tier Price Matrix' : 'View 4-Tier Price Lists'}
+          </button>
+
+          {!canEditLimits && (
+            <StatusPill label="Credit Edits: Finance/Admin Only" tone="info" />
+          )}
+
+          <button
+            type="button"
+            disabled={!canOnboard}
+            onClick={() => {
+              setFormError(null);
+              setAddOpen(true);
+            }}
+            className="px-4 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+            style={{ backgroundColor: 'var(--vb-wine)', color: '#f4e8dc' }}
+          >
+            <Plus className="w-4 h-4" />
+            Onboard Customer
+          </button>
+        </div>
+      </section>
+
+      {/* 4-Tier Price List Matrix */}
+      {showPriceMatrix && (
+        <section className="vb-card-gold rounded-2xl overflow-hidden">
+          <div className="px-5 py-3.5 border-b flex items-center justify-between" style={{ borderColor: 'var(--vb-line)' }}>
+            <div>
+              <h3 className="font-display text-lg font-semibold">
+                Victoria Butchery 4-Tier Price List (KSh)
+              </h3>
+              <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+                Read-only contract rates enforced automatically during order creation and Cashier POS.
+              </p>
+            </div>
+            <StatusPill label="Prices Locked from Cashier Edits" tone="gold" />
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr
+                  className="border-b text-[10px] uppercase tracking-wider"
+                  style={{
+                    borderColor: 'var(--vb-line)',
+                    color: 'var(--vb-text-soft)',
+                    backgroundColor: 'var(--vb-bg-elevated)',
+                  }}
+                >
+                  <th className="py-3 px-4">Cut / Product</th>
+                  <th className="py-3 px-4 text-right">Internal Branch</th>
+                  <th className="py-3 px-4 text-right">Key Supermarket</th>
+                  <th className="py-3 px-4 text-right">Corporate / Hotel</th>
+                  <th className="py-3 px-4 text-right">Small Butchery</th>
+                  <th className="py-3 px-4 text-center">Tax</th>
+                </tr>
+              </thead>
+              <tbody>
+                {products
+                  .filter((p) => !p.isRawInput)
+                  .map((p) => (
+                    <tr key={p.id} className="border-b" style={{ borderColor: 'var(--vb-line)' }}>
+                      <td className="py-2.5 px-4 font-semibold">
+                        {p.name}{' '}
+                        <span className="font-normal" style={{ color: 'var(--vb-text-soft)' }}>
+                          /{p.unit}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-4 text-right tabular-nums">
+                        {formatKes(p.tierPrices.internal_branch)}
+                      </td>
+                      <td className="py-2.5 px-4 text-right tabular-nums" style={{ color: 'var(--vb-gold)' }}>
+                        {formatKes(p.tierPrices.key_supermarket)}
+                      </td>
+                      <td className="py-2.5 px-4 text-right tabular-nums">
+                        {formatKes(p.tierPrices.corporate_hotel)}
+                      </td>
+                      <td className="py-2.5 px-4 text-right tabular-nums">
+                        {formatKes(p.tierPrices.small_butchery)}
+                      </td>
+                      <td className="py-2.5 px-4 text-center">
+                        <StatusPill
+                          label={p.taxCategory === 'VAT_16' ? '16% VAT' : 'EXEMPT'}
+                          tone={p.taxCategory === 'VAT_16' ? 'info' : 'neutral'}
+                        />
+                      </td>
+                    </tr>
+                  ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {/* Customers Grid */}
+      {filteredCustomers.length === 0 ? (
+        <EmptyState
+          icon={Building2}
+          title="No matching customers"
+          description="Clear search or tier filter to view all Victoria Butchery accounts."
+        />
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {filteredCustomers.map((c) => {
+            const pct = c.creditLimit > 0 ? Math.round((c.currentBalance / c.creditLimit) * 100) : 0;
+            const hardLocked = c.overdueDays > 30;
+            const nearLimit = pct >= 90 && !hardLocked;
+
+            return (
+              <div
+                key={c.id}
+                className="vb-card vb-card-interactive rounded-2xl p-5 space-y-3.5 border"
+                style={{
+                  borderColor: hardLocked
+                    ? 'rgba(228, 93, 106, 0.5)'
+                    : nearLimit
+                      ? 'rgba(234, 179, 73, 0.45)'
+                      : 'var(--vb-line)',
+                }}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[10px] font-mono" style={{ color: 'var(--vb-gold)' }}>
+                        {c.code} · KRA {c.kraPin}
+                      </span>
+                      <StatusPill label={TIER_LABELS[c.tier]} tone="gold" />
+                    </div>
+                    <h3 className="font-display text-lg font-semibold mt-1">{c.name}</h3>
+                    <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+                      {c.route} · {c.phone}
+                    </p>
+                  </div>
+
+                  {hardLocked ? (
+                    <StatusPill label={`${c.overdueDays}d HARD LOCK`} tone="danger" pulse />
+                  ) : nearLimit ? (
+                    <StatusPill label={`${pct}% Used`} tone="warning" />
+                  ) : (
+                    <StatusPill label={`${c.overdueDays}d · Clear`} tone="success" />
+                  )}
+                </div>
+
+                {/* Credit Utilization Bar */}
+                <div className="space-y-1.5">
+                  <div className="flex justify-between text-xs">
+                    <span style={{ color: 'var(--vb-text-muted)' }}>
+                      Current Balance:{' '}
+                      <strong style={{ color: 'var(--vb-text)' }}>
+                        {formatKes(c.currentBalance)}
+                      </strong>
+                    </span>
+                    <span style={{ color: 'var(--vb-text-muted)' }}>
+                      Limit:{' '}
+                      <strong style={{ color: 'var(--vb-gold)' }}>
+                        {formatKes(c.creditLimit)}
+                      </strong>
+                    </span>
+                  </div>
+                  <div
+                    className="h-2 rounded-full overflow-hidden"
+                    style={{ backgroundColor: 'var(--vb-bg-elevated)' }}
+                  >
+                    <div
+                      className="h-full rounded-full transition-all"
+                      style={{
+                        width: `${Math.min(100, pct)}%`,
+                        backgroundColor: hardLocked
+                          ? 'var(--vb-danger)'
+                          : nearLimit
+                            ? 'var(--vb-warning)'
+                            : 'var(--vb-gold)',
+                      }}
+                    />
+                  </div>
+                </div>
+
+                {/* Release Gate Status + Finance Limit Edit */}
+                <div
+                  className="pt-3 border-t flex flex-wrap items-center justify-between gap-2 text-xs"
+                  style={{ borderColor: 'var(--vb-line)' }}
+                >
+                  <span
+                    className="inline-flex items-center gap-1.5 font-medium"
+                    style={{
+                      color: hardLocked
+                        ? 'var(--vb-danger)'
+                        : nearLimit
+                          ? 'var(--vb-warning)'
+                          : 'var(--vb-success)',
+                    }}
+                  >
+                    {hardLocked ? (
+                      <>
+                        <Lock className="w-3.5 h-3.5" />
+                        Blocked (&gt;30d overdue — M-Pesa/Cash only)
+                      </>
+                    ) : nearLimit ? (
+                      <>
+                        <ShieldAlert className="w-3.5 h-3.5" />
+                        Low headroom ({formatKes(Math.max(0, c.creditLimit - c.currentBalance))} left)
+                      </>
+                    ) : (
+                      <>
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        Good Standing ({formatKes(Math.max(0, c.creditLimit - c.currentBalance))} headroom)
+                      </>
+                    )}
+                  </span>
+
+                  {canEditLimits && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNewLimit(c.creditLimit);
+                        setLimitTarget(c);
+                      }}
+                      className="px-3 py-1 rounded-lg border font-semibold inline-flex items-center gap-1 cursor-pointer"
+                      style={{ borderColor: 'var(--vb-line-gold)', color: 'var(--vb-gold)' }}
+                    >
+                      <Edit3 className="w-3 h-3" />
+                      Adjust Limit
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Adjust Credit Limit Modal (Finance / Admin) */}
+      <ModalShell
+        open={Boolean(limitTarget)}
+        onClose={() => setLimitTarget(null)}
+        title={`Adjust Credit Limit — ${limitTarget?.name ?? ''}`}
+        subtitle="Logged immediately to the immutable Audit Trail with old vs. new limit."
+      >
+        <form onSubmit={handleUpdateLimit} className="space-y-4">
+          <div
+            className="p-3 rounded-xl border text-xs flex justify-between"
+            style={{ backgroundColor: 'var(--vb-bg-elevated)', borderColor: 'var(--vb-line)' }}
+          >
+            <span>Current Limit: <strong>{formatKes(limitTarget?.creditLimit ?? 0)}</strong></span>
+            <span>Balance Owed: <strong>{formatKes(limitTarget?.currentBalance ?? 0)}</strong></span>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold mb-1">New Credit Limit (KSh)</label>
+            <input
+              type="number"
+              min={0}
+              step={10000}
+              value={newLimit}
+              onChange={(e) => setNewLimit(Number(e.target.value))}
+              className="w-full px-3 py-2 rounded-xl border text-sm tabular-nums"
+              style={{
+                backgroundColor: 'var(--vb-bg-elevated)',
+                borderColor: 'var(--vb-line)',
+                color: 'var(--vb-text)',
+              }}
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setLimitTarget(null)}
+              className="px-4 py-2 rounded-xl border text-xs font-semibold cursor-pointer"
+              style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-text-muted)' }}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="px-5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+              style={{ backgroundColor: 'var(--vb-wine)', color: '#f4e8dc' }}
+            >
+              Save New Credit Limit
+            </button>
+          </div>
+        </form>
+      </ModalShell>
+
+      {/* Onboard Customer Modal */}
+      <ModalShell
+        open={addOpen}
+        onClose={() => setAddOpen(false)}
+        title="Onboard New Customer Account"
+        subtitle="Links customer to one of 4 pricing tiers and stores KRA PIN for future eTIMS invoices."
+      >
+        <form onSubmit={handleAddCustomer} className="space-y-4">
+          {formError && (
+            <div
+              className="p-3 rounded-xl border text-xs"
+              style={{
+                backgroundColor: 'var(--vb-danger-soft)',
+                borderColor: 'rgba(228,93,106,0.4)',
+                color: 'var(--vb-danger)',
+              }}
+            >
+              {formError}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold mb-1">Business / Client Name</label>
+              <input
+                type="text"
+                required
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="e.g. Cleanshelf Supermarkets (Nakuru West)"
+                className="w-full px-3 py-2 rounded-xl border text-sm"
+                style={{
+                  backgroundColor: 'var(--vb-bg-elevated)',
+                  borderColor: 'var(--vb-line)',
+                  color: 'var(--vb-text)',
+                }}
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold mb-1">Pricing Tier</label>
+              <select
+                value={tier}
+                onChange={(e) => setTier(e.target.value as CustomerTier)}
+                className="w-full px-3 py-2 rounded-xl border text-sm"
+                style={{
+                  backgroundColor: 'var(--vb-bg-elevated)',
+                  borderColor: 'var(--vb-line)',
+                  color: 'var(--vb-text)',
+                }}
+              >
+                <option value="key_supermarket">Key Supermarket</option>
+                <option value="corporate_hotel">Corporate / Hotel</option>
+                <option value="small_butchery">Small Butchery</option>
+                <option value="internal_branch">Internal Branch</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold mb-1">Assigned Branch</label>
+              <select
+                value={branchId}
+                onChange={(e) => setBranchId(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border text-sm"
+                style={{
+                  backgroundColor: 'var(--vb-bg-elevated)',
+                  borderColor: 'var(--vb-line)',
+                  color: 'var(--vb-text)',
+                }}
+              >
+                {branches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold mb-1">City / Town</label>
+              <input
+                type="text"
+                required
+                value={city}
+                onChange={(e) => setCity(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border text-sm"
+                style={{
+                  backgroundColor: 'var(--vb-bg-elevated)',
+                  borderColor: 'var(--vb-line)',
+                  color: 'var(--vb-text)',
+                }}
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold mb-1">Delivery Route</label>
+              <input
+                type="text"
+                required
+                value={route}
+                onChange={(e) => setRoute(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border text-sm"
+                style={{
+                  backgroundColor: 'var(--vb-bg-elevated)',
+                  borderColor: 'var(--vb-line)',
+                  color: 'var(--vb-text)',
+                }}
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold mb-1">Phone</label>
+              <input
+                type="text"
+                required
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border text-sm"
+                style={{
+                  backgroundColor: 'var(--vb-bg-elevated)',
+                  borderColor: 'var(--vb-line)',
+                  color: 'var(--vb-text)',
+                }}
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold mb-1">KRA PIN (eTIMS Ready)</label>
+              <input
+                type="text"
+                value={kraPin}
+                onChange={(e) => setKraPin(e.target.value)}
+                placeholder="P051..."
+                className="w-full px-3 py-2 rounded-xl border text-sm uppercase"
+                style={{
+                  backgroundColor: 'var(--vb-bg-elevated)',
+                  borderColor: 'var(--vb-line)',
+                  color: 'var(--vb-text)',
+                }}
+              />
+            </div>
+
+            {canEditLimits && (
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-semibold mb-1">Initial Credit Limit (KSh)</label>
+                <input
+                  type="number"
+                  min={0}
+                  step={10000}
+                  value={creditLimit}
+                  onChange={(e) => setCreditLimit(Number(e.target.value))}
+                  className="w-full px-3 py-2 rounded-xl border text-sm tabular-nums"
+                  style={{
+                    backgroundColor: 'var(--vb-bg-elevated)',
+                    borderColor: 'var(--vb-line)',
+                    color: 'var(--vb-text)',
+                  }}
+                />
+              </div>
+            )}
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setAddOpen(false)}
+              className="px-4 py-2 rounded-xl border text-xs font-semibold cursor-pointer"
+              style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-text-muted)' }}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="px-5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+              style={{ backgroundColor: 'var(--vb-wine)', color: '#f4e8dc' }}
+            >
+              Save Customer
+            </button>
+          </div>
+        </form>
+      </ModalShell>
+    </div>
+  );
+}
+

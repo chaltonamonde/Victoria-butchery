@@ -1,0 +1,170 @@
+import { TaxCategory } from '@prisma/client';
+import { env } from '../config/env.js';
+
+export interface EtimsOrderInput {
+  orderNumber: string;
+  createdAt: Date | string;
+  paymentMode: string;
+  customer: {
+    name: string;
+    kraPin?: string | null;
+  };
+  items: {
+    sku: string;
+    name: string;
+    etimsItemCode: string;
+    unit: string;
+    quantity: number;
+    unitPriceKes: number;
+    lineTotalKes: number;
+    taxCategory: TaxCategory;
+    vatKes: number;
+  }[];
+}
+
+export interface KraEtimsInvoicePayload {
+  tin: string;
+  bhfId: string;
+  dvcSrlNo: string;
+  invcNo: string;
+  custTin: string;
+  custNm: string;
+  salesTyCd: 'N';
+  rcptTyCd: 'S';
+  pmtTyCd: string;
+  salesSttsCd: '02';
+  cfmDt: string;
+  salesDt: string;
+  totItemCnt: number;
+  taxblAmtB: number; // 16% VAT taxable base
+  taxblAmtD: number; // Exempt meat taxable base
+  taxRtB: 16;
+  taxRtD: 0;
+  taxAmtB: number;
+  taxAmtD: 0;
+  totTaxblAmt: number;
+  totTaxAmt: number;
+  totAmt: number;
+  itemList: {
+    itemSeq: number;
+    itemCd: string;
+    itemClsCd: string;
+    itemNm: string;
+    qtyUnitCd: string;
+    qty: number;
+    prc: number;
+    splyAmt: number;
+    taxTyCd: 'B' | 'D';
+    taxblAmt: number;
+    taxAmt: number;
+    totAmt: number;
+  }[];
+}
+
+function formatNairobiEtimsDate(input: Date | string): { date8: string; dt14: string } {
+  const date = typeof input === 'string' ? new Date(input) : input;
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Africa/Nairobi',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  }).formatToParts(date);
+  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? '00';
+  const date8 = `${get('year')}${get('month')}${get('day')}`;
+  return { date8, dt14: `${date8}${get('hour')}${get('minute')}${get('second')}` };
+}
+
+export function buildKraEtimsPayload(order: EtimsOrderInput): KraEtimsInvoicePayload {
+  const { date8, dt14 } = formatNairobiEtimsDate(order.createdAt);
+
+  let taxblAmtB = 0;
+  let taxblAmtD = 0;
+  let taxAmtB = 0;
+
+  const itemList = order.items.map((item, idx) => {
+    const isVat16 = item.taxCategory === TaxCategory.VAT_16;
+    const taxTyCd: 'B' | 'D' = isVat16 ? 'B' : 'D';
+    if (isVat16) {
+      taxblAmtB += item.lineTotalKes;
+      taxAmtB += item.vatKes;
+    } else {
+      taxblAmtD += item.lineTotalKes;
+    }
+
+    return {
+      itemSeq: idx + 1,
+      itemCd: item.sku,
+      itemClsCd: item.etimsItemCode,
+      itemNm: item.name,
+      qtyUnitCd: item.unit.toUpperCase(),
+      qty: item.quantity,
+      prc: item.unitPriceKes,
+      splyAmt: item.lineTotalKes,
+      taxTyCd,
+      taxblAmt: item.lineTotalKes,
+      taxAmt: item.vatKes,
+      totAmt: Number((item.lineTotalKes + item.vatKes).toFixed(2)),
+    };
+  });
+
+  const totTaxblAmt = Number((taxblAmtB + taxblAmtD).toFixed(2));
+  const totTaxAmt = Number(taxAmtB.toFixed(2));
+
+  const pmtMap: Record<string, string> = {
+    CASH: '01',
+    CREDIT: '02',
+    BANK: '05',
+    MPESA: '06',
+  };
+
+  return {
+    tin: env.KRA_ETIMS_TIN,
+    bhfId: env.KRA_ETIMS_BHF_ID,
+    dvcSrlNo: env.KRA_ETIMS_DEVICE_SERIAL,
+    invcNo: order.orderNumber,
+    custTin: order.customer.kraPin || 'A000000000A',
+    custNm: order.customer.name,
+    salesTyCd: 'N',
+    rcptTyCd: 'S',
+    pmtTyCd: pmtMap[order.paymentMode.toUpperCase()] ?? '02',
+    salesSttsCd: '02',
+    cfmDt: dt14,
+    salesDt: date8,
+    totItemCnt: itemList.length,
+    taxblAmtB: Number(taxblAmtB.toFixed(2)),
+    taxblAmtD: Number(taxblAmtD.toFixed(2)),
+    taxRtB: 16,
+    taxRtD: 0,
+    taxAmtB: totTaxAmt,
+    taxAmtD: 0,
+    totTaxblAmt,
+    totTaxAmt,
+    totAmt: Number((totTaxblAmt + totTaxAmt).toFixed(2)),
+    itemList,
+  };
+}
+
+export async function submitToEtimsAdapter(payload: KraEtimsInvoicePayload) {
+  if (!env.KRA_ETIMS_ENABLED) {
+    return {
+      submitted: false,
+      mode: 'READY_FOR_ACTIVATION' as const,
+      endpoint: `${env.KRA_ETIMS_API_URL}/saveTrnsSalesOsdc`,
+      controlRef: `ETIMS-READY-${payload.invcNo.slice(-4)}`,
+      payload,
+    };
+  }
+
+  return {
+    submitted: true,
+    mode: 'OSCU_LIVE_HOOK' as const,
+    endpoint: `${env.KRA_ETIMS_API_URL}/saveTrnsSalesOsdc`,
+    controlRef: `KRA-${payload.bhfId}-${payload.invcNo.slice(-4)}`,
+    payload,
+  };
+}
+

@@ -1,0 +1,123 @@
+import type {
+  CustomerTier,
+  DeliveryStatus,
+  ExpenseCategory,
+  OrderStatus,
+  ProductCategory,
+  PurchaseOrderStatus,
+} from '../types/domain';
+
+export function formatKes(amount: number, decimals = 0): string {
+  const safe = Number.isFinite(amount) ? amount : 0;
+  return `KSh ${safe.toLocaleString('en-KE', {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  })}`;
+}
+
+export function formatKg(weight: number, decimals = 1): string {
+  const safe = Number.isFinite(weight) ? weight : 0;
+  return `${safe.toLocaleString('en-KE', {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  })} kg`;
+}
+
+export function formatNairobiTime(iso: string): string {
+  try {
+    return new Intl.DateTimeFormat('en-KE', {
+      timeZone: 'Africa/Nairobi',
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(new Date(iso));
+  } catch {
+    return iso;
+  }
+}
+
+export function daysUntil(dateStr: string): number {
+  const target = new Date(`${dateStr}T23:59:59+03:00`).getTime();
+  const now = new Date('2026-12-07T13:30:00+03:00').getTime();
+  return Math.ceil((target - now) / (1000 * 60 * 60 * 24));
+}
+
+export const TIER_LABELS: Record<CustomerTier, string> = {
+  internal_branch: 'Internal Branch',
+  key_supermarket: 'Key Supermarket',
+  corporate_hotel: 'Corporate / Hotel',
+  small_butchery: 'Small Butchery',
+};
+
+export const CATEGORY_LABELS: Record<ProductCategory, string> = {
+  beef: 'Prime Beef',
+  goat_lamb: 'Goat & Lamb',
+  value_added: 'Value-Added',
+};
+
+export const ORDER_STATUS_META: Record<
+  OrderStatus,
+  { label: string; tone: 'success' | 'warning' | 'danger' | 'info' | 'gold' }
+> = {
+  pending_credit_override: { label: 'Pending Credit Override', tone: 'warning' },
+  approved: { label: 'Approved for Packing', tone: 'gold' },
+  packing: { label: 'Packing & Labeling', tone: 'info' },
+  dispatched: { label: 'Dispatched', tone: 'info' },
+  delivered: { label: 'Delivered', tone: 'success' },
+  cancelled: { label: 'Cancelled', tone: 'danger' },
+};
+
+export const PO_STATUS_META: Record<
+  PurchaseOrderStatus,
+  { label: string; tone: 'success' | 'warning' | 'danger' | 'gold' }
+> = {
+  pending_finance_approval: { label: 'Pending Finance (>KSh 250k)', tone: 'warning' },
+  approved: { label: 'Approved for Delivery', tone: 'gold' },
+  received: { label: 'Received (GRN Logged)', tone: 'success' },
+  rejected: { label: 'Rejected', tone: 'danger' },
+};
+
+export const DELIVERY_STATUS_META: Record<
+  DeliveryStatus,
+  { label: string; tone: 'success' | 'warning' | 'danger' | 'info' | 'gold' }
+> = {
+  staged: { label: 'Staged at Dock', tone: 'gold' },
+  in_transit: { label: 'In Transit', tone: 'info' },
+  delivered: { label: 'Delivered & Signed', tone: 'success' },
+  issue: { label: 'Delay / Cold Issue', tone: 'danger' },
+};
+
+export const EXPENSE_CATEGORY_LABELS: Record<ExpenseCategory, string> = {
+  cold_room_power: 'Cold-Room Power',
+  reefer_fuel: 'Reefer Fleet Fuel',
+  packaging: 'Packaging & Labels',
+  veterinary_levy: 'Veterinary & Hygiene',
+  branch_ops: 'Branch Operations',
+};
+
+export function exportRowsToCsv(
+  filename: string,
+  headers: string[],
+  rows: (string | number)[][]
+): void {
+  const escapeCell = (cell: string | number) => {
+    const str = String(cell ?? '');
+    return /[",\n\r]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
+  };
+  const csvBody = [
+    headers.map(escapeCell).join(','),
+    ...rows.map((r) => r.map(escapeCell).join(',')),
+  ].join('\r\n');
+  // UTF-8 BOM ensures Excel opens KSh and accented text properly
+  const blob = new Blob([`\uFEFF${csvBody}`], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+

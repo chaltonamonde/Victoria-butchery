@@ -1,0 +1,261 @@
+import {
+  ApprovalStatus,
+  ApprovalType,
+  LedgerEntryType,
+  PurchaseOrderStatus,
+  Role,
+} from '@prisma/client';
+import { Router } from 'express';
+import { z } from 'zod';
+import { env } from '../config/env.js';
+import { writeAuditLog } from '../lib/audit.js';
+import { prisma } from '../lib/prisma.js';
+import { requireAuth, requireCapability } from '../middleware/auth.js';
+import { AppError } from '../middleware/errorHandler.js';
+import { validateBody } from '../middleware/validate.js';
+
+export const purchasesRouter = Router();
+
+purchasesRouter.use(requireAuth);
+
+const createPoSchema = z.object({
+  supplierId: z.string().min(1),
+  destinationBranchId: z.string().min(1),
+  expectedDate: z.string().min(1),
+  notes: z.string().max(400).optional(),
+  items: z
+    .array(
+      z.object({
+        productId: z.string().min(1),
+        orderedKg: z.number().positive(),
+        unitCostPerKg: z.number().positive(),
+      })
+    )
+    .min(1),
+});
+
+const grnSchema = z.object({
+  poId: z.string().min(1),
+  coldRoomId: z.string().min(1),
+  receivedWeightKg: z.number().positive(),
+  tempAtIntakeC: z.number().min(-25).max(15),
+  qualityGrade: z.enum(['Prime A', 'Choice B', 'Standard']),
+  qualityPassed: z.boolean(),
+  expiryDate: z.string().min(1),
+});
+
+purchasesRouter.get('/overview', async (_req, res, next) => {
+  try {
+    const [suppliers, purchaseOrders, grns] = await Promise.all([
+      prisma.supplier.findMany({ orderBy: { name: 'asc' } }),
+      prisma.purchaseOrder.findMany({
+        orderBy: { createdAt: 'desc' },
+        include: { items: true, supplier: true, destinationBranch: true },
+      }),
+      prisma.goodsReceivedNote.findMany({ orderBy: { receivedAt: 'desc' } }),
+    ]);
+    res.json({ suppliers, purchaseOrders, grns });
+  } catch (err) {
+    next(err);
+  }
+});
+
+purchasesRouter.post(
+  '/orders',
+  requireCapability('canEditStockAndOrders'),
+  validateBody(createPoSchema),
+  async (req, res, next) => {
+    try {
+      const actor = req.user!;
+      const input = req.body as z.infer<typeof createPoSchema>;
+
+      const po = await prisma.$transaction(async (tx) => {
+        const supplier = await tx.supplier.findUniqueOrThrow({
+          where: { id: input.supplierId },
+        });
+        const itemsData = input.items.map((i) => ({
+          productId: i.productId,
+          orderedKg: i.orderedKg,
+          unitCostPerKg: i.unitCostPerKg,
+          lineTotalKes: Math.round(i.orderedKg * i.unitCostPerKg),
+        }));
+
+        const totalKes = itemsData.reduce((s, i) => s + i.lineTotalKes, 0);
+        const needsFinance = totalKes > env.APPROVAL_PO_THRESHOLD_KES;
+        const count = await tx.purchaseOrder.count();
+        const poNumber = `VB-PO-2026-${String(195 + count).padStart(4, '0')}`;
+
+        const created = await tx.purchaseOrder.create({
+          data: {
+            poNumber,
+            supplierId: supplier.id,
+            destinationBranchId: input.destinationBranchId,
+            expectedDate: new Date(input.expectedDate),
+            createdByName: actor.name,
+            status: needsFinance
+              ? PurchaseOrderStatus.PENDING_FINANCE_APPROVAL
+              : PurchaseOrderStatus.APPROVED,
+            approvedByName: needsFinance
+              ? undefined
+              : `Auto-approved (<= KSh ${env.APPROVAL_PO_THRESHOLD_KES.toLocaleString()})`,
+            totalKes,
+            notes: input.notes,
+            items: { create: itemsData },
+          },
+          include: { items: true },
+        });
+
+        if (needsFinance) {
+          await tx.approvalRequest.create({
+            data: {
+              type: ApprovalType.PO_OVER_250K,
+              title: `Approve PO ${poNumber} — ${supplier.name}`,
+              subtitle: `Total exceeds KSh ${env.APPROVAL_PO_THRESHOLD_KES.toLocaleString()} Finance approval threshold`,
+              metricBadge: `KSh ${totalKes.toLocaleString()}`,
+              requestedByName: actor.name,
+              requiredRole: Role.FINANCE,
+              status: ApprovalStatus.PENDING,
+              referenceId: created.id,
+              proposedAmount: totalKes,
+            },
+          });
+        }
+
+        await writeAuditLog(tx, {
+          actorId: actor.sub,
+          actorRole: actor.role,
+          actorName: actor.name,
+          module: 'purchases',
+          action: needsFinance ? 'PO_APPROVAL_REQUESTED' : 'PO_CREATED_APPROVED',
+          summary: `${poNumber} with ${supplier.name} (KSh ${totalKes.toLocaleString()}).`,
+          oldValue: 'Draft',
+          newValue: created.status,
+        });
+
+        return created;
+      });
+
+      res.status(201).json({ purchaseOrder: po });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+purchasesRouter.post(
+  '/grn',
+  requireCapability('canEditStockAndOrders'),
+  validateBody(grnSchema),
+  async (req, res, next) => {
+    try {
+      const actor = req.user!;
+      const input = req.body as z.infer<typeof grnSchema>;
+
+      if (!input.qualityPassed) {
+        throw new AppError(
+          422,
+          'QC_FAILED',
+          'Quality check failed — reject batch at dock or quarantine before stocking.'
+        );
+      }
+
+      const grn = await prisma.$transaction(async (tx) => {
+        const po = await tx.purchaseOrder.findUniqueOrThrow({
+          where: { id: input.poId },
+          include: { items: true, supplier: true },
+        });
+        if (po.status !== PurchaseOrderStatus.APPROVED) {
+          throw new AppError(
+            409,
+            'PO_NOT_APPROVED',
+            'Only Finance-approved Purchase Orders can be received.'
+          );
+        }
+
+        const primaryItem = po.items[0];
+        const unitCost = Number(primaryItem.unitCostPerKg);
+        const totalValueKes = Math.round(input.receivedWeightKg * unitCost);
+        const grnCount = await tx.goodsReceivedNote.count();
+        const batchCode = `NKR-GRN-${String(12 + grnCount).padStart(2, '0')}`;
+        const grnNumber = `VB-GRN-2026-${String(813 + grnCount).padStart(4, '0')}`;
+
+        await tx.stockBatch.create({
+          data: {
+            batchCode,
+            productId: primaryItem.productId,
+            branchId: po.destinationBranchId,
+            coldRoomId: input.coldRoomId,
+            initialKg: input.receivedWeightKg,
+            remainingKg: input.receivedWeightKg,
+            reservedKg: 0,
+            unitCostPerKg: unitCost,
+            receivedDate: new Date(),
+            expiryDate: new Date(input.expiryDate),
+            sourceType: 'grn',
+            qualityGrade: input.qualityGrade,
+          },
+        });
+
+        await tx.supplier.update({
+          where: { id: po.supplierId },
+          data: {
+            payableBalanceKes: Number(
+              (Number(po.supplier.payableBalanceKes) + totalValueKes).toFixed(2)
+            ),
+          },
+        });
+
+        await tx.purchaseOrder.update({
+          where: { id: po.id },
+          data: { status: PurchaseOrderStatus.RECEIVED },
+        });
+
+        const createdGrn = await tx.goodsReceivedNote.create({
+          data: {
+            grnNumber,
+            poId: po.id,
+            supplierId: po.supplierId,
+            coldRoomId: input.coldRoomId,
+            receivedByName: actor.name,
+            qualityPassed: true,
+            qualityGrade: input.qualityGrade,
+            tempAtIntakeC: input.tempAtIntakeC,
+            totalWeightKg: input.receivedWeightKg,
+            totalValueKes,
+            batchCode,
+            expiryDate: new Date(input.expiryDate),
+          },
+        });
+
+        await tx.financialLedgerEntry.create({
+          data: {
+            entryType: LedgerEntryType.SUPPLIER_GRN,
+            referenceCode: grnNumber,
+            amountKes: totalValueKes,
+            supplierId: po.supplierId,
+            branchId: po.destinationBranchId,
+            note: `GRN ${grnNumber} against ${po.poNumber}`,
+          },
+        });
+
+        await writeAuditLog(tx, {
+          actorId: actor.sub,
+          actorRole: actor.role,
+          actorName: actor.name,
+          module: 'purchases',
+          action: 'GRN_RECEIVED_STOCKED',
+          summary: `${grnNumber} stocked ${input.receivedWeightKg} kg (${batchCode}) & posted payable KSh ${totalValueKes.toLocaleString()}.`,
+          oldValue: `PO ${po.poNumber} APPROVED`,
+          newValue: `Batch ${batchCode} stocked`,
+        });
+
+        return createdGrn;
+      });
+
+      res.status(201).json({ grn });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+

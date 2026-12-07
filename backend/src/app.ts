@@ -1,0 +1,56 @@
+import cookieParser from 'cookie-parser';
+import cors from 'cors';
+import express from 'express';
+import helmet from 'helmet';
+import { env } from './config/env.js';
+import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
+import { approvalsRouter } from './routes/approvals.routes.js';
+import { authRouter } from './routes/auth.routes.js';
+import { bootstrapRouter } from './routes/bootstrap.routes.js';
+import { catalogRouter } from './routes/catalog.routes.js';
+import { customersRouter } from './routes/customers.routes.js';
+import { deliveriesRouter } from './routes/deliveries.routes.js';
+import { healthRouter } from './routes/health.routes.js';
+import { mpesaRouter } from './routes/mpesa.routes.js';
+import { ordersRouter } from './routes/orders.routes.js';
+import { paymentsRouter } from './routes/payments.routes.js';
+import { processingRouter } from './routes/processing.routes.js';
+import { purchasesRouter } from './routes/purchases.routes.js';
+import { reportsRouter } from './routes/reports.routes.js';
+import { stockRouter } from './routes/stock.routes.js';
+import { usersRouter } from './routes/users.routes.js';
+
+export function createApp() {
+  const app = express();
+
+  app.use(helmet());
+  app.use(
+    cors({
+      origin: env.CORS_ORIGIN.split(',').map((o) => o.trim()),
+      credentials: true,
+    })
+  );
+  app.use(cookieParser());
+  app.use(express.json({ limit: '1mb' }));
+
+  app.use('/api', healthRouter);
+  app.use('/api', bootstrapRouter);
+  app.use('/api/auth', authRouter);
+  app.use('/api/users', usersRouter);
+  app.use('/api/catalog', catalogRouter);
+  app.use('/api/orders', ordersRouter);
+  app.use('/api/stock', stockRouter);
+  app.use('/api/processing', processingRouter);
+  app.use('/api/purchases', purchasesRouter);
+  app.use('/api/deliveries', deliveriesRouter);
+  app.use('/api/customers', customersRouter);
+  app.use('/api/payments', mpesaRouter);
+  app.use('/api/payments', paymentsRouter);
+  app.use('/api/approvals', approvalsRouter);
+  app.use('/api/reports', reportsRouter);
+
+  app.use(notFoundHandler);
+  app.use(errorHandler);
+
+  return app;
+}

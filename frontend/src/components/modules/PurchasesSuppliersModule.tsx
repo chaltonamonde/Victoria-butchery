@@ -1,0 +1,653 @@
+import {
+  Check,
+  ClipboardCheck,
+  FileText,
+  PackagePlus,
+  Plus,
+  Star,
+  Truck,
+  X,
+} from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { useVictoriaStore } from '../../store/storeContext';
+import type { PurchaseOrder } from '../../types/domain';
+import {
+  formatKes,
+  formatKg,
+  formatNairobiTime,
+  PO_STATUS_META,
+} from '../../utils/formatters';
+import { ModalShell, StatusPill } from '../ui/MotionPrimitives';
+
+export function PurchasesSuppliersModule() {
+  const {
+    role,
+    roleMeta,
+    suppliers,
+    purchaseOrders,
+    grns,
+    products,
+    branches,
+    coldRooms,
+    approvals,
+    getSupplier,
+    getProduct,
+    getBranch,
+    getColdRoom,
+    createPurchaseOrder,
+    recordGoodsReceived,
+    resolveApproval,
+    openDocument,
+  } = useVictoriaStore();
+
+  const [poModalOpen, setPoModalOpen] = useState(false);
+  const [grnPo, setGrnPo] = useState<PurchaseOrder | null>(null);
+
+  const rawProducts = useMemo(() => products.filter((p) => p.isRawInput), [products]);
+
+  // Create PO form state
+  const [supplierId, setSupplierId] = useState(suppliers[0]?.id ?? '');
+  const [destinationBranchId, setDestinationBranchId] = useState('br-nakuru-hq');
+  const [expectedDate, setExpectedDate] = useState('2026-12-08');
+  const [productId, setProductId] = useState(rawProducts[0]?.id ?? 'prd-raw-beef');
+  const [orderedKg, setOrderedKg] = useState(400);
+  const [unitCostPerKg, setUnitCostPerKg] = useState(495);
+  const [poNotes, setPoNotes] = useState('');
+  const [poError, setPoError] = useState<string | null>(null);
+
+  // GRN form state
+  const [coldRoomId, setColdRoomId] = useState('cr-nakuru-carcass');
+  const [receivedWeightKg, setReceivedWeightKg] = useState(380);
+  const [tempAtIntakeC, setTempAtIntakeC] = useState(1.7);
+  const [qualityGrade, setQualityGrade] = useState<'Prime A' | 'Choice B' | 'Standard'>('Prime A');
+  const [qualityPassed, setQualityPassed] = useState(true);
+  const [expiryDate, setExpiryDate] = useState('2026-12-15');
+  const [grnError, setGrnError] = useState<string | null>(null);
+
+  const poPreviewTotal = orderedKg * unitCostPerKg;
+  const poNeedsFinance = poPreviewTotal > 250000;
+
+  const handlePoSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setPoError(null);
+    const res = createPurchaseOrder({
+      supplierId,
+      destinationBranchId,
+      expectedDate,
+      notes: poNotes,
+      items: [{ productId, orderedKg, unitCostPerKg }],
+    });
+    if (!res.ok) {
+      setPoError(res.message);
+      return;
+    }
+    setPoModalOpen(false);
+    setPoNotes('');
+  };
+
+  const handleGrnSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!grnPo) return;
+    setGrnError(null);
+    const res = recordGoodsReceived({
+      poId: grnPo.id,
+      coldRoomId,
+      receivedWeightKg,
+      tempAtIntakeC,
+      qualityGrade,
+      qualityPassed,
+      expiryDate,
+    });
+    if (!res.ok) {
+      setGrnError(res.message);
+      return;
+    }
+    setGrnPo(null);
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Suppliers Cards */}
+      <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        {suppliers.map((sup) => (
+          <div key={sup.id} className="vb-card vb-card-interactive rounded-2xl p-5 space-y-3">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <span className="text-[10px] font-mono" style={{ color: 'var(--vb-gold)' }}>
+                  {sup.code} · KRA {sup.kraPin}
+                </span>
+                <h3 className="font-display text-lg font-semibold leading-snug mt-0.5">
+                  {sup.name}
+                </h3>
+              </div>
+              <span
+                className="inline-flex items-center gap-1 text-xs font-semibold px-2 py-0.5 rounded-full border"
+                style={{
+                  borderColor: 'var(--vb-line-gold)',
+                  color: 'var(--vb-gold)',
+                  backgroundColor: 'var(--vb-gold-soft)',
+                }}
+              >
+                <Star className="w-3 h-3 fill-current" />
+                {sup.rating}
+              </span>
+            </div>
+            <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+              {sup.region} · {sup.specialty}
+            </p>
+            <div
+              className="pt-3 border-t flex items-center justify-between text-xs"
+              style={{ borderColor: 'var(--vb-line)' }}
+            >
+              <span style={{ color: 'var(--vb-text-soft)' }}>Payable Balance</span>
+              <span className="font-display text-base font-bold tabular-nums" style={{ color: 'var(--vb-gold)' }}>
+                {formatKes(sup.payableBalanceKes)}
+              </span>
+            </div>
+          </div>
+        ))}
+      </section>
+
+      {/* Toolbar */}
+      <div className="vb-card rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h3 className="font-display text-lg font-semibold">Purchase Orders &amp; Cold Intake</h3>
+          <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+            POs above KSh 250,000 require Finance Manager approval. Recording a GRN increases stock &amp; supplier payable.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          disabled={!roleMeta.canEditStockAndOrders}
+          onClick={() => {
+            setPoError(null);
+            setPoModalOpen(true);
+          }}
+          className="px-4 py-2.5 rounded-xl text-xs font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+          style={{ backgroundColor: 'var(--vb-wine)', color: '#f4e8dc' }}
+        >
+          <Plus className="w-4 h-4" />
+          New Purchase Order
+        </button>
+      </div>
+
+      {/* Purchase Orders List */}
+      <section className="space-y-3">
+        {purchaseOrders.map((po) => {
+          const sup = getSupplier(po.supplierId);
+          const branch = getBranch(po.destinationBranchId);
+          const meta = PO_STATUS_META[po.status];
+          const pendingApproval = approvals.find(
+            (a) => a.referenceId === po.id && a.status === 'pending'
+          );
+
+          return (
+            <div key={po.id} className="vb-card rounded-2xl p-5 space-y-3">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-display text-lg font-bold">{po.poNumber}</span>
+                    <StatusPill label={meta.label} tone={meta.tone} />
+                  </div>
+                  <p className="text-sm font-medium">
+                    {sup?.name} → {branch?.name}
+                  </p>
+                  <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+                    Raised by {po.createdBy} ({formatNairobiTime(po.createdAt)}) · Expected {po.expectedDate}
+                    {po.approvedBy ? ` · ${po.approvedBy}` : ''}
+                  </p>
+                </div>
+
+                <div className="text-left md:text-right">
+                  <p className="font-display text-2xl font-bold tabular-nums" style={{ color: 'var(--vb-gold)' }}>
+                    {formatKes(po.totalKes)}
+                  </p>
+                  <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+                    {po.items.map((i) => `${getProduct(i.productId)?.name} (${formatKg(i.orderedKg)})`).join(', ')}
+                  </p>
+                </div>
+              </div>
+
+              <div
+                className="pt-3 border-t flex flex-wrap items-center justify-between gap-2"
+                style={{ borderColor: 'var(--vb-line)' }}
+              >
+                <span className="text-xs" style={{ color: 'var(--vb-text-soft)' }}>
+                  {po.notes}
+                </span>
+
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => openDocument({ kind: 'purchase_order', poId: po.id })}
+                    className="px-3 py-1.5 rounded-lg text-xs font-semibold border inline-flex items-center gap-1.5 cursor-pointer"
+                    style={{
+                      borderColor: 'var(--vb-line-gold)',
+                      backgroundColor: 'var(--vb-gold-soft)',
+                      color: 'var(--vb-gold-bright)',
+                    }}
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    Print PO
+                  </button>
+                  {pendingApproval && (role === 'finance' || role === 'admin') && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => resolveApproval(pendingApproval.id, 'approved')}
+                        className="px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        style={{
+                          backgroundColor: 'var(--vb-success-soft)',
+                          color: 'var(--vb-success)',
+                          border: '1px solid rgba(70,196,134,0.35)',
+                        }}
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        Finance Approve
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => resolveApproval(pendingApproval.id, 'rejected')}
+                        className="px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        style={{
+                          backgroundColor: 'var(--vb-danger-soft)',
+                          color: 'var(--vb-danger)',
+                          border: '1px solid rgba(228,93,106,0.35)',
+                        }}
+                      >
+                        <X className="w-3.5 h-3.5" />
+                        Reject
+                      </button>
+                    </>
+                  )}
+
+                  {po.status === 'approved' && roleMeta.canEditStockAndOrders && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setGrnError(null);
+                        setReceivedWeightKg(po.items[0]?.orderedKg ?? 300);
+                        setGrnPo(po);
+                      }}
+                      className="px-3.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                      style={{ backgroundColor: 'var(--vb-wine)', color: '#f4e8dc' }}
+                    >
+                      <PackagePlus className="w-3.5 h-3.5" />
+                      Record Goods Received (GRN)
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </section>
+
+      {/* Recent Goods Received Notes */}
+      <section className="vb-card rounded-2xl p-5">
+        <div className="flex items-center gap-2 mb-3">
+          <ClipboardCheck className="w-4 h-4" style={{ color: 'var(--vb-gold)' }} />
+          <h3 className="font-display text-lg font-semibold">Goods Received Notes (GRN)</h3>
+        </div>
+        <div className="space-y-2.5">
+          {grns.map((g) => {
+            const sup = getSupplier(g.supplierId);
+            const room = getColdRoom(g.coldRoomId);
+            return (
+              <div
+                key={g.id}
+                className="p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs"
+                style={{
+                  backgroundColor: 'var(--vb-bg-elevated)',
+                  borderColor: 'var(--vb-line)',
+                }}
+              >
+                <div>
+                  <p className="font-semibold">
+                    {g.grnNumber} · Batch {g.batchCode} ({formatKg(g.totalWeightKg)})
+                  </p>
+                  <p style={{ color: 'var(--vb-text-muted)' }}>
+                    {sup?.name} → {room?.name} · Intake +{g.tempAtIntakeC}°C · Grade {g.qualityGrade} · Exp {g.expiryDate}
+                  </p>
+                </div>
+                <span className="font-bold tabular-nums" style={{ color: 'var(--vb-gold)' }}>
+                  Payable +{formatKes(g.totalValueKes)}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Create PO Modal */}
+      <ModalShell
+        open={poModalOpen}
+        onClose={() => setPoModalOpen(false)}
+        title="Raise Purchase Order"
+        subtitle="Orders above KSh 250,000 route automatically to Finance Manager for approval."
+      >
+        <form onSubmit={handlePoSubmit} className="space-y-4">
+          {poError && (
+            <div
+              className="p-3 rounded-xl border text-xs"
+              style={{
+                backgroundColor: 'var(--vb-danger-soft)',
+                borderColor: 'rgba(228,93,106,0.4)',
+                color: 'var(--vb-danger)',
+              }}
+            >
+              {poError}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold mb-1">Livestock / Meat Supplier</label>
+              <select
+                value={supplierId}
+                onChange={(e) => setSupplierId(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border text-sm"
+                style={{
+                  backgroundColor: 'var(--vb-bg-elevated)',
+                  borderColor: 'var(--vb-line)',
+                  color: 'var(--vb-text)',
+                }}
+              >
+                {suppliers.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name} ({s.region})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold mb-1">Receiving Hub</label>
+              <select
+                value={destinationBranchId}
+                onChange={(e) => setDestinationBranchId(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border text-sm"
+                style={{
+                  backgroundColor: 'var(--vb-bg-elevated)',
+                  borderColor: 'var(--vb-line)',
+                  color: 'var(--vb-text)',
+                }}
+              >
+                {branches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold mb-1">Carcass / Primal Line</label>
+              <select
+                value={productId}
+                onChange={(e) => {
+                  setProductId(e.target.value);
+                  const prod = getProduct(e.target.value);
+                  if (prod) setUnitCostPerKg(prod.standardCostPerKg);
+                }}
+                className="w-full px-3 py-2 rounded-xl border text-sm"
+                style={{
+                  backgroundColor: 'var(--vb-bg-elevated)',
+                  borderColor: 'var(--vb-line)',
+                  color: 'var(--vb-text)',
+                }}
+              >
+                {rawProducts.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold mb-1">Expected Delivery Date</label>
+              <input
+                type="date"
+                value={expectedDate}
+                onChange={(e) => setExpectedDate(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border text-sm"
+                style={{
+                  backgroundColor: 'var(--vb-bg-elevated)',
+                  borderColor: 'var(--vb-line)',
+                  color: 'var(--vb-text)',
+                }}
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold mb-1">Quantity (kg)</label>
+              <input
+                type="number"
+                min={10}
+                value={orderedKg}
+                onChange={(e) => setOrderedKg(Number(e.target.value))}
+                className="w-full px-3 py-2 rounded-xl border text-sm tabular-nums"
+                style={{
+                  backgroundColor: 'var(--vb-bg-elevated)',
+                  borderColor: 'var(--vb-line)',
+                  color: 'var(--vb-text)',
+                }}
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold mb-1">Agreed Price / kg (KSh)</label>
+              <input
+                type="number"
+                min={100}
+                value={unitCostPerKg}
+                onChange={(e) => setUnitCostPerKg(Number(e.target.value))}
+                className="w-full px-3 py-2 rounded-xl border text-sm tabular-nums"
+                style={{
+                  backgroundColor: 'var(--vb-bg-elevated)',
+                  borderColor: 'var(--vb-line)',
+                  color: 'var(--vb-text)',
+                }}
+              />
+            </div>
+          </div>
+
+          <div
+            className="p-3.5 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2"
+            style={{
+              backgroundColor: poNeedsFinance ? 'var(--vb-warning-soft)' : 'var(--vb-success-soft)',
+              borderColor: poNeedsFinance ? 'rgba(234,179,73,0.4)' : 'rgba(70,196,134,0.4)',
+            }}
+          >
+            <span>
+              {poNeedsFinance
+                ? 'Exceeds KSh 250,000 limit: will route to Finance Manager before GRN.'
+                : 'Within KSh 250,000 limit: auto-approved for supplier dispatch.'}
+            </span>
+            <strong className="font-display text-lg tabular-nums">{formatKes(poPreviewTotal)}</strong>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold mb-1">Sourcing Notes</label>
+            <input
+              type="text"
+              value={poNotes}
+              onChange={(e) => setPoNotes(e.target.value)}
+              placeholder="e.g. Chilled abattoir haulage, max +2°C on arrival"
+              className="w-full px-3 py-2 rounded-xl border text-sm"
+              style={{
+                backgroundColor: 'var(--vb-bg-elevated)',
+                borderColor: 'var(--vb-line)',
+                color: 'var(--vb-text)',
+              }}
+            />
+          </div>
+
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setPoModalOpen(false)}
+              className="px-4 py-2 rounded-xl border text-xs font-semibold cursor-pointer"
+              style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-text-muted)' }}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="px-5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+              style={{ backgroundColor: 'var(--vb-wine)', color: '#f4e8dc' }}
+            >
+              Submit Purchase Order
+            </button>
+          </div>
+        </form>
+      </ModalShell>
+
+      {/* Record GRN Modal */}
+      <ModalShell
+        open={Boolean(grnPo)}
+        onClose={() => setGrnPo(null)}
+        title={`Record Goods Received — ${grnPo?.poNumber ?? ''}`}
+        subtitle="Verifies weight & temperature, increases cold-room stock, creates batch + expiry, and logs supplier payable."
+      >
+        <form onSubmit={handleGrnSubmit} className="space-y-4">
+          {grnError && (
+            <div
+              className="p-3 rounded-xl border text-xs"
+              style={{
+                backgroundColor: 'var(--vb-danger-soft)',
+                borderColor: 'rgba(228,93,106,0.4)',
+                color: 'var(--vb-danger)',
+              }}
+            >
+              {grnError}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold mb-1">Target Cold Room</label>
+              <select
+                value={coldRoomId}
+                onChange={(e) => setColdRoomId(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border text-sm"
+                style={{
+                  backgroundColor: 'var(--vb-bg-elevated)',
+                  borderColor: 'var(--vb-line)',
+                  color: 'var(--vb-text)',
+                }}
+              >
+                {coldRooms.map((cr) => (
+                  <option key={cr.id} value={cr.id}>
+                    {cr.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold mb-1">Actual Weighed Intake (kg)</label>
+              <input
+                type="number"
+                min={1}
+                step="0.5"
+                value={receivedWeightKg}
+                onChange={(e) => setReceivedWeightKg(Number(e.target.value))}
+                className="w-full px-3 py-2 rounded-xl border text-sm tabular-nums"
+                style={{
+                  backgroundColor: 'var(--vb-bg-elevated)',
+                  borderColor: 'var(--vb-line)',
+                  color: 'var(--vb-text)',
+                }}
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold mb-1">Carcass Core Temp (°C)</label>
+              <input
+                type="number"
+                step="0.1"
+                value={tempAtIntakeC}
+                onChange={(e) => setTempAtIntakeC(Number(e.target.value))}
+                className="w-full px-3 py-2 rounded-xl border text-sm tabular-nums"
+                style={{
+                  backgroundColor: 'var(--vb-bg-elevated)',
+                  borderColor: 'var(--vb-line)',
+                  color: 'var(--vb-text)',
+                }}
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold mb-1">Quality Grade</label>
+              <select
+                value={qualityGrade}
+                onChange={(e) =>
+                  setQualityGrade(e.target.value as 'Prime A' | 'Choice B' | 'Standard')
+                }
+                className="w-full px-3 py-2 rounded-xl border text-sm"
+                style={{
+                  backgroundColor: 'var(--vb-bg-elevated)',
+                  borderColor: 'var(--vb-line)',
+                  color: 'var(--vb-text)',
+                }}
+              >
+                <option value="Prime A">Prime A</option>
+                <option value="Choice B">Choice B</option>
+                <option value="Standard">Standard</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold mb-1">Batch Expiry Date</label>
+              <input
+                type="date"
+                value={expiryDate}
+                onChange={(e) => setExpiryDate(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border text-sm"
+                style={{
+                  backgroundColor: 'var(--vb-bg-elevated)',
+                  borderColor: 'var(--vb-line)',
+                  color: 'var(--vb-text)',
+                }}
+              />
+            </div>
+
+            <div className="flex items-end pb-2">
+              <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={qualityPassed}
+                  onChange={(e) => setQualityPassed(e.target.checked)}
+                />
+                Hygiene, Veterinary Stamp &amp; Cold-Chain Passed
+              </label>
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setGrnPo(null)}
+              className="px-4 py-2 rounded-xl border text-xs font-semibold cursor-pointer"
+              style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-text-muted)' }}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="px-5 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              style={{ backgroundColor: 'var(--vb-wine)', color: '#f4e8dc' }}
+            >
+              <Truck className="w-3.5 h-3.5" />
+              Confirm GRN &amp; Stock Batch
+            </button>
+          </div>
+        </form>
+      </ModalShell>
+    </div>
+  );
+}
+

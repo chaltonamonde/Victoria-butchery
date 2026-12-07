@@ -1,0 +1,215 @@
+import { env } from '../config/env.js';
+import { AppError } from '../middleware/errorHandler.js';
+
+export function normalizeKenyanPhone(raw: string): string {
+  const digits = raw.replace(/[\s\-()+]/g, '');
+  let normalized = digits;
+
+  if (digits.startsWith('0') && digits.length === 10) {
+    normalized = `254${digits.slice(1)}`;
+  } else if (digits.startsWith('7') && digits.length === 9) {
+    normalized = `254${digits}`;
+  } else if (digits.startsWith('1') && digits.length === 9) {
+    normalized = `254${digits}`;
+  }
+
+  if (!/^254[71]\d{8}$/.test(normalized)) {
+    throw new AppError(
+      400,
+      'INVALID_KENYAN_PHONE',
+      'Enter a valid Safaricom/Kenyan mobile number (e.g. 0712345678 or 254712345678).'
+    );
+  }
+  return normalized;
+}
+
+export function formatDarajaTimestamp(date = new Date()): string {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Africa/Nairobi',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  }).formatToParts(date);
+
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '00';
+  return `${get('year')}${get('month')}${get('day')}${get('hour')}${get('minute')}${get('second')}`;
+}
+
+export function buildDarajaPassword(
+  shortcode: string,
+  passkey: string,
+  timestamp: string
+): string {
+  return Buffer.from(`${shortcode}${passkey}${timestamp}`).toString('base64');
+}
+
+function getDarajaBaseUrl(): string {
+  return env.MPESA_ENV === 'production'
+    ? 'https://api.safaricom.co.ke'
+    : 'https://sandbox.safaricom.co.ke';
+}
+
+export interface StkPushInitResult {
+  merchantRequestId: string;
+  checkoutRequestId: string;
+  customerMessage: string;
+  simulated: boolean;
+}
+
+export async function initiateDarajaStkPush(params: {
+  phone254: string;
+  amountKes: number;
+  accountReference: string;
+  transactionDesc: string;
+}): Promise<StkPushInitResult> {
+  const hasLiveCreds =
+    Boolean(env.MPESA_CONSUMER_KEY) &&
+    Boolean(env.MPESA_CONSUMER_SECRET) &&
+    Boolean(env.MPESA_PASSKEY);
+
+  if (!hasLiveCreds) {
+    if (!env.MPESA_SIMULATOR_ENABLED) {
+      throw new AppError(
+        503,
+        'MPESA_NOT_CONFIGURED',
+        'M-Pesa Daraja credentials are missing and simulator mode is disabled.'
+      );
+    }
+
+    const suffix = `${Date.now().toString(36).toUpperCase()}${Math.random()
+      .toString(36)
+      .slice(2, 6)
+      .toUpperCase()}`;
+
+    return {
+      merchantRequestId: `VB-MR-${suffix}`,
+      checkoutRequestId: `ws_CO_VB_${suffix}`,
+      customerMessage: `Simulated STK prompt queued for ${params.phone254} (KSh ${Math.round(
+        params.amountKes
+      ).toLocaleString()}).`,
+      simulated: true,
+    };
+  }
+
+  const baseUrl = getDarajaBaseUrl();
+  const basicAuth = Buffer.from(
+    `${env.MPESA_CONSUMER_KEY}:${env.MPESA_CONSUMER_SECRET}`
+  ).toString('base64');
+
+  const authRes = await fetch(
+    `${baseUrl}/oauth/v1/generate?grant_type=client_credentials`,
+    {
+      headers: { Authorization: `Basic ${basicAuth}` },
+    }
+  );
+  if (!authRes.ok) {
+    throw new AppError(502, 'DARAJA_AUTH_FAILED', 'Failed to obtain Safaricom Daraja OAuth token.');
+  }
+  const authJson = (await authRes.json()) as { access_token?: string };
+  if (!authJson.access_token) {
+    throw new AppError(502, 'DARAJA_AUTH_FAILED', 'Missing access_token in Daraja OAuth response.');
+  }
+
+  const timestamp = formatDarajaTimestamp();
+  const password = buildDarajaPassword(env.MPESA_SHORTCODE, env.MPESA_PASSKEY, timestamp);
+  const callbackUrl = env.MPESA_CALLBACK_TOKEN
+    ? `${env.MPESA_CALLBACK_URL}?token=${encodeURIComponent(env.MPESA_CALLBACK_TOKEN)}`
+    : env.MPESA_CALLBACK_URL;
+
+  const stkRes = await fetch(`${baseUrl}/mpesa/stkpush/v1/processrequest`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${authJson.access_token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      BusinessShortCode: env.MPESA_SHORTCODE,
+      Password: password,
+      Timestamp: timestamp,
+      TransactionType: 'CustomerPayBillOnline',
+      Amount: Math.max(1, Math.round(params.amountKes)),
+      PartyA: params.phone254,
+      PartyB: env.MPESA_SHORTCODE,
+      PhoneNumber: params.phone254,
+      CallBackURL: callbackUrl,
+      AccountReference: params.accountReference.slice(0, 12),
+      TransactionDesc: params.transactionDesc.slice(0, 13),
+    }),
+  });
+
+  const stkBody = (await stkRes.json()) as {
+    MerchantRequestID?: string;
+    CheckoutRequestID?: string;
+    CustomerMessage?: string;
+    errorMessage?: string;
+  };
+
+  if (!stkRes.ok || !stkBody.CheckoutRequestID || !stkBody.MerchantRequestID) {
+    throw new AppError(
+      502,
+      'DARAJA_STK_FAILED',
+      stkBody.errorMessage || 'Safaricom Daraja rejected the STK Push request.'
+    );
+  }
+
+  return {
+    merchantRequestId: stkBody.MerchantRequestID,
+    checkoutRequestId: stkBody.CheckoutRequestID,
+    customerMessage: stkBody.CustomerMessage || 'STK Push sent to customer phone.',
+    simulated: false,
+  };
+}
+
+export interface ParsedDarajaCallback {
+  checkoutRequestId: string;
+  merchantRequestId: string;
+  resultCode: number;
+  resultDesc: string;
+  amountKes?: number;
+  mpesaReceiptNumber?: string;
+  phoneNumber?: string;
+}
+
+export function parseDarajaCallback(body: unknown): ParsedDarajaCallback {
+  const stk = (
+    body as {
+      Body?: {
+        stkCallback?: {
+          MerchantRequestID?: string;
+          CheckoutRequestID?: string;
+          ResultCode?: number;
+          ResultDesc?: string;
+          CallbackMetadata?: {
+            Item?: { Name: string; Value?: string | number }[];
+          };
+        };
+      };
+    }
+  )?.Body?.stkCallback;
+
+  if (!stk || !stk.CheckoutRequestID || typeof stk.ResultCode !== 'number') {
+    throw new AppError(400, 'INVALID_DARAJA_CALLBACK', 'Malformed Daraja stkCallback payload.');
+  }
+
+  const items = stk.CallbackMetadata?.Item ?? [];
+  const findVal = (name: string) => items.find((i) => i.Name === name)?.Value;
+
+  const amountRaw = findVal('Amount');
+  const receiptRaw = findVal('MpesaReceiptNumber');
+  const phoneRaw = findVal('PhoneNumber');
+
+  return {
+    checkoutRequestId: stk.CheckoutRequestID,
+    merchantRequestId: stk.MerchantRequestID ?? '',
+    resultCode: stk.ResultCode,
+    resultDesc: stk.ResultDesc ?? '',
+    amountKes: amountRaw !== undefined ? Number(amountRaw) : undefined,
+    mpesaReceiptNumber: receiptRaw !== undefined ? String(receiptRaw) : undefined,
+    phoneNumber: phoneRaw !== undefined ? String(phoneRaw) : undefined,
+  };
+}
+
