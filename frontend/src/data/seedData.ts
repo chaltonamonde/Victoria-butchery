@@ -266,7 +266,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     reorderLevelKg: 2500,
     taxCategory: 'EXEMPT',
     etimsItemCode: 'KE-MEAT-0101',
-    imageUrl: './images/beef-primal.jpg',
+    imageUrl: '/images/beef-primal.jpg',
     tierPrices: {
       internal_branch: 525,
       key_supermarket: 560,
@@ -286,7 +286,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     reorderLevelKg: 900,
     taxCategory: 'EXEMPT',
     etimsItemCode: 'KE-MEAT-0201',
-    imageUrl: './images/goat-lamb.jpg',
+    imageUrl: '/images/goat-lamb.jpg',
     tierPrices: {
       internal_branch: 650,
       key_supermarket: 690,
@@ -306,7 +306,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     reorderLevelKg: 600,
     taxCategory: 'EXEMPT',
     etimsItemCode: 'KE-MEAT-0204',
-    imageUrl: './images/goat-lamb.jpg',
+    imageUrl: '/images/goat-lamb.jpg',
     tierPrices: {
       internal_branch: 685,
       key_supermarket: 730,
@@ -326,7 +326,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     reorderLevelKg: 320,
     taxCategory: 'EXEMPT',
     etimsItemCode: 'KE-MEAT-0112',
-    imageUrl: './images/beef-primal.jpg',
+    imageUrl: '/images/beef-primal.jpg',
     tierPrices: {
       internal_branch: 1050,
       key_supermarket: 1180,
@@ -346,7 +346,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     reorderLevelKg: 500,
     taxCategory: 'EXEMPT',
     etimsItemCode: 'KE-MEAT-0115',
-    imageUrl: './images/beef-primal.jpg',
+    imageUrl: '/images/beef-primal.jpg',
     tierPrices: {
       internal_branch: 810,
       key_supermarket: 895,
@@ -366,7 +366,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     reorderLevelKg: 850,
     taxCategory: 'EXEMPT',
     etimsItemCode: 'KE-MEAT-0120',
-    imageUrl: './images/beef-primal.jpg',
+    imageUrl: '/images/beef-primal.jpg',
     tierPrices: {
       internal_branch: 650,
       key_supermarket: 710,
@@ -386,7 +386,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     reorderLevelKg: 420,
     taxCategory: 'EXEMPT',
     etimsItemCode: 'KE-MEAT-0210',
-    imageUrl: './images/goat-lamb.jpg',
+    imageUrl: '/images/goat-lamb.jpg',
     tierPrices: {
       internal_branch: 820,
       key_supermarket: 890,
@@ -406,7 +406,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     reorderLevelKg: 240,
     taxCategory: 'EXEMPT',
     etimsItemCode: 'KE-MEAT-0222',
-    imageUrl: './images/goat-lamb.jpg',
+    imageUrl: '/images/goat-lamb.jpg',
     tierPrices: {
       internal_branch: 960,
       key_supermarket: 1090,
@@ -426,7 +426,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     reorderLevelKg: 350,
     taxCategory: 'VAT_16',
     etimsItemCode: 'KE-PROC-0301',
-    imageUrl: './images/value-added.jpg',
+    imageUrl: '/images/value-added.jpg',
     tierPrices: {
       internal_branch: 620,
       key_supermarket: 695,
@@ -446,7 +446,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     reorderLevelKg: 280,
     taxCategory: 'VAT_16',
     etimsItemCode: 'KE-PROC-0304',
-    imageUrl: './images/value-added.jpg',
+    imageUrl: '/images/value-added.jpg',
     tierPrices: {
       internal_branch: 1480,
       key_supermarket: 1650,
@@ -466,7 +466,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     reorderLevelKg: 400,
     taxCategory: 'VAT_16',
     etimsItemCode: 'KE-PROC-0309',
-    imageUrl: './images/value-added.jpg',
+    imageUrl: '/images/value-added.jpg',
     tierPrices: {
       internal_branch: 685,
       key_supermarket: 760,

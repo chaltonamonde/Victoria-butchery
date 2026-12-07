@@ -237,7 +237,7 @@ async function main() {
       reorderLevelKg: 2500,
       taxCategory: TaxCategory.EXEMPT,
       etimsItemCode: 'KE-MEAT-0101',
-      imageUrl: './images/beef-primal.jpg',
+      imageUrl: '/images/beef-primal.jpg',
       prices: { INTERNAL_BRANCH: 525, KEY_SUPERMARKET: 560, CORPORATE_HOTEL: 585, SMALL_BUTCHERY: 545 },
     },
     {
@@ -251,7 +251,7 @@ async function main() {
       reorderLevelKg: 900,
       taxCategory: TaxCategory.EXEMPT,
       etimsItemCode: 'KE-MEAT-0201',
-      imageUrl: './images/goat-lamb.jpg',
+      imageUrl: '/images/goat-lamb.jpg',
       prices: { INTERNAL_BRANCH: 650, KEY_SUPERMARKET: 690, CORPORATE_HOTEL: 720, SMALL_BUTCHERY: 675 },
     },
     {
@@ -265,7 +265,7 @@ async function main() {
       reorderLevelKg: 320,
       taxCategory: TaxCategory.EXEMPT,
       etimsItemCode: 'KE-MEAT-0112',
-      imageUrl: './images/beef-primal.jpg',
+      imageUrl: '/images/beef-primal.jpg',
       prices: { INTERNAL_BRANCH: 1050, KEY_SUPERMARKET: 1180, CORPORATE_HOTEL: 1290, SMALL_BUTCHERY: 1140 },
     },
     {
@@ -279,7 +279,7 @@ async function main() {
       reorderLevelKg: 500,
       taxCategory: TaxCategory.EXEMPT,
       etimsItemCode: 'KE-MEAT-0115',
-      imageUrl: './images/beef-primal.jpg',
+      imageUrl: '/images/beef-primal.jpg',
       prices: { INTERNAL_BRANCH: 810, KEY_SUPERMARKET: 895, CORPORATE_HOTEL: 960, SMALL_BUTCHERY: 860 },
     },
     {
@@ -293,7 +293,7 @@ async function main() {
       reorderLevelKg: 420,
       taxCategory: TaxCategory.EXEMPT,
       etimsItemCode: 'KE-MEAT-0210',
-      imageUrl: './images/goat-lamb.jpg',
+      imageUrl: '/images/goat-lamb.jpg',
       prices: { INTERNAL_BRANCH: 820, KEY_SUPERMARKET: 890, CORPORATE_HOTEL: 940, SMALL_BUTCHERY: 865 },
     },
     {
@@ -307,7 +307,7 @@ async function main() {
       reorderLevelKg: 350,
       taxCategory: TaxCategory.VAT_16,
       etimsItemCode: 'KE-PROC-0301',
-      imageUrl: './images/value-added.jpg',
+      imageUrl: '/images/value-added.jpg',
       prices: { INTERNAL_BRANCH: 620, KEY_SUPERMARKET: 695, CORPORATE_HOTEL: 730, SMALL_BUTCHERY: 670 },
     },
   ];

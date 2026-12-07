@@ -163,7 +163,7 @@ export function StockColdRoomsModule() {
         {(['beef', 'goat_lamb', 'value_added'] as ProductCategory[]).map((cat) => {
           const catProducts = products.filter((p) => p.category === cat);
           const catTotalKg = catProducts.reduce((s, p) => s + getTotalStockKg(p.id), 0);
-          const heroImg = catProducts[0]?.imageUrl ?? './images/beef-primal.jpg';
+          const heroImg = catProducts[0]?.imageUrl ?? '/images/beef-primal.jpg';
           const active = categoryFilter === cat;
 
           return (

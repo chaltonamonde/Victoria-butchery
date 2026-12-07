@@ -36,6 +36,7 @@
 - [x] M-Pesa Daraja STK Push + idempotent callback reconciliation + sandbox simulator
 - [x] KRA eTIMS payload adapter & Tax Invoice payload preview
 - [x] Vite chunk splitting, Vercel + EU-Frankfurt Docker/Railway/Render deployment configs & Bearer fallback
+- [x] Unified root `vercel.json` (Vercel Services) combining `frontend` + `backend` as one project
 
 ## Post-Launch / Optional Next Milestones
 - [ ] Run `npx prisma migrate deploy && npm run prisma:seed` against live PostgreSQL/Neon EU instance

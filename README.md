@@ -52,11 +52,11 @@ Seeded development accounts (default dev password in `SEED_STAFF_PASSWORD` or `V
 - **Procurement Officer:** `brian.ochieng@victoriabutchery.co.ke`
 - **Cashier:** `mercy.chebet@victoriabutchery.co.ke`
 
-## Production Deployment (Vercel + EU-Frankfurt + Neon/Supabase)
-1. **PostgreSQL (Neon or Supabase EU-Frankfurt):** Create a database and copy the pooled connection string to `DATABASE_URL`.
-2. **Backend (Railway EU or Render Frankfurt via [Dockerfile](backend/Dockerfile) / [railway.toml](backend/railway.toml) / [render.yaml](backend/render.yaml)):**
-   - Set `NODE_ENV=production`, `DATABASE_URL`, `JWT_SECRET`, `CORS_ORIGIN=https://app.victoriabutchery.co.ke` (your Vercel URL), `MPESA_SIMULATOR_ENABLED=false`, and Daraja / KRA eTIMS environment secrets (`backend/.env.example`).
-   - Attach a custom subdomain (`api.victoriabutchery.co.ke`) so `httpOnly` cookies work first-party alongside the Bearer token fallback.
-3. **Frontend (Vercel via [vercel.json](frontend/vercel.json)):**
-   - Set Root Directory to `frontend`, add `VITE_API_URL=https://api.victoriabutchery.co.ke/api` and `VITE_DEMO_MODE=false`.
+## Production Deployment (Single Vercel Services Project + Neon PostgreSQL)
+1. **PostgreSQL (Neon EU-Frankfurt):** Create a Neon database and copy the pooled connection string to `DATABASE_URL` (and direct string to `DIRECT_URL` when running `npx prisma migrate deploy && npm run prisma:seed`).
+2. **Single Vercel Project (Root [vercel.json](vercel.json)):**
+   - Import the repository root (`.`) as **one Vercel project** — Vercel Services detects `frontend` (`framework: "vite"`, `outputDirectory: "dist"`) and `backend` (`framework: "express"`, `entrypoint: "src/server.ts"`), exposing `/api/*` via `backend` and `/*` via `frontend` on one domain.
+   - Add Project Environment Variables in Vercel: `DATABASE_URL`, `JWT_SECRET`, `MPESA_ENV`, `MPESA_SIMULATOR_ENABLED`, `KRA_ETIMS_ENABLED`, plus optional Daraja/eTIMS credentials (`backend/.env.example`) and optional `VITE_DEMO_MODE=false`.
+   - Local full-stack testing with Vercel routing: run `vercel dev` from the repo root.
+3. **Alternative Split Hosting (Optional):** `backend/` also ships with [Dockerfile](backend/Dockerfile), [railway.toml](backend/railway.toml), and [render.yaml](backend/render.yaml) for standalone EU-Frankfurt container hosting (`CORS_ORIGIN`, `VITE_API_URL`).
 

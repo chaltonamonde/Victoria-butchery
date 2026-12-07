@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.5.1-vercel-services] - 2026-12-07
+### Added & Changed
+- **Unified Single-Project Vercel Services (`vercel.json`):** Added root `vercel.json` combining `backend` (`framework: "express"`, `entrypoint: "src/server.ts"`) and `frontend` (`framework: "vite"`, `outputDirectory: "dist"`) into a single Vercel project routing `/api/(.*)` to `backend` and `/(.*)` to `frontend`, and removed legacy `frontend/vercel.json`.
+- **Serverless Express & Same-Origin Routing:** Exported Express `app` cleanly in `backend/src/server.ts` (gating `app.listen` behind `!process.env.VERCEL`), fixed `start` / `Dockerfile` paths to `dist/src/server.js`, added `postinstall: "prisma generate"`, reused global `PrismaClient` across warm production serverless instances, and trusted same-project Vercel URLs (`VERCEL_URL`, `VERCEL_BRANCH_URL`, `VERCEL_PROJECT_PRODUCTION_URL`) in `app.ts` and `env.ts`.
+- **Frontend Same-Origin API & Vite Proxy:** Updated `frontend/src/api/victoriaApi.ts` to default `API_BASE` to `/api`, changed Vite `base` to `/` with a `/api -> http://localhost:4000` dev proxy in `frontend/vite.config.ts`, and normalized asset paths to `/images/...`.
+
 ## [0.5.0-phase4] - 2026-12-07
 ### Added
 - **Safaricom M-Pesa Daraja STK Push & Webhook Reconciliation:** Added `MpesaStkRequest` model in `schema.prisma`, `backend/src/lib/daraja.ts`, and `backend/src/routes/mpesa.routes.ts` (`/api/payments/mpesa/stk-push`, idempotent `/api/payments/mpesa/callback`, and gated sandbox simulator `/api/payments/mpesa/simulate-callback`), plus STK Push & Simulator UI in `PaymentsCashierModule.tsx`.

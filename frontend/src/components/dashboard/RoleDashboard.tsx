@@ -318,7 +318,7 @@ export function RoleDashboard() {
 
           <div className="lg:col-span-4 relative min-h-[190px] lg:min-h-full">
             <img
-              src="./images/nakuru-plant.jpg"
+              src="/images/nakuru-plant.jpg"
               alt="Victoria Butchery Nakuru Central Processing Plant & Cold Rooms"
               className="absolute inset-0 w-full h-full object-cover"
             />

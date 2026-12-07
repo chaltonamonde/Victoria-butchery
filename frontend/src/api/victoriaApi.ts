@@ -29,9 +29,15 @@ import type {
   WastageAdjustment,
 } from '../types/domain';
 
+const configuredApiUrl = (import.meta.env.VITE_API_URL as string | undefined)?.trim();
 const API_BASE =
-  (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/+$/, '') ||
-  'http://localhost:4000/api';
+  configuredApiUrl &&
+  !(
+    import.meta.env.PROD &&
+    /^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(configuredApiUrl)
+  )
+    ? configuredApiUrl.replace(/\/+$/, '')
+    : '/api';
 
 let sessionBearerToken: string | null = null;
 
@@ -168,7 +174,7 @@ export function mapBootstrapResponse(raw: Record<string, unknown[]>): ApiBootstr
       reorderLevelKg: Number(p.reorderLevelKg),
       taxCategory: p.taxCategory === 'VAT_16' ? 'VAT_16' : 'EXEMPT',
       etimsItemCode: p.etimsItemCode,
-      imageUrl: p.imageUrl || './images/beef-primal.jpg',
+      imageUrl: p.imageUrl || '/images/beef-primal.jpg',
       tierPrices,
     };
   });

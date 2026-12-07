@@ -1,14 +1,21 @@
 import dotenv from 'dotenv';
 import { z } from 'zod';
 
-dotenv.config();
-
 const isTest = process.env.NODE_ENV === 'test' || Boolean(process.env.VITEST);
+if (!isTest) {
+  dotenv.config();
+}
+
+const vercelPublicHost =
+  process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL;
+const defaultCallbackUrl = vercelPublicHost
+  ? `https://${vercelPublicHost.replace(/^https?:\/\//, '')}/api/payments/mpesa/callback`
+  : 'http://localhost:4000/api/payments/mpesa/callback';
 
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().positive().default(4000),
-  CORS_ORIGIN: z.string().default('http://localhost:5173'),
+  CORS_ORIGIN: z.string().default('http://localhost:5173,http://localhost:3000'),
   DATABASE_URL: z
     .string()
     .min(1, 'DATABASE_URL is required')
@@ -33,7 +40,7 @@ const envSchema = z.object({
   MPESA_CONSUMER_SECRET: z.string().default(''),
   MPESA_SHORTCODE: z.string().default('174379'),
   MPESA_PASSKEY: z.string().default(''),
-  MPESA_CALLBACK_URL: z.string().default('http://localhost:4000/api/payments/mpesa/callback'),
+  MPESA_CALLBACK_URL: z.string().default(defaultCallbackUrl),
   MPESA_CALLBACK_TOKEN: z.string().default(''),
   MPESA_SIMULATOR_ENABLED: z
     .string()
@@ -51,7 +58,19 @@ const envSchema = z.object({
   KRA_ETIMS_API_URL: z.string().default('https://etims-api-sbx.kra.go.ke/etims-api'),
 });
 
-const parsed = envSchema.safeParse(process.env);
+const rawEnv = isTest
+  ? {
+      ...process.env,
+      NODE_ENV: 'test',
+      MPESA_CALLBACK_TOKEN: '',
+      MPESA_CONSUMER_KEY: '',
+      MPESA_CONSUMER_SECRET: '',
+      MPESA_PASSKEY: '',
+      MPESA_SIMULATOR_ENABLED: 'true',
+    }
+  : process.env;
+
+const parsed = envSchema.safeParse(rawEnv);
 
 if (!parsed.success) {
   console.error('Invalid environment configuration:', parsed.error.flatten().fieldErrors);
