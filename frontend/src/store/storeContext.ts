@@ -142,10 +142,14 @@ export interface ActionResult {
 
 export interface VictoriaStoreContextValue {
   sessionMode: 'demo' | 'live';
+  isDemoModeAllowed: boolean;
+  isAuthChecking: boolean;
   liveUser: LiveAuthUser | null;
   isSyncingApi: boolean;
   loginToLiveServer: (email: string, password: string) => Promise<void>;
   logoutToDemo: () => Promise<void>;
+  changeOwnPassword: (currentPassword: string, newPassword: string) => Promise<void>;
+  resetUserPassword: (userId: string, password: string) => Promise<void>;
   role: RoleId;
   roleMeta: RoleDefinition;
   setRole: (role: RoleId) => void;

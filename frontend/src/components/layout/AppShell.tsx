@@ -6,6 +6,7 @@ import {
   CreditCard,
   Factory,
   History,
+  KeyRound,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -27,6 +28,7 @@ import { ROLE_DEFINITIONS } from '../../data/seedData';
 import { useVictoriaStore } from '../../store/storeContext';
 import type { ModuleId, RoleId } from '../../types/domain';
 import { VictoriaCrest } from '../brand/VictoriaCrest';
+import { ChangePasswordModal } from '../auth/ChangePasswordModal';
 import { LiveLoginModal } from '../auth/LiveLoginModal';
 import { SkeletonDashboard, StatusPill, ToastStack } from '../ui/MotionPrimitives';
 
@@ -55,6 +57,7 @@ const ROLE_ORDER: RoleId[] = ['ops', 'finance', 'procurement', 'cashier', 'admin
 export function AppShell({ children }: { children: ReactNode }) {
   const {
     sessionMode,
+    isDemoModeAllowed,
     liveUser,
     isSyncingApi,
     logoutToDemo,
@@ -75,6 +78,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [loginModalOpen, setLoginModalOpen] = useState(false);
+  const [changePwdOpen, setChangePwdOpen] = useState(false);
 
   const visibleNav = NAV_ITEMS.filter((item) => roleMeta.allowedModules.includes(item.id));
   const primaryMobileNav = visibleNav.slice(0, 4);
@@ -230,19 +234,34 @@ export function AppShell({ children }: { children: ReactNode }) {
               </button>
             </>
           ) : (
-            <button
-              type="button"
-              onClick={() => void logoutToDemo()}
-              className="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-xl text-xs font-semibold border transition-colors cursor-pointer"
-              style={{
-                borderColor: 'rgba(228,93,106,0.4)',
-                color: 'var(--vb-danger)',
-                backgroundColor: 'var(--vb-danger-soft)',
-              }}
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              Sign Out ({liveUser?.role})
-            </button>
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={() => setChangePwdOpen(true)}
+                className="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-xl text-xs font-semibold border transition-colors cursor-pointer"
+                style={{
+                  borderColor: 'var(--vb-line-gold)',
+                  color: 'var(--vb-gold)',
+                  backgroundColor: 'var(--vb-gold-soft)',
+                }}
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                Change Password
+              </button>
+              <button
+                type="button"
+                onClick={() => void logoutToDemo()}
+                className="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-xl text-xs font-semibold border transition-colors cursor-pointer"
+                style={{
+                  borderColor: 'rgba(228,93,106,0.4)',
+                  color: 'var(--vb-danger)',
+                  backgroundColor: 'var(--vb-danger-soft)',
+                }}
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Sign Out ({liveUser?.role})
+              </button>
+            </div>
           )}
         </div>
       </aside>
@@ -288,6 +307,18 @@ export function AppShell({ children }: { children: ReactNode }) {
                     tone="success"
                     pulse
                   />
+                  <button
+                    type="button"
+                    onClick={() => setChangePwdOpen(true)}
+                    className="px-3 py-1.5 rounded-xl text-xs font-semibold border inline-flex items-center gap-1.5 cursor-pointer"
+                    style={{
+                      borderColor: 'var(--vb-line-gold)',
+                      color: 'var(--vb-gold)',
+                    }}
+                  >
+                    <KeyRound className="w-3.5 h-3.5" />
+                    Password
+                  </button>
                   <button
                     type="button"
                     onClick={() => void logoutToDemo()}
@@ -502,24 +533,27 @@ export function AppShell({ children }: { children: ReactNode }) {
                 );
               })}
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                resetDemoData();
-                setMobileMenuOpen(false);
-              }}
-              className="w-full py-2.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2"
-              style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-text-muted)' }}
-            >
-              <ClipboardCheck className="w-4 h-4" />
-              Reset Nakuru Demo Data
-            </button>
+            {isDemoModeAllowed && sessionMode === 'demo' && (
+              <button
+                type="button"
+                onClick={() => {
+                  resetDemoData();
+                  setMobileMenuOpen(false);
+                }}
+                className="w-full py-2.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2"
+                style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-text-muted)' }}
+              >
+                <ClipboardCheck className="w-4 h-4" />
+                Reset Nakuru Demo Data
+              </button>
+            )}
           </div>
         </div>
       )}
 
       <ToastStack toasts={toasts} onDismiss={dismissToast} />
       <LiveLoginModal open={loginModalOpen} onClose={() => setLoginModalOpen(false)} />
+      <ChangePasswordModal open={changePwdOpen} onClose={() => setChangePwdOpen(false)} />
     </div>
   );
 }

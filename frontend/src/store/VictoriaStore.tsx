@@ -84,12 +84,15 @@ import type {
 } from '../types/domain';
 import { formatKes, formatKg } from '../utils/formatters';
 
+const IS_DEMO_MODE_ALLOWED = import.meta.env.VITE_DEMO_MODE !== 'false';
+
 function makeId(prefix: string): string {
   return `${prefix}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
 export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
   const [sessionMode, setSessionMode] = useState<'demo' | 'live'>('demo');
+  const [isAuthChecking, setIsAuthChecking] = useState(true);
   const [liveUser, setLiveUser] = useState<LiveAuthUser | null>(null);
   const [isSyncingApi, setIsSyncingApi] = useState(false);
   const [role, setRoleState] = useState<RoleId>('ops');
@@ -104,26 +107,56 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
     }
   });
 
-  const [branches, setBranches] = useState<Branch[]>(INITIAL_BRANCHES);
-  const [coldRooms, setColdRooms] = useState<ColdRoom[]>(INITIAL_COLD_ROOMS);
-  const [products, setProducts] = useState<Product[]>(INITIAL_PRODUCTS);
-  const [stockBatches, setStockBatches] = useState<StockBatch[]>(INITIAL_STOCK_BATCHES);
-  const [customers, setCustomers] = useState<Customer[]>(INITIAL_CUSTOMERS);
-  const [orders, setOrders] = useState<Order[]>(INITIAL_ORDERS);
-  const [processingRuns, setProcessingRuns] = useState<ProcessingRun[]>(INITIAL_PROCESSING_RUNS);
-  const [suppliers, setSuppliers] = useState<Supplier[]>(INITIAL_SUPPLIERS);
-  const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrder[]>(INITIAL_PURCHASE_ORDERS);
-  const [grns, setGrns] = useState<GoodsReceivedNote[]>(INITIAL_GRNS);
-  const [wastageAdjustments, setWastageAdjustments] = useState<WastageAdjustment[]>(
-    INITIAL_WASTAGE_ADJUSTMENTS
+  const [branches, setBranches] = useState<Branch[]>(
+    IS_DEMO_MODE_ALLOWED ? INITIAL_BRANCHES : []
   );
-  const [deliveries, setDeliveries] = useState<DeliveryDispatch[]>(INITIAL_DELIVERIES);
-  const [payments, setPayments] = useState<PaymentRecord[]>(INITIAL_PAYMENTS);
+  const [coldRooms, setColdRooms] = useState<ColdRoom[]>(
+    IS_DEMO_MODE_ALLOWED ? INITIAL_COLD_ROOMS : []
+  );
+  const [products, setProducts] = useState<Product[]>(
+    IS_DEMO_MODE_ALLOWED ? INITIAL_PRODUCTS : []
+  );
+  const [stockBatches, setStockBatches] = useState<StockBatch[]>(
+    IS_DEMO_MODE_ALLOWED ? INITIAL_STOCK_BATCHES : []
+  );
+  const [customers, setCustomers] = useState<Customer[]>(
+    IS_DEMO_MODE_ALLOWED ? INITIAL_CUSTOMERS : []
+  );
+  const [orders, setOrders] = useState<Order[]>(IS_DEMO_MODE_ALLOWED ? INITIAL_ORDERS : []);
+  const [processingRuns, setProcessingRuns] = useState<ProcessingRun[]>(
+    IS_DEMO_MODE_ALLOWED ? INITIAL_PROCESSING_RUNS : []
+  );
+  const [suppliers, setSuppliers] = useState<Supplier[]>(
+    IS_DEMO_MODE_ALLOWED ? INITIAL_SUPPLIERS : []
+  );
+  const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrder[]>(
+    IS_DEMO_MODE_ALLOWED ? INITIAL_PURCHASE_ORDERS : []
+  );
+  const [grns, setGrns] = useState<GoodsReceivedNote[]>(
+    IS_DEMO_MODE_ALLOWED ? INITIAL_GRNS : []
+  );
+  const [wastageAdjustments, setWastageAdjustments] = useState<WastageAdjustment[]>(
+    IS_DEMO_MODE_ALLOWED ? INITIAL_WASTAGE_ADJUSTMENTS : []
+  );
+  const [deliveries, setDeliveries] = useState<DeliveryDispatch[]>(
+    IS_DEMO_MODE_ALLOWED ? INITIAL_DELIVERIES : []
+  );
+  const [payments, setPayments] = useState<PaymentRecord[]>(
+    IS_DEMO_MODE_ALLOWED ? INITIAL_PAYMENTS : []
+  );
   const [mpesaRequests, setMpesaRequests] = useState<MpesaStkRequestItem[]>([]);
-  const [expenses, setExpenses] = useState<ExpenseRecord[]>(INITIAL_EXPENSES);
-  const [staffUsers, setStaffUsers] = useState<StaffUser[]>(INITIAL_USERS);
-  const [approvals, setApprovals] = useState<ApprovalRequest[]>(INITIAL_APPROVALS);
-  const [auditLog, setAuditLog] = useState<AuditEntry[]>(INITIAL_AUDIT_LOG);
+  const [expenses, setExpenses] = useState<ExpenseRecord[]>(
+    IS_DEMO_MODE_ALLOWED ? INITIAL_EXPENSES : []
+  );
+  const [staffUsers, setStaffUsers] = useState<StaffUser[]>(
+    IS_DEMO_MODE_ALLOWED ? INITIAL_USERS : []
+  );
+  const [approvals, setApprovals] = useState<ApprovalRequest[]>(
+    IS_DEMO_MODE_ALLOWED ? INITIAL_APPROVALS : []
+  );
+  const [auditLog, setAuditLog] = useState<AuditEntry[]>(
+    IS_DEMO_MODE_ALLOWED ? INITIAL_AUDIT_LOG : []
+  );
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [activeDocument, setActiveDocument] = useState<PrintableDocument | null>(null);
 
@@ -183,7 +216,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
 
   const setRole = useCallback(
     (nextRole: RoleId) => {
-      if (sessionMode === 'live') {
+      if (!IS_DEMO_MODE_ALLOWED || sessionMode === 'live') {
         pushToast({
           tone: 'warning',
           title: 'Demo Switcher Disabled in Live Mode',
@@ -1525,8 +1558,33 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
     [appendAudit, role, staffUsers]
   );
 
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const me = await victoriaApi.fetchMe();
+        if (cancelled) return;
+        const bootstrap = await victoriaApi.fetchBootstrap();
+        if (cancelled) return;
+        applyBootstrapState(bootstrap);
+        setLiveUser(me.user);
+        setSessionMode('live');
+        setRoleState(mapServerRole(me.user.role));
+      } catch {
+        // No active httpOnly session cookie yet
+      } finally {
+        if (!cancelled) {
+          setIsAuthChecking(false);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [applyBootstrapState]);
+
   const resetDemoData = useCallback(() => {
-    if (sessionMode === 'live') return;
+    if (!IS_DEMO_MODE_ALLOWED || sessionMode === 'live') return;
     setBranches(INITIAL_BRANCHES);
     setProducts(INITIAL_PRODUCTS);
     setColdRooms(INITIAL_COLD_ROOMS);
@@ -1585,32 +1643,79 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
     }
     setSessionMode('demo');
     setLiveUser(null);
-    setBranches(INITIAL_BRANCHES);
-    setProducts(INITIAL_PRODUCTS);
-    setColdRooms(INITIAL_COLD_ROOMS);
-    setStockBatches(INITIAL_STOCK_BATCHES);
-    setCustomers(INITIAL_CUSTOMERS);
-    setOrders(INITIAL_ORDERS);
-    setProcessingRuns(INITIAL_PROCESSING_RUNS);
-    setSuppliers(INITIAL_SUPPLIERS);
-    setPurchaseOrders(INITIAL_PURCHASE_ORDERS);
-    setGrns(INITIAL_GRNS);
-    setWastageAdjustments(INITIAL_WASTAGE_ADJUSTMENTS);
-    setDeliveries(INITIAL_DELIVERIES);
-    setPayments(INITIAL_PAYMENTS);
+    setBranches(IS_DEMO_MODE_ALLOWED ? INITIAL_BRANCHES : []);
+    setProducts(IS_DEMO_MODE_ALLOWED ? INITIAL_PRODUCTS : []);
+    setColdRooms(IS_DEMO_MODE_ALLOWED ? INITIAL_COLD_ROOMS : []);
+    setStockBatches(IS_DEMO_MODE_ALLOWED ? INITIAL_STOCK_BATCHES : []);
+    setCustomers(IS_DEMO_MODE_ALLOWED ? INITIAL_CUSTOMERS : []);
+    setOrders(IS_DEMO_MODE_ALLOWED ? INITIAL_ORDERS : []);
+    setProcessingRuns(IS_DEMO_MODE_ALLOWED ? INITIAL_PROCESSING_RUNS : []);
+    setSuppliers(IS_DEMO_MODE_ALLOWED ? INITIAL_SUPPLIERS : []);
+    setPurchaseOrders(IS_DEMO_MODE_ALLOWED ? INITIAL_PURCHASE_ORDERS : []);
+    setGrns(IS_DEMO_MODE_ALLOWED ? INITIAL_GRNS : []);
+    setWastageAdjustments(IS_DEMO_MODE_ALLOWED ? INITIAL_WASTAGE_ADJUSTMENTS : []);
+    setDeliveries(IS_DEMO_MODE_ALLOWED ? INITIAL_DELIVERIES : []);
+    setPayments(IS_DEMO_MODE_ALLOWED ? INITIAL_PAYMENTS : []);
     setMpesaRequests([]);
-    setExpenses(INITIAL_EXPENSES);
-    setStaffUsers(INITIAL_USERS);
-    setApprovals(INITIAL_APPROVALS);
-    setAuditLog(INITIAL_AUDIT_LOG);
+    setExpenses(IS_DEMO_MODE_ALLOWED ? INITIAL_EXPENSES : []);
+    setStaffUsers(IS_DEMO_MODE_ALLOWED ? INITIAL_USERS : []);
+    setApprovals(IS_DEMO_MODE_ALLOWED ? INITIAL_APPROVALS : []);
+    setAuditLog(IS_DEMO_MODE_ALLOWED ? INITIAL_AUDIT_LOG : []);
+    setActiveDocument(null);
     setRoleState('ops');
     setActiveModuleState('dashboard');
     pushToast({
       tone: 'info',
-      title: 'Returned to Demo Mode',
-      description: 'Client preview data restored.',
+      title: IS_DEMO_MODE_ALLOWED ? 'Returned to Demo Mode' : 'Signed Out',
+      description: IS_DEMO_MODE_ALLOWED
+        ? 'Client preview data restored.'
+        : 'Staff session closed cleanly.',
     });
   }, [pushToast]);
+
+  const changeOwnPassword = useCallback(
+    async (currentPassword: string, newPassword: string) => {
+      if (sessionMode !== 'live') {
+        throw new Error('Connect to the live PostgreSQL API first to update your password.');
+      }
+      setIsSyncingApi(true);
+      try {
+        await victoriaApi.changeOwnPassword(currentPassword, newPassword);
+        const fresh = await victoriaApi.fetchBootstrap();
+        applyBootstrapState(fresh);
+        pushToast({
+          tone: 'success',
+          title: 'Password Updated',
+          description: 'Your personal Victoria Butchery login password has been changed.',
+        });
+      } finally {
+        setIsSyncingApi(false);
+      }
+    },
+    [applyBootstrapState, pushToast, sessionMode]
+  );
+
+  const resetUserPassword = useCallback(
+    async (userId: string, password: string) => {
+      if (sessionMode !== 'live') {
+        throw new Error('Connect to the live PostgreSQL API as Admin to reset staff passwords.');
+      }
+      setIsSyncingApi(true);
+      try {
+        const res = await victoriaApi.resetUserPassword(userId, password);
+        const fresh = await victoriaApi.fetchBootstrap();
+        applyBootstrapState(fresh);
+        pushToast({
+          tone: 'success',
+          title: 'Staff Password Reset',
+          description: res.message,
+        });
+      } finally {
+        setIsSyncingApi(false);
+      }
+    },
+    [applyBootstrapState, pushToast, sessionMode]
+  );
 
   const runLiveMutation = useCallback(
     async (fn: () => Promise<unknown>, successTitle: string) => {
@@ -1770,10 +1875,14 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
 
       return {
         sessionMode,
+        isDemoModeAllowed: IS_DEMO_MODE_ALLOWED,
+        isAuthChecking,
         liveUser,
         isSyncingApi,
         loginToLiveServer,
         logoutToDemo,
+        changeOwnPassword,
+        resetUserPassword,
         role,
         roleMeta: effectiveRoleMeta,
         setRole,
@@ -1958,6 +2067,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       assignDispatch,
       auditLog,
       branches,
+      changeOwnPassword,
       closeDocument,
       coldRooms,
       createOrder,
@@ -1976,6 +2086,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       getSupplier,
       getTotalStockKg,
       grns,
+      isAuthChecking,
       isSwitchingRole,
       isSyncingApi,
       liveUser,
@@ -1995,6 +2106,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       recordProcessingRun,
       recordWastage,
       resetDemoData,
+      resetUserPassword,
       resolveApproval,
       role,
       roleMeta,

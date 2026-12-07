@@ -30,6 +30,7 @@ vi.mock('../src/lib/prisma.js', () => ({
     },
     staffUser: {
       findUnique: (...args: unknown[]) => mockFindUnique(...args),
+      findUniqueOrThrow: (...args: unknown[]) => mockFindUnique(...args),
       findMany: (...args: unknown[]) => mockFindMany(...args),
       update: (...args: unknown[]) => mockUpdate(...args),
     },
@@ -183,6 +184,78 @@ describe('Victoria Butchery Backend — Auth, Password Hashing & RBAC', () => {
     expect(res.body.db).toBe('unreachable');
     expect(res.body.currency).toBe('KES');
     expect(res.body.timezone).toBe('Africa/Nairobi');
+  });
+
+  it('allows authenticated user to change own password and restricts admin password resets', async () => {
+    const hash = await hashPassword('OldPass#2026');
+    const opsToken = signAuthToken({
+      sub: 'usr-ops',
+      email: 'samuel@victoriabutchery.co.ke',
+      name: 'Samuel Kiprop',
+      role: Role.OPS,
+      branchId: 'br-nakuru-hq',
+    });
+
+    mockFindUnique.mockResolvedValueOnce({
+      id: 'usr-ops',
+      name: 'Samuel Kiprop',
+      email: 'samuel@victoriabutchery.co.ke',
+      passwordHash: hash,
+      role: Role.OPS,
+      active: true,
+    });
+    const wrongCurrent = await request(app)
+      .patch('/api/auth/password')
+      .set('Authorization', `Bearer ${opsToken}`)
+      .send({ currentPassword: 'WrongPassword', newPassword: 'NewStrongPass#2026' });
+    expect(wrongCurrent.status).toBe(401);
+
+    mockFindUnique.mockResolvedValueOnce({
+      id: 'usr-ops',
+      name: 'Samuel Kiprop',
+      email: 'samuel@victoriabutchery.co.ke',
+      passwordHash: hash,
+      role: Role.OPS,
+      active: true,
+    });
+    mockUpdate.mockResolvedValueOnce({});
+    const okChange = await request(app)
+      .patch('/api/auth/password')
+      .set('Authorization', `Bearer ${opsToken}`)
+      .send({ currentPassword: 'OldPass#2026', newPassword: 'NewStrongPass#2026' });
+    expect(okChange.status).toBe(200);
+    expect(okChange.body.ok).toBe(true);
+
+    const forbiddenReset = await request(app)
+      .patch('/api/users/usr-cashier/password')
+      .set('Authorization', `Bearer ${opsToken}`)
+      .send({ password: 'ResetPass#2026' });
+    expect(forbiddenReset.status).toBe(403);
+
+    const adminToken = signAuthToken({
+      sub: 'usr-admin',
+      email: 'david@victoriabutchery.co.ke',
+      name: 'David Kamau',
+      role: Role.ADMIN,
+      branchId: 'br-nakuru-hq',
+    });
+    mockFindUnique.mockResolvedValueOnce({
+      id: 'usr-cashier',
+      name: 'Mercy Chebet',
+      email: 'mercy@victoriabutchery.co.ke',
+    });
+    mockUpdate.mockResolvedValueOnce({
+      id: 'usr-cashier',
+      name: 'Mercy Chebet',
+      email: 'mercy@victoriabutchery.co.ke',
+      role: Role.CASHIER,
+    });
+    const adminReset = await request(app)
+      .patch('/api/users/usr-cashier/password')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ password: 'ResetPass#2026' });
+    expect(adminReset.status).toBe(200);
+    expect(adminReset.body.ok).toBe(true);
   });
 });
 

@@ -24,6 +24,10 @@ const toggleStatusSchema = z.object({
   active: z.boolean(),
 });
 
+const resetPasswordSchema = z.object({
+  password: z.string().min(8, 'New password must be at least 8 characters'),
+});
+
 usersRouter.get('/', async (_req, res, next) => {
   try {
     const users = await prisma.staffUser.findMany({
@@ -136,6 +140,46 @@ usersRouter.patch('/:id/status', validateBody(toggleStatusSchema), async (req, r
     });
 
     res.json({ user: updated });
+  } catch (err) {
+    next(err);
+  }
+});
+
+usersRouter.patch('/:id/password', validateBody(resetPasswordSchema), async (req, res, next) => {
+  try {
+    const id = String(req.params.id);
+    const { password } = req.body as z.infer<typeof resetPasswordSchema>;
+    const actor = req.user!;
+    const passwordHash = await hashPassword(password);
+
+    const target = await prisma.$transaction(async (tx) => {
+      const existing = await tx.staffUser.findUniqueOrThrow({ where: { id } });
+      const updated = await tx.staffUser.update({
+        where: { id },
+        data: { passwordHash },
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          role: true,
+        },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          actorId: actor.sub,
+          actorRole: actor.role,
+          actorName: actor.name,
+          module: 'users',
+          action: 'USER_PASSWORD_RESET',
+          summary: `Admin ${actor.name} reset password for ${existing.name} (${existing.email}).`,
+        },
+      });
+
+      return updated;
+    });
+
+    res.json({ ok: true, user: target, message: `Password reset for ${target.name}.` });
   } catch (err) {
     next(err);
   }

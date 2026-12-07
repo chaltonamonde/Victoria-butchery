@@ -456,6 +456,12 @@ export const victoriaApi = {
     sessionBearerToken = res.token ?? null;
     return res;
   },
+  fetchMe: () => apiRequest<{ user: LiveAuthUser }>('/auth/me'),
+  changeOwnPassword: (currentPassword: string, newPassword: string) =>
+    apiRequest<{ ok: boolean; message: string }>('/auth/password', {
+      method: 'PATCH',
+      body: JSON.stringify({ currentPassword, newPassword }),
+    }),
   logout: async () => {
     try {
       return await apiRequest<{ ok: boolean }>('/auth/logout', { method: 'POST' });
@@ -529,6 +535,11 @@ export const victoriaApi = {
     apiRequest(`/users/${userId}/status`, {
       method: 'PATCH',
       body: JSON.stringify({ active }),
+    }),
+  resetUserPassword: (userId: string, password: string) =>
+    apiRequest<{ ok: boolean; message: string }>(`/users/${userId}/password`, {
+      method: 'PATCH',
+      body: JSON.stringify({ password }),
     }),
   decideApproval: (approvalId: string, decision: 'approved' | 'rejected') =>
     apiRequest(`/approvals/${approvalId}/decision`, {

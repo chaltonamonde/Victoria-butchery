@@ -1,14 +1,22 @@
-import { Check, Plus, ShieldCheck, UserCheck, Users, X } from 'lucide-react';
+import { Check, KeyRound, Plus, ShieldCheck, UserCheck, Users, X } from 'lucide-react';
 import { useState } from 'react';
 import { ROLE_DEFINITIONS } from '../../data/seedData';
 import { useVictoriaStore } from '../../store/storeContext';
-import type { RoleId } from '../../types/domain';
+import type { RoleId, StaffUser } from '../../types/domain';
 import { formatNairobiTime } from '../../utils/formatters';
 import { ModalShell, StatusPill } from '../ui/MotionPrimitives';
 
 export function UsersRolesModule() {
-  const { role, sessionMode, staffUsers, branches, getBranch, addStaffUser, toggleStaffActive } =
-    useVictoriaStore();
+  const {
+    role,
+    sessionMode,
+    staffUsers,
+    branches,
+    getBranch,
+    addStaffUser,
+    toggleStaffActive,
+    resetUserPassword,
+  } = useVictoriaStore();
 
   const [addOpen, setAddOpen] = useState(false);
   const [name, setName] = useState('');
@@ -18,6 +26,31 @@ export function UsersRolesModule() {
   const [userRole, setUserRole] = useState<RoleId>('cashier');
   const [branchId, setBranchId] = useState('br-nakuru-hq');
   const [formError, setFormError] = useState<string | null>(null);
+
+  const [resetTarget, setResetTarget] = useState<StaffUser | null>(null);
+  const [resetPwd, setResetPwd] = useState('');
+  const [resetError, setResetError] = useState<string | null>(null);
+  const [resetBusy, setResetBusy] = useState(false);
+
+  const handleResetSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetTarget) return;
+    setResetError(null);
+    if (resetPwd.length < 8) {
+      setResetError('New password must be at least 8 characters.');
+      return;
+    }
+    setResetBusy(true);
+    try {
+      await resetUserPassword(resetTarget.id, resetPwd);
+      setResetTarget(null);
+      setResetPwd('');
+    } catch (err) {
+      setResetError(err instanceof Error ? err.message : 'Unable to reset staff password.');
+    } finally {
+      setResetBusy(false);
+    }
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -123,15 +156,32 @@ export function UsersRolesModule() {
                     />
                   </td>
                   <td className="py-3 px-4 text-right">
-                    <button
-                      type="button"
-                      disabled={role !== 'admin'}
-                      onClick={() => toggleStaffActive(u.id)}
-                      className="px-3 py-1 rounded-lg border text-xs font-semibold cursor-pointer disabled:opacity-40"
-                      style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-text-muted)' }}
-                    >
-                      {u.active ? 'Suspend' : 'Reactivate'}
-                    </button>
+                    <div className="inline-flex items-center gap-2">
+                      {sessionMode === 'live' && role === 'admin' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setResetError(null);
+                            setResetPwd('');
+                            setResetTarget(u);
+                          }}
+                          className="px-3 py-1 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          style={{ borderColor: 'var(--vb-line-gold)', color: 'var(--vb-gold)' }}
+                        >
+                          <KeyRound className="w-3 h-3" />
+                          Reset Password
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={role !== 'admin'}
+                        onClick={() => toggleStaffActive(u.id)}
+                        className="px-3 py-1 rounded-lg border text-xs font-semibold cursor-pointer disabled:opacity-40"
+                        style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-text-muted)' }}
+                      >
+                        {u.active ? 'Suspend' : 'Reactivate'}
+                      </button>
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -196,7 +246,7 @@ export function UsersRolesModule() {
         open={addOpen}
         onClose={() => setAddOpen(false)}
         title="Provision New Staff User"
-        subtitle="Creates a role-scoped account (hashed-password login enforced when Phase 2 backend connects)."
+        subtitle="Creates a role-scoped account stored securely via bcrypt and server-side RBAC."
       >
         <form onSubmit={handleSubmit} className="space-y-4">
           {formError && (
@@ -336,6 +386,70 @@ export function UsersRolesModule() {
             >
               <UserCheck className="w-3.5 h-3.5" />
               Create Staff User
+            </button>
+          </div>
+        </form>
+      </ModalShell>
+
+      {/* Admin Password Reset Modal */}
+      <ModalShell
+        open={Boolean(resetTarget)}
+        onClose={() => setResetTarget(null)}
+        title="Reset Staff Password"
+        subtitle={resetTarget ? `${resetTarget.name} · ${resetTarget.email}` : ''}
+        maxWidthClass="max-w-md"
+      >
+        <form onSubmit={handleResetSubmit} className="space-y-4">
+          {resetError && (
+            <div
+              className="p-3 rounded-xl border text-xs"
+              style={{
+                backgroundColor: 'var(--vb-danger-soft)',
+                borderColor: 'rgba(228,93,106,0.4)',
+                color: 'var(--vb-danger)',
+              }}
+            >
+              {resetError}
+            </div>
+          )}
+
+          <div>
+            <label className="block text-xs font-semibold mb-1">
+              New Password (min 8 characters)
+            </label>
+            <input
+              type="password"
+              required
+              minLength={8}
+              value={resetPwd}
+              onChange={(e) => setResetPwd(e.target.value)}
+              placeholder="Enter new staff password"
+              className="w-full px-3 py-2 rounded-xl border text-sm"
+              style={{
+                backgroundColor: 'var(--vb-bg-elevated)',
+                borderColor: 'var(--vb-line)',
+                color: 'var(--vb-text)',
+              }}
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setResetTarget(null)}
+              className="px-4 py-2 rounded-xl border text-xs font-semibold cursor-pointer"
+              style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-text-muted)' }}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={resetBusy}
+              className="px-5 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              style={{ backgroundColor: 'var(--vb-wine)', color: '#f4e8dc' }}
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              {resetBusy ? 'Resetting...' : 'Save New Password'}
             </button>
           </div>
         </form>

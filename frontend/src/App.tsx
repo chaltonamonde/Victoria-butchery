@@ -1,7 +1,9 @@
 import { lazy, Suspense } from 'react';
+import { StaffLoginGate } from './components/auth/LiveLoginModal';
+import { VictoriaCrest } from './components/brand/VictoriaCrest';
 import { RoleDashboard } from './components/dashboard/RoleDashboard';
 import { AppShell } from './components/layout/AppShell';
-import { SkeletonDashboard } from './components/ui/MotionPrimitives';
+import { SkeletonDashboard, ToastStack } from './components/ui/MotionPrimitives';
 import { VictoriaStoreProvider } from './store/VictoriaStore';
 import { useVictoriaStore } from './store/storeContext';
 
@@ -85,9 +87,35 @@ function ActiveModuleView() {
   }
 }
 
-export function App() {
+function AppContent() {
+  const { isDemoModeAllowed, isAuthChecking, sessionMode, toasts, dismissToast } =
+    useVictoriaStore();
+
+  if (!isDemoModeAllowed && isAuthChecking) {
+    return (
+      <div
+        className="min-h-screen flex flex-col items-center justify-center gap-4 px-4"
+        style={{ backgroundColor: 'var(--vb-bg)', color: 'var(--vb-text)' }}
+      >
+        <VictoriaCrest size={56} />
+        <p className="text-xs uppercase tracking-[0.2em]" style={{ color: 'var(--vb-gold)' }}>
+          Verifying Victoria Butchery Session...
+        </p>
+      </div>
+    );
+  }
+
+  if (!isDemoModeAllowed && sessionMode !== 'live') {
+    return (
+      <>
+        <StaffLoginGate />
+        <ToastStack toasts={toasts} onDismiss={dismissToast} />
+      </>
+    );
+  }
+
   return (
-    <VictoriaStoreProvider>
+    <>
       <AppShell>
         <Suspense fallback={<SkeletonDashboard />}>
           <ActiveModuleView />
@@ -96,6 +124,14 @@ export function App() {
       <Suspense fallback={null}>
         <BrandedDocumentModal />
       </Suspense>
+    </>
+  );
+}
+
+export function App() {
+  return (
+    <VictoriaStoreProvider>
+      <AppContent />
     </VictoriaStoreProvider>
   );
 }

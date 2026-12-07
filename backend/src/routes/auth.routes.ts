@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { clearSessionCookie, setSessionCookie, signAuthToken } from '../lib/jwt.js';
-import { verifyPassword } from '../lib/password.js';
+import { hashPassword, verifyPassword } from '../lib/password.js';
 import { prisma } from '../lib/prisma.js';
 import { ROLE_CAPABILITIES } from '../lib/rbac.js';
 import { requireAuth } from '../middleware/auth.js';
@@ -88,6 +88,11 @@ authRouter.post('/logout', (_req, res) => {
   res.json({ ok: true, message: 'Signed out cleanly.' });
 });
 
+const changePasswordSchema = z.object({
+  currentPassword: z.string().min(6, 'Enter your current password'),
+  newPassword: z.string().min(8, 'New password must be at least 8 characters'),
+});
+
 authRouter.get('/me', requireAuth, async (req, res, next) => {
   try {
     const authUser = req.user!;
@@ -120,4 +125,51 @@ authRouter.get('/me', requireAuth, async (req, res, next) => {
     next(err);
   }
 });
+
+authRouter.patch(
+  '/password',
+  requireAuth,
+  validateBody(changePasswordSchema),
+  async (req, res, next) => {
+    try {
+      const authUser = req.user!;
+      const { currentPassword, newPassword } = req.body as z.infer<typeof changePasswordSchema>;
+
+      const user = await prisma.staffUser.findUnique({
+        where: { id: authUser.sub },
+      });
+      if (!user || !user.active) {
+        throw new AppError(401, 'SESSION_INVALID', 'User account is missing or suspended.');
+      }
+
+      const validCurrent = await verifyPassword(currentPassword, user.passwordHash);
+      if (!validCurrent) {
+        throw new AppError(401, 'INVALID_CREDENTIALS', 'Current password is incorrect.');
+      }
+
+      const passwordHash = await hashPassword(newPassword);
+
+      await prisma.$transaction([
+        prisma.staffUser.update({
+          where: { id: user.id },
+          data: { passwordHash },
+        }),
+        prisma.auditLog.create({
+          data: {
+            actorId: user.id,
+            actorRole: user.role,
+            actorName: user.name,
+            module: 'auth',
+            action: 'PASSWORD_CHANGED',
+            summary: `${user.name} updated their account password.`,
+          },
+        }),
+      ]);
+
+      res.json({ ok: true, message: 'Password updated cleanly.' });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
 

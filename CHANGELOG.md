@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.5.3-auth-hardening] - 2026-12-08
+### Added & Changed
+- **Production Auth Gate & Session Restore:** Wired `VITE_DEMO_MODE=false` lock in `VictoriaStore.tsx`, `App.tsx`, and `LiveLoginModal.tsx` (`StaffLoginGate`) so production deployments open straight to authenticated Staff Login without exposing seed/demo data, and added automatic session restore via `GET /api/auth/me` on page refresh.
+- **Self-Service & Admin Password Management:** Added `PATCH /api/auth/password` (`auth.routes.ts`), Admin `PATCH /api/users/:id/password` (`users.routes.ts`), `ChangePasswordModal.tsx` in `AppShell.tsx`, Admin **Reset Password** modal in `UsersRolesModule.tsx`, and Vitest integration tests in `backend/tests/auth.rbac.test.ts` (18 total backend tests).
+
 ## [0.5.2-neon-bootstrap-fix] - 2026-12-07
 ### Fixed
 - **Serverless Neon Connection Pool Fix (`backend/src/routes/bootstrap.routes.ts`):** Batched `/api/bootstrap`'s 18 Prisma queries into 6 sequential groups of 3 concurrent queries instead of a single 18-query burst so default serverless connection pools (`connection_limit=5`) and Neon `-pooler` endpoints never hit pool timeouts.

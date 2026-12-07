@@ -40,7 +40,7 @@
 
 ## Post-Launch / Optional Next Milestones
 - [x] Run `npx prisma migrate deploy && npm run prisma:seed` against live PostgreSQL/Neon EU instance (applied to Neon `neondb`; `/api/health`, `/api/auth/login`, `/api/bootstrap` verified `200 OK`)
-- [ ] Configure Vercel Project Environment Variables (`DATABASE_URL`, `JWT_SECRET`, Daraja/eTIMS) & verify live `https://victoria-butchery.vercel.app/api/health`
+- [x] Production Auth Gate (`VITE_DEMO_MODE=false`), session restore (`/api/auth/me`), self-service & Admin password rotation (`PATCH /api/auth/password`, `PATCH /api/users/:id/password`), and unified Vercel deployment (`https://victoria-butchery.vercel.app`)
 - [ ] Plug in live Safaricom Daraja consumer keys & KRA eTIMS OSCU/VSCU serial credentials
 - [ ] Optional future add-on: plug GPS telemetry feed into `DeliveryDispatch.gpsPluginSlot`
 
