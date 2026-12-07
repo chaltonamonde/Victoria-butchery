@@ -8,7 +8,12 @@ build/
 # Environment variables & secrets (keep .env.example only)
 .env
 .env.*
+env.txt
+*.env.txt
 !.env.example
+
+# Deployment / tooling local state
+.vercel/
 
 # Logs & OS artifacts
 *.log

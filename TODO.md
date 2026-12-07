@@ -39,7 +39,8 @@
 - [x] Unified root `vercel.json` (Vercel Services) combining `frontend` + `backend` as one project
 
 ## Post-Launch / Optional Next Milestones
-- [ ] Run `npx prisma migrate deploy && npm run prisma:seed` against live PostgreSQL/Neon EU instance
+- [x] Run `npx prisma migrate deploy && npm run prisma:seed` against live PostgreSQL/Neon EU instance (applied to Neon `neondb`; `/api/health`, `/api/auth/login`, `/api/bootstrap` verified `200 OK`)
+- [ ] Configure Vercel Project Environment Variables (`DATABASE_URL`, `JWT_SECRET`, Daraja/eTIMS) & verify live `https://victoria-butchery.vercel.app/api/health`
 - [ ] Plug in live Safaricom Daraja consumer keys & KRA eTIMS OSCU/VSCU serial credentials
 - [ ] Optional future add-on: plug GPS telemetry feed into `DeliveryDispatch.gpsPluginSlot`
 

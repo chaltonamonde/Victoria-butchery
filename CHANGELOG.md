@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.5.2-neon-bootstrap-fix] - 2026-12-07
+### Fixed
+- **Serverless Neon Connection Pool Fix (`backend/src/routes/bootstrap.routes.ts`):** Batched `/api/bootstrap`'s 18 Prisma queries into 6 sequential groups of 3 concurrent queries instead of a single 18-query burst so default serverless connection pools (`connection_limit=5`) and Neon `-pooler` endpoints never hit pool timeouts.
+- **Neon Database Applied & Verified:** Ran `npx prisma migrate deploy` (`20261207000000_init`) and `prisma/seed.ts` against Neon PostgreSQL (`neondb`), verifying `200 OK` on `/api/health`, `/api/auth/login`, and `/api/bootstrap`.
+
 ## [0.5.1-vercel-services] - 2026-12-07
 ### Added & Changed
 - **Unified Single-Project Vercel Services (`vercel.json`):** Added root `vercel.json` combining `backend` (`framework: "express"`, `entrypoint: "src/server.ts"`) and `frontend` (`framework: "vite"`, `outputDirectory: "dist"`) into a single Vercel project routing `/api/(.*)` to `backend` and `/(.*)` to `frontend`, and removed legacy `frontend/vercel.json`.
