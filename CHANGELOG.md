@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.5.7-security-cleanup] - 2026-12-08
+### Security & Cleanup
+- **Duplicate Infrastructure Removed:** Deleted unused duplicate Vercel project `victoria-butchery-ac2c` so all GitHub deployments target only the primary `victoria-butchery` service.
+- **Auth Rate Limiting, Cache Isolation & Cost Privacy:** Added per-IP/email login throttling (`429 TOO_MANY_ATTEMPTS` after `8` failures), `Cache-Control: no-store` on `/api/auth/*`, default password rotation warning banner (`AppShell.tsx` + `WEAK_OR_REUSED_PASSWORD` guard), `X-Frame-Options: DENY` and `Permissions-Policy` headers in `vercel.json`, and product cost sanitization (`standardCostPerKg`) for non-finance roles in `bootstrap.routes.ts`.
+
 ## [0.5.6-coldroom-reconcile-payables] - 2026-12-08
 ### Added
 - **Cold-Room Telemetry & Physical Stock Reconciliation:** Added `PATCH /api/stock/cold-rooms/:id` (with automatic `optimal`/`attention` drift alerting at `>2.5°C`) and `POST /api/stock/batches/:id/reconcile` (supporting cross-room transfers and scale reconciliation while protecting reserved order stock `409` and enforcing the `>15 kg` write-down approval guardrail `403`) plus UI modals in `StockColdRoomsModule.tsx`.

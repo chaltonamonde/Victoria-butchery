@@ -10,6 +10,23 @@ import { validateBody } from '../middleware/validate.js';
 
 export const authRouter = Router();
 
+authRouter.use((_req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store');
+  next();
+});
+
+const MAX_LOGIN_ATTEMPTS = 8;
+const LOGIN_WINDOW_MS = 10 * 60 * 1000;
+const failedLoginBuckets = new Map<string, { count: number; resetAt: number }>();
+
+export function resetLoginRateLimit() {
+  failedLoginBuckets.clear();
+}
+
+function getLoginBucketKey(req: { ip?: string }, email: string): string {
+  return `${req.ip || 'unknown'}:${email.trim().toLowerCase()}`;
+}
+
 const loginSchema = z.object({
   email: z.string().email('Enter a valid work email address'),
   password: z.string().min(6, 'Password must be at least 6 characters'),
@@ -19,6 +36,17 @@ authRouter.post('/login', validateBody(loginSchema), async (req, res, next) => {
   try {
     const { email, password } = req.body as z.infer<typeof loginSchema>;
     const normalizedEmail = email.trim().toLowerCase();
+    const bucketKey = getLoginBucketKey(req, normalizedEmail);
+    const now = Date.now();
+    const bucket = failedLoginBuckets.get(bucketKey);
+
+    if (bucket && bucket.resetAt > now && bucket.count >= MAX_LOGIN_ATTEMPTS) {
+      throw new AppError(
+        429,
+        'TOO_MANY_ATTEMPTS',
+        'Too many failed login attempts. Wait 10 minutes or contact an Administrator.'
+      );
+    }
 
     const user = await prisma.staffUser.findUnique({
       where: { email: normalizedEmail },
@@ -26,13 +54,23 @@ authRouter.post('/login', validateBody(loginSchema), async (req, res, next) => {
     });
 
     if (!user || !user.active) {
+      failedLoginBuckets.set(bucketKey, {
+        count: (bucket && bucket.resetAt > now ? bucket.count : 0) + 1,
+        resetAt: bucket && bucket.resetAt > now ? bucket.resetAt : now + LOGIN_WINDOW_MS,
+      });
       throw new AppError(401, 'INVALID_CREDENTIALS', 'Invalid email, password, or inactive account.');
     }
 
     const matches = await verifyPassword(password, user.passwordHash);
     if (!matches) {
+      failedLoginBuckets.set(bucketKey, {
+        count: (bucket && bucket.resetAt > now ? bucket.count : 0) + 1,
+        resetAt: bucket && bucket.resetAt > now ? bucket.resetAt : now + LOGIN_WINDOW_MS,
+      });
       throw new AppError(401, 'INVALID_CREDENTIALS', 'Invalid email, password, or inactive account.');
     }
+
+    failedLoginBuckets.delete(bucketKey);
 
     const token = signAuthToken({
       sub: user.id,
@@ -75,6 +113,7 @@ authRouter.post('/login', validateBody(loginSchema), async (req, res, next) => {
           city: user.branch.city,
         },
         capabilities: ROLE_CAPABILITIES[user.role],
+        usingDefaultPassword: password === 'Victoria#2026!',
       },
       token,
     });
@@ -145,6 +184,14 @@ authRouter.patch(
       const validCurrent = await verifyPassword(currentPassword, user.passwordHash);
       if (!validCurrent) {
         throw new AppError(401, 'INVALID_CREDENTIALS', 'Current password is incorrect.');
+      }
+
+      if (newPassword === currentPassword || newPassword === 'Victoria#2026!') {
+        throw new AppError(
+          400,
+          'WEAK_OR_REUSED_PASSWORD',
+          'Choose a new unique password instead of the default onboarding password.'
+        );
       }
 
       const passwordHash = await hashPassword(newPassword);

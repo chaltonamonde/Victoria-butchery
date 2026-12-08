@@ -2032,6 +2032,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       setIsSyncingApi(true);
       try {
         await victoriaApi.changeOwnPassword(currentPassword, newPassword);
+        setLiveUser((prev) => (prev ? { ...prev, usingDefaultPassword: false } : prev));
         const fresh = await victoriaApi.fetchBootstrap();
         applyBootstrapState(fresh);
         pushToast({

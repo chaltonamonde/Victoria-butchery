@@ -429,7 +429,33 @@ export function AppShell({ children }: { children: ReactNode }) {
         </header>
 
         {/* Main Workspace Body */}
-        <main className="flex-1 px-4 sm:px-6 py-6 max-w-7xl w-full mx-auto">
+        <main className="flex-1 px-4 sm:px-6 py-6 max-w-7xl w-full mx-auto space-y-4">
+          {sessionMode === 'live' && liveUser?.usingDefaultPassword && (
+            <div
+              className="rounded-2xl p-3.5 border flex flex-wrap items-center justify-between gap-3 text-xs"
+              style={{
+                backgroundColor: 'var(--vb-warning-soft)',
+                borderColor: 'rgba(234, 179, 73, 0.45)',
+              }}
+            >
+              <div className="flex items-center gap-2.5">
+                <KeyRound className="w-4 h-4 shrink-0" style={{ color: 'var(--vb-warning)' }} />
+                <span>
+                  <strong>Security Notice:</strong> This account is still using the initial onboarding
+                  password. Rotate it now before activating live M-Pesa/eTIMS credentials.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setChangePwdOpen(true)}
+                className="px-3 py-1.5 rounded-xl font-semibold cursor-pointer"
+                style={{ backgroundColor: 'var(--vb-wine)', color: '#f4e8dc' }}
+              >
+                Change Password Now
+              </button>
+            </div>
+          )}
+
           {isSwitchingRole ? (
             <SkeletonDashboard />
           ) : (

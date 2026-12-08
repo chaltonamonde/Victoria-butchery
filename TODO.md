@@ -43,6 +43,7 @@
 - [x] Production Auth Gate (`VITE_DEMO_MODE=false`), session restore (`/api/auth/me`), self-service & Admin password rotation (`PATCH /api/auth/password`, `PATCH /api/users/:id/password`), and unified Vercel deployment (`https://victoria-butchery.vercel.app`)
 - [x] Catalog Cut Creation, 4-Tier Price Editing & Supplier Onboarding (`POST /api/catalog/products`, `PATCH /api/catalog/products/:id/prices`, `POST /api/purchases/suppliers`, `CatalogProductModal.tsx`, and Purchase supplier modal)
 - [x] Cold Room Telemetry Editing, Batch Stock-Take/Transfers & Supplier Payable Settlement (`PATCH /api/stock/cold-rooms/:id`, `POST /api/stock/batches/:id/reconcile`, `POST /api/purchases/suppliers/:id/pay`)
+- [x] Duplicate Vercel Project Removal & Security Hardening (`victoria-butchery-ac2c` deleted, login rate limit, `no-store` auth headers, `X-Frame-Options: DENY`, default-password rotation prompt, `/api/bootstrap` cost sanitization)
 - [ ] Plug in live Safaricom Daraja consumer keys & KRA eTIMS OSCU/VSCU serial credentials (final cutover step)
 - [ ] Optional future add-on: plug GPS telemetry feed into `DeliveryDispatch.gpsPluginSlot`
 

@@ -82,10 +82,15 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
         : Promise.resolve([]),
     ]);
 
+    const sanitizedProducts = products.map((p) => ({
+      ...p,
+      standardCostPerKg: canSeeProfit ? p.standardCostPerKg : undefined,
+    }));
+
     res.json({
       branches,
       coldRooms,
-      products,
+      products: sanitizedProducts,
       stockBatches,
       customers,
       orders,

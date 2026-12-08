@@ -52,6 +52,7 @@ export interface LiveAuthUser {
   phone: string;
   role: string;
   branch: { id: string; code: string; name: string; city: string };
+  usingDefaultPassword?: boolean;
 }
 
 export interface ApiBootstrapState {

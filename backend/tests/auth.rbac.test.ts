@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { signAuthToken } from '../src/lib/jwt.js';
 import { hashPassword, verifyPassword } from '../src/lib/password.js';
 import { hasCapability } from '../src/lib/rbac.js';
+import { resetLoginRateLimit } from '../src/routes/auth.routes.js';
 
 // Mock Prisma so auth & RBAC HTTP integration tests run deterministically without a live DB
 const mockFindUnique = vi.fn();
@@ -51,6 +52,7 @@ describe('Victoria Butchery Backend — Auth, Password Hashing & RBAC', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    resetLoginRateLimit();
   });
 
   it('hashes and verifies staff passwords securely via bcrypt', async () => {
@@ -256,6 +258,44 @@ describe('Victoria Butchery Backend — Auth, Password Hashing & RBAC', () => {
       .send({ password: 'ResetPass#2026' });
     expect(adminReset.status).toBe(200);
     expect(adminReset.body.ok).toBe(true);
+  });
+
+  it('rate-limits repeated failed logins, sets no-store cache headers, and blocks reusing default password', async () => {
+    mockFindUnique.mockResolvedValue(null);
+    for (let i = 0; i < 8; i += 1) {
+      const attempt = await request(app)
+        .post('/api/auth/login')
+        .send({ email: 'attacker@victoriabutchery.co.ke', password: 'WrongPassword1' });
+      expect(attempt.status).toBe(401);
+      expect(attempt.headers['cache-control']).toBe('no-store');
+    }
+
+    const blocked = await request(app)
+      .post('/api/auth/login')
+      .send({ email: 'attacker@victoriabutchery.co.ke', password: 'WrongPassword1' });
+    expect(blocked.status).toBe(429);
+    expect(blocked.body.error.code).toBe('TOO_MANY_ATTEMPTS');
+
+    const defaultHash = await hashPassword('Victoria#2026!');
+    const opsToken = signAuthToken({
+      sub: 'usr-ops',
+      email: 'samuel@victoriabutchery.co.ke',
+      name: 'Samuel Kiprop',
+      role: Role.OPS,
+      branchId: 'br-nakuru-hq',
+    });
+    mockFindUnique.mockResolvedValueOnce({
+      id: 'usr-ops',
+      passwordHash: defaultHash,
+      role: Role.OPS,
+      active: true,
+    });
+    const reuseRes = await request(app)
+      .patch('/api/auth/password')
+      .set('Authorization', `Bearer ${opsToken}`)
+      .send({ currentPassword: 'Victoria#2026!', newPassword: 'Victoria#2026!' });
+    expect(reuseRes.status).toBe(400);
+    expect(reuseRes.body.error.code).toBe('WEAK_OR_REUSED_PASSWORD');
   });
 });
 
