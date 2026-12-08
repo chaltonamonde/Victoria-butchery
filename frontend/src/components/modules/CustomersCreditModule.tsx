@@ -11,7 +11,7 @@ import {
 import { useMemo, useState } from 'react';
 import { useVictoriaStore } from '../../store/storeContext';
 import type { Customer, CustomerTier } from '../../types/domain';
-import { formatKes, TIER_LABELS } from '../../utils/formatters';
+import { formatKes, resolveOptionId, TIER_LABELS } from '../../utils/formatters';
 import { EmptyState, ModalShell, StatusPill } from '../ui/MotionPrimitives';
 
 export function CustomersCreditModule() {
@@ -38,7 +38,8 @@ export function CustomersCreditModule() {
   const [tier, setTier] = useState<CustomerTier>('small_butchery');
   const [city, setCity] = useState('Nakuru');
   const [route, setRoute] = useState('Nakuru Town Circuit');
-  const [branchId, setBranchId] = useState('br-nakuru-hq');
+  const [branchId, setBranchId] = useState('');
+  const effectiveBranchId = resolveOptionId(branchId, branches);
   const [phone, setPhone] = useState('+254 7');
   const [kraPin, setKraPin] = useState('');
   const [creditLimit, setCreditLimit] = useState(150000);
@@ -69,7 +70,7 @@ export function CustomersCreditModule() {
       tier,
       city,
       route,
-      branchId,
+      branchId: effectiveBranchId,
       phone,
       kraPin,
       creditLimit,
@@ -488,7 +489,7 @@ export function CustomersCreditModule() {
             <div>
               <label className="block text-xs font-semibold mb-1">Assigned Branch</label>
               <select
-                value={branchId}
+                value={effectiveBranchId}
                 onChange={(e) => setBranchId(e.target.value)}
                 className="w-full px-3 py-2 rounded-xl border text-sm"
                 style={{

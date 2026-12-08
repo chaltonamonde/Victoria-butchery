@@ -16,6 +16,7 @@ import {
   formatKg,
   formatNairobiTime,
   PO_STATUS_META,
+  resolveOptionId,
 } from '../../utils/formatters';
 import { ModalShell, StatusPill } from '../ui/MotionPrimitives';
 
@@ -46,23 +47,28 @@ export function PurchasesSuppliersModule() {
   const rawProducts = useMemo(() => products.filter((p) => p.isRawInput), [products]);
 
   // Create PO form state
-  const [supplierId, setSupplierId] = useState(suppliers[0]?.id ?? '');
-  const [destinationBranchId, setDestinationBranchId] = useState('br-nakuru-hq');
+  const [supplierId, setSupplierId] = useState('');
+  const [destinationBranchId, setDestinationBranchId] = useState('');
   const [expectedDate, setExpectedDate] = useState('2026-12-08');
-  const [productId, setProductId] = useState(rawProducts[0]?.id ?? 'prd-raw-beef');
+  const [productId, setProductId] = useState('');
   const [orderedKg, setOrderedKg] = useState(400);
   const [unitCostPerKg, setUnitCostPerKg] = useState(495);
   const [poNotes, setPoNotes] = useState('');
   const [poError, setPoError] = useState<string | null>(null);
 
   // GRN form state
-  const [coldRoomId, setColdRoomId] = useState('cr-nakuru-carcass');
+  const [coldRoomId, setColdRoomId] = useState('');
   const [receivedWeightKg, setReceivedWeightKg] = useState(380);
   const [tempAtIntakeC, setTempAtIntakeC] = useState(1.7);
   const [qualityGrade, setQualityGrade] = useState<'Prime A' | 'Choice B' | 'Standard'>('Prime A');
   const [qualityPassed, setQualityPassed] = useState(true);
   const [expiryDate, setExpiryDate] = useState('2026-12-15');
   const [grnError, setGrnError] = useState<string | null>(null);
+
+  const effectiveSupplierId = resolveOptionId(supplierId, suppliers);
+  const effectiveDestBranchId = resolveOptionId(destinationBranchId, branches);
+  const effectiveProductId = resolveOptionId(productId, rawProducts);
+  const effectiveColdRoomId = resolveOptionId(coldRoomId, coldRooms);
 
   const poPreviewTotal = orderedKg * unitCostPerKg;
   const poNeedsFinance = poPreviewTotal > 250000;
@@ -71,11 +77,11 @@ export function PurchasesSuppliersModule() {
     e.preventDefault();
     setPoError(null);
     const res = createPurchaseOrder({
-      supplierId,
-      destinationBranchId,
+      supplierId: effectiveSupplierId,
+      destinationBranchId: effectiveDestBranchId,
       expectedDate,
       notes: poNotes,
-      items: [{ productId, orderedKg, unitCostPerKg }],
+      items: [{ productId: effectiveProductId, orderedKg, unitCostPerKg }],
     });
     if (!res.ok) {
       setPoError(res.message);
@@ -91,7 +97,7 @@ export function PurchasesSuppliersModule() {
     setGrnError(null);
     const res = recordGoodsReceived({
       poId: grnPo.id,
-      coldRoomId,
+      coldRoomId: effectiveColdRoomId,
       receivedWeightKg,
       tempAtIntakeC,
       qualityGrade,
@@ -345,7 +351,7 @@ export function PurchasesSuppliersModule() {
             <div>
               <label className="block text-xs font-semibold mb-1">Livestock / Meat Supplier</label>
               <select
-                value={supplierId}
+                value={effectiveSupplierId}
                 onChange={(e) => setSupplierId(e.target.value)}
                 className="w-full px-3 py-2 rounded-xl border text-sm"
                 style={{
@@ -365,7 +371,7 @@ export function PurchasesSuppliersModule() {
             <div>
               <label className="block text-xs font-semibold mb-1">Receiving Hub</label>
               <select
-                value={destinationBranchId}
+                value={effectiveDestBranchId}
                 onChange={(e) => setDestinationBranchId(e.target.value)}
                 className="w-full px-3 py-2 rounded-xl border text-sm"
                 style={{
@@ -385,7 +391,7 @@ export function PurchasesSuppliersModule() {
             <div>
               <label className="block text-xs font-semibold mb-1">Carcass / Primal Line</label>
               <select
-                value={productId}
+                value={effectiveProductId}
                 onChange={(e) => {
                   setProductId(e.target.value);
                   const prod = getProduct(e.target.value);
@@ -530,7 +536,7 @@ export function PurchasesSuppliersModule() {
             <div>
               <label className="block text-xs font-semibold mb-1">Target Cold Room</label>
               <select
-                value={coldRoomId}
+                value={effectiveColdRoomId}
                 onChange={(e) => setColdRoomId(e.target.value)}
                 className="w-full px-3 py-2 rounded-xl border text-sm"
                 style={{

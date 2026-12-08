@@ -96,6 +96,17 @@ export const EXPENSE_CATEGORY_LABELS: Record<ExpenseCategory, string> = {
   branch_ops: 'Branch Operations',
 };
 
+export function resolveOptionId<T extends { id: string }>(
+  currentId: string,
+  items: readonly T[],
+  fallbackIndex = 0
+): string {
+  if (currentId && items.some((item) => item.id === currentId)) {
+    return currentId;
+  }
+  return items[fallbackIndex]?.id ?? items[0]?.id ?? '';
+}
+
 export function exportRowsToCsv(
   filename: string,
   headers: string[],

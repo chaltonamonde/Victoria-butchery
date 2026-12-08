@@ -18,6 +18,7 @@ import {
   formatKes,
   formatKg,
   formatNairobiTime,
+  resolveOptionId,
   TIER_LABELS,
 } from '../../utils/formatters';
 import { AnimatedNumber } from '../ui/AnimatedNumber';
@@ -46,13 +47,11 @@ export function PaymentsCashierModule() {
 
   const [methodFilter, setMethodFilter] = useState<'all' | PaidMethod>('all');
   const [search, setSearch] = useState('');
-  const [balanceCheckCustomerId, setBalanceCheckCustomerId] = useState(
-    'cust-kondele-butch'
-  );
+  const [balanceCheckCustomerId, setBalanceCheckCustomerId] = useState('');
 
   // Payment modal state
   const [payOpen, setPayOpen] = useState(false);
-  const [payCustomerId, setPayCustomerId] = useState('cust-quickmart');
+  const [payCustomerId, setPayCustomerId] = useState('');
   const [payOrderId, setPayOrderId] = useState('');
   const [payMethod, setPayMethod] = useState<PaidMethod>('mpesa');
   const [payAmount, setPayAmount] = useState(75000);
@@ -62,18 +61,18 @@ export function PaymentsCashierModule() {
 
   // Quick Sale POS modal state
   const [posOpen, setPosOpen] = useState(false);
-  const [posCustomerId, setPosCustomerId] = useState('cust-eldoret-butch');
-  const [posBranchId, setPosBranchId] = useState('br-nakuru-retail');
+  const [posCustomerId, setPosCustomerId] = useState('');
+  const [posBranchId, setPosBranchId] = useState('');
   const [posMethod, setPosMethod] = useState<PaidMethod>('mpesa');
   const [posRef, setPosRef] = useState('UBL9P20XYZ');
   const [posLines, setPosLines] = useState<{ productId: string; quantityUnits: number }[]>([
-    { productId: 'prd-goat-ribs', quantityUnits: 12 },
+    { productId: '', quantityUnits: 12 },
   ]);
   const [posError, setPosError] = useState<string | null>(null);
 
   // M-Pesa Daraja STK Push modal state
   const [stkOpen, setStkOpen] = useState(false);
-  const [stkCustomerId, setStkCustomerId] = useState('cust-kondele-butch');
+  const [stkCustomerId, setStkCustomerId] = useState('');
   const [stkPhone, setStkPhone] = useState('0714553901');
   const [stkAmount, setStkAmount] = useState(146500);
   const [stkError, setStkError] = useState<string | null>(null);
@@ -81,14 +80,28 @@ export function PaymentsCashierModule() {
   const canTransact = role === 'cashier' || role === 'finance' || role === 'admin';
   const sellableProducts = useMemo(() => products.filter((p) => !p.isRawInput), [products]);
 
-  const checkedCustomer = getCustomer(balanceCheckCustomerId) ?? customers[0];
-  const posCustomer = getCustomer(posCustomerId);
+  const effectiveBalanceCheckCustomerId = resolveOptionId(balanceCheckCustomerId, customers);
+  const effectivePayCustomerId = resolveOptionId(payCustomerId, customers);
+  const effectivePosCustomerId = resolveOptionId(posCustomerId, customers);
+  const effectivePosBranchId = resolveOptionId(posBranchId, branches);
+  const effectiveStkCustomerId = resolveOptionId(stkCustomerId, customers);
+  const resolvedPosLines = useMemo(
+    () =>
+      posLines.map((l) => ({
+        ...l,
+        productId: resolveOptionId(l.productId, sellableProducts),
+      })),
+    [posLines, sellableProducts]
+  );
+
+  const checkedCustomer = getCustomer(effectiveBalanceCheckCustomerId) ?? customers[0];
+  const posCustomer = getCustomer(effectivePosCustomerId);
 
   const posTotals = useMemo(() => {
     if (!posCustomer) return { subtotal: 0, vat: 0, total: 0 };
     let subtotal = 0;
     let vat = 0;
-    for (const l of posLines) {
+    for (const l of resolvedPosLines) {
       const p = getProduct(l.productId);
       if (!p || l.quantityUnits <= 0) continue;
       const lineTotal = p.tierPrices[posCustomer.tier] * l.quantityUnits;
@@ -96,7 +109,7 @@ export function PaymentsCashierModule() {
       if (p.taxCategory === 'VAT_16') vat += Math.round(lineTotal * 0.16);
     }
     return { subtotal, vat, total: subtotal + vat };
-  }, [getProduct, posCustomer, posLines]);
+  }, [getProduct, posCustomer, resolvedPosLines]);
 
   const filteredPayments = useMemo(() => {
     return payments.filter((p) => {
@@ -126,7 +139,7 @@ export function PaymentsCashierModule() {
     e.preventDefault();
     setPayError(null);
     const res = recordPayment({
-      customerId: payCustomerId,
+      customerId: effectivePayCustomerId,
       orderId: payOrderId || undefined,
       amountKes: payAmount,
       method: payMethod,
@@ -145,25 +158,25 @@ export function PaymentsCashierModule() {
     e.preventDefault();
     setPosError(null);
     const res = createQuickSale({
-      customerId: posCustomerId,
-      branchId: posBranchId,
+      customerId: effectivePosCustomerId,
+      branchId: effectivePosBranchId,
       method: posMethod,
       referenceCode: posRef,
-      lines: posLines,
+      lines: resolvedPosLines,
     });
     if (!res.ok) {
       setPosError(res.message);
       return;
     }
     setPosOpen(false);
-    setPosLines([{ productId: 'prd-goat-ribs', quantityUnits: 12 }]);
+    setPosLines([{ productId: sellableProducts[0]?.id ?? '', quantityUnits: 12 }]);
   };
 
   const handleStkSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setStkError(null);
     const res = sendMpesaStkPush({
-      customerId: stkCustomerId,
+      customerId: effectiveStkCustomerId,
       phoneNumber: stkPhone,
       amountKes: stkAmount,
     });
@@ -238,6 +251,11 @@ export function PaymentsCashierModule() {
               disabled={!canTransact}
               onClick={() => {
                 setStkError(null);
+                const c = getCustomer(effectiveStkCustomerId);
+                if (c) {
+                  setStkPhone(c.phone);
+                  if (c.currentBalance > 0) setStkAmount(c.currentBalance);
+                }
                 setStkOpen(true);
               }}
               className="px-4 py-2.5 rounded-xl text-xs font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
@@ -571,7 +589,7 @@ export function PaymentsCashierModule() {
             <div className="sm:col-span-2">
               <label className="block text-xs font-semibold mb-1">Customer Account</label>
               <select
-                value={payCustomerId}
+                value={effectivePayCustomerId}
                 onChange={(e) => setPayCustomerId(e.target.value)}
                 className="w-full px-3 py-2 rounded-xl border text-sm"
                 style={{
@@ -754,7 +772,7 @@ export function PaymentsCashierModule() {
             <div>
               <label className="block text-xs font-semibold mb-1">Buyer / Counter Client</label>
               <select
-                value={posCustomerId}
+                value={effectivePosCustomerId}
                 onChange={(e) => setPosCustomerId(e.target.value)}
                 className="w-full px-3 py-2 rounded-xl border text-sm"
                 style={{
@@ -774,7 +792,7 @@ export function PaymentsCashierModule() {
             <div>
               <label className="block text-xs font-semibold mb-1">Counter Branch</label>
               <select
-                value={posBranchId}
+                value={effectivePosBranchId}
                 onChange={(e) => setPosBranchId(e.target.value)}
                 className="w-full px-3 py-2 rounded-xl border text-sm"
                 style={{
@@ -834,7 +852,7 @@ export function PaymentsCashierModule() {
                 onClick={() =>
                   setPosLines((prev) => [
                     ...prev,
-                    { productId: sellableProducts[0].id, quantityUnits: 5 },
+                    { productId: sellableProducts[0]?.id ?? '', quantityUnits: 5 },
                   ])
                 }
                 className="text-xs font-semibold cursor-pointer"
@@ -844,7 +862,7 @@ export function PaymentsCashierModule() {
               </button>
             </div>
 
-            {posLines.map((line, idx) => {
+            {resolvedPosLines.map((line, idx) => {
               const prod = getProduct(line.productId);
               const price = prod && posCustomer ? prod.tierPrices[posCustomer.tier] : 0;
               return (
@@ -972,7 +990,7 @@ export function PaymentsCashierModule() {
           <div>
             <label className="block text-xs font-semibold mb-1">Customer Account</label>
             <select
-              value={stkCustomerId}
+              value={effectiveStkCustomerId}
               onChange={(e) => {
                 setStkCustomerId(e.target.value);
                 const c = getCustomer(e.target.value);

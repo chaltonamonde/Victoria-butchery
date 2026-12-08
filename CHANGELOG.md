@@ -2,6 +2,10 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.5.4-live-form-ids] - 2026-12-08
+### Fixed
+- **Live PostgreSQL CUID Compatibility Across All Modules:** Added `resolveOptionId` in `frontend/src/utils/formatters.ts` and replaced hardcoded demo seed IDs (`br-*`, `cr-*`, `prd-*`, `cust-*`) across `OrdersModule.tsx`, `PaymentsCashierModule.tsx`, `ProcessingPackagingModule.tsx`, `PurchasesSuppliersModule.tsx`, `StockColdRoomsModule.tsx`, `CustomersCreditModule.tsx`, `AccountsReportsModule.tsx`, and `UsersRolesModule.tsx` so every form selects valid database CUIDs in live production mode.
+
 ## [0.5.3-auth-hardening] - 2026-12-08
 ### Added & Changed
 - **Production Auth Gate & Session Restore:** Wired `VITE_DEMO_MODE=false` lock in `VictoriaStore.tsx`, `App.tsx`, and `LiveLoginModal.tsx` (`StaffLoginGate`) so production deployments open straight to authenticated Staff Login without exposing seed/demo data, and added automatic session restore via `GET /api/auth/me` on page refresh.

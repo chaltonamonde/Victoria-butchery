@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { ROLE_DEFINITIONS } from '../../data/seedData';
 import { useVictoriaStore } from '../../store/storeContext';
 import type { RoleId, StaffUser } from '../../types/domain';
-import { formatNairobiTime } from '../../utils/formatters';
+import { formatNairobiTime, resolveOptionId } from '../../utils/formatters';
 import { ModalShell, StatusPill } from '../ui/MotionPrimitives';
 
 export function UsersRolesModule() {
@@ -24,7 +24,8 @@ export function UsersRolesModule() {
   const [phone, setPhone] = useState('+254 7');
   const [password, setPassword] = useState('');
   const [userRole, setUserRole] = useState<RoleId>('cashier');
-  const [branchId, setBranchId] = useState('br-nakuru-hq');
+  const [branchId, setBranchId] = useState('');
+  const effectiveBranchId = resolveOptionId(branchId, branches);
   const [formError, setFormError] = useState<string | null>(null);
 
   const [resetTarget, setResetTarget] = useState<StaffUser | null>(null);
@@ -55,7 +56,7 @@ export function UsersRolesModule() {
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
-    const res = addStaffUser({ name, email, phone, password: password || undefined, role: userRole, branchId });
+    const res = addStaffUser({ name, email, phone, password: password || undefined, role: userRole, branchId: effectiveBranchId });
     if (!res.ok) {
       setFormError(res.message);
       return;
@@ -331,7 +332,7 @@ export function UsersRolesModule() {
             <div className="sm:col-span-2">
               <label className="block text-xs font-semibold mb-1">Primary Branch</label>
               <select
-                value={branchId}
+                value={effectiveBranchId}
                 onChange={(e) => setBranchId(e.target.value)}
                 className="w-full px-3 py-2 rounded-xl border text-sm"
                 style={{

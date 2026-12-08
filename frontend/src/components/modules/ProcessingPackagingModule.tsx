@@ -2,7 +2,7 @@ import { motion } from 'framer-motion';
 import { Layers, Plus, Scissors, Sparkles, Trash2 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useVictoriaStore } from '../../store/storeContext';
-import { formatKes, formatKg, formatNairobiTime } from '../../utils/formatters';
+import { formatKes, formatKg, formatNairobiTime, resolveOptionId } from '../../utils/formatters';
 import { ModalShell, StatusPill } from '../ui/MotionPrimitives';
 
 function YieldRing({ yieldPct, trimPct }: { yieldPct: number; trimPct: number }) {
@@ -81,29 +81,39 @@ export function ProcessingPackagingModule() {
 
   const cutProducts = useMemo(() => products.filter((p) => !p.isRawInput), [products]);
 
-  const [inputBatchId, setInputBatchId] = useState(rawBatches[0]?.id ?? '');
+  const [inputBatchId, setInputBatchId] = useState('');
   const [inputWeightKg, setInputWeightKg] = useState(300);
-  const [targetColdRoomId, setTargetColdRoomId] = useState('cr-nakuru-aging');
+  const [targetColdRoomId, setTargetColdRoomId] = useState('');
   const [trimWasteKg, setTrimWasteKg] = useState(42);
   const [notes, setNotes] = useState('');
   const [outputs, setOutputs] = useState<
     { productId: string; outputWeightKg: number; trayCount: number }[]
   >([
-    { productId: 'prd-beef-ribeye', outputWeightKg: 54, trayCount: 54 },
-    { productId: 'prd-beef-tbone', outputWeightKg: 90, trayCount: 90 },
-    { productId: 'prd-beef-chuck', outputWeightKg: 100, trayCount: 100 },
+    { productId: '', outputWeightKg: 54, trayCount: 54 },
+    { productId: '', outputWeightKg: 90, trayCount: 90 },
+    { productId: '', outputWeightKg: 100, trayCount: 100 },
   ]);
   const [formError, setFormError] = useState<string | null>(null);
+
+  const effectiveColdRoomId = resolveOptionId(targetColdRoomId, coldRooms);
+  const resolvedOutputs = useMemo(
+    () =>
+      outputs.map((out, idx) => ({
+        ...out,
+        productId: resolveOptionId(out.productId, cutProducts, idx),
+      })),
+    [cutProducts, outputs]
+  );
 
   const activeRawBatch = rawBatches.find((b) => b.id === inputBatchId) ?? rawBatches[0];
 
   const liveMetrics = useMemo(() => {
-    const outKg = outputs.reduce((s, o) => s + (o.outputWeightKg || 0), 0);
+    const outKg = resolvedOutputs.reduce((s, o) => s + (o.outputWeightKg || 0), 0);
     const shrinkKg = Math.max(0, inputWeightKg - outKg - trimWasteKg);
     const yieldPct = inputWeightKg > 0 ? (outKg / inputWeightKg) * 100 : 0;
     const rawCostKes = (activeRawBatch?.unitCostPerKg ?? 495) * inputWeightKg;
     return { outKg, shrinkKg, yieldPct, rawCostKes };
-  }, [activeRawBatch, inputWeightKg, outputs, trimWasteKg]);
+  }, [activeRawBatch, inputWeightKg, resolvedOutputs, trimWasteKg]);
 
   const latestRun = processingRuns[0];
 
@@ -117,10 +127,10 @@ export function ProcessingPackagingModule() {
     const res = recordProcessingRun({
       inputBatchId: activeRawBatch.id,
       inputWeightKg,
-      targetColdRoomId,
+      targetColdRoomId: effectiveColdRoomId,
       trimWasteKg,
       notes,
-      outputs,
+      outputs: resolvedOutputs,
     });
     if (!res.ok) {
       setFormError(res.message);
@@ -297,7 +307,7 @@ export function ProcessingPackagingModule() {
             <div>
               <label className="block text-xs font-semibold mb-1">Target Chiller / Cold Room</label>
               <select
-                value={targetColdRoomId}
+                value={effectiveColdRoomId}
                 onChange={(e) => setTargetColdRoomId(e.target.value)}
                 className="w-full px-3 py-2 rounded-xl border text-sm"
                 style={{
@@ -360,7 +370,7 @@ export function ProcessingPackagingModule() {
                 onClick={() =>
                   setOutputs((prev) => [
                     ...prev,
-                    { productId: cutProducts[0].id, outputWeightKg: 25, trayCount: 25 },
+                    { productId: cutProducts[0]?.id ?? '', outputWeightKg: 25, trayCount: 25 },
                   ])
                 }
                 className="text-xs font-semibold cursor-pointer inline-flex items-center gap-1"
@@ -371,7 +381,7 @@ export function ProcessingPackagingModule() {
               </button>
             </div>
 
-            {outputs.map((out, idx) => (
+            {resolvedOutputs.map((out, idx) => (
               <div
                 key={idx}
                 className="grid grid-cols-12 gap-2 items-center p-2.5 rounded-xl border"

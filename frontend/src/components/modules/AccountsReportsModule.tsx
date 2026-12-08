@@ -16,6 +16,7 @@ import {
   exportRowsToCsv,
   formatKes,
   formatKg,
+  resolveOptionId,
 } from '../../utils/formatters';
 import { AnimatedNumber } from '../ui/AnimatedNumber';
 import { ModalShell, StatusPill } from '../ui/MotionPrimitives';
@@ -43,7 +44,8 @@ export function AccountsReportsModule() {
   const [expOpen, setExpOpen] = useState(false);
 
   const [expCategory, setExpCategory] = useState<ExpenseCategory>('cold_room_power');
-  const [expBranchId, setExpBranchId] = useState('br-nakuru-hq');
+  const [expBranchId, setExpBranchId] = useState('');
+  const effectiveExpBranchId = resolveOptionId(expBranchId, branches);
   const [expDesc, setExpDesc] = useState('');
   const [expAmount, setExpAmount] = useState(18500);
 
@@ -247,7 +249,7 @@ export function AccountsReportsModule() {
     e.preventDefault();
     const res = recordExpense({
       category: expCategory,
-      branchId: expBranchId,
+      branchId: effectiveExpBranchId,
       description: expDesc,
       amountKes: expAmount,
     });
@@ -495,7 +497,7 @@ export function AccountsReportsModule() {
             <div>
               <label className="block text-xs font-semibold mb-1">Branch</label>
               <select
-                value={expBranchId}
+                value={effectiveExpBranchId}
                 onChange={(e) => setExpBranchId(e.target.value)}
                 className="w-full px-3 py-2 rounded-xl border text-sm"
                 style={{

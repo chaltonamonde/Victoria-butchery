@@ -18,6 +18,7 @@ import {
   formatKg,
   formatNairobiTime,
   ORDER_STATUS_META,
+  resolveOptionId,
   TIER_LABELS,
 } from '../../utils/formatters';
 import { EmptyState, ModalShell, StatusPill } from '../ui/MotionPrimitives';
@@ -46,27 +47,37 @@ export function OrdersModule() {
   const [createOpen, setCreateOpen] = useState(false);
 
   // Form state
-  const [customerId, setCustomerId] = useState(customers[0]?.id ?? '');
-  const [branchId, setBranchId] = useState('br-nakuru-hq');
+  const [customerId, setCustomerId] = useState('');
+  const [branchId, setBranchId] = useState('');
   const [deliveryDate, setDeliveryDate] = useState('2026-12-08');
   const [paymentMode, setPaymentMode] = useState<PaymentMode>('credit');
   const [notes, setNotes] = useState('');
   const [lines, setLines] = useState<{ productId: string; quantityUnits: number }[]>([
-    { productId: 'prd-beef-ribeye', quantityUnits: 25 },
+    { productId: '', quantityUnits: 25 },
   ]);
   const [formError, setFormError] = useState<string | null>(null);
 
   const canCreate = roleMeta.canEditStockAndOrders || role === 'cashier';
   const sellableProducts = useMemo(() => products.filter((p) => !p.isRawInput), [products]);
+  const effectiveCustomerId = resolveOptionId(customerId, customers);
+  const effectiveBranchId = resolveOptionId(branchId, branches);
+  const resolvedLines = useMemo(
+    () =>
+      lines.map((l) => ({
+        ...l,
+        productId: resolveOptionId(l.productId, sellableProducts),
+      })),
+    [lines, sellableProducts]
+  );
 
-  const selectedCustomer = getCustomer(customerId);
+  const selectedCustomer = getCustomer(effectiveCustomerId);
 
   const previewTotals = useMemo(() => {
     if (!selectedCustomer) return { subtotal: 0, vat: 0, total: 0, totalKg: 0 };
     let subtotal = 0;
     let vat = 0;
     let totalKg = 0;
-    for (const line of lines) {
+    for (const line of resolvedLines) {
       const prod = getProduct(line.productId);
       if (!prod || line.quantityUnits <= 0) continue;
       const unitPrice = prod.tierPrices[selectedCustomer.tier];
@@ -78,7 +89,7 @@ export function OrdersModule() {
       }
     }
     return { subtotal, vat, total: subtotal + vat, totalKg };
-  }, [getProduct, lines, selectedCustomer]);
+  }, [getProduct, resolvedLines, selectedCustomer]);
 
   const filteredOrders = useMemo(() => {
     return orders.filter((ord) => {
@@ -98,12 +109,12 @@ export function OrdersModule() {
     e.preventDefault();
     setFormError(null);
     const res = createOrder({
-      customerId,
-      branchId,
+      customerId: effectiveCustomerId,
+      branchId: effectiveBranchId,
       deliveryDate,
       paymentMode,
       notes,
-      lines,
+      lines: resolvedLines,
     });
     if (!res.ok) {
       setFormError(res.message);
@@ -111,7 +122,7 @@ export function OrdersModule() {
     }
     setCreateOpen(false);
     setNotes('');
-    setLines([{ productId: 'prd-beef-ribeye', quantityUnits: 25 }]);
+    setLines([{ productId: sellableProducts[0]?.id ?? '', quantityUnits: 25 }]);
   };
 
   const creditGuardState = (() => {
@@ -469,7 +480,7 @@ export function OrdersModule() {
             <div>
               <label className="block text-xs font-semibold mb-1">Customer (Tier Auto-Priced)</label>
               <select
-                value={customerId}
+                value={effectiveCustomerId}
                 onChange={(e) => setCustomerId(e.target.value)}
                 className="w-full px-3 py-2 rounded-xl border text-sm"
                 style={{
@@ -489,7 +500,7 @@ export function OrdersModule() {
             <div>
               <label className="block text-xs font-semibold mb-1">Dispatch Branch / Hub</label>
               <select
-                value={branchId}
+                value={effectiveBranchId}
                 onChange={(e) => setBranchId(e.target.value)}
                 className="w-full px-3 py-2 rounded-xl border text-sm"
                 style={{
@@ -586,7 +597,7 @@ export function OrdersModule() {
                 onClick={() =>
                   setLines((prev) => [
                     ...prev,
-                    { productId: sellableProducts[0].id, quantityUnits: 10 },
+                    { productId: sellableProducts[0]?.id ?? '', quantityUnits: 10 },
                   ])
                 }
                 className="text-xs font-semibold cursor-pointer"
@@ -596,7 +607,7 @@ export function OrdersModule() {
               </button>
             </div>
 
-            {lines.map((line, idx) => {
+            {resolvedLines.map((line, idx) => {
               const prod = getProduct(line.productId);
               const avail = prod ? getAvailableStockKg(prod.id) : 0;
               const price =

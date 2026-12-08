@@ -15,6 +15,7 @@ import {
   formatKes,
   formatKg,
   formatNairobiTime,
+  resolveOptionId,
 } from '../../utils/formatters';
 import { MeatCategoryIcon } from '../brand/VictoriaCrest';
 import {
@@ -43,10 +44,16 @@ export function StockColdRoomsModule() {
   const [search, setSearch] = useState('');
   const [wastageOpen, setWastageOpen] = useState(false);
 
-  const [batchId, setBatchId] = useState(stockBatches[0]?.id ?? '');
+  const [batchId, setBatchId] = useState('');
   const [quantityKg, setQuantityKg] = useState<number>(6);
   const [reason, setReason] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
+
+  const freeBatches = useMemo(
+    () => stockBatches.filter((b) => b.remainingKg - b.reservedKg > 0),
+    [stockBatches]
+  );
+  const effectiveBatchId = resolveOptionId(batchId, freeBatches);
 
   const lowStockProducts = useMemo(
     () => products.filter((p) => getAvailableStockKg(p.id) < p.reorderLevelKg),
@@ -69,12 +76,12 @@ export function StockColdRoomsModule() {
     });
   }, [categoryFilter, coldRoomFilter, getProduct, search, stockBatches]);
 
-  const selectedBatch = stockBatches.find((b) => b.id === batchId);
+  const selectedBatch = stockBatches.find((b) => b.id === effectiveBatchId);
 
   const handleWastageSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
-    const res = recordWastage({ batchId, quantityKg, reason });
+    const res = recordWastage({ batchId: effectiveBatchId, quantityKg, reason });
     if (!res.ok) {
       setFormError(res.message);
       return;
@@ -428,7 +435,7 @@ export function StockColdRoomsModule() {
           <div>
             <label className="block text-xs font-semibold mb-1">Select Cold-Room Batch</label>
             <select
-              value={batchId}
+              value={effectiveBatchId}
               onChange={(e) => setBatchId(e.target.value)}
               className="w-full px-3 py-2 rounded-xl border text-sm"
               style={{
@@ -437,9 +444,7 @@ export function StockColdRoomsModule() {
                 color: 'var(--vb-text)',
               }}
             >
-              {stockBatches
-                .filter((b) => b.remainingKg - b.reservedKg > 0)
-                .map((b) => (
+              {freeBatches.map((b) => (
                   <option key={b.id} value={b.id}>
                     {b.batchCode} — {getProduct(b.productId)?.name} (
                     {formatKg(b.remainingKg - b.reservedKg)} free)
