@@ -38,9 +38,22 @@ const envSchema = z.object({
   MPESA_ENV: z.enum(['sandbox', 'production']).default('sandbox'),
   MPESA_CONSUMER_KEY: z.string().default(''),
   MPESA_CONSUMER_SECRET: z.string().default(''),
-  MPESA_SHORTCODE: z.string().default('174379'),
+  MPESA_SHORTCODE: z
+    .string()
+    .optional()
+    .transform((v) => v?.trim() || '174379'),
+  MPESA_TRANSACTION_TYPE: z
+    .enum(['CustomerPayBillOnline', 'CustomerBuyGoodsOnline'])
+    .default('CustomerPayBillOnline'),
+  MPESA_PARTY_B: z
+    .string()
+    .optional()
+    .transform((v) => v?.trim() || ''),
   MPESA_PASSKEY: z.string().default(''),
-  MPESA_CALLBACK_URL: z.string().default(defaultCallbackUrl),
+  MPESA_CALLBACK_URL: z
+    .string()
+    .optional()
+    .transform((v) => v?.trim() || defaultCallbackUrl),
   MPESA_CALLBACK_TOKEN: z.string().default(''),
   MPESA_SIMULATOR_ENABLED: z
     .string()
@@ -65,6 +78,8 @@ const rawEnv = isTest
       MPESA_CALLBACK_TOKEN: '',
       MPESA_CONSUMER_KEY: '',
       MPESA_CONSUMER_SECRET: '',
+      MPESA_PARTY_B: '',
+      MPESA_TRANSACTION_TYPE: 'CustomerPayBillOnline',
       MPESA_PASSKEY: '',
       MPESA_SIMULATOR_ENABLED: 'true',
     }

@@ -5,13 +5,14 @@ import {
   FileText,
   Lock,
   Plus,
+  RefreshCw,
   Search,
   ShieldAlert,
   Smartphone,
   Trash2,
   Zap,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useVictoriaStore } from '../../store/storeContext';
 import type { PaymentMode } from '../../types/domain';
 import {
@@ -28,6 +29,7 @@ type PaidMethod = Exclude<PaymentMode, 'credit'>;
 
 export function PaymentsCashierModule() {
   const {
+    sessionMode,
     role,
     customers,
     products,
@@ -42,8 +44,18 @@ export function PaymentsCashierModule() {
     createQuickSale,
     sendMpesaStkPush,
     simulateMpesaCallback,
+    refreshLiveData,
     openDocument,
   } = useVictoriaStore();
+
+  const hasPendingStk = mpesaRequests.some((r) => r.status === 'PENDING');
+  useEffect(() => {
+    if (sessionMode !== 'live' || !hasPendingStk) return undefined;
+    const timer = window.setInterval(() => {
+      void refreshLiveData();
+    }, 8000);
+    return () => window.clearInterval(timer);
+  }, [hasPendingStk, refreshLiveData, sessionMode]);
 
   const [methodFilter, setMethodFilter] = useState<'all' | PaidMethod>('all');
   const [search, setSearch] = useState('');
@@ -360,7 +372,24 @@ export function PaymentsCashierModule() {
                 Safaricom Daraja STK Push Prompts
               </h3>
             </div>
-            <StatusPill label="Daraja Sandbox / Callback Ready" tone="success" />
+            <div className="flex items-center gap-2">
+              {sessionMode === 'live' && (
+                <button
+                  type="button"
+                  onClick={() => void refreshLiveData()}
+                  className="px-2.5 py-1 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                  style={{
+                    borderColor: 'var(--vb-line-gold)',
+                    backgroundColor: 'var(--vb-bg-elevated)',
+                    color: 'var(--vb-gold)',
+                  }}
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  Refresh Status
+                </button>
+              )}
+              <StatusPill label="Daraja STK / Callback Ready" tone="success" />
+            </div>
           </div>
 
           <div className="space-y-2.5">
@@ -694,7 +723,7 @@ export function PaymentsCashierModule() {
             >
               <CheckCircle2 className="w-4 h-4 shrink-0" />
               <span>
-                M-Pesa Paybill <strong>522533</strong> · Automated Daraja STK Push &amp; callback confirmation activates in Phase 4.
+                M-Pesa Paybill / Till <strong>Daraja Connected</strong> · Use STK Push for automated webhook reconciliation or record verified M-Pesa confirmation codes directly.
               </span>
             </div>
           )}

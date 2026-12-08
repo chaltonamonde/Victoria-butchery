@@ -44,6 +44,7 @@
 - [x] Catalog Cut Creation, 4-Tier Price Editing & Supplier Onboarding (`POST /api/catalog/products`, `PATCH /api/catalog/products/:id/prices`, `POST /api/purchases/suppliers`, `CatalogProductModal.tsx`, and Purchase supplier modal)
 - [x] Cold Room Telemetry Editing, Batch Stock-Take/Transfers & Supplier Payable Settlement (`PATCH /api/stock/cold-rooms/:id`, `POST /api/stock/batches/:id/reconcile`, `POST /api/purchases/suppliers/:id/pay`)
 - [x] Duplicate Vercel Project Removal & Security Hardening (`victoria-butchery-ac2c` deleted, login rate limit, `no-store` auth headers, `X-Frame-Options: DENY`, default-password rotation prompt, `/api/bootstrap` cost sanitization)
-- [ ] Plug in live Safaricom Daraja consumer keys & KRA eTIMS OSCU/VSCU serial credentials (final cutover step)
+- [x] Safaricom Daraja Sandbox OAuth/STK Push & Webhook Token Configured (verified `200 OK` against `sandbox.safaricom.co.ke`, `MPESA_TRANSACTION_TYPE` / `MPESA_PARTY_B` flexibility, live STK callback polling)
+- [ ] Replace Daraja Sandbox credentials with Go-Live Production Shortcode/Paybill/Till + Passkey (`MPESA_ENV=production`, `MPESA_SIMULATOR_ENABLED=false`) & plug in KRA eTIMS OSCU/VSCU credentials (`KRA_ETIMS_ENABLED=true`)
 - [ ] Optional future add-on: plug GPS telemetry feed into `DeliveryDispatch.gpsPluginSlot`
 

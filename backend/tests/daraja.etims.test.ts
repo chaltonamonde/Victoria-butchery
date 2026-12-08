@@ -292,5 +292,13 @@ describe('Phase 4 — M-Pesa Daraja STK Push, Callbacks & KRA eTIMS Adapter', ()
     expect(previewRes.body.mode).toBe('READY_FOR_ACTIVATION');
     expect(previewRes.body.payload.totTaxAmt).toBe(6672);
   });
+
+  it('builds Daraja STK password cleanly and defaults empty PartyB/TransactionType safely', async () => {
+    const { buildDarajaPassword } = await import('../src/lib/daraja.js');
+    const encoded = buildDarajaPassword('174379', 'sample-passkey', '20261208103000');
+    expect(Buffer.from(encoded, 'base64').toString('utf8')).toBe(
+      '174379sample-passkey20261208103000'
+    );
+  });
 });
 

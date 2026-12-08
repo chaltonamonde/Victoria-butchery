@@ -2069,6 +2069,16 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
     [applyBootstrapState, pushToast, sessionMode]
   );
 
+  const refreshLiveData = useCallback(async () => {
+    if (sessionMode !== 'live') return;
+    try {
+      const fresh = await victoriaApi.fetchBootstrap();
+      applyBootstrapState(fresh);
+    } catch {
+      // Ignore transient poll errors while waiting on asynchronous webhooks
+    }
+  }, [applyBootstrapState, sessionMode]);
+
   const runLiveMutation = useCallback(
     async (fn: () => Promise<unknown>, successTitle: string) => {
       setIsSyncingApi(true);
@@ -2235,6 +2245,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         logoutToDemo,
         changeOwnPassword,
         resetUserPassword,
+        refreshLiveData,
         role,
         roleMeta: effectiveRoleMeta,
         setRole,
@@ -2538,6 +2549,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       recordProcessingRun,
       recordWastage,
       reconcileStockBatch,
+      refreshLiveData,
       resetDemoData,
       resetUserPassword,
       resolveApproval,

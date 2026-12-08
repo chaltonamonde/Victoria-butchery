@@ -203,6 +203,7 @@ export interface VictoriaStoreContextValue {
   logoutToDemo: () => Promise<void>;
   changeOwnPassword: (currentPassword: string, newPassword: string) => Promise<void>;
   resetUserPassword: (userId: string, password: string) => Promise<void>;
+  refreshLiveData: () => Promise<void>;
   role: RoleId;
   roleMeta: RoleDefinition;
   setRole: (role: RoleId) => void;

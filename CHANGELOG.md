@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.5.8-daraja-sandbox-live] - 2026-12-08
+### Added
+- **Safaricom Daraja Sandbox Credentials Wired:** Configured Daraja Sandbox `MPESA_CONSUMER_KEY`, `MPESA_CONSUMER_SECRET`, `MPESA_PASSKEY`, `MPESA_SHORTCODE=174379`, `MPESA_CALLBACK_URL`, and cryptographically random `MPESA_CALLBACK_TOKEN` on Vercel (`production`, `preview`) while retaining `MPESA_ENV=sandbox` until Go-Live Paybill/Till credentials replace them.
+- **PayBill / BuyGoods Flexibility & STK Auto-Refresh:** Added optional `MPESA_TRANSACTION_TYPE` (`CustomerPayBillOnline` | `CustomerBuyGoodsOnline`), `MPESA_PARTY_B`, empty-string fallback protection in `backend/src/config/env.ts` & `backend/src/lib/daraja.ts`, plus `refreshLiveData` polling & manual refresh button in `PaymentsCashierModule.tsx` when live STK requests are pending webhook callbacks.
+
 ## [0.5.7-security-cleanup] - 2026-12-08
 ### Security & Cleanup
 - **Duplicate Infrastructure Removed:** Deleted unused duplicate Vercel project `victoria-butchery-ac2c` so all GitHub deployments target only the primary `victoria-butchery` service.
