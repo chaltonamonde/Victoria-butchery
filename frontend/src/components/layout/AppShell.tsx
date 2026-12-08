@@ -91,10 +91,10 @@ export function AppShell({ children }: { children: ReactNode }) {
   const activeNavMeta = NAV_ITEMS.find((n) => n.id === activeModule) ?? NAV_ITEMS[0];
 
   return (
-    <div className="min-h-screen flex flex-col md:flex-row vb-no-print">
+    <div data-vb-screen={activeModule} className="vb-shell-root min-h-screen flex flex-col md:flex-row vb-no-print">
       {/* Desktop Sidebar */}
       <aside
-        className="hidden md:flex md:w-72 md:flex-col md:fixed md:inset-y-0 border-r z-30"
+        className="vb-shell-sidebar hidden md:flex md:w-72 md:flex-col md:fixed md:inset-y-0 border-r z-30"
         style={{
           backgroundColor: 'var(--vb-bg-elevated)',
           borderColor: 'var(--vb-line)',
@@ -102,7 +102,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       >
         {/* Brand Block */}
         <div
-          className="px-5 py-5 border-b flex items-center gap-3.5"
+          className="vb-shell-brand px-5 py-5 border-b flex items-center gap-3.5"
           style={{ borderColor: 'var(--vb-line)' }}
         >
           <motion.div
@@ -113,10 +113,10 @@ export function AppShell({ children }: { children: ReactNode }) {
             <VictoriaCrest size={44} />
           </motion.div>
           <div className="min-w-0">
-            <h1 className="font-display text-[15px] font-bold tracking-wide leading-tight whitespace-nowrap">
+            <h1 className="vb-shell-brand-title font-display text-[15px] font-bold tracking-wide leading-tight whitespace-nowrap">
               VICTORIA BUTCHERY
             </h1>
-            <p className="text-[10px] font-medium tracking-wider uppercase" style={{ color: 'var(--vb-gold)' }}>
+            <p className="vb-shell-brand-sub text-[10px] font-medium tracking-wider uppercase" style={{ color: 'var(--vb-gold)' }}>
               Nakuru Cold-Chain ERP
             </p>
           </div>
@@ -124,20 +124,22 @@ export function AppShell({ children }: { children: ReactNode }) {
 
         {/* Active Role Identity Strip */}
         <div
-          className="mx-4 mt-4 p-3 rounded-xl border"
+          className="vb-shell-session mx-4 mt-4 p-3 rounded-xl border"
           style={{
             backgroundColor: 'var(--vb-panel)',
             borderColor: 'var(--vb-line-gold)',
           }}
         >
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[10px] font-semibold uppercase tracking-widest" style={{ color: 'var(--vb-gold)' }}>
+            <span className="vb-shell-session-label text-[10px] font-semibold uppercase tracking-widest" style={{ color: 'var(--vb-gold)' }}>
               Active Session
             </span>
-            <StatusPill label={roleMeta.shortLabel} tone="gold" pulse />
+            <span className="vb-shell-session-pill">
+              <StatusPill label={roleMeta.shortLabel} tone="gold" pulse />
+            </span>
           </div>
-          <p className="text-sm font-semibold mt-1">{roleMeta.userName}</p>
-          <p className="text-[11px] truncate" style={{ color: 'var(--vb-text-muted)' }}>
+          <p className="vb-shell-session-name text-sm font-semibold mt-1">{roleMeta.userName}</p>
+          <p className="vb-shell-session-branch text-[11px] truncate" style={{ color: 'var(--vb-text-muted)' }}>
             {roleMeta.branchName}
           </p>
         </div>
@@ -159,7 +161,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 key={item.id}
                 type="button"
                 onClick={() => setActiveModule(item.id)}
-                className="w-full flex items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-all cursor-pointer border"
+                className={`vb-shell-nav-btn ${isActive ? 'is-active' : ''} w-full flex items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-all cursor-pointer border`}
                 style={{
                   backgroundColor: isActive ? 'var(--vb-gold-soft)' : 'transparent',
                   borderColor: isActive ? 'var(--vb-line-gold)' : 'transparent',
@@ -168,7 +170,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               >
                 <span className="flex items-center gap-3 min-w-0">
                   <Icon
-                    className="w-4 h-4 shrink-0"
+                    className="vb-shell-nav-icon w-4 h-4 shrink-0"
                     style={{ color: isActive ? 'var(--vb-gold)' : 'var(--vb-text-muted)' }}
                   />
                   <span className="truncate">{item.label}</span>
@@ -177,7 +179,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <span className="flex items-center gap-1.5 shrink-0">
                   {badgeCount > 0 && (
                     <span
-                      className="text-[10px] font-bold px-1.5 py-0.5 rounded-full tabular-nums"
+                      className="vb-shell-nav-badge text-[10px] font-bold px-1.5 py-0.5 rounded-full tabular-nums"
                       style={{
                         backgroundColor: 'var(--vb-wine)',
                         color: '#f4e8dc',
@@ -194,12 +196,12 @@ export function AppShell({ children }: { children: ReactNode }) {
 
         {/* Footer Controls */}
         <div
-          className="p-4 border-t space-y-2.5"
+          className="vb-shell-footer p-4 border-t space-y-2.5"
           style={{ borderColor: 'var(--vb-line)' }}
         >
-          <div className="flex items-center justify-between text-[11px]" style={{ color: 'var(--vb-text-muted)' }}>
+          <div className="vb-shell-footer-meta flex items-center justify-between text-[11px]" style={{ color: 'var(--vb-text-muted)' }}>
             <span className="flex items-center gap-1.5">
-              <ShieldCheck className="w-3.5 h-3.5" style={{ color: 'var(--vb-gold)' }} />
+              <ShieldCheck className="vb-shell-footer-icon w-3.5 h-3.5" style={{ color: 'var(--vb-gold)' }} />
               {sessionMode === 'live' ? 'Live PostgreSQL DB' : 'Client Demo Mode'}
             </span>
             <span>KES · EAT</span>
@@ -209,7 +211,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               <button
                 type="button"
                 onClick={() => setLoginModalOpen(true)}
-                className="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-xl text-xs font-semibold border transition-colors cursor-pointer"
+                className="vb-shell-sidebar-btn vb-shell-sidebar-btn-primary w-full flex items-center justify-center gap-2 py-2 px-3 rounded-xl text-xs font-semibold border transition-colors cursor-pointer"
                 style={{
                   borderColor: 'var(--vb-line-gold)',
                   color: 'var(--vb-gold)',
@@ -222,7 +224,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               <button
                 type="button"
                 onClick={resetDemoData}
-                className="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-xl text-xs font-semibold border transition-colors cursor-pointer"
+                className="vb-shell-sidebar-btn vb-shell-sidebar-btn-secondary w-full flex items-center justify-center gap-2 py-2 px-3 rounded-xl text-xs font-semibold border transition-colors cursor-pointer"
                 style={{
                   borderColor: 'var(--vb-line)',
                   color: 'var(--vb-text-muted)',
@@ -238,7 +240,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               <button
                 type="button"
                 onClick={() => setChangePwdOpen(true)}
-                className="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-xl text-xs font-semibold border transition-colors cursor-pointer"
+                className="vb-shell-sidebar-btn vb-shell-sidebar-btn-primary w-full flex items-center justify-center gap-2 py-2 px-3 rounded-xl text-xs font-semibold border transition-colors cursor-pointer"
                 style={{
                   borderColor: 'var(--vb-line-gold)',
                   color: 'var(--vb-gold)',
@@ -251,7 +253,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               <button
                 type="button"
                 onClick={() => void logoutToDemo()}
-                className="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-xl text-xs font-semibold border transition-colors cursor-pointer"
+                className="vb-shell-sidebar-btn vb-shell-sidebar-btn-danger w-full flex items-center justify-center gap-2 py-2 px-3 rounded-xl text-xs font-semibold border transition-colors cursor-pointer"
                 style={{
                   borderColor: 'rgba(228,93,106,0.4)',
                   color: 'var(--vb-danger)',
@@ -267,10 +269,10 @@ export function AppShell({ children }: { children: ReactNode }) {
       </aside>
 
       {/* Main Content Area */}
-      <div className="flex-1 md:pl-72 flex flex-col min-h-screen pb-20 md:pb-6">
+      <div className="flex-1 min-w-0 md:pl-72 flex flex-col min-h-screen pb-20 md:pb-6">
         {/* Top Bar */}
         <header
-          className="sticky top-0 z-20 backdrop-blur-md border-b px-4 sm:px-6 py-3"
+          className="vb-shell-topbar sticky top-0 z-20 backdrop-blur-md border-b px-4 sm:px-6 py-3"
           style={{
             backgroundColor: theme === 'dark' ? 'rgba(26, 13, 18, 0.86)' : 'rgba(251, 246, 239, 0.88)',
             borderColor: 'var(--vb-line)',
@@ -284,11 +286,11 @@ export function AppShell({ children }: { children: ReactNode }) {
               </div>
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
-                  <h2 className="font-display text-xl sm:text-2xl font-semibold truncate">
+                  <h2 className="vb-shell-title font-display text-xl sm:text-2xl font-semibold truncate">
                     {activeNavMeta.label}
                   </h2>
                 </div>
-                <p className="text-xs truncate hidden sm:block" style={{ color: 'var(--vb-text-muted)' }}>
+                <p className="vb-shell-tagline text-xs truncate hidden sm:block" style={{ color: 'var(--vb-text-muted)' }}>
                   {roleMeta.tagline}
                 </p>
               </div>
@@ -297,20 +299,22 @@ export function AppShell({ children }: { children: ReactNode }) {
             {/* Right: Live Session or Demo Role Switcher + Theme Toggle */}
             <div className="flex items-center gap-2 flex-wrap">
               {sessionMode === 'live' ? (
-                <div className="flex items-center gap-2">
-                  <StatusPill
-                    label={
-                      isSyncingApi
-                        ? 'Syncing DB...'
-                        : `Live DB · ${liveUser?.name ?? roleMeta.userName}`
-                    }
-                    tone="success"
-                    pulse
-                  />
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="vb-shell-livedb-pill">
+                    <StatusPill
+                      label={
+                        isSyncingApi
+                          ? 'Syncing DB...'
+                          : `Live DB · ${liveUser?.name ?? roleMeta.userName}`
+                      }
+                      tone="success"
+                      pulse
+                    />
+                  </span>
                   <button
                     type="button"
                     onClick={() => setChangePwdOpen(true)}
-                    className="px-3 py-1.5 rounded-xl text-xs font-semibold border inline-flex items-center gap-1.5 cursor-pointer"
+                    className="vb-shell-top-btn px-3 py-1.5 rounded-xl text-xs font-semibold border inline-flex items-center gap-1.5 cursor-pointer"
                     style={{
                       borderColor: 'var(--vb-line-gold)',
                       color: 'var(--vb-gold)',
@@ -322,7 +326,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                   <button
                     type="button"
                     onClick={() => void logoutToDemo()}
-                    className="px-3 py-1.5 rounded-xl text-xs font-semibold border inline-flex items-center gap-1.5 cursor-pointer"
+                    className="vb-shell-top-btn px-3 py-1.5 rounded-xl text-xs font-semibold border inline-flex items-center gap-1.5 cursor-pointer"
                     style={{
                       borderColor: 'var(--vb-line)',
                       color: 'var(--vb-text-muted)',
@@ -393,7 +397,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                   <button
                     type="button"
                     onClick={() => setLoginModalOpen(true)}
-                    className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold cursor-pointer"
+                    className="vb-shell-top-btn hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold cursor-pointer"
                     style={{
                       backgroundColor: 'var(--vb-gold-soft)',
                       borderColor: 'var(--vb-line-gold)',
@@ -410,7 +414,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               <button
                 type="button"
                 onClick={toggleTheme}
-                className="p-2 rounded-xl border transition-colors cursor-pointer flex items-center gap-1.5 text-xs font-semibold"
+                className="vb-shell-top-btn vb-shell-theme-btn p-2 rounded-xl border transition-colors cursor-pointer flex items-center gap-1.5 text-xs font-semibold"
                 style={{
                   backgroundColor: 'var(--vb-panel)',
                   borderColor: 'var(--vb-line)',
@@ -432,14 +436,14 @@ export function AppShell({ children }: { children: ReactNode }) {
         <main className="flex-1 px-4 sm:px-6 py-6 max-w-7xl w-full mx-auto space-y-4">
           {sessionMode === 'live' && liveUser?.usingDefaultPassword && (
             <div
-              className="rounded-2xl p-3.5 border flex flex-wrap items-center justify-between gap-3 text-xs"
+              className="vb-shell-security-banner rounded-2xl p-3.5 border flex flex-wrap items-center justify-between gap-3 text-xs"
               style={{
                 backgroundColor: 'var(--vb-warning-soft)',
                 borderColor: 'rgba(234, 179, 73, 0.45)',
               }}
             >
               <div className="flex items-center gap-2.5">
-                <KeyRound className="w-4 h-4 shrink-0" style={{ color: 'var(--vb-warning)' }} />
+                <KeyRound className="vb-shell-security-icon w-4 h-4 shrink-0" style={{ color: 'var(--vb-warning)' }} />
                 <span>
                   <strong>Security Notice:</strong> This account is still using the initial onboarding
                   password. Rotate it now before activating live M-Pesa/eTIMS credentials.
@@ -448,7 +452,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               <button
                 type="button"
                 onClick={() => setChangePwdOpen(true)}
-                className="px-3 py-1.5 rounded-xl font-semibold cursor-pointer"
+                className="vb-shell-security-btn px-3 py-1.5 rounded-xl font-semibold cursor-pointer"
                 style={{ backgroundColor: 'var(--vb-wine)', color: '#f4e8dc' }}
               >
                 Change Password Now
@@ -476,7 +480,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
       {/* Mobile Bottom Tab Bar */}
       <nav
-        className="md:hidden fixed bottom-0 inset-x-0 z-30 border-t px-2 py-1.5 flex items-center justify-around backdrop-blur-md"
+        className="vb-shell-mobile-bar md:hidden fixed bottom-0 inset-x-0 z-30 border-t px-2 py-1.5 flex items-center justify-around backdrop-blur-md"
         style={{
           backgroundColor: theme === 'dark' ? 'rgba(34, 16, 23, 0.95)' : 'rgba(255, 250, 244, 0.95)',
           borderColor: 'var(--vb-line)',
