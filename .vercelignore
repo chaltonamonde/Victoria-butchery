@@ -1,0 +1,26 @@
+# Dependencies (reinstalled cleanly by Vercel during cloud builds)
+node_modules/
+**/node_modules/
+
+# Build outputs (never upload stale local dist; forces @vercel/backends to bundle ESM .mjs from src/server.ts)
+dist/
+**/dist/
+build/
+**/build/
+.vercel/
+
+# Local environment secrets & notes (keep .env.example templates only)
+.env
+**/.env
+.env.*
+**/.env.*
+!**/.env.example
+env.txt
+*.env.txt
+
+# Logs & OS artifacts
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+
