@@ -41,6 +41,8 @@
 ## Post-Launch / Optional Next Milestones
 - [x] Run `npx prisma migrate deploy && npm run prisma:seed` against live PostgreSQL/Neon EU instance (applied to Neon `neondb`; `/api/health`, `/api/auth/login`, `/api/bootstrap` verified `200 OK`)
 - [x] Production Auth Gate (`VITE_DEMO_MODE=false`), session restore (`/api/auth/me`), self-service & Admin password rotation (`PATCH /api/auth/password`, `PATCH /api/users/:id/password`), and unified Vercel deployment (`https://victoria-butchery.vercel.app`)
-- [ ] Plug in live Safaricom Daraja consumer keys & KRA eTIMS OSCU/VSCU serial credentials
+- [x] Catalog Cut Creation, 4-Tier Price Editing & Supplier Onboarding (`POST /api/catalog/products`, `PATCH /api/catalog/products/:id/prices`, `POST /api/purchases/suppliers`, `CatalogProductModal.tsx`, and Purchase supplier modal)
+- [ ] Cold Room Telemetry Editing / Inventory Balance Reconciliation & Reports / Dispatch refinements (pre-payment ops polish)
+- [ ] Plug in live Safaricom Daraja consumer keys & KRA eTIMS OSCU/VSCU serial credentials (final cutover step)
 - [ ] Optional future add-on: plug GPS telemetry feed into `DeliveryDispatch.gpsPluginSlot`
 

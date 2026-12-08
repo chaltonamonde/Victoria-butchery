@@ -44,6 +44,14 @@ const grnSchema = z.object({
   expiryDate: z.string().min(1),
 });
 
+const createSupplierSchema = z.object({
+  name: z.string().min(2).max(150),
+  region: z.string().min(2).max(100),
+  specialty: z.string().min(2).max(150),
+  phone: z.string().min(8).max(30),
+  kraPin: z.string().max(30).optional(),
+});
+
 purchasesRouter.get('/overview', async (_req, res, next) => {
   try {
     const [suppliers, purchaseOrders, grns] = await Promise.all([
@@ -253,6 +261,53 @@ purchasesRouter.post(
       });
 
       res.status(201).json({ grn });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+purchasesRouter.post(
+  '/suppliers',
+  requireCapability('canEditStockAndOrders'),
+  validateBody(createSupplierSchema),
+  async (req, res, next) => {
+    try {
+      const actor = req.user!;
+      const input = req.body as z.infer<typeof createSupplierSchema>;
+
+      const supplier = await prisma.$transaction(async (tx) => {
+        const count = await tx.supplier.count();
+        const code = `SUP-${String(101 + count).padStart(3, '0')}`;
+
+        const created = await tx.supplier.create({
+          data: {
+            code,
+            name: input.name.trim(),
+            region: input.region.trim(),
+            specialty: input.specialty.trim(),
+            phone: input.phone.trim(),
+            kraPin: input.kraPin?.trim().toUpperCase() || undefined,
+            payableBalanceKes: 0,
+            rating: 4.6,
+          },
+        });
+
+        await writeAuditLog(tx, {
+          actorId: actor.sub,
+          actorRole: actor.role,
+          actorName: actor.name,
+          module: 'purchases',
+          action: 'SUPPLIER_ONBOARDED',
+          summary: `Onboarded supplier ${created.name} (${code}) in ${created.region}.`,
+          oldValue: 'None',
+          newValue: `${code} · ${created.specialty}`,
+        });
+
+        return created;
+      });
+
+      res.status(201).json({ supplier });
     } catch (err) {
       next(err);
     }

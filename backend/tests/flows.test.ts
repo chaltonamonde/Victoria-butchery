@@ -101,7 +101,20 @@ const txMock = {
     }),
   },
   product: {
+    findUnique: vi.fn(async () => null),
     findUniqueOrThrow: vi.fn(async () => dbState.product),
+    create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => ({
+      id: 'prd-new',
+      ...data,
+      tierPrices: [],
+    })),
+    update: vi.fn(async ({ data }: { data: Record<string, unknown> }) => ({
+      ...dbState.product,
+      ...data,
+    })),
+  },
+  productTierPrice: {
+    upsert: vi.fn(async ({ create }: { create: Record<string, unknown> }) => create),
   },
   stockBatch: {
     findMany: vi.fn(async () => [dbState.batch]),
@@ -139,7 +152,12 @@ const txMock = {
     update: vi.fn(async ({ data }: { data: unknown }) => data),
   },
   supplier: {
+    count: vi.fn(async () => 1),
     findUniqueOrThrow: vi.fn(async () => dbState.supplier),
+    create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => ({
+      id: 'sup-new',
+      ...data,
+    })),
     update: vi.fn(async ({ data }: { data: Partial<typeof dbState.supplier> }) => {
       Object.assign(dbState.supplier, data);
       return dbState.supplier;
@@ -448,6 +466,96 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
       hardLockOverdueDays: 30,
     });
     expect(creditCheck.status).toBe('HARD_BLOCK_OVERDUE');
+  });
+
+  it('allows Finance/Admin to create products & update 4-tier prices while blocking Ops/Cashier', async () => {
+    const finToken = tokenFor(Role.FINANCE);
+    const opsToken = tokenFor(Role.OPS);
+
+    const opsBlocked = await request(app)
+      .post('/api/catalog/products')
+      .set('Authorization', `Bearer ${opsToken}`)
+      .send({
+        sku: 'LB-CHOPS-FRC',
+        name: 'French-Trimmed Dorper Lamb Chops',
+        category: 'GOAT_LAMB',
+        isRawInput: false,
+        unit: 'KG',
+        unitWeightKg: 1,
+        standardCostPerKg: 860,
+        reorderLevelKg: 240,
+        taxCategory: 'EXEMPT',
+        etimsItemCode: 'KE-MEAT-0222',
+        tierPrices: {
+          INTERNAL_BRANCH: 960,
+          KEY_SUPERMARKET: 1090,
+          CORPORATE_HOTEL: 1180,
+          SMALL_BUTCHERY: 1030,
+        },
+      });
+    expect(opsBlocked.status).toBe(403);
+
+    const created = await request(app)
+      .post('/api/catalog/products')
+      .set('Authorization', `Bearer ${finToken}`)
+      .send({
+        sku: 'LB-CHOPS-FRC',
+        name: 'French-Trimmed Dorper Lamb Chops',
+        category: 'GOAT_LAMB',
+        isRawInput: false,
+        unit: 'KG',
+        unitWeightKg: 1,
+        standardCostPerKg: 860,
+        reorderLevelKg: 240,
+        taxCategory: 'EXEMPT',
+        etimsItemCode: 'KE-MEAT-0222',
+        tierPrices: {
+          INTERNAL_BRANCH: 960,
+          KEY_SUPERMARKET: 1090,
+          CORPORATE_HOTEL: 1180,
+          SMALL_BUTCHERY: 1030,
+        },
+      });
+    expect(created.status).toBe(201);
+    expect(created.body.product.sku).toBe('LB-CHOPS-FRC');
+
+    const updated = await request(app)
+      .patch('/api/catalog/products/prd-ribeye/prices')
+      .set('Authorization', `Bearer ${finToken}`)
+      .send({
+        standardCostPerKg: 910,
+        tierPrices: { KEY_SUPERMARKET: 1220 },
+      });
+    expect(updated.status).toBe(200);
+  });
+
+  it('allows Procurement to onboard suppliers while blocking Cashier', async () => {
+    const procToken = tokenFor(Role.PROCUREMENT);
+    const cashierToken = tokenFor(Role.CASHIER);
+
+    const blocked = await request(app)
+      .post('/api/purchases/suppliers')
+      .set('Authorization', `Bearer ${cashierToken}`)
+      .send({
+        name: 'Kajiado Dorper Ranchers',
+        region: 'Kajiado County',
+        specialty: 'Dorper Lamb & Caprine Carcasses',
+        phone: '+254 733 118 220',
+      });
+    expect(blocked.status).toBe(403);
+
+    const created = await request(app)
+      .post('/api/purchases/suppliers')
+      .set('Authorization', `Bearer ${procToken}`)
+      .send({
+        name: 'Kajiado Dorper Ranchers',
+        region: 'Kajiado County',
+        specialty: 'Dorper Lamb & Caprine Carcasses',
+        phone: '+254 733 118 220',
+        kraPin: 'P051731904C',
+      });
+    expect(created.status).toBe(201);
+    expect(created.body.supplier.code).toBe('SUP-102');
   });
 });
 

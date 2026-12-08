@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.5.5-catalog-supplier-tools] - 2026-12-08
+### Added
+- **Catalog Cut Creation & 4-Tier Price Editing:** Added `POST /api/catalog/products` and `PATCH /api/catalog/products/:id/prices` (`backend/src/routes/catalog.routes.ts`) gated strictly to `canEditFinance` (`ADMIN` / `FINANCE`), with SKU uniqueness enforcement (`409 DUPLICATE_SKU`), 4-tier upsert, audit logging, shared `CatalogProductModal.tsx` UI across `CustomersCreditModule.tsx` and `StockColdRoomsModule.tsx`, and Vitest integration coverage.
+- **Supplier Onboarding:** Added `POST /api/purchases/suppliers` (`backend/src/routes/purchases.routes.ts`) gated to `canEditStockAndOrders` (`ADMIN` / `OPS` / `PROCUREMENT`), `addSupplier` live/demo store actions, and **Onboard Supplier** modal in `PurchasesSuppliersModule.tsx`.
+
 ## [0.5.4-live-form-ids] - 2026-12-08
 ### Fixed
 - **Live PostgreSQL CUID Compatibility Across All Modules:** Added `resolveOptionId` in `frontend/src/utils/formatters.ts` and replaced hardcoded demo seed IDs (`br-*`, `cr-*`, `prd-*`, `cust-*`) across `OrdersModule.tsx`, `PaymentsCashierModule.tsx`, `ProcessingPackagingModule.tsx`, `PurchasesSuppliersModule.tsx`, `StockColdRoomsModule.tsx`, `CustomersCreditModule.tsx`, `AccountsReportsModule.tsx`, and `UsersRolesModule.tsx` so every form selects valid database CUIDs in live production mode.

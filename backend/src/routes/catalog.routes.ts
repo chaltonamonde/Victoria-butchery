@@ -1,11 +1,55 @@
+import { CustomerTier, ProductCategory, SellingUnit, TaxCategory } from '@prisma/client';
 import { Router } from 'express';
+import { z } from 'zod';
+import { writeAuditLog } from '../lib/audit.js';
 import { prisma } from '../lib/prisma.js';
 import { hasCapability } from '../lib/rbac.js';
 import { requireAuth, requireCapability } from '../middleware/auth.js';
+import { AppError } from '../middleware/errorHandler.js';
+import { validateBody } from '../middleware/validate.js';
 
 export const catalogRouter = Router();
 
 catalogRouter.use(requireAuth);
+
+const CATEGORY_DEFAULT_IMAGE: Record<ProductCategory, string> = {
+  BEEF: '/images/beef-primal.jpg',
+  GOAT_LAMB: '/images/goat-lamb.jpg',
+  VALUE_ADDED: '/images/value-added.jpg',
+};
+
+const createProductSchema = z.object({
+  sku: z.string().min(3).max(40),
+  name: z.string().min(2).max(150),
+  category: z.nativeEnum(ProductCategory),
+  isRawInput: z.boolean().default(false),
+  unit: z.nativeEnum(SellingUnit),
+  unitWeightKg: z.number().positive(),
+  standardCostPerKg: z.number().positive(),
+  reorderLevelKg: z.number().min(0),
+  taxCategory: z.nativeEnum(TaxCategory).default(TaxCategory.EXEMPT),
+  etimsItemCode: z.string().min(3).max(40),
+  imageUrl: z.string().max(300).optional(),
+  tierPrices: z.object({
+    INTERNAL_BRANCH: z.number().positive(),
+    KEY_SUPERMARKET: z.number().positive(),
+    CORPORATE_HOTEL: z.number().positive(),
+    SMALL_BUTCHERY: z.number().positive(),
+  }),
+});
+
+const updatePricesSchema = z.object({
+  standardCostPerKg: z.number().positive().optional(),
+  reorderLevelKg: z.number().min(0).optional(),
+  tierPrices: z
+    .object({
+      INTERNAL_BRANCH: z.number().positive().optional(),
+      KEY_SUPERMARKET: z.number().positive().optional(),
+      CORPORATE_HOTEL: z.number().positive().optional(),
+      SMALL_BUTCHERY: z.number().positive().optional(),
+    })
+    .optional(),
+});
 
 catalogRouter.get('/overview', async (req, res, next) => {
   try {
@@ -65,6 +109,142 @@ catalogRouter.get(
         orderCount: orders.length,
         expenseCount: expenses.length,
       });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+catalogRouter.post(
+  '/products',
+  requireCapability('canEditFinance'),
+  validateBody(createProductSchema),
+  async (req, res, next) => {
+    try {
+      const actor = req.user!;
+      const input = req.body as z.infer<typeof createProductSchema>;
+      const sku = input.sku.trim().toUpperCase();
+
+      const product = await prisma.$transaction(async (tx) => {
+        const existing = await tx.product.findUnique({ where: { sku } });
+        if (existing) {
+          throw new AppError(409, 'DUPLICATE_SKU', `Product SKU ${sku} already exists.`);
+        }
+
+        const tiers = Object.entries(input.tierPrices) as [CustomerTier, number][];
+        const created = await tx.product.create({
+          data: {
+            sku,
+            name: input.name.trim(),
+            category: input.category,
+            isRawInput: input.isRawInput,
+            unit: input.unit,
+            unitWeightKg: input.unitWeightKg,
+            standardCostPerKg: input.standardCostPerKg,
+            reorderLevelKg: input.reorderLevelKg,
+            taxCategory: input.taxCategory,
+            etimsItemCode: input.etimsItemCode.trim().toUpperCase(),
+            imageUrl: input.imageUrl?.trim() || CATEGORY_DEFAULT_IMAGE[input.category],
+            tierPrices: {
+              create: tiers.map(([tier, priceKes]) => ({ tier, priceKes })),
+            },
+          },
+          include: { tierPrices: true },
+        });
+
+        await writeAuditLog(tx, {
+          actorId: actor.sub,
+          actorRole: actor.role,
+          actorName: actor.name,
+          module: 'customers',
+          action: 'PRODUCT_CREATED',
+          summary: `Added catalog cut ${created.name} (${sku}) at KSh ${input.tierPrices.KEY_SUPERMARKET.toLocaleString()} supermarket rate.`,
+          oldValue: 'New SKU',
+          newValue: `${sku} (${created.unit})`,
+        });
+
+        return created;
+      });
+
+      res.status(201).json({ product });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+catalogRouter.patch(
+  '/products/:id/prices',
+  requireCapability('canEditFinance'),
+  validateBody(updatePricesSchema),
+  async (req, res, next) => {
+    try {
+      const id = String(req.params.id);
+      const actor = req.user!;
+      const input = req.body as z.infer<typeof updatePricesSchema>;
+      const tierEntries = Object.entries(input.tierPrices ?? {}).filter(
+        ([, val]) => typeof val === 'number'
+      ) as [CustomerTier, number][];
+
+      if (
+        input.standardCostPerKg === undefined &&
+        input.reorderLevelKg === undefined &&
+        tierEntries.length === 0
+      ) {
+        throw new AppError(400, 'NO_UPDATES_PROVIDED', 'Provide at least one price, cost, or reorder level.');
+      }
+
+      const product = await prisma.$transaction(async (tx) => {
+        const existing = await tx.product.findUniqueOrThrow({
+          where: { id },
+          include: { tierPrices: true },
+        });
+
+        if (input.standardCostPerKg !== undefined || input.reorderLevelKg !== undefined) {
+          await tx.product.update({
+            where: { id },
+            data: {
+              ...(input.standardCostPerKg !== undefined
+                ? { standardCostPerKg: input.standardCostPerKg }
+                : {}),
+              ...(input.reorderLevelKg !== undefined
+                ? { reorderLevelKg: input.reorderLevelKg }
+                : {}),
+            },
+          });
+        }
+
+        for (const [tier, priceKes] of tierEntries) {
+          await tx.productTierPrice.upsert({
+            where: { productId_tier: { productId: id, tier } },
+            update: { priceKes },
+            create: { productId: id, tier, priceKes },
+          });
+        }
+
+        const updated = await tx.product.findUniqueOrThrow({
+          where: { id },
+          include: { tierPrices: true },
+        });
+
+        const oldSuper = existing.tierPrices.find((t) => t.tier === CustomerTier.KEY_SUPERMARKET)?.priceKes;
+        const newSuper = updated.tierPrices.find((t) => t.tier === CustomerTier.KEY_SUPERMARKET)?.priceKes;
+
+        await writeAuditLog(tx, {
+          actorId: actor.sub,
+          actorRole: actor.role,
+          actorName: actor.name,
+          module: 'customers',
+          action: 'CATALOG_PRICES_UPDATED',
+          summary: `Updated contract pricing/cost for ${existing.name} (${existing.sku}).`,
+          oldValue: `Supermarket KSh ${Number(oldSuper ?? 0).toLocaleString()}`,
+          newValue: `Supermarket KSh ${Number(newSuper ?? 0).toLocaleString()}`,
+        });
+
+        return updated;
+      });
+
+      res.json({ product });
     } catch (err) {
       next(err);
     }

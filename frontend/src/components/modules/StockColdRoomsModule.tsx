@@ -8,7 +8,7 @@ import {
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useVictoriaStore } from '../../store/storeContext';
-import type { ProductCategory } from '../../types/domain';
+import type { Product, ProductCategory } from '../../types/domain';
 import {
   CATEGORY_LABELS,
   daysUntil,
@@ -24,6 +24,7 @@ import {
   ModalShell,
   StatusPill,
 } from '../ui/MotionPrimitives';
+import { CatalogProductModal } from './CatalogProductModal';
 
 export function StockColdRoomsModule() {
   const {
@@ -43,6 +44,7 @@ export function StockColdRoomsModule() {
   const [coldRoomFilter, setColdRoomFilter] = useState<string>('all');
   const [search, setSearch] = useState('');
   const [wastageOpen, setWastageOpen] = useState(false);
+  const [catalogModal, setCatalogModal] = useState<{ product: Product | null } | null>(null);
 
   const [batchId, setBatchId] = useState('');
   const [quantityKg, setQuantityKg] = useState<number>(6);
@@ -240,9 +242,24 @@ export function StockColdRoomsModule() {
           />
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {!roleMeta.canEditStockAndOrders && (
             <StatusPill label="Read-Only Inspection Mode" tone="info" />
+          )}
+          {roleMeta.canEditFinance && (
+            <button
+              type="button"
+              onClick={() => setCatalogModal({ product: null })}
+              className="px-3.5 py-2 rounded-xl text-xs font-semibold border inline-flex items-center gap-1.5 cursor-pointer"
+              style={{
+                borderColor: 'var(--vb-line-gold)',
+                backgroundColor: 'var(--vb-gold-soft)',
+                color: 'var(--vb-gold-bright)',
+              }}
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Add Meat Cut
+            </button>
           )}
           <button
             type="button"
@@ -519,6 +536,14 @@ export function StockColdRoomsModule() {
           </div>
         </form>
       </ModalShell>
+
+      {catalogModal && (
+        <CatalogProductModal
+          key={catalogModal.product?.id ?? 'new-cut-stock'}
+          product={catalogModal.product}
+          onClose={() => setCatalogModal(null)}
+        />
+      )}
     </div>
   );
 }

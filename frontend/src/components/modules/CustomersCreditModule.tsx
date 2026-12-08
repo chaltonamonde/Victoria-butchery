@@ -10,9 +10,10 @@ import {
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useVictoriaStore } from '../../store/storeContext';
-import type { Customer, CustomerTier } from '../../types/domain';
+import type { Customer, CustomerTier, Product } from '../../types/domain';
 import { formatKes, resolveOptionId, TIER_LABELS } from '../../utils/formatters';
 import { EmptyState, ModalShell, StatusPill } from '../ui/MotionPrimitives';
+import { CatalogProductModal } from './CatalogProductModal';
 
 export function CustomersCreditModule() {
   const {
@@ -32,6 +33,7 @@ export function CustomersCreditModule() {
   const [addOpen, setAddOpen] = useState(false);
   const [limitTarget, setLimitTarget] = useState<Customer | null>(null);
   const [newLimit, setNewLimit] = useState(0);
+  const [catalogModal, setCatalogModal] = useState<{ product: Product | null } | null>(null);
 
   // Add Customer form state
   const [name, setName] = useState('');
@@ -154,6 +156,25 @@ export function CustomersCreditModule() {
             <StatusPill label="Credit Edits: Finance/Admin Only" tone="info" />
           )}
 
+          {canEditLimits && (
+            <button
+              type="button"
+              onClick={() => {
+                setShowPriceMatrix(true);
+                setCatalogModal({ product: null });
+              }}
+              className="px-3.5 py-2 rounded-xl text-xs font-semibold border inline-flex items-center gap-1.5 cursor-pointer"
+              style={{
+                borderColor: 'var(--vb-line-gold)',
+                backgroundColor: 'var(--vb-bg-elevated)',
+                color: 'var(--vb-gold)',
+              }}
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Add Meat Cut
+            </button>
+          )}
+
           <button
             type="button"
             disabled={!canOnboard}
@@ -173,16 +194,34 @@ export function CustomersCreditModule() {
       {/* 4-Tier Price List Matrix */}
       {showPriceMatrix && (
         <section className="vb-card-gold rounded-2xl overflow-hidden">
-          <div className="px-5 py-3.5 border-b flex items-center justify-between" style={{ borderColor: 'var(--vb-line)' }}>
+          <div className="px-5 py-3.5 border-b flex flex-wrap items-center justify-between gap-2" style={{ borderColor: 'var(--vb-line)' }}>
             <div>
               <h3 className="font-display text-lg font-semibold">
                 Victoria Butchery 4-Tier Price List (KSh)
               </h3>
               <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
-                Read-only contract rates enforced automatically during order creation and Cashier POS.
+                {canEditLimits
+                  ? 'Contract rates enforced across orders & POS. Admin & Finance can add cuts or update tier rates.'
+                  : 'Read-only contract rates enforced automatically during order creation and Cashier POS.'}
               </p>
             </div>
-            <StatusPill label="Prices Locked from Cashier Edits" tone="gold" />
+            <div className="flex items-center gap-2">
+              {canEditLimits && (
+                <button
+                  type="button"
+                  onClick={() => setCatalogModal({ product: null })}
+                  className="px-3 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  style={{ backgroundColor: 'var(--vb-wine)', color: '#f4e8dc' }}
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Add Cut
+                </button>
+              )}
+              <StatusPill
+                label={canEditLimits ? 'Finance / Admin Editable' : 'Prices Locked from Cashier Edits'}
+                tone="gold"
+              />
+            </div>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
@@ -201,6 +240,7 @@ export function CustomersCreditModule() {
                   <th className="py-3 px-4 text-right">Corporate / Hotel</th>
                   <th className="py-3 px-4 text-right">Small Butchery</th>
                   <th className="py-3 px-4 text-center">Tax</th>
+                  {canEditLimits && <th className="py-3 px-4 text-right">Pricing</th>}
                 </tr>
               </thead>
               <tbody>
@@ -232,6 +272,23 @@ export function CustomersCreditModule() {
                           tone={p.taxCategory === 'VAT_16' ? 'info' : 'neutral'}
                         />
                       </td>
+                      {canEditLimits && (
+                        <td className="py-2.5 px-4 text-right">
+                          <button
+                            type="button"
+                            onClick={() => setCatalogModal({ product: p })}
+                            className="px-2.5 py-1 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            style={{
+                              borderColor: 'var(--vb-line-gold)',
+                              color: 'var(--vb-gold)',
+                              backgroundColor: 'var(--vb-gold-soft)',
+                            }}
+                          >
+                            <Edit3 className="w-3 h-3" />
+                            Edit
+                          </button>
+                        </td>
+                      )}
                     </tr>
                   ))}
               </tbody>
@@ -609,6 +666,14 @@ export function CustomersCreditModule() {
           </div>
         </form>
       </ModalShell>
+
+      {catalogModal && (
+        <CatalogProductModal
+          key={catalogModal.product?.id ?? 'new-cut-customers'}
+          product={catalogModal.product}
+          onClose={() => setCatalogModal(null)}
+        />
+      )}
     </div>
   );
 }

@@ -37,11 +37,13 @@ export function PurchasesSuppliersModule() {
     getColdRoom,
     createPurchaseOrder,
     recordGoodsReceived,
+    addSupplier,
     resolveApproval,
     openDocument,
   } = useVictoriaStore();
 
   const [poModalOpen, setPoModalOpen] = useState(false);
+  const [supplierModalOpen, setSupplierModalOpen] = useState(false);
   const [grnPo, setGrnPo] = useState<PurchaseOrder | null>(null);
 
   const rawProducts = useMemo(() => products.filter((p) => p.isRawInput), [products]);
@@ -55,6 +57,14 @@ export function PurchasesSuppliersModule() {
   const [unitCostPerKg, setUnitCostPerKg] = useState(495);
   const [poNotes, setPoNotes] = useState('');
   const [poError, setPoError] = useState<string | null>(null);
+
+  // Add Supplier form state
+  const [supName, setSupName] = useState('');
+  const [supRegion, setSupRegion] = useState('Rift Valley · Nakuru');
+  const [supSpecialty, setSupSpecialty] = useState('Borana & Feedlot Beef Carcasses');
+  const [supPhone, setSupPhone] = useState('+254 7');
+  const [supKraPin, setSupKraPin] = useState('');
+  const [supError, setSupError] = useState<string | null>(null);
 
   // GRN form state
   const [coldRoomId, setColdRoomId] = useState('');
@@ -89,6 +99,35 @@ export function PurchasesSuppliersModule() {
     }
     setPoModalOpen(false);
     setPoNotes('');
+  };
+
+  const handleSupplierSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setSupError(null);
+    if (
+      supName.trim().length < 2 ||
+      supRegion.trim().length < 2 ||
+      supSpecialty.trim().length < 2 ||
+      supPhone.trim().length < 8
+    ) {
+      setSupError('Supplier name, region, specialty, and valid phone (8+ chars) are required.');
+      return;
+    }
+    const res = addSupplier({
+      name: supName,
+      region: supRegion,
+      specialty: supSpecialty,
+      phone: supPhone,
+      kraPin: supKraPin || undefined,
+    });
+    if (!res.ok) {
+      setSupError(res.message);
+      return;
+    }
+    setSupplierModalOpen(false);
+    setSupName('');
+    setSupKraPin('');
+    setSupPhone('+254 7');
   };
 
   const handleGrnSubmit = (e: React.FormEvent) => {
@@ -163,19 +202,39 @@ export function PurchasesSuppliersModule() {
           </p>
         </div>
 
-        <button
-          type="button"
-          disabled={!roleMeta.canEditStockAndOrders}
-          onClick={() => {
-            setPoError(null);
-            setPoModalOpen(true);
-          }}
-          className="px-4 py-2.5 rounded-xl text-xs font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-          style={{ backgroundColor: 'var(--vb-wine)', color: '#f4e8dc' }}
-        >
-          <Plus className="w-4 h-4" />
-          New Purchase Order
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            disabled={!roleMeta.canEditStockAndOrders}
+            onClick={() => {
+              setSupError(null);
+              setSupplierModalOpen(true);
+            }}
+            className="px-3.5 py-2.5 rounded-xl text-xs font-semibold border inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+            style={{
+              borderColor: 'var(--vb-line-gold)',
+              backgroundColor: 'var(--vb-gold-soft)',
+              color: 'var(--vb-gold-bright)',
+            }}
+          >
+            <Plus className="w-3.5 h-3.5" />
+            Onboard Supplier
+          </button>
+
+          <button
+            type="button"
+            disabled={!roleMeta.canEditStockAndOrders}
+            onClick={() => {
+              setPoError(null);
+              setPoModalOpen(true);
+            }}
+            className="px-4 py-2.5 rounded-xl text-xs font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+            style={{ backgroundColor: 'var(--vb-wine)', color: '#f4e8dc' }}
+          >
+            <Plus className="w-4 h-4" />
+            New Purchase Order
+          </button>
+        </div>
       </div>
 
       {/* Purchase Orders List */}
@@ -649,6 +708,131 @@ export function PurchasesSuppliersModule() {
             >
               <Truck className="w-3.5 h-3.5" />
               Confirm GRN &amp; Stock Batch
+            </button>
+          </div>
+        </form>
+      </ModalShell>
+
+      {/* Onboard Supplier Modal */}
+      <ModalShell
+        open={supplierModalOpen}
+        onClose={() => setSupplierModalOpen(false)}
+        title="Onboard Abattoir / Farm Supplier"
+        subtitle="Registers a verified meat or packaging vendor for Purchase Orders and payable ledger tracking."
+      >
+        <form onSubmit={handleSupplierSubmit} className="space-y-4">
+          {supError && (
+            <div
+              className="p-3 rounded-xl border text-xs"
+              style={{
+                backgroundColor: 'var(--vb-danger-soft)',
+                borderColor: 'rgba(228,93,106,0.4)',
+                color: 'var(--vb-danger)',
+              }}
+            >
+              {supError}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold mb-1">Supplier / Abattoir Name</label>
+              <input
+                type="text"
+                required
+                value={supName}
+                onChange={(e) => setSupName(e.target.value)}
+                placeholder="e.g. Narok Highland Abattoir Ltd"
+                className="w-full px-3 py-2 rounded-xl border text-sm"
+                style={{
+                  backgroundColor: 'var(--vb-bg-elevated)',
+                  borderColor: 'var(--vb-line)',
+                  color: 'var(--vb-text)',
+                }}
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold mb-1">Region / Corridor</label>
+              <input
+                type="text"
+                required
+                value={supRegion}
+                onChange={(e) => setSupRegion(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border text-sm"
+                style={{
+                  backgroundColor: 'var(--vb-bg-elevated)',
+                  borderColor: 'var(--vb-line)',
+                  color: 'var(--vb-text)',
+                }}
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold mb-1">Supply Specialty</label>
+              <input
+                type="text"
+                required
+                value={supSpecialty}
+                onChange={(e) => setSupSpecialty(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border text-sm"
+                style={{
+                  backgroundColor: 'var(--vb-bg-elevated)',
+                  borderColor: 'var(--vb-line)',
+                  color: 'var(--vb-text)',
+                }}
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold mb-1">Dispatch Phone</label>
+              <input
+                type="text"
+                required
+                value={supPhone}
+                onChange={(e) => setSupPhone(e.target.value)}
+                placeholder="+254 722 000 000"
+                className="w-full px-3 py-2 rounded-xl border text-sm"
+                style={{
+                  backgroundColor: 'var(--vb-bg-elevated)',
+                  borderColor: 'var(--vb-line)',
+                  color: 'var(--vb-text)',
+                }}
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold mb-1">KRA PIN (optional)</label>
+              <input
+                type="text"
+                value={supKraPin}
+                onChange={(e) => setSupKraPin(e.target.value.toUpperCase())}
+                placeholder="P051..."
+                className="w-full px-3 py-2 rounded-xl border text-sm font-mono"
+                style={{
+                  backgroundColor: 'var(--vb-bg-elevated)',
+                  borderColor: 'var(--vb-line)',
+                  color: 'var(--vb-text)',
+                }}
+              />
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setSupplierModalOpen(false)}
+              className="px-4 py-2 rounded-xl border text-xs font-semibold cursor-pointer"
+              style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-text-muted)' }}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="px-5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+              style={{ backgroundColor: 'var(--vb-wine)', color: '#f4e8dc' }}
+            >
+              Save Supplier
             </button>
           </div>
         </form>

@@ -19,7 +19,9 @@ import {
   VictoriaStoreContext,
   type ActionResult,
   type AddCustomerInput,
+  type AddProductInput,
   type AddStaffUserInput,
+  type AddSupplierInput,
   type AssignDispatchInput,
   type CreateOrderInput,
   type CreatePOInput,
@@ -30,6 +32,7 @@ import {
   type RecordProcessingInput,
   type RecordWastageInput,
   type SendStkPushInput,
+  type UpdateProductPricesInput,
   type VictoriaStoreContextValue,
 } from './storeContext';
 import {
@@ -58,6 +61,7 @@ import type {
   Branch,
   ColdRoom,
   Customer,
+  CustomerTier,
   DeliveryDispatch,
   DeliveryStatus,
   ExpenseRecord,
@@ -72,6 +76,7 @@ import type {
   ProcessingOutputLine,
   ProcessingRun,
   Product,
+  ProductCategory,
   PurchaseOrder,
   PurchaseOrderItem,
   RoleId,
@@ -88,6 +93,24 @@ const IS_DEMO_MODE_ALLOWED = import.meta.env.VITE_DEMO_MODE !== 'false';
 
 function makeId(prefix: string): string {
   return `${prefix}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+const CATEGORY_DEFAULT_IMAGE: Record<ProductCategory, string> = {
+  beef: '/images/beef-primal.jpg',
+  goat_lamb: '/images/goat-lamb.jpg',
+  value_added: '/images/value-added.jpg',
+};
+
+function mapTierPricesToApi(
+  prices: Partial<Record<CustomerTier, number>> | undefined
+): Record<string, number> | undefined {
+  if (!prices) return undefined;
+  const out: Record<string, number> = {};
+  if (typeof prices.internal_branch === 'number') out.INTERNAL_BRANCH = prices.internal_branch;
+  if (typeof prices.key_supermarket === 'number') out.KEY_SUPERMARKET = prices.key_supermarket;
+  if (typeof prices.corporate_hotel === 'number') out.CORPORATE_HOTEL = prices.corporate_hotel;
+  if (typeof prices.small_butchery === 'number') out.SMALL_BUTCHERY = prices.small_butchery;
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
@@ -1459,6 +1482,174 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
     [appendAudit, customers.length, pushToast, role, roleMeta.canEditFinance]
   );
 
+  const addProduct = useCallback(
+    (input: AddProductInput): ActionResult => {
+      if (!roleMeta.canEditFinance) {
+        return {
+          ok: false,
+          message: 'Only Owner / Admin or Finance Manager can create catalog cuts.',
+        };
+      }
+      const sku = input.sku.trim().toUpperCase();
+      const name = input.name.trim();
+      const etimsItemCode = input.etimsItemCode.trim().toUpperCase();
+      if (sku.length < 3 || name.length < 2 || etimsItemCode.length < 3) {
+        return {
+          ok: false,
+          message: 'SKU (3+ chars), cut name (2+ chars), and eTIMS item code (3+ chars) are required.',
+        };
+      }
+      if (products.some((p) => p.sku.toUpperCase() === sku)) {
+        return { ok: false, message: `A catalog product with SKU ${sku} already exists.` };
+      }
+      if (
+        input.unitWeightKg <= 0 ||
+        input.standardCostPerKg <= 0 ||
+        input.reorderLevelKg < 0 ||
+        Object.values(input.tierPrices).some((price) => price <= 0)
+      ) {
+        return {
+          ok: false,
+          message: 'Unit weight, standard cost, and all 4 contract tier prices must be positive.',
+        };
+      }
+      const created: Product = {
+        id: makeId('prd'),
+        sku,
+        name,
+        category: input.category,
+        isRawInput: input.isRawInput,
+        unit: input.unit,
+        unitWeightKg: input.unitWeightKg,
+        standardCostPerKg: input.standardCostPerKg,
+        reorderLevelKg: input.reorderLevelKg,
+        taxCategory: input.taxCategory,
+        etimsItemCode,
+        imageUrl: CATEGORY_DEFAULT_IMAGE[input.category],
+        tierPrices: { ...input.tierPrices },
+      };
+      setProducts((prev) => [...prev, created]);
+
+      appendAudit({
+        module: 'customers',
+        action: 'PRODUCT_CREATED',
+        summary: `Added catalog cut ${created.name} (${created.sku}) with 4-tier pricing.`,
+        oldValue: 'None',
+        newValue: `Cost ${formatKes(created.standardCostPerKg)}/kg · Retail ${formatKes(created.tierPrices.key_supermarket)}`,
+      });
+      pushToast({
+        tone: 'success',
+        title: `Meat Cut ${created.name} Added`,
+        description: `SKU ${created.sku} is now active across orders & inventory.`,
+      });
+      return { ok: true, message: created.sku };
+    },
+    [appendAudit, products, pushToast, roleMeta.canEditFinance]
+  );
+
+  const updateProductPrices = useCallback(
+    (input: UpdateProductPricesInput): ActionResult => {
+      if (!roleMeta.canEditFinance) {
+        return {
+          ok: false,
+          message: 'Only Owner / Admin or Finance Manager can edit costs or tier pricing.',
+        };
+      }
+      const target = products.find((p) => p.id === input.productId);
+      if (!target) {
+        return { ok: false, message: 'Selected product was not found.' };
+      }
+      if (
+        (input.standardCostPerKg !== undefined && input.standardCostPerKg <= 0) ||
+        (input.reorderLevelKg !== undefined && input.reorderLevelKg < 0) ||
+        Object.values(input.tierPrices ?? {}).some((v) => v !== undefined && v <= 0)
+      ) {
+        return { ok: false, message: 'Cost and tier prices must be positive numbers.' };
+      }
+      const nextTierPrices = {
+        ...target.tierPrices,
+        ...input.tierPrices,
+      };
+      setProducts((prev) =>
+        prev.map((p) =>
+          p.id === input.productId
+            ? {
+                ...p,
+                standardCostPerKg: input.standardCostPerKg ?? p.standardCostPerKg,
+                reorderLevelKg: input.reorderLevelKg ?? p.reorderLevelKg,
+                tierPrices: nextTierPrices,
+              }
+            : p
+        )
+      );
+
+      appendAudit({
+        module: 'customers',
+        action: 'CATALOG_PRICES_UPDATED',
+        summary: `Updated contract pricing/cost for ${target.name} (${target.sku}).`,
+        oldValue: `Supermarket ${formatKes(target.tierPrices.key_supermarket)}`,
+        newValue: `Supermarket ${formatKes(nextTierPrices.key_supermarket)}`,
+      });
+      pushToast({
+        tone: 'success',
+        title: `Prices Updated · ${target.name}`,
+        description: `Standard cost ${formatKes(input.standardCostPerKg ?? target.standardCostPerKg)}/kg · Tier list synced.`,
+      });
+      return { ok: true, message: target.sku };
+    },
+    [appendAudit, products, pushToast, roleMeta.canEditFinance]
+  );
+
+  const addSupplier = useCallback(
+    (input: AddSupplierInput): ActionResult => {
+      if (!roleMeta.canEditStockAndOrders) {
+        return {
+          ok: false,
+          message: 'Only Admin, Ops, or Procurement can onboard meat suppliers.',
+        };
+      }
+      if (
+        input.name.trim().length < 2 ||
+        input.region.trim().length < 2 ||
+        input.specialty.trim().length < 2 ||
+        input.phone.trim().length < 8
+      ) {
+        return {
+          ok: false,
+          message: 'Supplier name, region, specialty, and valid phone (8+ chars) are required.',
+        };
+      }
+      const code = `SUP-${String(101 + suppliers.length).padStart(3, '0')}`;
+      const created: Supplier = {
+        id: makeId('sup'),
+        code,
+        name: input.name.trim(),
+        region: input.region.trim(),
+        specialty: input.specialty.trim(),
+        phone: input.phone.trim(),
+        kraPin: input.kraPin?.trim().toUpperCase() || '',
+        payableBalanceKes: 0,
+        rating: 4.6,
+      };
+      setSuppliers((prev) => [created, ...prev]);
+
+      appendAudit({
+        module: 'purchases',
+        action: 'SUPPLIER_ONBOARDED',
+        summary: `Onboarded supplier ${created.name} (${code}) in ${created.region}.`,
+        oldValue: 'None',
+        newValue: `${code} · ${created.specialty}`,
+      });
+      pushToast({
+        tone: 'success',
+        title: `Supplier ${created.name} Onboarded`,
+        description: `Code ${code} · Ready for Purchase Orders.`,
+      });
+      return { ok: true, message: code };
+    },
+    [appendAudit, pushToast, roleMeta.canEditStockAndOrders, suppliers.length]
+  );
+
   const recordExpense = useCallback(
     (input: RecordExpenseInput): ActionResult => {
       if (!roleMeta.canEditFinance) {
@@ -2012,6 +2203,50 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
             }),
           'Customer Onboarded'
         ),
+        addProduct: liveWrap(
+          addProduct,
+          (input) =>
+            victoriaApi.createProduct({
+              sku: input.sku.trim().toUpperCase(),
+              name: input.name.trim(),
+              category: input.category.toUpperCase(),
+              isRawInput: input.isRawInput,
+              unit: input.unit.toUpperCase(),
+              unitWeightKg: input.unitWeightKg,
+              standardCostPerKg: input.standardCostPerKg,
+              reorderLevelKg: input.reorderLevelKg,
+              taxCategory: input.taxCategory,
+              etimsItemCode: input.etimsItemCode.trim().toUpperCase(),
+              tierPrices: mapTierPricesToApi(input.tierPrices),
+            }),
+          'Catalog Cut Saved to PostgreSQL'
+        ),
+        updateProductPrices: liveWrap(
+          updateProductPrices,
+          (input) =>
+            victoriaApi.updateProductPrices(input.productId, {
+              ...(input.standardCostPerKg !== undefined
+                ? { standardCostPerKg: input.standardCostPerKg }
+                : {}),
+              ...(input.reorderLevelKg !== undefined
+                ? { reorderLevelKg: input.reorderLevelKg }
+                : {}),
+              ...(input.tierPrices ? { tierPrices: mapTierPricesToApi(input.tierPrices) } : {}),
+            }),
+          'Tier Pricing Updated'
+        ),
+        addSupplier: liveWrap(
+          addSupplier,
+          (input) =>
+            victoriaApi.addSupplier({
+              name: input.name.trim(),
+              region: input.region.trim(),
+              specialty: input.specialty.trim(),
+              phone: input.phone.trim(),
+              ...(input.kraPin?.trim() ? { kraPin: input.kraPin.trim().toUpperCase() } : {}),
+            }),
+          'Supplier Saved to PostgreSQL'
+        ),
         recordExpense: liveWrap(
           recordExpense,
           (input) => victoriaApi.recordExpense(input),
@@ -2061,7 +2296,9 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       activeDocument,
       activeModule,
       addCustomer,
+      addProduct,
       addStaffUser,
+      addSupplier,
       advanceOrderStatus,
       approvals,
       assignDispatch,
@@ -2125,6 +2362,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       toggleTheme,
       updateCustomerCreditLimit,
       updateDeliveryStatus,
+      updateProductPrices,
       wastageAdjustments,
     ]
   );

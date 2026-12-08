@@ -21,9 +21,11 @@ import type {
   PrintableDocument,
   ProcessingRun,
   Product,
+  ProductCategory,
   PurchaseOrder,
   RoleDefinition,
   RoleId,
+  SellingUnit,
   StaffUser,
   StockBatch,
   Supplier,
@@ -135,6 +137,35 @@ export interface SendStkPushInput {
   amountKes: number;
 }
 
+export interface AddProductInput {
+  sku: string;
+  name: string;
+  category: ProductCategory;
+  isRawInput: boolean;
+  unit: SellingUnit;
+  unitWeightKg: number;
+  standardCostPerKg: number;
+  reorderLevelKg: number;
+  taxCategory: 'EXEMPT' | 'VAT_16';
+  etimsItemCode: string;
+  tierPrices: Record<CustomerTier, number>;
+}
+
+export interface UpdateProductPricesInput {
+  productId: string;
+  standardCostPerKg?: number;
+  reorderLevelKg?: number;
+  tierPrices?: Partial<Record<CustomerTier, number>>;
+}
+
+export interface AddSupplierInput {
+  name: string;
+  region: string;
+  specialty: string;
+  phone: string;
+  kraPin?: string;
+}
+
 export interface ActionResult {
   ok: boolean;
   message: string;
@@ -209,6 +240,9 @@ export interface VictoriaStoreContextValue {
   createQuickSale: (input: QuickSaleInput) => ActionResult;
   updateCustomerCreditLimit: (customerId: string, newLimit: number) => ActionResult;
   addCustomer: (input: AddCustomerInput) => ActionResult;
+  addProduct: (input: AddProductInput) => ActionResult;
+  updateProductPrices: (input: UpdateProductPricesInput) => ActionResult;
+  addSupplier: (input: AddSupplierInput) => ActionResult;
   recordExpense: (input: RecordExpenseInput) => ActionResult;
   addStaffUser: (input: AddStaffUserInput) => ActionResult;
   toggleStaffActive: (userId: string) => ActionResult;

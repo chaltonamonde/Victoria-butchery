@@ -527,6 +527,15 @@ export const victoriaApi = {
     }),
   addCustomer: (body: unknown) =>
     apiRequest('/customers', { method: 'POST', body: JSON.stringify(body) }),
+  createProduct: (body: unknown) =>
+    apiRequest('/catalog/products', { method: 'POST', body: JSON.stringify(body) }),
+  updateProductPrices: (productId: string, body: unknown) =>
+    apiRequest(`/catalog/products/${productId}/prices`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  addSupplier: (body: unknown) =>
+    apiRequest('/purchases/suppliers', { method: 'POST', body: JSON.stringify(body) }),
   recordExpense: (body: unknown) =>
     apiRequest('/reports/expenses', { method: 'POST', body: JSON.stringify(body) }),
   addStaffUser: (body: unknown) =>
