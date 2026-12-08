@@ -123,9 +123,12 @@ export interface Customer {
 }
 
 export interface OrderItem {
+  id?: string;
   productId: string;
   quantityUnits: number;
   weightKg: number;
+  orderedWeightKg?: number;
+  actualWeightKg?: number;
   unitPriceKes: number;
   lineTotalKes: number;
   taxCategory: 'EXEMPT' | 'VAT_16';
@@ -150,6 +153,8 @@ export interface Order {
   creditFlagReason?: string;
   overrideApprovedBy?: string;
   etimsControlCode?: string;
+  catchWeightRecordedAt?: string;
+  catchWeightByName?: string;
   notes?: string;
 }
 
@@ -345,7 +350,8 @@ export type PrintableDocument =
   | { kind: 'delivery_note'; dispatchId: string }
   | { kind: 'purchase_order'; poId: string }
   | { kind: 'receipt'; paymentId: string }
-  | { kind: 'daily_summary' };
+  | { kind: 'daily_summary' }
+  | { kind: 'haccp_cold_chain' };
 
 export interface AuditEntry {
   id: string;
@@ -370,6 +376,47 @@ export interface MpesaStkRequestItem {
   mpesaReceiptNumber?: string;
   resultDesc?: string;
   createdAt: string;
+}
+
+export interface MpesaC2bTransactionItem {
+  id: string;
+  transId: string;
+  transTime: string;
+  transAmount: number;
+  businessShortCode: string;
+  billRefNumber: string;
+  msisdn: string;
+  payerName: string;
+  status: 'UNMATCHED' | 'MATCHED' | 'IGNORED';
+  matchedCustomerId?: string;
+  matchedOrderId?: string;
+  paymentId?: string;
+  matchedByName?: string;
+  matchedAt?: string;
+  createdAt: string;
+}
+
+export interface CustomerOrderGuideItem {
+  id: string;
+  customerId: string;
+  productId: string;
+  defaultQuantityUnits: number;
+  parLevelKg: number;
+  notes?: string;
+}
+
+export interface ColdRoomReading {
+  id: string;
+  coldRoomId: string;
+  tempC: number;
+  targetTempC: number;
+  humidityPct: number;
+  isExcursion: boolean;
+  recordedBy: string;
+  acknowledgedBy?: string;
+  acknowledgedAt?: string;
+  triageNote?: string;
+  recordedAt: string;
 }
 
 export interface ToastItem {

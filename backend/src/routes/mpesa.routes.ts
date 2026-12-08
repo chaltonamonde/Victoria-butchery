@@ -1,4 +1,4 @@
-import { LedgerEntryType, PaymentMode, Role } from '@prisma/client';
+import { LedgerEntryType, PaymentMode, Prisma, Role } from '@prisma/client';
 import { Router } from 'express';
 import { z } from 'zod';
 import { env } from '../config/env.js';
@@ -6,7 +6,9 @@ import { writeAuditLog } from '../lib/audit.js';
 import {
   initiateDarajaStkPush,
   normalizeKenyanPhone,
+  parseDarajaC2bConfirmation,
   parseDarajaCallback,
+  queryDarajaStkPushStatus,
   type ParsedDarajaCallback,
 } from '../lib/daraja.js';
 import { prisma } from '../lib/prisma.js';
@@ -27,6 +29,93 @@ const simulateSchema = z.object({
   checkoutRequestId: z.string().min(1),
   succeed: z.boolean().default(true),
 });
+
+const c2bMatchSchema = z.object({
+  customerId: z.string().min(1),
+  orderId: z.string().optional(),
+  note: z.string().max(300).optional(),
+});
+
+const c2bSimulateSchema = z.object({
+  billRefNumber: z.string().min(1).max(60),
+  payerName: z.string().min(2).max(100),
+  msisdn: z.string().min(9).max(20),
+  amountKes: z.number().positive(),
+});
+
+async function postReconciledMpesaReceipt(
+  tx: Prisma.TransactionClient,
+  params: {
+    customerId: string;
+    orderId?: string;
+    amountKes: number;
+    referenceCode: string;
+    recordedById: string;
+    actorRole: Role;
+    actorName: string;
+    note: string;
+    ledgerNote: string;
+    auditAction: string;
+    metadata?: unknown;
+  }
+) {
+  const customer = await tx.customer.findUniqueOrThrow({
+    where: { id: params.customerId },
+  });
+  const oldBal = Number(customer.currentBalanceKes);
+  const newBal = Math.max(0, Number((oldBal - params.amountKes).toFixed(2)));
+  const clearedArrears = newBal <= 0 || params.amountKes >= oldBal * 0.5;
+
+  const payCount = await tx.paymentRecord.count();
+  const receiptNumber = `VB-RCP-2026-${String(1107 + payCount).padStart(4, '0')}`;
+
+  const payment = await tx.paymentRecord.create({
+    data: {
+      receiptNumber,
+      customerId: customer.id,
+      orderId: params.orderId || undefined,
+      amountKes: params.amountKes,
+      method: PaymentMode.MPESA,
+      referenceCode: params.referenceCode,
+      paymentType: 'account_settlement',
+      recordedById: params.recordedById,
+      note: params.note,
+      ...(params.metadata !== undefined ? { mpesaMetadata: params.metadata as object } : {}),
+    },
+  });
+
+  await tx.customer.update({
+    where: { id: customer.id },
+    data: {
+      currentBalanceKes: newBal,
+      overdueDays: clearedArrears ? 0 : customer.overdueDays,
+    },
+  });
+
+  await tx.financialLedgerEntry.create({
+    data: {
+      entryType: LedgerEntryType.PAYMENT_RECEIPT,
+      referenceCode: receiptNumber,
+      amountKes: params.amountKes,
+      customerId: customer.id,
+      branchId: customer.branchId,
+      note: params.ledgerNote,
+    },
+  });
+
+  await writeAuditLog(tx, {
+    actorId: params.recordedById,
+    actorRole: params.actorRole,
+    actorName: params.actorName,
+    module: 'payments',
+    action: params.auditAction,
+    summary: `Reconciled M-Pesa ${params.referenceCode} (${receiptNumber}) for ${customer.name} — KSh ${params.amountKes.toLocaleString()}.`,
+    oldValue: `Balance KSh ${oldBal.toLocaleString()}`,
+    newValue: `Balance KSh ${newBal.toLocaleString()}`,
+  });
+
+  return { payment, newBalanceKes: newBal };
+}
 
 export async function reconcileMpesaCallback(parsed: ParsedDarajaCallback) {
   return prisma.$transaction(async (tx) => {
@@ -72,48 +161,18 @@ export async function reconcileMpesaCallback(parsed: ParsedDarajaCallback) {
       parsed.mpesaReceiptNumber ||
       `UBK${Date.now().toString(36).slice(-7).toUpperCase()}`;
 
-    const customer = await tx.customer.findUniqueOrThrow({
-      where: { id: stkReq.customerId },
-    });
-    const oldBal = Number(customer.currentBalanceKes);
-    const newBal = Math.max(0, Number((oldBal - paidAmount).toFixed(2)));
-    const clearedArrears = newBal <= 0 || paidAmount >= oldBal * 0.5;
-
-    const payCount = await tx.paymentRecord.count();
-    const receiptNumber = `VB-RCP-2026-${String(1107 + payCount).padStart(4, '0')}`;
-
-    const payment = await tx.paymentRecord.create({
-      data: {
-        receiptNumber,
-        customerId: customer.id,
-        orderId: stkReq.orderId || undefined,
-        amountKes: paidAmount,
-        method: PaymentMode.MPESA,
-        referenceCode: receiptCode,
-        paymentType: 'account_settlement',
-        recordedById: stkReq.recordedById,
-        note: `M-Pesa Daraja STK Push (${stkReq.phoneNumber})`,
-        mpesaMetadata: parsed as unknown as object,
-      },
-    });
-
-    await tx.customer.update({
-      where: { id: customer.id },
-      data: {
-        currentBalanceKes: newBal,
-        overdueDays: clearedArrears ? 0 : customer.overdueDays,
-      },
-    });
-
-    await tx.financialLedgerEntry.create({
-      data: {
-        entryType: LedgerEntryType.PAYMENT_RECEIPT,
-        referenceCode: receiptNumber,
-        amountKes: paidAmount,
-        customerId: customer.id,
-        branchId: customer.branchId,
-        note: `Daraja STK ${receiptCode}`,
-      },
+    const { payment, newBalanceKes: newBal } = await postReconciledMpesaReceipt(tx, {
+      customerId: stkReq.customerId,
+      orderId: stkReq.orderId ?? undefined,
+      amountKes: paidAmount,
+      referenceCode: receiptCode,
+      recordedById: stkReq.recordedById,
+      actorRole: Role.CASHIER,
+      actorName: 'M-Pesa Daraja Webhook',
+      note: `M-Pesa Daraja STK Push (${stkReq.phoneNumber})`,
+      ledgerNote: `Daraja STK ${receiptCode}`,
+      auditAction: 'MPESA_CALLBACK_RECONCILED',
+      metadata: parsed,
     });
 
     const completed = await tx.mpesaStkRequest.update({
@@ -125,17 +184,6 @@ export async function reconcileMpesaCallback(parsed: ParsedDarajaCallback) {
         mpesaReceiptNumber: receiptCode,
         rawCallbackPayload: parsed as unknown as object,
       },
-    });
-
-    await writeAuditLog(tx, {
-      actorId: stkReq.recordedById,
-      actorRole: Role.CASHIER,
-      actorName: 'M-Pesa Daraja Webhook',
-      module: 'payments',
-      action: 'MPESA_CALLBACK_RECONCILED',
-      summary: `Reconciled M-Pesa ${receiptCode} (${receiptNumber}) for ${customer.name} — KSh ${paidAmount.toLocaleString()}.`,
-      oldValue: `Balance KSh ${oldBal.toLocaleString()}`,
-      newValue: `Balance KSh ${newBal.toLocaleString()}`,
     });
 
     return { status: 'COMPLETED' as const, stkReq: completed, payment, newBalanceKes: newBal };
@@ -281,6 +329,244 @@ mpesaRouter.post(
 
       const outcome = await reconcileMpesaCallback(simulatedCallback);
       res.json(outcome);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+mpesaRouter.post(
+  '/mpesa/stk-push/:id/query',
+  requireAuth,
+  requireCapability('canRecordPayments'),
+  async (req, res, next) => {
+    try {
+      const id = String(req.params.id);
+      const existing = await prisma.mpesaStkRequest.findUnique({ where: { id } });
+      if (!existing) {
+        throw new AppError(404, 'STK_NOT_FOUND', 'STK request not found.');
+      }
+
+      if (existing.status !== 'PENDING') {
+        res.json({ status: existing.status, stkReq: existing, simulated: false });
+        return;
+      }
+
+      const queryResult = await queryDarajaStkPushStatus(existing.checkoutRequestId);
+      if (queryResult.resultCode !== null) {
+        const outcome = await reconcileMpesaCallback({
+          checkoutRequestId: existing.checkoutRequestId,
+          merchantRequestId: existing.merchantRequestId,
+          resultCode: queryResult.resultCode,
+          resultDesc: queryResult.resultDesc,
+          amountKes: Number(existing.amountKes),
+          mpesaReceiptNumber:
+            queryResult.resultCode === 0
+              ? `QRY${Date.now().toString(36).slice(-7).toUpperCase()}`
+              : undefined,
+          phoneNumber: existing.phoneNumber,
+        });
+        res.json({ ...outcome, simulated: queryResult.simulated });
+        return;
+      }
+
+      res.json({
+        status: 'PENDING',
+        stkReq: existing,
+        resultDesc: queryResult.resultDesc,
+        simulated: queryResult.simulated,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+function assertC2bWebhookAuthorized(req: { query: Record<string, unknown>; headers: Record<string, unknown> }) {
+  if (
+    env.MPESA_CALLBACK_TOKEN &&
+    req.query.token !== env.MPESA_CALLBACK_TOKEN &&
+    req.headers['x-mpesa-callback-token'] !== env.MPESA_CALLBACK_TOKEN
+  ) {
+    throw new AppError(403, 'FORBIDDEN_WEBHOOK', 'Invalid M-Pesa webhook token.');
+  }
+}
+
+mpesaRouter.post('/mpesa/c2b-validation', async (req, res, next) => {
+  try {
+    assertC2bWebhookAuthorized(req as { query: Record<string, unknown>; headers: Record<string, unknown> });
+    const parsed = parseDarajaC2bConfirmation(req.body);
+    void parsed;
+    res.status(200).json({ ResultCode: 0, ResultDesc: 'Accepted' });
+  } catch (err) {
+    next(err);
+  }
+});
+
+mpesaRouter.post('/mpesa/c2b-confirmation', async (req, res, next) => {
+  try {
+    assertC2bWebhookAuthorized(req as { query: Record<string, unknown>; headers: Record<string, unknown> });
+    const parsed = parseDarajaC2bConfirmation(req.body);
+
+    const outcome = await prisma.$transaction(async (tx) => {
+      const existing = await tx.mpesaC2bTransaction.findUnique({
+        where: { transId: parsed.transId },
+      });
+      if (existing) {
+        return { status: 'ALREADY_PROCESSED' as const, transaction: existing };
+      }
+
+      const normalizedRef = parsed.billRefNumber.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+      const customers = await tx.customer.findMany({ where: { active: true } });
+      const exactCustomer = customers.find(
+        (c) => c.code.replace(/[^a-zA-Z0-9]/g, '').toUpperCase() === normalizedRef
+      );
+
+      if (exactCustomer) {
+        const systemUser = await tx.staffUser.findFirst({ where: { role: Role.CASHIER } });
+        const recordedById = systemUser?.id ?? exactCustomer.branchId;
+        const { payment } = await postReconciledMpesaReceipt(tx, {
+          customerId: exactCustomer.id,
+          amountKes: parsed.transAmount,
+          referenceCode: parsed.transId,
+          recordedById,
+          actorRole: Role.CASHIER,
+          actorName: 'M-Pesa C2B Paybill',
+          note: `Auto-matched Paybill (${parsed.billRefNumber}) from ${parsed.payerName}`,
+          ledgerNote: `Daraja C2B ${parsed.transId}`,
+          auditAction: 'MPESA_C2B_AUTO_MATCHED',
+          metadata: parsed,
+        });
+
+        const saved = await tx.mpesaC2bTransaction.create({
+          data: {
+            ...parsed,
+            status: 'MATCHED',
+            matchedCustomerId: exactCustomer.id,
+            paymentId: payment.id,
+            matchedByName: 'Auto-Matched by Code',
+            matchedAt: new Date(),
+            rawPayload: req.body as object,
+          },
+        });
+        return { status: 'MATCHED' as const, transaction: saved, payment };
+      }
+
+      const queued = await tx.mpesaC2bTransaction.create({
+        data: {
+          ...parsed,
+          status: 'UNMATCHED',
+          rawPayload: req.body as object,
+        },
+      });
+      return { status: 'UNMATCHED' as const, transaction: queued };
+    });
+
+    res.status(200).json({ ResultCode: 0, ResultDesc: 'Accepted', outcome });
+  } catch (err) {
+    next(err);
+  }
+});
+
+mpesaRouter.get(
+  '/mpesa/c2b-inbox',
+  requireAuth,
+  requireCapability('canRecordPayments'),
+  async (_req, res, next) => {
+    try {
+      const transactions = await prisma.mpesaC2bTransaction.findMany({
+        orderBy: { createdAt: 'desc' },
+        take: 40,
+      });
+      res.json({ transactions });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+mpesaRouter.post(
+  '/mpesa/c2b-inbox/:id/match',
+  requireAuth,
+  requireCapability('canRecordPayments'),
+  validateBody(c2bMatchSchema),
+  async (req, res, next) => {
+    try {
+      const id = String(req.params.id);
+      const actor = req.user!;
+      const { customerId, orderId, note } = req.body as z.infer<typeof c2bMatchSchema>;
+
+      const result = await prisma.$transaction(async (tx) => {
+        const slip = await tx.mpesaC2bTransaction.findUnique({ where: { id } });
+        if (!slip) {
+          throw new AppError(404, 'C2B_NOT_FOUND', 'C2B Paybill slip not found.');
+        }
+        if (slip.status !== 'UNMATCHED') {
+          throw new AppError(409, 'C2B_ALREADY_MATCHED', 'Paybill slip has already been reconciled.');
+        }
+
+        const { payment, newBalanceKes } = await postReconciledMpesaReceipt(tx, {
+          customerId,
+          orderId,
+          amountKes: Number(slip.transAmount),
+          referenceCode: slip.transId,
+          recordedById: actor.sub,
+          actorRole: actor.role,
+          actorName: actor.name,
+          note: note?.trim() || `Matched Paybill Ref "${slip.billRefNumber}" (${slip.payerName})`,
+          ledgerNote: `C2B Matched ${slip.transId}`,
+          auditAction: 'MPESA_C2B_MATCHED',
+          metadata: slip.rawPayload ?? { transId: slip.transId, billRefNumber: slip.billRefNumber },
+        });
+
+        const matched = await tx.mpesaC2bTransaction.update({
+          where: { id: slip.id },
+          data: {
+            status: 'MATCHED',
+            matchedCustomerId: customerId,
+            matchedOrderId: orderId || null,
+            paymentId: payment.id,
+            matchedByName: actor.name,
+            matchedAt: new Date(),
+          },
+        });
+
+        return { transaction: matched, payment, newBalanceKes };
+      });
+
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+mpesaRouter.post(
+  '/mpesa/c2b-simulate',
+  requireAuth,
+  requireCapability('canRecordPayments'),
+  validateBody(c2bSimulateSchema),
+  async (req, res, next) => {
+    try {
+      if (!env.MPESA_SIMULATOR_ENABLED) {
+        throw new AppError(403, 'SIMULATOR_DISABLED', 'M-Pesa simulator is disabled in production.');
+      }
+      const input = req.body as z.infer<typeof c2bSimulateSchema>;
+      const phone254 = normalizeKenyanPhone(input.msisdn);
+      const transId = `SBK${Date.now().toString(36).slice(-7).toUpperCase()}`;
+      const transaction = await prisma.mpesaC2bTransaction.create({
+        data: {
+          transId,
+          transTime: new Date().toISOString().replace(/\D/g, '').slice(0, 14),
+          transAmount: Number(input.amountKes.toFixed(2)),
+          businessShortCode: env.MPESA_SHORTCODE,
+          billRefNumber: input.billRefNumber.trim(),
+          msisdn: phone254,
+          payerName: input.payerName.trim().toUpperCase(),
+          status: 'UNMATCHED',
+        },
+      });
+      res.status(201).json({ transaction });
     } catch (err) {
       next(err);
     }

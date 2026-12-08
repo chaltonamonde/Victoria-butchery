@@ -138,7 +138,7 @@ export function CatalogProductModal({ product, onClose }: CatalogProductModalPro
             className="p-3 rounded-xl border text-xs"
             style={{
               backgroundColor: 'var(--vb-danger-soft)',
-              borderColor: 'rgba(228,93,106,0.4)',
+              borderColor: 'var(--vb-danger)',
               color: 'var(--vb-danger)',
             }}
           >
@@ -358,15 +358,13 @@ export function CatalogProductModal({ product, onClose }: CatalogProductModalPro
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 rounded-xl border text-xs font-semibold cursor-pointer"
-            style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-text-muted)' }}
+            className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer"
           >
             Cancel
           </button>
           <button
             type="submit"
-            className="px-5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
-            style={{ backgroundColor: 'var(--vb-wine)', color: '#f4e8dc' }}
+            className="px-5 py-2 text-xs vb-btn-primary cursor-pointer"
           >
             {isEdit ? 'Save Tier Prices' : 'Create Meat Cut'}
           </button>

@@ -3,6 +3,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { env } from '../config/env.js';
 import { writeAuditLog } from '../lib/audit.js';
+import { isColdRoomExcursion } from '../lib/domainRules.js';
 import { prisma } from '../lib/prisma.js';
 import { hasCapability } from '../lib/rbac.js';
 import { requireAuth, requireCapability } from '../middleware/auth.js';
@@ -32,9 +33,13 @@ const reconcileBatchSchema = z.object({
   reason: z.string().min(3).max(400),
 });
 
+const acknowledgeReadingSchema = z.object({
+  triageNote: z.string().min(3).max(300),
+});
+
 stockRouter.get('/batches', async (_req, res, next) => {
   try {
-    const [batches, coldRooms, wastages] = await Promise.all([
+    const [batches, coldRooms, wastages, coldRoomReadings] = await Promise.all([
       prisma.stockBatch.findMany({
         orderBy: { expiryDate: 'asc' },
         include: {
@@ -45,9 +50,10 @@ stockRouter.get('/batches', async (_req, res, next) => {
       }),
       prisma.coldRoom.findMany({ orderBy: { name: 'asc' } }),
       prisma.wastageAdjustment.findMany({ orderBy: { createdAt: 'desc' } }),
+      prisma.coldRoomReading.findMany({ orderBy: { recordedAt: 'desc' }, take: 150 }),
     ]);
 
-    res.json({ batches, coldRooms, wastages });
+    res.json({ batches, coldRooms, wastages, coldRoomReadings });
   } catch (err) {
     next(err);
   }
@@ -161,11 +167,12 @@ stockRouter.patch(
       const actor = req.user!;
       const input = req.body as z.infer<typeof coldRoomUpdateSchema>;
 
-      const coldRoom = await prisma.$transaction(async (tx) => {
+      const result = await prisma.$transaction(async (tx) => {
         const existing = await tx.coldRoom.findUniqueOrThrow({ where: { id } });
         const nextTarget = input.targetTempC ?? Number(existing.targetTempC);
-        const derivedStatus =
-          input.status ?? (Math.abs(input.currentTempC - nextTarget) > 2.5 ? 'attention' : 'optimal');
+        const excursion = isColdRoomExcursion(input.currentTempC, nextTarget);
+        const derivedStatus = input.status ?? (excursion ? 'attention' : 'optimal');
+        const nextHumidity = input.humidityPct ?? existing.humidityPct;
 
         const updated = await tx.coldRoom.update({
           where: { id },
@@ -177,21 +184,78 @@ stockRouter.patch(
           },
         });
 
+        const reading = await tx.coldRoomReading.create({
+          data: {
+            coldRoomId: updated.id,
+            tempC: input.currentTempC,
+            targetTempC: nextTarget,
+            humidityPct: nextHumidity,
+            isExcursion: excursion,
+            recordedByName: actor.name,
+          },
+        });
+
         await writeAuditLog(tx, {
           actorId: actor.sub,
           actorRole: actor.role,
           actorName: actor.name,
           module: 'stock',
-          action: 'COLD_ROOM_TELEMETRY_UPDATED',
+          action: excursion ? 'COLD_ROOM_EXCURSION_LOGGED' : 'COLD_ROOM_TELEMETRY_UPDATED',
           summary: `Logged ${existing.name} reading: ${input.currentTempC}°C (target ${nextTarget}°C) · ${derivedStatus.toUpperCase()}.`,
           oldValue: `${Number(existing.currentTempC)}°C (${existing.status})`,
           newValue: `${input.currentTempC}°C (${derivedStatus})`,
         });
 
-        return updated;
+        return { coldRoom: updated, reading };
       });
 
-      res.json({ coldRoom });
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+stockRouter.patch(
+  '/cold-rooms/readings/:id/acknowledge',
+  requireCapability('canEditStockAndOrders'),
+  validateBody(acknowledgeReadingSchema),
+  async (req, res, next) => {
+    try {
+      const id = String(req.params.id);
+      const actor = req.user!;
+      const { triageNote } = req.body as z.infer<typeof acknowledgeReadingSchema>;
+
+      const reading = await prisma.$transaction(async (tx) => {
+        const existing = await tx.coldRoomReading.findUniqueOrThrow({
+          where: { id },
+          include: { coldRoom: true },
+        });
+
+        const saved = await tx.coldRoomReading.update({
+          where: { id: existing.id },
+          data: {
+            acknowledgedByName: actor.name,
+            acknowledgedAt: new Date(),
+            triageNote: triageNote.trim(),
+          },
+        });
+
+        await writeAuditLog(tx, {
+          actorId: actor.sub,
+          actorRole: actor.role,
+          actorName: actor.name,
+          module: 'stock',
+          action: 'COLD_ROOM_EXCURSION_ACKNOWLEDGED',
+          summary: `Acknowledged ${existing.coldRoom.name} reading (${Number(existing.tempC)}°C): ${triageNote.trim()}.`,
+          oldValue: 'Unacknowledged Excursion',
+          newValue: `Triaged by ${actor.name}`,
+        });
+
+        return saved;
+      });
+
+      res.json({ reading });
     } catch (err) {
       next(err);
     }

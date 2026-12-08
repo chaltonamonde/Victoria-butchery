@@ -12,7 +12,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { env } from '../config/env.js';
 import { writeAuditLog } from '../lib/audit.js';
-import { evaluateOrderCreditGuard } from '../lib/domainRules.js';
+import { computeCatchWeightLineTotals, evaluateOrderCreditGuard } from '../lib/domainRules.js';
 import { buildKraEtimsPayload, submitToEtimsAdapter } from '../lib/etims.js';
 import { prisma } from '../lib/prisma.js';
 import { hasCapability } from '../lib/rbac.js';
@@ -42,6 +42,18 @@ const createOrderSchema = z.object({
 
 const updateStatusSchema = z.object({
   status: z.nativeEnum(OrderStatus),
+});
+
+const catchWeightSchema = z.object({
+  lines: z
+    .array(
+      z.object({
+        orderItemId: z.string().min(1),
+        actualWeightKg: z.number().positive(),
+      })
+    )
+    .min(1),
+  notes: z.string().max(400).optional(),
 });
 
 export async function deductFefoStockAndPostReceivable(
@@ -142,6 +154,7 @@ ordersRouter.post('/', validateBody(createOrderSchema), async (req, res, next) =
         productId: string;
         quantity: number;
         weightKg: number;
+        orderedWeightKg: number;
         unitPriceKes: number;
         lineTotalKes: number;
         taxCategory: TaxCategory;
@@ -185,6 +198,7 @@ ordersRouter.post('/', validateBody(createOrderSchema), async (req, res, next) =
           productId: product.id,
           quantity: line.quantityUnits,
           weightKg: neededKg,
+          orderedWeightKg: neededKg,
           unitPriceKes: unitPrice,
           lineTotalKes: lineTotal,
           taxCategory: product.taxCategory,
@@ -341,6 +355,163 @@ ordersRouter.patch(
       });
 
       res.json({ order: updated });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+ordersRouter.post(
+  '/:id/catch-weight',
+  requireCapability('canEditStockAndOrders'),
+  validateBody(catchWeightSchema),
+  async (req, res, next) => {
+    try {
+      const id = String(req.params.id);
+      const { lines, notes } = req.body as z.infer<typeof catchWeightSchema>;
+      const actor = req.user!;
+
+      const updatedOrder = await prisma.$transaction(async (tx) => {
+        const order = await tx.order.findUniqueOrThrow({
+          where: { id },
+          include: {
+            customer: true,
+            items: { include: { product: true } },
+          },
+        });
+
+        if (order.status !== OrderStatus.APPROVED && order.status !== OrderStatus.PACKING) {
+          throw new AppError(
+            409,
+            'INVALID_ORDER_STAGE',
+            `Catch-weight reconciliation is only allowed before dispatch (current status: ${order.status}).`
+          );
+        }
+
+        const oldTotalKes = Number(order.totalKes);
+        const oldWeightKg = order.items.reduce((s, i) => s + Number(i.weightKg), 0);
+
+        for (const line of lines) {
+          const item = order.items.find((i) => i.id === line.orderItemId);
+          if (!item) {
+            throw new AppError(404, 'ORDER_ITEM_NOT_FOUND', `Order line ${line.orderItemId} not found.`);
+          }
+
+          const currentReservedWeight = Number(item.weightKg);
+          const orderedBaseline = Number(item.orderedWeightKg ?? currentReservedWeight);
+          const deltaKg = Number((line.actualWeightKg - currentReservedWeight).toFixed(3));
+
+          if (deltaKg > 0.001) {
+            const batches = await tx.stockBatch.findMany({
+              where: { productId: item.productId, remainingKg: { gt: 0 } },
+              orderBy: { expiryDate: 'asc' },
+            });
+            const freeKg = batches.reduce(
+              (sum, b) => sum + Math.max(0, Number(b.remainingKg) - Number(b.reservedKg)),
+              0
+            );
+            if (deltaKg > freeKg + 0.001) {
+              throw new AppError(
+                409,
+                'INSUFFICIENT_STOCK',
+                `Cannot add +${deltaKg.toFixed(1)} kg for ${item.product.name}: only ${freeKg.toFixed(1)} kg free.`
+              );
+            }
+            let remainingToReserve = deltaKg;
+            for (const batch of batches) {
+              if (remainingToReserve <= 0) break;
+              const avail = Math.max(0, Number(batch.remainingKg) - Number(batch.reservedKg));
+              if (avail <= 0) continue;
+              const take = Math.min(avail, remainingToReserve);
+              await tx.stockBatch.update({
+                where: { id: batch.id },
+                data: { reservedKg: Number((Number(batch.reservedKg) + take).toFixed(3)) },
+              });
+              remainingToReserve = Number((remainingToReserve - take).toFixed(3));
+            }
+          } else if (deltaKg < -0.001) {
+            let toRelease = Math.abs(deltaKg);
+            const batches = await tx.stockBatch.findMany({
+              where: { productId: item.productId, reservedKg: { gt: 0 } },
+              orderBy: { expiryDate: 'desc' },
+            });
+            for (const batch of batches) {
+              if (toRelease <= 0) break;
+              const rel = Math.min(Number(batch.reservedKg), toRelease);
+              await tx.stockBatch.update({
+                where: { id: batch.id },
+                data: { reservedKg: Number((Number(batch.reservedKg) - rel).toFixed(3)) },
+              });
+              toRelease = Number((toRelease - rel).toFixed(3));
+            }
+          }
+
+          const recomputed = computeCatchWeightLineTotals({
+            orderedWeightKg: orderedBaseline,
+            actualWeightKg: line.actualWeightKg,
+            unitWeightKg: Number(item.product.unitWeightKg),
+            unitPriceKes: Number(item.unitPriceKes),
+            taxCategory: item.taxCategory,
+          });
+
+          await tx.orderItem.update({
+            where: { id: item.id },
+            data: {
+              orderedWeightKg: orderedBaseline,
+              actualWeightKg: recomputed.weightKg,
+              weightKg: recomputed.weightKg,
+              quantity: recomputed.effectiveQuantity,
+              lineTotalKes: recomputed.lineTotalKes,
+              vatKes: recomputed.vatKes,
+            },
+          });
+        }
+
+        const refreshedItems = await tx.orderItem.findMany({ where: { orderId: order.id } });
+        const nextSubtotal = Number(
+          refreshedItems.reduce((s, i) => s + Number(i.lineTotalKes), 0).toFixed(2)
+        );
+        const nextVat = Number(
+          refreshedItems.reduce((s, i) => s + Number(i.vatKes), 0).toFixed(2)
+        );
+        const nextTotal = Number((nextSubtotal + nextVat).toFixed(2));
+        const nextWeightKg = refreshedItems.reduce((s, i) => s + Number(i.weightKg), 0);
+
+        const savedOrder = await tx.order.update({
+          where: { id: order.id },
+          data: {
+            status: OrderStatus.PACKING,
+            subtotalKes: nextSubtotal,
+            vatKes: nextVat,
+            totalKes: nextTotal,
+            catchWeightRecordedAt: new Date(),
+            catchWeightByName: actor.name,
+            ...(notes?.trim() ? { notes: notes.trim() } : {}),
+          },
+          include: {
+            items: {
+              include: {
+                product: { select: { sku: true, name: true, unit: true, etimsItemCode: true } },
+              },
+            },
+          },
+        });
+
+        await writeAuditLog(tx, {
+          actorId: actor.sub,
+          actorRole: actor.role,
+          actorName: actor.name,
+          module: 'orders',
+          action: 'ORDER_CATCH_WEIGHT_RECONCILED',
+          summary: `Weighed ${order.orderNumber} in packhouse: ${oldWeightKg.toFixed(1)} kg -> ${nextWeightKg.toFixed(1)} kg (KSh ${nextTotal.toLocaleString()}).`,
+          oldValue: `${oldWeightKg.toFixed(1)} kg · KSh ${oldTotalKes.toLocaleString()}`,
+          newValue: `${nextWeightKg.toFixed(1)} kg · KSh ${nextTotal.toLocaleString()}`,
+        });
+
+        return savedOrder;
+      });
+
+      res.json({ order: updatedOrder });
     } catch (err) {
       next(err);
     }

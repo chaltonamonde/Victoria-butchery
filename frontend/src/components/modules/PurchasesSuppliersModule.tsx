@@ -295,8 +295,7 @@ export function PurchasesSuppliersModule() {
               setPoError(null);
               setPoModalOpen(true);
             }}
-            className="px-4 py-2.5 rounded-xl text-xs font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-            style={{ backgroundColor: 'var(--vb-wine)', color: '#f4e8dc' }}
+            className="px-4 py-2.5 text-xs vb-btn-primary inline-flex items-center gap-2 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
           >
             <Plus className="w-4 h-4" />
             New Purchase Order
@@ -385,7 +384,7 @@ export function PurchasesSuppliersModule() {
                         style={{
                           backgroundColor: 'var(--vb-danger-soft)',
                           color: 'var(--vb-danger)',
-                          border: '1px solid rgba(228,93,106,0.35)',
+                          border: '1px solid var(--vb-danger)',
                         }}
                       >
                         <X className="w-3.5 h-3.5" />
@@ -402,8 +401,7 @@ export function PurchasesSuppliersModule() {
                         setReceivedWeightKg(po.items[0]?.orderedKg ?? 300);
                         setGrnPo(po);
                       }}
-                      className="px-3.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                      style={{ backgroundColor: 'var(--vb-wine)', color: '#f4e8dc' }}
+                      className="px-3.5 py-1.5 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       <PackagePlus className="w-3.5 h-3.5" />
                       Record Goods Received (GRN)
@@ -465,7 +463,7 @@ export function PurchasesSuppliersModule() {
               className="p-3 rounded-xl border text-xs"
               style={{
                 backgroundColor: 'var(--vb-danger-soft)',
-                borderColor: 'rgba(228,93,106,0.4)',
+                borderColor: 'var(--vb-danger)',
                 color: 'var(--vb-danger)',
               }}
             >
@@ -590,7 +588,7 @@ export function PurchasesSuppliersModule() {
             className="p-3.5 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2"
             style={{
               backgroundColor: poNeedsFinance ? 'var(--vb-warning-soft)' : 'var(--vb-success-soft)',
-              borderColor: poNeedsFinance ? 'rgba(234,179,73,0.4)' : 'rgba(70,196,134,0.4)',
+              borderColor: poNeedsFinance ? 'var(--vb-warning)' : 'var(--vb-success)',
             }}
           >
             <span>
@@ -621,15 +619,13 @@ export function PurchasesSuppliersModule() {
             <button
               type="button"
               onClick={() => setPoModalOpen(false)}
-              className="px-4 py-2 rounded-xl border text-xs font-semibold cursor-pointer"
-              style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-text-muted)' }}
+              className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="px-5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
-              style={{ backgroundColor: 'var(--vb-wine)', color: '#f4e8dc' }}
+              className="px-5 py-2 text-xs vb-btn-primary cursor-pointer"
             >
               Submit Purchase Order
             </button>
@@ -650,7 +646,7 @@ export function PurchasesSuppliersModule() {
               className="p-3 rounded-xl border text-xs"
               style={{
                 backgroundColor: 'var(--vb-danger-soft)',
-                borderColor: 'rgba(228,93,106,0.4)',
+                borderColor: 'var(--vb-danger)',
                 color: 'var(--vb-danger)',
               }}
             >
@@ -763,15 +759,13 @@ export function PurchasesSuppliersModule() {
             <button
               type="button"
               onClick={() => setGrnPo(null)}
-              className="px-4 py-2 rounded-xl border text-xs font-semibold cursor-pointer"
-              style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-text-muted)' }}
+              className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="px-5 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-              style={{ backgroundColor: 'var(--vb-wine)', color: '#f4e8dc' }}
+              className="px-5 py-2 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
             >
               <Truck className="w-3.5 h-3.5" />
               Confirm GRN &amp; Stock Batch
@@ -793,7 +787,7 @@ export function PurchasesSuppliersModule() {
               className="p-3 rounded-xl border text-xs"
               style={{
                 backgroundColor: 'var(--vb-danger-soft)',
-                borderColor: 'rgba(228,93,106,0.4)',
+                borderColor: 'var(--vb-danger)',
                 color: 'var(--vb-danger)',
               }}
             >
@@ -889,15 +883,13 @@ export function PurchasesSuppliersModule() {
             <button
               type="button"
               onClick={() => setSupplierModalOpen(false)}
-              className="px-4 py-2 rounded-xl border text-xs font-semibold cursor-pointer"
-              style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-text-muted)' }}
+              className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="px-5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
-              style={{ backgroundColor: 'var(--vb-wine)', color: '#f4e8dc' }}
+              className="px-5 py-2 text-xs vb-btn-primary cursor-pointer"
             >
               Save Supplier
             </button>
@@ -918,7 +910,7 @@ export function PurchasesSuppliersModule() {
               className="p-3 rounded-xl border text-xs"
               style={{
                 backgroundColor: 'var(--vb-danger-soft)',
-                borderColor: 'rgba(228,93,106,0.4)',
+                borderColor: 'var(--vb-danger)',
                 color: 'var(--vb-danger)',
               }}
             >
@@ -1002,15 +994,13 @@ export function PurchasesSuppliersModule() {
             <button
               type="button"
               onClick={() => setPayTarget(null)}
-              className="px-4 py-2 rounded-xl border text-xs font-semibold cursor-pointer"
-              style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-text-muted)' }}
+              className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="px-5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
-              style={{ backgroundColor: 'var(--vb-wine)', color: '#f4e8dc' }}
+              className="px-5 py-2 text-xs vb-btn-primary cursor-pointer"
             >
               Post Supplier Payment
             </button>

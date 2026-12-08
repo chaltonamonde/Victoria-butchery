@@ -133,8 +133,7 @@ export function DeliveriesModule() {
             setOrderId(readyOrders[0]?.id ?? '');
             setAssignOpen(true);
           }}
-          className="px-4 py-2.5 rounded-xl text-xs font-semibold inline-flex items-center gap-2 shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-          style={{ backgroundColor: 'var(--vb-wine)', color: '#f4e8dc' }}
+          className="px-4 py-2.5 text-xs vb-btn-primary inline-flex items-center gap-2 shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
         >
           <Plus className="w-4 h-4" />
           Assign Truck Dispatch ({readyOrders.length} Ready)
@@ -274,8 +273,7 @@ export function DeliveriesModule() {
                       <button
                         type="button"
                         onClick={() => updateDeliveryStatus(dsp.id, 'in_transit')}
-                        className="px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
-                        style={{ backgroundColor: 'var(--vb-wine)', color: '#f4e8dc' }}
+                        className="px-3.5 py-1.5 text-xs vb-btn-primary cursor-pointer"
                       >
                         Mark Departed
                       </button>
@@ -321,7 +319,7 @@ export function DeliveriesModule() {
               className="p-3 rounded-xl border text-xs"
               style={{
                 backgroundColor: 'var(--vb-danger-soft)',
-                borderColor: 'rgba(228,93,106,0.4)',
+                borderColor: 'var(--vb-danger)',
                 color: 'var(--vb-danger)',
               }}
             >
@@ -450,15 +448,13 @@ export function DeliveriesModule() {
             <button
               type="button"
               onClick={() => setAssignOpen(false)}
-              className="px-4 py-2 rounded-xl border text-xs font-semibold cursor-pointer"
-              style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-text-muted)' }}
+              className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="px-5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
-              style={{ backgroundColor: 'var(--vb-wine)', color: '#f4e8dc' }}
+              className="px-5 py-2 text-xs vb-btn-primary cursor-pointer"
             >
               Dispatch Truck &amp; Deduct Stock
             </button>
@@ -496,15 +492,13 @@ export function DeliveriesModule() {
             <button
               type="button"
               onClick={() => setConfirmDeliverTarget(null)}
-              className="px-4 py-2 rounded-xl border text-xs font-semibold cursor-pointer"
-              style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-text-muted)' }}
+              className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="px-5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
-              style={{ backgroundColor: 'var(--vb-wine)', color: '#f4e8dc' }}
+              className="px-5 py-2 text-xs vb-btn-primary cursor-pointer"
             >
               Confirm Delivery Signed
             </button>

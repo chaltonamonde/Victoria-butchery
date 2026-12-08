@@ -44,25 +44,28 @@ function StaffLoginForm({
   return (
     <form onSubmit={handleSubmit} className="space-y-4">
       <div
-        className="flex items-center gap-3 p-3 rounded-xl border"
+        className="flex items-center gap-3 p-3.5 rounded-2xl border"
         style={{ backgroundColor: 'var(--vb-bg-elevated)', borderColor: 'var(--vb-line-gold)' }}
       >
-        <VictoriaCrest size={38} />
+        <VictoriaCrest size={38} className="shrink-0" />
         <div className="text-xs">
-          <p className="font-semibold flex items-center gap-1.5" style={{ color: 'var(--vb-gold)' }}>
-            <Server className="w-3.5 h-3.5" />
+          <p className="font-semibold flex items-center gap-1.5" style={{ color: 'var(--vb-accent-strong)' }}>
+            <Server className="w-3.5 h-3.5" strokeWidth={1.75} />
             {bannerTitle}
           </p>
-          <p style={{ color: 'var(--vb-text-muted)' }}>{bannerBody}</p>
+          <p className="mt-0.5" style={{ color: 'var(--vb-text-muted)' }}>
+            {bannerBody}
+          </p>
         </div>
       </div>
 
       {error && (
         <div
-          className="p-3 rounded-xl border text-xs"
+          role="alert"
+          className="p-3 rounded-xl border text-xs font-medium"
           style={{
             backgroundColor: 'var(--vb-danger-soft)',
-            borderColor: 'rgba(228,93,106,0.45)',
+            borderColor: 'rgba(185, 43, 59, 0.35)',
             color: 'var(--vb-danger)',
           }}
         >
@@ -71,7 +74,7 @@ function StaffLoginForm({
       )}
 
       <div>
-        <label className="block text-xs font-semibold mb-1">Work Email</label>
+        <label className="block text-xs font-semibold mb-1.5">Work Email</label>
         <input
           type="email"
           required
@@ -79,17 +82,12 @@ function StaffLoginForm({
           value={email}
           onChange={(e) => setEmail(e.target.value)}
           placeholder="name@victoriabutchery.co.ke"
-          className="w-full px-3 py-2 rounded-xl border text-sm"
-          style={{
-            backgroundColor: 'var(--vb-bg-elevated)',
-            borderColor: 'var(--vb-line)',
-            color: 'var(--vb-text)',
-          }}
+          className="w-full px-3.5 py-2.5 text-sm vb-input"
         />
       </div>
 
       <div>
-        <label className="block text-xs font-semibold mb-1">Password</label>
+        <label className="block text-xs font-semibold mb-1.5">Password</label>
         <input
           type="password"
           required
@@ -97,12 +95,7 @@ function StaffLoginForm({
           value={password}
           onChange={(e) => setPassword(e.target.value)}
           placeholder="Enter staff password"
-          className="w-full px-3 py-2 rounded-xl border text-sm"
-          style={{
-            backgroundColor: 'var(--vb-bg-elevated)',
-            borderColor: 'var(--vb-line)',
-            color: 'var(--vb-text)',
-          }}
+          className="w-full px-3.5 py-2.5 text-sm vb-input"
         />
       </div>
 
@@ -115,8 +108,7 @@ function StaffLoginForm({
           <button
             type="button"
             onClick={onCancel}
-            className="px-4 py-2 rounded-xl border text-xs font-semibold cursor-pointer"
-            style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-text-muted)' }}
+            className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer"
           >
             {cancelLabel ?? 'Cancel'}
           </button>
@@ -124,10 +116,9 @@ function StaffLoginForm({
         <button
           type="submit"
           disabled={loading}
-          className="px-5 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-          style={{ backgroundColor: 'var(--vb-wine)', color: '#f4e8dc' }}
+          className="px-5 py-2 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
         >
-          <KeyRound className="w-3.5 h-3.5" />
+          <KeyRound className="w-3.5 h-3.5" strokeWidth={1.75} />
           {loading ? 'Signing In...' : submitLabel}
         </button>
       </div>
@@ -168,32 +159,27 @@ export function StaffLoginGate() {
   return (
     <div
       className="min-h-screen flex flex-col items-center justify-center px-4 py-10 relative"
-      style={{ backgroundColor: 'var(--vb-bg)', color: 'var(--vb-text)' }}
+      style={{ backgroundColor: 'var(--vb-backdrop)', color: 'var(--vb-text)' }}
     >
       <button
         type="button"
         onClick={toggleTheme}
         aria-label="Toggle color theme"
-        className="absolute top-5 right-5 p-2.5 rounded-xl border cursor-pointer"
-        style={{
-          backgroundColor: 'var(--vb-panel)',
-          borderColor: 'var(--vb-line)',
-          color: 'var(--vb-gold)',
-        }}
+        className="absolute top-5 right-5 w-10 h-10 vb-icon-circle inline-flex items-center justify-center cursor-pointer"
       >
         {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
       </button>
 
       <div
-        className="w-full max-w-md rounded-3xl border p-6 sm:p-8 shadow-2xl space-y-5"
-        style={{ backgroundColor: 'var(--vb-panel)', borderColor: 'var(--vb-line-gold)' }}
+        className="vb-shell-frame w-full max-w-md rounded-[24px] p-6 sm:p-8 space-y-5"
+        style={{ backgroundColor: 'var(--vb-bg)' }}
       >
-        <div className="text-center space-y-1">
+        <div className="text-center space-y-1.5">
           <div className="flex justify-center mb-2">
             <VictoriaCrest size={52} />
           </div>
-          <h1 className="font-display text-2xl font-bold tracking-wide">VICTORIA BUTCHERY</h1>
-          <p className="text-[11px] uppercase tracking-[0.2em]" style={{ color: 'var(--vb-gold)' }}>
+          <h1 className="text-2xl font-bold tracking-tight">VICTORIA BUTCHERY</h1>
+          <p className="text-[11px] font-semibold uppercase tracking-[0.18em]" style={{ color: 'var(--vb-accent-strong)' }}>
             Nakuru Central Cold Hub · Staff Portal
           </p>
         </div>
@@ -208,7 +194,7 @@ export function StaffLoginGate() {
           className="flex items-center justify-center gap-1.5 text-[11px] pt-1"
           style={{ color: 'var(--vb-text-soft)' }}
         >
-          <ShieldCheck className="w-3.5 h-3.5" style={{ color: 'var(--vb-gold)' }} />
+          <ShieldCheck className="w-3.5 h-3.5" style={{ color: 'var(--vb-accent-strong)' }} />
           <span>Kenya Operations · KES · Africa/Nairobi (EAT)</span>
         </div>
       </div>

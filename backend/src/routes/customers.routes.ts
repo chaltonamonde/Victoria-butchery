@@ -27,6 +27,19 @@ const updateLimitSchema = z.object({
   creditLimitKes: z.number().min(0),
 });
 
+const orderGuideSchema = z.object({
+  items: z
+    .array(
+      z.object({
+        productId: z.string().min(1),
+        defaultQuantityUnits: z.number().positive(),
+        parLevelKg: z.number().positive(),
+        notes: z.string().max(240).optional(),
+      })
+    )
+    .max(40),
+});
+
 customersRouter.get('/', async (_req, res, next) => {
   try {
     const customers = await prisma.customer.findMany({
@@ -125,4 +138,82 @@ customersRouter.patch(
     }
   }
 );
+
+customersRouter.get('/:id/order-guide', async (req, res, next) => {
+  try {
+    const guideItems = await prisma.customerOrderGuideItem.findMany({
+      where: { customerId: String(req.params.id) },
+      include: { product: { select: { id: true, sku: true, name: true, unit: true, unitWeightKg: true } } },
+      orderBy: { createdAt: 'asc' },
+    });
+    res.json({ guideItems });
+  } catch (err) {
+    next(err);
+  }
+});
+
+customersRouter.put(
+  '/:id/order-guide',
+  validateBody(orderGuideSchema),
+  async (req, res, next) => {
+    try {
+      const actor = req.user!;
+      if (
+        !hasCapability(actor.role, 'canEditStockAndOrders') &&
+        !hasCapability(actor.role, 'canEditFinance')
+      ) {
+        throw new AppError(
+          403,
+          'FORBIDDEN',
+          'Cashier role cannot modify standing customer order guides.'
+        );
+      }
+
+      const id = String(req.params.id);
+      const { items } = req.body as z.infer<typeof orderGuideSchema>;
+
+      const guideItems = await prisma.$transaction(async (tx) => {
+        const customer = await tx.customer.findUniqueOrThrow({ where: { id } });
+
+        await tx.customerOrderGuideItem.deleteMany({ where: { customerId: customer.id } });
+        const deduped = new Map<string, (typeof items)[number]>();
+        for (const item of items) {
+          deduped.set(item.productId, item);
+        }
+
+        const saved = [];
+        for (const item of deduped.values()) {
+          const row = await tx.customerOrderGuideItem.create({
+            data: {
+              customerId: customer.id,
+              productId: item.productId,
+              defaultQuantityUnits: item.defaultQuantityUnits,
+              parLevelKg: item.parLevelKg,
+              notes: item.notes?.trim() || undefined,
+            },
+          });
+          saved.push(row);
+        }
+
+        await writeAuditLog(tx, {
+          actorId: actor.sub,
+          actorRole: actor.role,
+          actorName: actor.name,
+          module: 'customers',
+          action: 'ORDER_GUIDE_UPDATED',
+          summary: `Updated standing order guide (${saved.length} cuts) for ${customer.name}.`,
+          oldValue: 'Standing Guide',
+          newValue: `${saved.length} PAR items`,
+        });
+
+        return saved;
+      });
+
+      res.json({ guideItems });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
 

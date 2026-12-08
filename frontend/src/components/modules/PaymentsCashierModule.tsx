@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { useVictoriaStore } from '../../store/storeContext';
-import type { PaymentMode } from '../../types/domain';
+import type { MpesaC2bTransactionItem, PaymentMode } from '../../types/domain';
 import {
   formatKes,
   formatKg,
@@ -36,6 +36,7 @@ export function PaymentsCashierModule() {
     branches,
     payments,
     mpesaRequests,
+    mpesaC2bInbox,
     orders,
     getCustomer,
     getProduct,
@@ -43,6 +44,9 @@ export function PaymentsCashierModule() {
     recordPayment,
     createQuickSale,
     sendMpesaStkPush,
+    queryMpesaStkStatus,
+    matchMpesaC2bTransaction,
+    simulateIncomingMpesaC2b,
     simulateMpesaCallback,
     refreshLiveData,
     openDocument,
@@ -89,6 +93,13 @@ export function PaymentsCashierModule() {
   const [stkAmount, setStkAmount] = useState(146500);
   const [stkError, setStkError] = useState<string | null>(null);
 
+  // C2B Paybill Matcher modal state
+  const [matchTarget, setMatchTarget] = useState<MpesaC2bTransactionItem | null>(null);
+  const [matchCustomerId, setMatchCustomerId] = useState('');
+  const [matchOrderId, setMatchOrderId] = useState('');
+  const [matchNote, setMatchNote] = useState('');
+  const [matchError, setMatchError] = useState<string | null>(null);
+
   const canTransact = role === 'cashier' || role === 'finance' || role === 'admin';
   const sellableProducts = useMemo(() => products.filter((p) => !p.isRawInput), [products]);
 
@@ -97,6 +108,39 @@ export function PaymentsCashierModule() {
   const effectivePosCustomerId = resolveOptionId(posCustomerId, customers);
   const effectivePosBranchId = resolveOptionId(posBranchId, branches);
   const effectiveStkCustomerId = resolveOptionId(stkCustomerId, customers);
+  const effectiveMatchCustomerId = resolveOptionId(matchCustomerId, customers);
+
+  const openMatchModal = (slip: MpesaC2bTransactionItem) => {
+    setMatchError(null);
+    const refUpper = slip.billRefNumber.toUpperCase();
+    const guessed =
+      customers.find(
+        (c) =>
+          refUpper.includes(c.code.toUpperCase()) ||
+          refUpper.includes(c.name.split(' ')[0].toUpperCase())
+      ) ?? customers[0];
+    setMatchCustomerId(guessed?.id ?? '');
+    setMatchOrderId('');
+    setMatchNote(`C2B Paybill Ref: ${slip.billRefNumber}`);
+    setMatchTarget(slip);
+  };
+
+  const handleConfirmMatch = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!matchTarget) return;
+    setMatchError(null);
+    const res = matchMpesaC2bTransaction({
+      c2bId: matchTarget.id,
+      customerId: effectiveMatchCustomerId,
+      orderId: matchOrderId || undefined,
+      note: matchNote,
+    });
+    if (!res.ok) {
+      setMatchError(res.message);
+      return;
+    }
+    setMatchTarget(null);
+  };
   const resolvedPosLines = useMemo(
     () =>
       posLines.map((l) => ({
@@ -251,8 +295,7 @@ export function PaymentsCashierModule() {
                 setPayError(null);
                 setPayOpen(true);
               }}
-              className="px-4 py-2.5 rounded-xl text-xs font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-              style={{ backgroundColor: 'var(--vb-wine)', color: '#f4e8dc' }}
+              className="px-4 py-2.5 text-xs vb-btn-primary inline-flex items-center gap-2 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
             >
               <Plus className="w-4 h-4" />
               Record Payment &amp; Issue Receipt
@@ -308,9 +351,9 @@ export function PaymentsCashierModule() {
               backgroundColor: 'var(--vb-bg-elevated)',
               borderColor:
                 checkedCustomer.overdueDays > 30
-                  ? 'rgba(228,93,106,0.5)'
+                  ? 'var(--vb-danger)'
                   : checkedCustomer.currentBalance > checkedCustomer.creditLimit
-                    ? 'rgba(234,179,73,0.45)'
+                    ? 'var(--vb-warning)'
                     : 'var(--vb-line)',
             }}
           >
@@ -439,6 +482,14 @@ export function PaymentsCashierModule() {
                     <div className="flex flex-wrap gap-2">
                       <button
                         type="button"
+                        onClick={() => queryMpesaStkStatus(req.id)}
+                        className="px-3 py-1.5 rounded-full vb-btn-secondary text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <RefreshCw className="w-3 h-3" />
+                        Verify M-Pesa Status
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => simulateMpesaCallback(req.checkoutRequestId, true)}
                         className="px-3 py-1.5 rounded-lg font-semibold cursor-pointer"
                         style={{
@@ -456,7 +507,7 @@ export function PaymentsCashierModule() {
                         style={{
                           backgroundColor: 'var(--vb-danger-soft)',
                           color: 'var(--vb-danger)',
-                          border: '1px solid rgba(228,93,106,0.4)',
+                          border: '1px solid var(--vb-danger)',
                         }}
                       >
                         Simulate Cancel
@@ -469,6 +520,94 @@ export function PaymentsCashierModule() {
           </div>
         </section>
       )}
+
+      {/* Unmatched M-Pesa C2B Paybill Inbox */}
+      <section className="vb-card rounded-[20px] p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="flex items-center gap-2">
+              <Smartphone className="w-4 h-4" style={{ color: 'var(--vb-accent-strong)' }} />
+              <h3 className="text-[15px] font-bold tracking-tight">
+                M-Pesa Paybill C2B Unmatched Inbox
+              </h3>
+              <StatusPill
+                label={`${mpesaC2bInbox.filter((c) => c.status === 'UNMATCHED').length} Unmatched`}
+                tone={mpesaC2bInbox.some((c) => c.status === 'UNMATCHED') ? 'warning' : 'success'}
+              />
+            </div>
+            <p className="text-xs mt-0.5" style={{ color: 'var(--vb-text-muted)' }}>
+              Incoming Paybill slips with typos in Account No. queue here for one-click cashier reconciliation.
+            </p>
+          </div>
+
+          {canTransact && (
+            <button
+              type="button"
+              onClick={() =>
+                simulateIncomingMpesaC2b({
+                  billRefNumber: 'NAIVAS-COUNTER',
+                  payerName: 'Naivas Nairobi Finance',
+                  msisdn: '0722891004',
+                  amountKes: 55000,
+                })
+              }
+              className="px-3 py-1.5 text-xs vb-btn-secondary inline-flex items-center gap-1 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Simulate Test C2B Slip
+            </button>
+          )}
+        </div>
+
+        {mpesaC2bInbox.length === 0 ? (
+          <p className="text-xs py-2" style={{ color: 'var(--vb-text-muted)' }}>
+            All incoming Paybill 522533 notifications are matched and posted.
+          </p>
+        ) : (
+          <div className="space-y-2">
+            {mpesaC2bInbox.map((slip) => {
+              const matchedCust = slip.matchedCustomerId ? getCustomer(slip.matchedCustomerId) : undefined;
+              return (
+                <div
+                  key={slip.id}
+                  className="vb-card-solid p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs"
+                >
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono font-bold" style={{ color: 'var(--vb-accent-strong)' }}>
+                        {slip.transId}
+                      </span>
+                      <StatusPill
+                        label={slip.status}
+                        tone={slip.status === 'MATCHED' ? 'success' : 'warning'}
+                      />
+                      <span className="font-bold tabular-nums">{formatKes(slip.transAmount)}</span>
+                      <span className="font-mono text-[11px]" style={{ color: 'var(--vb-text-muted)' }}>
+                        BillRef: &quot;{slip.billRefNumber}&quot;
+                      </span>
+                    </div>
+                    <p className="mt-1" style={{ color: 'var(--vb-text-muted)' }}>
+                      Payer: <strong>{slip.payerName}</strong> ({slip.msisdn})
+                      {matchedCust ? ` · Matched to ${matchedCust.name}` : ''}
+                    </p>
+                  </div>
+
+                  {slip.status === 'UNMATCHED' && canTransact && (
+                    <button
+                      type="button"
+                      onClick={() => openMatchModal(slip)}
+                      className="px-3.5 py-1.5 text-xs vb-btn-primary inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      Match to Customer
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
 
       {/* Filter & Search */}
       <div className="vb-card rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
@@ -606,7 +745,7 @@ export function PaymentsCashierModule() {
               className="p-3 rounded-xl border text-xs"
               style={{
                 backgroundColor: 'var(--vb-danger-soft)',
-                borderColor: 'rgba(228,93,106,0.4)',
+                borderColor: 'var(--vb-danger)',
                 color: 'var(--vb-danger)',
               }}
             >
@@ -717,7 +856,7 @@ export function PaymentsCashierModule() {
               className="p-3 rounded-xl border text-xs flex items-center gap-2"
               style={{
                 backgroundColor: 'var(--vb-success-soft)',
-                borderColor: 'rgba(70,196,134,0.35)',
+                borderColor: 'var(--vb-success)',
                 color: 'var(--vb-success)',
               }}
             >
@@ -748,15 +887,13 @@ export function PaymentsCashierModule() {
             <button
               type="button"
               onClick={() => setPayOpen(false)}
-              className="px-4 py-2 rounded-xl border text-xs font-semibold cursor-pointer"
-              style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-text-muted)' }}
+              className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="px-5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
-              style={{ backgroundColor: 'var(--vb-wine)', color: '#f4e8dc' }}
+              className="px-5 py-2 text-xs vb-btn-primary cursor-pointer"
             >
               Confirm &amp; Issue Receipt
             </button>
@@ -777,7 +914,7 @@ export function PaymentsCashierModule() {
               className="p-3 rounded-xl border text-xs"
               style={{
                 backgroundColor: 'var(--vb-danger-soft)',
-                borderColor: 'rgba(228,93,106,0.4)',
+                borderColor: 'var(--vb-danger)',
                 color: 'var(--vb-danger)',
               }}
             >
@@ -977,15 +1114,13 @@ export function PaymentsCashierModule() {
               <button
                 type="button"
                 onClick={() => setPosOpen(false)}
-                className="px-4 py-2 rounded-xl border text-xs font-semibold cursor-pointer"
-                style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-text-muted)' }}
+                className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                className="px-5 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                style={{ backgroundColor: 'var(--vb-wine)', color: '#f4e8dc' }}
+                className="px-5 py-2 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <ShieldAlert className="w-3.5 h-3.5" />
                 Complete Sale &amp; Print Receipt
@@ -1008,7 +1143,7 @@ export function PaymentsCashierModule() {
               className="p-3 rounded-xl border text-xs"
               style={{
                 backgroundColor: 'var(--vb-danger-soft)',
-                borderColor: 'rgba(228,93,106,0.4)',
+                borderColor: 'var(--vb-danger)',
                 color: 'var(--vb-danger)',
               }}
             >
@@ -1095,21 +1230,116 @@ export function PaymentsCashierModule() {
             <button
               type="button"
               onClick={() => setStkOpen(false)}
-              className="px-4 py-2 rounded-xl border text-xs font-semibold cursor-pointer"
-              style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-text-muted)' }}
+              className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="px-5 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-              style={{ backgroundColor: 'var(--vb-wine)', color: '#f4e8dc' }}
+              className="px-5 py-2 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
             >
               <Smartphone className="w-3.5 h-3.5" />
               Send STK Prompt
             </button>
           </div>
         </form>
+      </ModalShell>
+
+      {/* Match C2B Paybill Slip Modal */}
+      <ModalShell
+        open={Boolean(matchTarget)}
+        onClose={() => setMatchTarget(null)}
+        title={`Match Paybill Slip · ${matchTarget?.transId ?? ''}`}
+        subtitle="Posts official M-Pesa receipt, deducts customer receivable balance, and unlocks >30d arrears when threshold is cleared."
+        maxWidthClass="max-w-md"
+      >
+        {matchTarget && (
+          <form onSubmit={handleConfirmMatch} className="space-y-4">
+            {matchError && (
+              <div
+                className="p-3 rounded-xl border text-xs"
+                style={{
+                  backgroundColor: 'var(--vb-danger-soft)',
+                  borderColor: 'var(--vb-danger)',
+                  color: 'var(--vb-danger)',
+                }}
+              >
+                {matchError}
+              </div>
+            )}
+
+            <div className="vb-card-solid p-3 text-xs space-y-1">
+              <p>
+                Amount: <strong className="text-sm">{formatKes(matchTarget.transAmount)}</strong> · Ref{' '}
+                <strong className="font-mono">{matchTarget.billRefNumber}</strong>
+              </p>
+              <p style={{ color: 'var(--vb-text-muted)' }}>
+                {matchTarget.payerName} ({matchTarget.msisdn})
+              </p>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold mb-1">Assign to Customer Account</label>
+              <select
+                value={effectiveMatchCustomerId}
+                onChange={(e) => {
+                  setMatchCustomerId(e.target.value);
+                  setMatchOrderId('');
+                }}
+                className="w-full vb-input text-sm"
+              >
+                {customers.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name} ({c.code} · Bal {formatKes(c.currentBalance)})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold mb-1">
+                Link Invoice / Order (Optional)
+              </label>
+              <select
+                value={matchOrderId}
+                onChange={(e) => setMatchOrderId(e.target.value)}
+                className="w-full vb-input text-sm"
+              >
+                <option value="">General Account Settlement</option>
+                {orders
+                  .filter((o) => o.customerId === effectiveMatchCustomerId && o.status !== 'cancelled')
+                  .map((o) => (
+                    <option key={o.id} value={o.id}>
+                      {o.orderNumber} ({formatKes(o.totalKes)})
+                    </option>
+                  ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold mb-1">Reconciliation Note</label>
+              <input
+                type="text"
+                value={matchNote}
+                onChange={(e) => setMatchNote(e.target.value)}
+                className="w-full vb-input text-sm"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setMatchTarget(null)}
+                className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button type="submit" className="px-5 py-2 text-xs vb-btn-primary cursor-pointer">
+                Match &amp; Issue Receipt
+              </button>
+            </div>
+          </form>
+        )}
       </ModalShell>
     </div>
   );

@@ -59,12 +59,7 @@ export function AuditTrailModule() {
         <button
           type="button"
           onClick={handleExport}
-          className="px-4 py-2 rounded-xl text-xs font-semibold border inline-flex items-center gap-1.5 cursor-pointer"
-          style={{
-            borderColor: 'var(--vb-line-gold)',
-            backgroundColor: 'var(--vb-gold-soft)',
-            color: 'var(--vb-gold-bright)',
-          }}
+          className="px-4 py-2 text-xs vb-btn-secondary inline-flex items-center gap-1.5 cursor-pointer"
         >
           <Download className="w-3.5 h-3.5" />
           Export Audit CSV ({filtered.length})

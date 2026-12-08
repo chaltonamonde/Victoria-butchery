@@ -213,3 +213,148 @@ export function parseDarajaCallback(body: unknown): ParsedDarajaCallback {
   };
 }
 
+export interface StkQueryResult {
+  status: 'PENDING' | 'COMPLETED' | 'FAILED';
+  resultCode: number | null;
+  resultDesc: string;
+  simulated: boolean;
+}
+
+export async function queryDarajaStkPushStatus(
+  checkoutRequestId: string
+): Promise<StkQueryResult> {
+  const hasLiveCreds =
+    Boolean(env.MPESA_CONSUMER_KEY) &&
+    Boolean(env.MPESA_CONSUMER_SECRET) &&
+    Boolean(env.MPESA_PASSKEY);
+
+  if (!hasLiveCreds) {
+    if (!env.MPESA_SIMULATOR_ENABLED) {
+      throw new AppError(
+        503,
+        'MPESA_NOT_CONFIGURED',
+        'M-Pesa Daraja credentials are missing and simulator mode is disabled.'
+      );
+    }
+    return {
+      status: 'PENDING',
+      resultCode: null,
+      resultDesc: 'Simulated mode: awaiting PIN confirmation or simulator action.',
+      simulated: true,
+    };
+  }
+
+  const baseUrl = getDarajaBaseUrl();
+  const basicAuth = Buffer.from(
+    `${env.MPESA_CONSUMER_KEY}:${env.MPESA_CONSUMER_SECRET}`
+  ).toString('base64');
+
+  const authRes = await fetch(
+    `${baseUrl}/oauth/v1/generate?grant_type=client_credentials`,
+    { headers: { Authorization: `Basic ${basicAuth}` } }
+  );
+  if (!authRes.ok) {
+    throw new AppError(502, 'DARAJA_AUTH_FAILED', 'Failed to obtain Safaricom Daraja OAuth token.');
+  }
+  const authJson = (await authRes.json()) as { access_token?: string };
+  if (!authJson.access_token) {
+    throw new AppError(502, 'DARAJA_AUTH_FAILED', 'Missing access_token in Daraja OAuth response.');
+  }
+
+  const timestamp = formatDarajaTimestamp();
+  const password = buildDarajaPassword(env.MPESA_SHORTCODE, env.MPESA_PASSKEY, timestamp);
+
+  const queryRes = await fetch(`${baseUrl}/mpesa/stkpushquery/v1/query`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${authJson.access_token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      BusinessShortCode: env.MPESA_SHORTCODE,
+      Password: password,
+      Timestamp: timestamp,
+      CheckoutRequestID: checkoutRequestId,
+    }),
+  });
+
+  const body = (await queryRes.json().catch(() => ({}))) as {
+    ResultCode?: string | number;
+    ResultDesc?: string;
+    errorCode?: string;
+    errorMessage?: string;
+  };
+
+  if (body.errorCode === '500.001.1001' || (queryRes.status === 500 && !body.ResultCode)) {
+    return {
+      status: 'PENDING',
+      resultCode: null,
+      resultDesc: body.errorMessage || 'Transaction is still being processed by M-Pesa.',
+      simulated: false,
+    };
+  }
+
+  if (body.ResultCode === undefined || body.ResultCode === null || body.ResultCode === '') {
+    if (!queryRes.ok) {
+      throw new AppError(
+        502,
+        'DARAJA_QUERY_FAILED',
+        body.errorMessage || 'Safaricom Daraja stkpushquery failed.'
+      );
+    }
+    return {
+      status: 'PENDING',
+      resultCode: null,
+      resultDesc: body.ResultDesc || 'Awaiting final confirmation.',
+      simulated: false,
+    };
+  }
+
+  const parsedCode = Number(body.ResultCode);
+  return {
+    status: parsedCode === 0 ? 'COMPLETED' : 'FAILED',
+    resultCode: parsedCode,
+    resultDesc:
+      body.ResultDesc || (parsedCode === 0 ? 'The service request is processed successfully.' : 'Failed'),
+    simulated: false,
+  };
+}
+
+export interface ParsedDarajaC2bPayload {
+  transId: string;
+  transTime: string;
+  transAmount: number;
+  businessShortCode: string;
+  billRefNumber: string;
+  msisdn: string;
+  payerName: string;
+}
+
+export function parseDarajaC2bConfirmation(body: unknown): ParsedDarajaC2bPayload {
+  const b = (body ?? {}) as Record<string, unknown>;
+  const transId = typeof b.TransID === 'string' ? b.TransID.trim() : '';
+  const transAmount = Number(b.TransAmount);
+  if (!transId || !Number.isFinite(transAmount) || transAmount <= 0) {
+    throw new AppError(
+      400,
+      'INVALID_C2B_PAYLOAD',
+      'Malformed Daraja C2B confirmation payload (TransID and positive TransAmount required).'
+    );
+  }
+
+  const nameParts = [b.FirstName, b.MiddleName, b.LastName]
+    .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+    .map((x) => x.trim());
+
+  return {
+    transId,
+    transTime: String(b.TransTime ?? formatDarajaTimestamp()),
+    transAmount: Number(transAmount.toFixed(2)),
+    businessShortCode: String(b.BusinessShortCode ?? env.MPESA_SHORTCODE),
+    billRefNumber: String(b.BillRefNumber ?? '').trim() || 'UNSPECIFIED',
+    msisdn: String(b.MSISDN ?? '').trim() || 'UNKNOWN',
+    payerName: nameParts.join(' ') || String(b.BillRefNumber ?? 'M-Pesa Paybill Payer'),
+  };
+}
+
+

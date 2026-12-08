@@ -55,7 +55,7 @@ export function ChangePasswordModal({
           className="flex items-center gap-2.5 p-3 rounded-xl border text-xs"
           style={{ backgroundColor: 'var(--vb-bg-elevated)', borderColor: 'var(--vb-line-gold)' }}
         >
-          <ShieldCheck className="w-4 h-4 shrink-0" style={{ color: 'var(--vb-gold)' }} />
+          <ShieldCheck className="w-4 h-4 shrink-0" style={{ color: 'var(--vb-accent-strong)' }} />
           <span style={{ color: 'var(--vb-text-muted)' }}>
             Use at least 8 characters including letters, numbers, or symbols.
           </span>
@@ -63,10 +63,11 @@ export function ChangePasswordModal({
 
         {error && (
           <div
-            className="p-3 rounded-xl border text-xs"
+            role="alert"
+            className="p-3 rounded-xl border text-xs font-medium"
             style={{
               backgroundColor: 'var(--vb-danger-soft)',
-              borderColor: 'rgba(228,93,106,0.45)',
+              borderColor: 'rgba(185, 43, 59, 0.35)',
               color: 'var(--vb-danger)',
             }}
           >
@@ -75,52 +76,37 @@ export function ChangePasswordModal({
         )}
 
         <div>
-          <label className="block text-xs font-semibold mb-1">Current Password</label>
+          <label className="block text-xs font-semibold mb-1.5">Current Password</label>
           <input
             type="password"
             required
             value={currentPassword}
             onChange={(e) => setCurrentPassword(e.target.value)}
-            className="w-full px-3 py-2 rounded-xl border text-sm"
-            style={{
-              backgroundColor: 'var(--vb-bg-elevated)',
-              borderColor: 'var(--vb-line)',
-              color: 'var(--vb-text)',
-            }}
+            className="w-full px-3.5 py-2.5 text-sm vb-input"
           />
         </div>
 
         <div>
-          <label className="block text-xs font-semibold mb-1">New Password (min 8 chars)</label>
+          <label className="block text-xs font-semibold mb-1.5">New Password (min 8 chars)</label>
           <input
             type="password"
             required
             minLength={8}
             value={newPassword}
             onChange={(e) => setNewPassword(e.target.value)}
-            className="w-full px-3 py-2 rounded-xl border text-sm"
-            style={{
-              backgroundColor: 'var(--vb-bg-elevated)',
-              borderColor: 'var(--vb-line)',
-              color: 'var(--vb-text)',
-            }}
+            className="w-full px-3.5 py-2.5 text-sm vb-input"
           />
         </div>
 
         <div>
-          <label className="block text-xs font-semibold mb-1">Confirm New Password</label>
+          <label className="block text-xs font-semibold mb-1.5">Confirm New Password</label>
           <input
             type="password"
             required
             minLength={8}
             value={confirmPassword}
             onChange={(e) => setConfirmPassword(e.target.value)}
-            className="w-full px-3 py-2 rounded-xl border text-sm"
-            style={{
-              backgroundColor: 'var(--vb-bg-elevated)',
-              borderColor: 'var(--vb-line)',
-              color: 'var(--vb-text)',
-            }}
+            className="w-full px-3.5 py-2.5 text-sm vb-input"
           />
         </div>
 
@@ -128,18 +114,16 @@ export function ChangePasswordModal({
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 rounded-xl border text-xs font-semibold cursor-pointer"
-            style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-text-muted)' }}
+            className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer"
           >
             Cancel
           </button>
           <button
             type="submit"
             disabled={loading}
-            className="px-5 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-            style={{ backgroundColor: 'var(--vb-wine)', color: '#f4e8dc' }}
+            className="px-5 py-2 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
           >
-            <KeyRound className="w-3.5 h-3.5" />
+            <KeyRound className="w-3.5 h-3.5" strokeWidth={1.75} />
             {loading ? 'Updating...' : 'Update Password'}
           </button>
         </div>
@@ -147,4 +131,3 @@ export function ChangePasswordModal({
     </ModalShell>
   );
 }
-

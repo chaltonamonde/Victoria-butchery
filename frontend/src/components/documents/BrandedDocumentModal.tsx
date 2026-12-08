@@ -19,6 +19,8 @@ export function BrandedDocumentModal() {
     purchaseOrders,
     payments,
     stockBatches,
+    coldRooms,
+    coldRoomReadings,
     processingRuns,
     expenses,
     customers,
@@ -27,6 +29,7 @@ export function BrandedDocumentModal() {
     getCustomer,
     getBranch,
     getProduct,
+    getColdRoom,
     getSupplier,
   } = useVictoriaStore();
 
@@ -61,18 +64,17 @@ export function BrandedDocumentModal() {
           {/* Floating Action Bar (hidden when printing) */}
           <div
             className="flex items-center justify-between gap-3 px-6 py-3.5 border-b vb-no-print"
-            style={{ backgroundColor: '#1a0d12', color: '#f4e8dc', borderColor: '#4a2a2f' }}
+            style={{ backgroundColor: '#1c1b26', color: '#f3f2f8', borderColor: '#343247' }}
           >
             <div className="flex items-center gap-2 text-xs">
-              <ShieldCheck className="w-4 h-4" style={{ color: '#d4a95a' }} />
+              <ShieldCheck className="w-4 h-4" style={{ color: '#9487e0' }} />
               <span className="font-semibold">Victoria Butchery Official Document Preview</span>
             </div>
             <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={handlePrint}
-                className="px-3.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                style={{ backgroundColor: '#8b1e2d', color: '#f4e8dc' }}
+                className="px-4 py-1.5 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <Printer className="w-3.5 h-3.5" />
                 Print / Save PDF
@@ -80,8 +82,8 @@ export function BrandedDocumentModal() {
               <button
                 type="button"
                 onClick={closeDocument}
-                className="p-1.5 rounded-lg border cursor-pointer"
-                style={{ borderColor: '#4a2a2f', color: '#c2a59a' }}
+                className="p-1.5 rounded-full border cursor-pointer hover:opacity-80"
+                style={{ borderColor: '#46445f', color: '#b0adc4' }}
                 aria-label="Close document preview"
               >
                 <X className="w-4 h-4" />
@@ -125,6 +127,7 @@ export function BrandedDocumentModal() {
                   {activeDocument.kind === 'purchase_order' && 'Purchase Order'}
                   {activeDocument.kind === 'delivery_note' && 'Delivery Note'}
                   {activeDocument.kind === 'daily_summary' && 'Daily Executive Summary'}
+                  {activeDocument.kind === 'haccp_cold_chain' && 'HACCP Cold-Chain Log'}
                 </span>
                 <p className="text-[11px] text-[#5e4046] mt-1.5">
                   Printed: {printedAtLabel} EAT
@@ -188,6 +191,14 @@ export function BrandedDocumentModal() {
                             </td>
                             <td className="py-2.5 px-3 text-right tabular-nums">
                               {item.quantityUnits} {prod?.unit} ({formatKg(item.weightKg)})
+                              {item.orderedWeightKg !== undefined &&
+                                Math.abs(item.weightKg - item.orderedWeightKg) > 0.05 && (
+                                  <span className="block text-[9px] text-[#7c5c62]">
+                                    Ord {formatKg(item.orderedWeightKg)} → Scale{' '}
+                                    {item.weightKg - item.orderedWeightKg > 0 ? '+' : ''}
+                                    {(item.weightKg - item.orderedWeightKg).toFixed(1)} kg
+                                  </span>
+                                )}
                             </td>
                             <td className="py-2.5 px-3 text-right tabular-nums">
                               {formatKes(item.unitPriceKes)}
@@ -584,6 +595,62 @@ export function BrandedDocumentModal() {
                       </div>
                     </div>
                   </div>
+                </div>
+              );
+            })()}
+
+            {/* 6. HACCP COLD-CHAIN COMPLIANCE REPORT */}
+            {activeDocument.kind === 'haccp_cold_chain' && (() => {
+              const excursionCount = coldRoomReadings.filter((r) => r.isExcursion).length;
+              const unackedCount = coldRoomReadings.filter((r) => r.isExcursion && !r.acknowledgedAt).length;
+              return (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-3 gap-3">
+                    <div className="p-3 rounded-xl border border-[#e3d0c4] bg-white">
+                      <p className="text-[10px] uppercase tracking-wider text-[#6c4b52]">Active Chambers</p>
+                      <p className="font-display text-lg font-bold text-[#8b1e2d] mt-1">{coldRooms.length}</p>
+                    </div>
+                    <div className="p-3 rounded-xl border border-[#e3d0c4] bg-white">
+                      <p className="text-[10px] uppercase tracking-wider text-[#6c4b52]">Excursions Logged</p>
+                      <p className="font-display text-lg font-bold text-[#8b1e2d] mt-1">{excursionCount}</p>
+                    </div>
+                    <div className="p-3 rounded-xl border border-[#e3d0c4] bg-white">
+                      <p className="text-[10px] uppercase tracking-wider text-[#6c4b52]">Pending Triage</p>
+                      <p className="font-display text-lg font-bold text-[#8b1e2d] mt-1">{unackedCount}</p>
+                    </div>
+                  </div>
+
+                  <table className="w-full border-collapse border border-[#e3d0c4] bg-white">
+                    <thead>
+                      <tr className="bg-[#f5ebe0] text-[#251015] text-[10px] uppercase tracking-wider">
+                        <th className="py-2 px-3 text-left border-b border-[#e3d0c4]">Time (EAT)</th>
+                        <th className="py-2 px-3 text-left border-b border-[#e3d0c4]">Chamber</th>
+                        <th className="py-2 px-3 text-right border-b border-[#e3d0c4]">Reading / Target</th>
+                        <th className="py-2 px-3 text-center border-b border-[#e3d0c4]">Band (±2.5°C)</th>
+                        <th className="py-2 px-3 text-left border-b border-[#e3d0c4]">Corrective Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {coldRoomReadings.slice(0, 20).map((r) => {
+                        const room = getColdRoom(r.coldRoomId);
+                        return (
+                          <tr key={r.id} className="border-b border-[#efe2d8]">
+                            <td className="py-2 px-3 font-mono text-[10px]">{formatNairobiTime(r.recordedAt)}</td>
+                            <td className="py-2 px-3 font-semibold">{room?.name ?? r.coldRoomId}</td>
+                            <td className="py-2 px-3 text-right tabular-nums">
+                              {r.tempC}°C / {r.targetTempC}°C
+                            </td>
+                            <td className="py-2 px-3 text-center font-semibold">
+                              {r.isExcursion ? 'EXCURSION' : 'SAFE'}
+                            </td>
+                            <td className="py-2 px-3 text-[11px]">
+                              {r.triageNote ? `${r.triageNote} (${r.acknowledgedBy})` : r.isExcursion ? 'Awaiting Ops review' : '—'}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
                 </div>
               );
             })()}

@@ -1,10 +1,13 @@
 import {
   AlertTriangle,
   ArrowRight,
+  BookmarkCheck,
   Check,
   FileText,
   Lock,
   Plus,
+  RotateCcw,
+  Scale,
   Search,
   ShoppingCart,
   Trash2,
@@ -12,7 +15,7 @@ import {
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useVictoriaStore } from '../../store/storeContext';
-import type { OrderStatus, PaymentMode } from '../../types/domain';
+import type { Order, OrderStatus, PaymentMode } from '../../types/domain';
 import {
   formatKes,
   formatKg,
@@ -28,6 +31,7 @@ export function OrdersModule() {
     role,
     roleMeta,
     orders,
+    orderGuideItems,
     customers,
     branches,
     products,
@@ -37,6 +41,7 @@ export function OrdersModule() {
     getAvailableStockKg,
     createOrder,
     advanceOrderStatus,
+    recordOrderCatchWeight,
     resolveApproval,
     approvals,
     openDocument,
@@ -57,6 +62,12 @@ export function OrdersModule() {
   ]);
   const [formError, setFormError] = useState<string | null>(null);
 
+  // Catch-Weight modal state
+  const [weighTarget, setWeighTarget] = useState<Order | null>(null);
+  const [weighedMap, setWeighedMap] = useState<Record<string, number>>({});
+  const [weighNotes, setWeighNotes] = useState('');
+  const [weighError, setWeighError] = useState<string | null>(null);
+
   const canCreate = roleMeta.canEditStockAndOrders || role === 'cashier';
   const sellableProducts = useMemo(() => products.filter((p) => !p.isRawInput), [products]);
   const effectiveCustomerId = resolveOptionId(customerId, customers);
@@ -71,6 +82,48 @@ export function OrdersModule() {
   );
 
   const selectedCustomer = getCustomer(effectiveCustomerId);
+  const customerGuide = useMemo(
+    () => orderGuideItems.filter((g) => g.customerId === effectiveCustomerId),
+    [effectiveCustomerId, orderGuideItems]
+  );
+  const lastOrderForCustomer = useMemo(
+    () =>
+      orders.find(
+        (o) => o.customerId === effectiveCustomerId && o.status !== 'cancelled' && o.items.length > 0
+      ),
+    [effectiveCustomerId, orders]
+  );
+
+  const openWeighModal = (ord: Order) => {
+    setWeighError(null);
+    const map: Record<string, number> = {};
+    ord.items.forEach((it, idx) => {
+      map[it.id ?? `${it.productId}-${idx}`] = it.actualWeightKg ?? it.weightKg;
+    });
+    setWeighedMap(map);
+    setWeighNotes(ord.notes ?? '');
+    setWeighTarget(ord);
+  };
+
+  const handleSaveCatchWeight = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!weighTarget) return;
+    setWeighError(null);
+    const res = recordOrderCatchWeight({
+      orderId: weighTarget.id,
+      lines: weighTarget.items.map((it, idx) => ({
+        orderItemId: it.id,
+        productId: it.productId,
+        actualWeightKg: Number(weighedMap[it.id ?? `${it.productId}-${idx}`] ?? it.weightKg),
+      })),
+      notes: weighNotes,
+    });
+    if (!res.ok) {
+      setWeighError(res.message);
+      return;
+    }
+    setWeighTarget(null);
+  };
 
   const previewTotals = useMemo(() => {
     if (!selectedCustomer) return { subtotal: 0, vat: 0, total: 0, totalKg: 0 };
@@ -204,8 +257,7 @@ export function OrdersModule() {
               setFormError(null);
               setCreateOpen(true);
             }}
-            className="px-4 py-2.5 rounded-xl text-xs font-semibold inline-flex items-center gap-2 transition-opacity cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-            style={{ backgroundColor: 'var(--vb-wine)', color: '#f4e8dc' }}
+            className="px-4 py-2.5 text-xs vb-btn-primary inline-flex items-center gap-2 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
           >
             <Plus className="w-4 h-4" />
             Create Customer Order
@@ -310,11 +362,11 @@ export function OrdersModule() {
                         <button
                           type="button"
                           onClick={() => resolveApproval(matchingApproval.id, 'approved')}
-                          className="px-3 py-1 rounded-lg font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          className="px-3.5 py-1 rounded-full text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
                           style={{
                             backgroundColor: 'var(--vb-success-soft)',
                             color: 'var(--vb-success)',
-                            border: '1px solid rgba(70,196,134,0.4)',
+                            border: '1px solid var(--vb-success)',
                           }}
                         >
                           <Check className="w-3.5 h-3.5" />
@@ -323,11 +375,11 @@ export function OrdersModule() {
                         <button
                           type="button"
                           onClick={() => resolveApproval(matchingApproval.id, 'rejected')}
-                          className="px-3 py-1 rounded-lg font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          className="px-3.5 py-1 rounded-full text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
                           style={{
                             backgroundColor: 'var(--vb-danger-soft)',
                             color: 'var(--vb-danger)',
-                            border: '1px solid rgba(228,93,106,0.4)',
+                            border: '1px solid var(--vb-danger)',
                           }}
                         >
                           <X className="w-3.5 h-3.5" />
@@ -365,6 +417,15 @@ export function OrdersModule() {
                             {item.quantityUnits} {prod?.unit} ({formatKg(item.weightKg)}) @{' '}
                             {formatKes(item.unitPriceKes)}
                           </p>
+                          {item.orderedWeightKg !== undefined &&
+                            item.actualWeightKg !== undefined &&
+                            Math.abs(item.actualWeightKg - item.orderedWeightKg) > 0.05 && (
+                              <p className="text-[10px] font-mono" style={{ color: 'var(--vb-accent-strong)' }}>
+                                Ordered {formatKg(item.orderedWeightKg)} → Scale{' '}
+                                {item.actualWeightKg - item.orderedWeightKg > 0 ? '+' : ''}
+                                {(item.actualWeightKg - item.orderedWeightKg).toFixed(1)} kg
+                              </p>
+                            )}
                           <p className="font-semibold tabular-nums" style={{ color: 'var(--vb-gold)' }}>
                             {formatKes(item.lineTotalKes)}
                             {item.vatKes > 0 ? ` (+${formatKes(item.vatKes)} VAT)` : ''}
@@ -384,12 +445,7 @@ export function OrdersModule() {
                     <button
                       type="button"
                       onClick={() => openDocument({ kind: 'invoice', orderId: ord.id })}
-                      className="px-3 py-1.5 rounded-lg text-xs font-semibold border inline-flex items-center gap-1.5 cursor-pointer"
-                      style={{
-                        borderColor: 'var(--vb-line-gold)',
-                        backgroundColor: 'var(--vb-gold-soft)',
-                        color: 'var(--vb-gold-bright)',
-                      }}
+                      className="px-3.5 py-1.5 text-xs vb-btn-secondary inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       <FileText className="w-3.5 h-3.5" />
                       Invoice / eTIMS View
@@ -405,15 +461,21 @@ export function OrdersModule() {
 
                   {roleMeta.canEditStockAndOrders && ord.status !== 'delivered' && ord.status !== 'cancelled' && (
                     <div className="flex flex-wrap gap-2">
+                      {(ord.status === 'approved' || ord.status === 'packing') && (
+                        <button
+                          type="button"
+                          onClick={() => openWeighModal(ord)}
+                          className="px-3.5 py-1.5 text-xs vb-btn-secondary inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Scale className="w-3.5 h-3.5" />
+                          {ord.catchWeightRecordedAt ? 'Re-Weigh Catch-Weight' : 'Catch-Weight Scale'}
+                        </button>
+                      )}
                       {ord.status === 'approved' && (
                         <button
                           type="button"
                           onClick={() => advanceOrderStatus(ord.id, 'packing')}
-                          className="px-3 py-1.5 rounded-lg text-xs font-semibold border inline-flex items-center gap-1.5 cursor-pointer"
-                          style={{
-                            borderColor: 'var(--vb-line-gold)',
-                            color: 'var(--vb-gold)',
-                          }}
+                          className="px-3.5 py-1.5 text-xs vb-btn-secondary inline-flex items-center gap-1.5 cursor-pointer"
                         >
                           Start Packing
                           <ArrowRight className="w-3.5 h-3.5" />
@@ -423,8 +485,7 @@ export function OrdersModule() {
                         <button
                           type="button"
                           onClick={() => advanceOrderStatus(ord.id, 'dispatched')}
-                          className="px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                          style={{ backgroundColor: 'var(--vb-wine)', color: '#f4e8dc' }}
+                          className="px-4 py-1.5 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
                         >
                           Dispatch &amp; Finalize Invoice
                           <ArrowRight className="w-3.5 h-3.5" />
@@ -434,11 +495,11 @@ export function OrdersModule() {
                         <button
                           type="button"
                           onClick={() => advanceOrderStatus(ord.id, 'delivered')}
-                          className="px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                          className="px-3.5 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                           style={{
                             backgroundColor: 'var(--vb-success-soft)',
                             color: 'var(--vb-success)',
-                            border: '1px solid rgba(70,196,134,0.35)',
+                            border: '1px solid var(--vb-success)',
                           }}
                         >
                           <Check className="w-3.5 h-3.5" />
@@ -467,7 +528,7 @@ export function OrdersModule() {
               className="p-3 rounded-xl border text-xs font-medium flex items-start gap-2"
               style={{
                 backgroundColor: 'var(--vb-danger-soft)',
-                borderColor: 'rgba(228,93,106,0.45)',
+                borderColor: 'var(--vb-danger)',
                 color: 'var(--vb-danger)',
               }}
             >
@@ -590,6 +651,57 @@ export function OrdersModule() {
 
           {/* Product Lines */}
           <div className="space-y-2">
+            {(customerGuide.length > 0 || lastOrderForCustomer) && (
+              <div
+                className="p-2.5 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs"
+                style={{
+                  backgroundColor: 'var(--vb-accent-soft)',
+                  borderColor: 'var(--vb-line-gold)',
+                }}
+              >
+                <span className="font-semibold" style={{ color: 'var(--vb-accent-strong)' }}>
+                  Quick Fill for {selectedCustomer?.name.split(' ')[0]}
+                </span>
+                <div className="flex flex-wrap gap-2">
+                  {customerGuide.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setLines(
+                          customerGuide.map((g) => ({
+                            productId: g.productId,
+                            quantityUnits: g.defaultQuantityUnits,
+                          }))
+                        )
+                      }
+                      className="px-3 py-1 rounded-full bg-white text-[11px] font-bold border inline-flex items-center gap-1 cursor-pointer"
+                      style={{ borderColor: 'var(--vb-accent-strong)', color: 'var(--vb-accent-strong)' }}
+                    >
+                      <BookmarkCheck className="w-3 h-3" />
+                      Load Order Guide ({customerGuide.length} cuts)
+                    </button>
+                  )}
+                  {lastOrderForCustomer && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setLines(
+                          lastOrderForCustomer.items.map((it) => ({
+                            productId: it.productId,
+                            quantityUnits: Math.max(1, Math.round(it.quantityUnits)),
+                          }))
+                        )
+                      }
+                      className="px-3 py-1 rounded-full text-[11px] vb-btn-secondary inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      Repeat #{lastOrderForCustomer.orderNumber.slice(-4)}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
             <div className="flex items-center justify-between">
               <label className="text-xs font-semibold">Order Cuts &amp; Trays</label>
               <button
@@ -720,21 +832,128 @@ export function OrdersModule() {
               <button
                 type="button"
                 onClick={() => setCreateOpen(false)}
-                className="px-4 py-2 rounded-xl border text-xs font-semibold cursor-pointer"
-                style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-text-muted)' }}
+                className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                className="px-5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
-                style={{ backgroundColor: 'var(--vb-wine)', color: '#f4e8dc' }}
+                className="px-5 py-2 text-xs vb-btn-primary cursor-pointer"
               >
                 Submit &amp; Reserve Stock
               </button>
             </div>
           </div>
         </form>
+      </ModalShell>
+
+      {/* Packhouse Catch-Weight Reconciliation Modal */}
+      <ModalShell
+        open={Boolean(weighTarget)}
+        onClose={() => setWeighTarget(null)}
+        title={`Catch-Weight Scale Reconciliation · ${weighTarget?.orderNumber ?? ''}`}
+        subtitle="Enter exact weighed scale kg per line. Adjusts FEFO reserved stock, invoice totals, and VAT prior to dispatch."
+      >
+        {weighTarget && (
+          <form onSubmit={handleSaveCatchWeight} className="space-y-4">
+            {weighError && (
+              <div
+                className="p-3 rounded-xl border text-xs font-medium"
+                style={{
+                  backgroundColor: 'var(--vb-danger-soft)',
+                  borderColor: 'var(--vb-danger)',
+                  color: 'var(--vb-danger)',
+                }}
+              >
+                {weighError}
+              </div>
+            )}
+
+            <div className="space-y-2.5">
+              {weighTarget.items.map((it, idx) => {
+                const key = it.id ?? `${it.productId}-${idx}`;
+                const prod = getProduct(it.productId);
+                const orderedBase = it.orderedWeightKg ?? it.weightKg;
+                const scaleVal = Number(weighedMap[key] ?? it.weightKg);
+                const delta = Number((scaleVal - orderedBase).toFixed(2));
+                const unitW = Math.max(0.001, prod?.unitWeightKg ?? 1);
+                const estLine = Math.round((scaleVal / unitW) * it.unitPriceKes);
+                return (
+                  <div
+                    key={key}
+                    className="vb-card-solid p-3 grid grid-cols-12 gap-2.5 items-center text-xs"
+                  >
+                    <div className="col-span-12 sm:col-span-6">
+                      <p className="font-bold">{prod?.name}</p>
+                      <p style={{ color: 'var(--vb-text-muted)' }}>
+                        Ordered: {formatKg(orderedBase)} · Rate {formatKes(it.unitPriceKes)}/{prod?.unit}
+                      </p>
+                    </div>
+                    <div className="col-span-6 sm:col-span-3">
+                      <label className="block text-[10px] font-semibold mb-0.5">Scale Kg</label>
+                      <input
+                        type="number"
+                        step="0.1"
+                        min="0.5"
+                        required
+                        value={scaleVal}
+                        onChange={(e) =>
+                          setWeighedMap((prev) => ({
+                            ...prev,
+                            [key]: Number(e.target.value),
+                          }))
+                        }
+                        className="w-full vb-input text-xs tabular-nums"
+                      />
+                    </div>
+                    <div className="col-span-6 sm:col-span-3 text-right tabular-nums">
+                      <span
+                        className="block text-[10px] font-bold"
+                        style={{
+                          color:
+                            delta > 0
+                              ? 'var(--vb-success)'
+                              : delta < 0
+                                ? 'var(--vb-warning)'
+                                : 'var(--vb-text-soft)',
+                        }}
+                      >
+                        {delta > 0 ? `+${delta} kg` : `${delta} kg`}
+                      </span>
+                      <span className="font-bold" style={{ color: 'var(--vb-gold)' }}>
+                        {formatKes(estLine)}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold mb-1">Packhouse Scale / QC Note</label>
+              <input
+                type="text"
+                value={weighNotes}
+                onChange={(e) => setWeighNotes(e.target.value)}
+                placeholder="e.g. Digital bench scale #2 verified before crate strapping"
+                className="w-full vb-input text-sm"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setWeighTarget(null)}
+                className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button type="submit" className="px-5 py-2 text-xs vb-btn-primary cursor-pointer">
+                Save Scale Weights &amp; Lock Packing
+              </button>
+            </div>
+          </form>
+        )}
       </ModalShell>
     </div>
   );

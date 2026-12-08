@@ -1,4 +1,5 @@
 import {
+  BookmarkCheck,
   Building2,
   CheckCircle2,
   Edit3,
@@ -7,11 +8,12 @@ import {
   Search,
   ShieldAlert,
   Tag,
+  Trash2,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useVictoriaStore } from '../../store/storeContext';
 import type { Customer, CustomerTier, Product } from '../../types/domain';
-import { formatKes, resolveOptionId, TIER_LABELS } from '../../utils/formatters';
+import { formatKes, formatKg, resolveOptionId, TIER_LABELS } from '../../utils/formatters';
 import { EmptyState, ModalShell, StatusPill } from '../ui/MotionPrimitives';
 import { CatalogProductModal } from './CatalogProductModal';
 
@@ -20,10 +22,14 @@ export function CustomersCreditModule() {
     role,
     roleMeta,
     customers,
+    orderGuideItems,
     products,
     branches,
+    getProduct,
+    getAvailableStockKg,
     addCustomer,
     updateCustomerCreditLimit,
+    saveCustomerOrderGuide,
   } = useVictoriaStore();
 
   const [tierFilter, setTierFilter] = useState<'all' | CustomerTier>('all');
@@ -34,6 +40,13 @@ export function CustomersCreditModule() {
   const [limitTarget, setLimitTarget] = useState<Customer | null>(null);
   const [newLimit, setNewLimit] = useState(0);
   const [catalogModal, setCatalogModal] = useState<{ product: Product | null } | null>(null);
+
+  // Order Guide & PAR modal state
+  const [guideTarget, setGuideTarget] = useState<Customer | null>(null);
+  const [guideDraft, setGuideDraft] = useState<
+    { productId: string; defaultQuantityUnits: number; parLevelKg: number; notes: string }[]
+  >([]);
+  const [guideError, setGuideError] = useState<string | null>(null);
 
   // Add Customer form state
   const [name, setName] = useState('');
@@ -48,7 +61,47 @@ export function CustomersCreditModule() {
   const [formError, setFormError] = useState<string | null>(null);
 
   const canEditLimits = roleMeta.canEditFinance;
+  const canEditGuides = roleMeta.canEditStockAndOrders || roleMeta.canEditFinance;
   const canOnboard = role !== 'cashier';
+  const sellableProducts = useMemo(() => products.filter((p) => !p.isRawInput), [products]);
+
+  const openGuideModal = (cust: Customer) => {
+    setGuideError(null);
+    const existing = orderGuideItems.filter((g) => g.customerId === cust.id);
+    setGuideDraft(
+      existing.length > 0
+        ? existing.map((g) => ({
+            productId: g.productId,
+            defaultQuantityUnits: g.defaultQuantityUnits,
+            parLevelKg: g.parLevelKg,
+            notes: g.notes ?? '',
+          }))
+        : [
+            {
+              productId: sellableProducts[0]?.id ?? '',
+              defaultQuantityUnits: 40,
+              parLevelKg: 80,
+              notes: '',
+            },
+          ]
+    );
+    setGuideTarget(cust);
+  };
+
+  const handleSaveGuide = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!guideTarget) return;
+    setGuideError(null);
+    const res = saveCustomerOrderGuide({
+      customerId: guideTarget.id,
+      items: guideDraft,
+    });
+    if (!res.ok) {
+      setGuideError(res.message);
+      return;
+    }
+    setGuideTarget(null);
+  };
 
   const filteredCustomers = useMemo(() => {
     return customers.filter((c) => {
@@ -182,8 +235,7 @@ export function CustomersCreditModule() {
               setFormError(null);
               setAddOpen(true);
             }}
-            className="px-4 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-            style={{ backgroundColor: 'var(--vb-wine)', color: '#f4e8dc' }}
+            className="px-4 py-2 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
           >
             <Plus className="w-4 h-4" />
             Onboard Customer
@@ -210,8 +262,7 @@ export function CustomersCreditModule() {
                 <button
                   type="button"
                   onClick={() => setCatalogModal({ product: null })}
-                  className="px-3 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                  style={{ backgroundColor: 'var(--vb-wine)', color: '#f4e8dc' }}
+                  className="px-3.5 py-1.5 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   Add Cut
@@ -413,20 +464,31 @@ export function CustomersCreditModule() {
                     )}
                   </span>
 
-                  {canEditLimits && (
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={() => {
-                        setNewLimit(c.creditLimit);
-                        setLimitTarget(c);
-                      }}
-                      className="px-3 py-1 rounded-lg border font-semibold inline-flex items-center gap-1 cursor-pointer"
-                      style={{ borderColor: 'var(--vb-line-gold)', color: 'var(--vb-gold)' }}
+                      onClick={() => openGuideModal(c)}
+                      className="px-3 py-1 rounded-full vb-btn-secondary text-[11px] inline-flex items-center gap-1 cursor-pointer"
                     >
-                      <Edit3 className="w-3 h-3" />
-                      Adjust Limit
+                      <BookmarkCheck className="w-3 h-3" />
+                      Order Guide ({orderGuideItems.filter((g) => g.customerId === c.id).length})
                     </button>
-                  )}
+
+                    {canEditLimits && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNewLimit(c.creditLimit);
+                          setLimitTarget(c);
+                        }}
+                        className="px-3 py-1 rounded-lg border font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        style={{ borderColor: 'var(--vb-line-gold)', color: 'var(--vb-gold)' }}
+                      >
+                        <Edit3 className="w-3 h-3" />
+                        Adjust Limit
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
             );
@@ -469,15 +531,13 @@ export function CustomersCreditModule() {
             <button
               type="button"
               onClick={() => setLimitTarget(null)}
-              className="px-4 py-2 rounded-xl border text-xs font-semibold cursor-pointer"
-              style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-text-muted)' }}
+              className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="px-5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
-              style={{ backgroundColor: 'var(--vb-wine)', color: '#f4e8dc' }}
+              className="px-5 py-2 text-xs vb-btn-primary cursor-pointer"
             >
               Save New Credit Limit
             </button>
@@ -498,7 +558,7 @@ export function CustomersCreditModule() {
               className="p-3 rounded-xl border text-xs"
               style={{
                 backgroundColor: 'var(--vb-danger-soft)',
-                borderColor: 'rgba(228,93,106,0.4)',
+                borderColor: 'var(--vb-danger)',
                 color: 'var(--vb-danger)',
               }}
             >
@@ -651,15 +711,13 @@ export function CustomersCreditModule() {
             <button
               type="button"
               onClick={() => setAddOpen(false)}
-              className="px-4 py-2 rounded-xl border text-xs font-semibold cursor-pointer"
-              style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-text-muted)' }}
+              className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="px-5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
-              style={{ backgroundColor: 'var(--vb-wine)', color: '#f4e8dc' }}
+              className="px-5 py-2 text-xs vb-btn-primary cursor-pointer"
             >
               Save Customer
             </button>
@@ -674,6 +732,166 @@ export function CustomersCreditModule() {
           onClose={() => setCatalogModal(null)}
         />
       )}
+
+      {/* Customer Order Guide & PAR Levels Modal */}
+      <ModalShell
+        open={Boolean(guideTarget)}
+        onClose={() => setGuideTarget(null)}
+        title={`Order Guide & PAR Levels — ${guideTarget?.name ?? ''}`}
+        subtitle="Standing customer cuts allow one-click order loading inside Orders while comparing cold-room free kg against PAR thresholds."
+      >
+        {guideTarget && (
+          <form onSubmit={handleSaveGuide} className="space-y-4">
+            {guideError && (
+              <div
+                className="p-3 rounded-xl border text-xs"
+                style={{
+                  backgroundColor: 'var(--vb-danger-soft)',
+                  borderColor: 'var(--vb-danger)',
+                  color: 'var(--vb-danger)',
+                }}
+              >
+                {guideError}
+              </div>
+            )}
+
+            <div className="flex items-center justify-between text-xs">
+              <span style={{ color: 'var(--vb-text-muted)' }}>
+                {canEditGuides
+                  ? 'Add recurring cuts, default order quantities, and PAR safety weights.'
+                  : 'View-only order guide (Cashier can load this guide inside Create Customer Order).'}
+              </span>
+              {canEditGuides && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setGuideDraft((prev) => [
+                      ...prev,
+                      {
+                        productId: sellableProducts[0]?.id ?? '',
+                        defaultQuantityUnits: 25,
+                        parLevelKg: 50,
+                        notes: '',
+                      },
+                    ])
+                  }
+                  className="px-3 py-1 vb-btn-secondary text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Plus className="w-3 h-3" />
+                  Add Cut
+                </button>
+              )}
+            </div>
+
+            <div className="space-y-2.5">
+              {guideDraft.map((row, idx) => {
+                const prod = getProduct(row.productId);
+                const freeKg = prod ? getAvailableStockKg(prod.id) : 0;
+                const belowPar = freeKg < row.parLevelKg;
+                return (
+                  <div
+                    key={idx}
+                    className="vb-card-solid p-3 grid grid-cols-12 gap-2 items-end text-xs"
+                  >
+                    <div className="col-span-12 sm:col-span-5">
+                      <label className="block text-[10px] font-semibold mb-1">Cut / SKU</label>
+                      <select
+                        disabled={!canEditGuides}
+                        value={row.productId}
+                        onChange={(e) =>
+                          setGuideDraft((prev) =>
+                            prev.map((g, i) => (i === idx ? { ...g, productId: e.target.value } : g))
+                          )
+                        }
+                        className="w-full vb-input text-xs"
+                      >
+                        {sellableProducts.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name}
+                          </option>
+                        ))}
+                      </select>
+                      <p
+                        className="text-[10px] mt-1 font-medium"
+                        style={{ color: belowPar ? 'var(--vb-warning)' : 'var(--vb-success)' }}
+                      >
+                        Cold-Room Free: {formatKg(freeKg)} {belowPar ? '(Below PAR)' : '(PAR Met)'}
+                      </p>
+                    </div>
+
+                    <div className="col-span-5 sm:col-span-3">
+                      <label className="block text-[10px] font-semibold mb-1">Default Qty</label>
+                      <input
+                        type="number"
+                        min={1}
+                        disabled={!canEditGuides}
+                        value={row.defaultQuantityUnits}
+                        onChange={(e) =>
+                          setGuideDraft((prev) =>
+                            prev.map((g, i) =>
+                              i === idx ? { ...g, defaultQuantityUnits: Number(e.target.value) } : g
+                            )
+                          )
+                        }
+                        className="w-full vb-input text-xs tabular-nums"
+                      />
+                    </div>
+
+                    <div className="col-span-5 sm:col-span-3">
+                      <label className="block text-[10px] font-semibold mb-1">PAR Level (kg)</label>
+                      <input
+                        type="number"
+                        min={1}
+                        disabled={!canEditGuides}
+                        value={row.parLevelKg}
+                        onChange={(e) =>
+                          setGuideDraft((prev) =>
+                            prev.map((g, i) =>
+                              i === idx ? { ...g, parLevelKg: Number(e.target.value) } : g
+                            )
+                          )
+                        }
+                        className="w-full vb-input text-xs tabular-nums"
+                      />
+                    </div>
+
+                    {canEditGuides && (
+                      <div className="col-span-2 sm:col-span-1 flex justify-end pb-1">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setGuideDraft((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          className="p-1.5 rounded-lg border cursor-pointer"
+                          style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-danger)' }}
+                          aria-label="Remove guide line"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setGuideTarget(null)}
+                className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer"
+              >
+                Close
+              </button>
+              {canEditGuides && (
+                <button type="submit" className="px-5 py-2 text-xs vb-btn-primary cursor-pointer">
+                  Save Order Guide
+                </button>
+              )}
+            </div>
+          </form>
+        )}
+      </ModalShell>
     </div>
   );
 }

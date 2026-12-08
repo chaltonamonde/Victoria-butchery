@@ -12,7 +12,9 @@ import request from 'supertest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   calculateProcessingAllocation,
+  computeCatchWeightLineTotals,
   evaluateOrderCreditGuard,
+  isColdRoomExcursion,
 } from '../src/lib/domainRules.js';
 import { signAuthToken } from '../src/lib/jwt.js';
 
@@ -76,9 +78,45 @@ const dbState = {
     branchId: 'br-1',
     status: OrderStatus.APPROVED as OrderStatus,
     paymentMode: PaymentMode.CREDIT,
+    subtotalKes: 50000,
+    vatKes: 0,
     totalKes: 50000,
-    items: [{ productId: 'prd-ribeye', weightKg: 50 }],
+    items: [
+      {
+        id: 'oi-1',
+        orderId: 'ord-1',
+        productId: 'prd-ribeye',
+        quantity: 50,
+        weightKg: 50,
+        orderedWeightKg: null as number | null,
+        actualWeightKg: null as number | null,
+        unitPriceKes: 1000,
+        lineTotalKes: 50000,
+        taxCategory: TaxCategory.EXEMPT,
+        vatKes: 0,
+        product: {
+          id: 'prd-ribeye',
+          sku: 'BF-RIBEYE-PRM',
+          name: 'Prime Beef Ribeye',
+          unit: 'KG',
+          unitWeightKg: 1,
+        },
+      },
+    ],
   },
+  guideItems: [] as Array<Record<string, unknown>>,
+  readings: [] as Array<{
+    id: string;
+    coldRoomId: string;
+    tempC: number;
+    targetTempC: number;
+    humidityPct: number;
+    isExcursion: boolean;
+    recordedByName: string;
+    acknowledgedByName?: string | null;
+    acknowledgedAt?: Date | null;
+    triageNote?: string | null;
+  }>,
   supplier: {
     id: 'sup-1',
     name: 'Marula Highlands Ranch',
@@ -143,6 +181,47 @@ const txMock = {
       return dbState.coldRoom;
     }),
   },
+  coldRoomReading: {
+    create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+      const row = {
+        id: `crd-${dbState.readings.length + 1}`,
+        acknowledgedByName: null,
+        acknowledgedAt: null,
+        triageNote: null,
+        ...(data as {
+          coldRoomId: string;
+          tempC: number;
+          targetTempC: number;
+          humidityPct: number;
+          isExcursion: boolean;
+          recordedByName: string;
+        }),
+      };
+      dbState.readings.push(row);
+      return row;
+    }),
+    findUniqueOrThrow: vi.fn(async ({ where }: { where: { id: string } }) => {
+      const row = dbState.readings.find((r) => r.id === where.id);
+      if (!row) throw new Error('Reading not found');
+      return { ...row, coldRoom: dbState.coldRoom };
+    }),
+    update: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+      const row = dbState.readings.find((r) => r.id === where.id)!;
+      Object.assign(row, data);
+      return row;
+    }),
+  },
+  customerOrderGuideItem: {
+    deleteMany: vi.fn(async () => {
+      dbState.guideItems = [];
+      return { count: 0 };
+    }),
+    create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+      const row = { id: `og-${dbState.guideItems.length + 1}`, ...data };
+      dbState.guideItems.push(row);
+      return row;
+    }),
+  },
   stockBatch: {
     findMany: vi.fn(async () => [dbState.batch]),
     findUniqueOrThrow: vi.fn(async () => ({
@@ -171,6 +250,14 @@ const txMock = {
       Object.assign(dbState.order, data);
       return dbState.order;
     }),
+  },
+  orderItem: {
+    update: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+      const row = dbState.order.items.find((i) => i.id === where.id)!;
+      Object.assign(row, data);
+      return row;
+    }),
+    findMany: vi.fn(async () => dbState.order.items),
   },
   wastageAdjustment: {
     count: vi.fn(async () => 0),
@@ -282,6 +369,16 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
     dbState.coldRoom.targetTempC = 1.5;
     dbState.coldRoom.status = 'optimal';
     dbState.order.status = OrderStatus.APPROVED;
+    dbState.order.subtotalKes = 50000;
+    dbState.order.vatKes = 0;
+    dbState.order.totalKes = 50000;
+    dbState.order.items[0].quantity = 50;
+    dbState.order.items[0].weightKg = 50;
+    dbState.order.items[0].orderedWeightKg = null;
+    dbState.order.items[0].actualWeightKg = null;
+    dbState.order.items[0].lineTotalKes = 50000;
+    dbState.guideItems = [];
+    dbState.readings = [];
     dbState.supplier.payableBalanceKes = 100000;
     dbState.po.status = PurchaseOrderStatus.APPROVED;
     dbState.approval.status = ApprovalStatus.PENDING;
@@ -657,6 +754,100 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
     expect(paid.status).toBe(201);
     expect(paid.body.supplier.payableBalanceKes).toBe(60000);
     expect(dbState.createdLedger.length).toBe(1);
+  });
+
+  it('reconciles packhouse catch-weight on orders, updates FEFO reservedKg & recalculates totals', async () => {
+    const opsToken = tokenFor(Role.OPS);
+    const finToken = tokenFor(Role.FINANCE);
+
+    expect(
+      computeCatchWeightLineTotals({
+        orderedWeightKg: 50,
+        actualWeightKg: 53.5,
+        unitWeightKg: 1,
+        unitPriceKes: 1000,
+        taxCategory: TaxCategory.VAT_16,
+      })
+    ).toEqual({
+      effectiveQuantity: 53.5,
+      weightKg: 53.5,
+      lineTotalKes: 53500,
+      vatKes: 8560,
+      weightDeltaKg: 3.5,
+    });
+
+    // Finance cannot weigh orders in packhouse
+    const finBlocked = await request(app)
+      .post('/api/orders/ord-1/catch-weight')
+      .set('Authorization', `Bearer ${finToken}`)
+      .send({ lines: [{ orderItemId: 'oi-1', actualWeightKg: 54 }] });
+    expect(finBlocked.status).toBe(403);
+
+    dbState.batch.reservedKg = 50;
+    const weighed = await request(app)
+      .post('/api/orders/ord-1/catch-weight')
+      .set('Authorization', `Bearer ${opsToken}`)
+      .send({ lines: [{ orderItemId: 'oi-1', actualWeightKg: 54.2 }] });
+
+    expect(weighed.status).toBe(200);
+    expect(weighed.body.order.status).toBe('PACKING');
+    expect(weighed.body.order.totalKes).toBe(54200);
+    expect(dbState.batch.reservedKg).toBe(54.2);
+    expect(dbState.order.items[0].orderedWeightKg).toBe(50);
+    expect(dbState.order.items[0].actualWeightKg).toBe(54.2);
+  });
+
+  it('saves customer PAR order guides for Ops/Finance while blocking Cashier edits', async () => {
+    const opsToken = tokenFor(Role.OPS);
+    const cashierToken = tokenFor(Role.CASHIER);
+
+    const cashierBlocked = await request(app)
+      .put('/api/customers/cust-1/order-guide')
+      .set('Authorization', `Bearer ${cashierToken}`)
+      .send({
+        items: [{ productId: 'prd-ribeye', defaultQuantityUnits: 30, parLevelKg: 60 }],
+      });
+    expect(cashierBlocked.status).toBe(403);
+
+    const saved = await request(app)
+      .put('/api/customers/cust-1/order-guide')
+      .set('Authorization', `Bearer ${opsToken}`)
+      .send({
+        items: [
+          {
+            productId: 'prd-ribeye',
+            defaultQuantityUnits: 45,
+            parLevelKg: 90,
+            notes: 'Standard banquet cut guide',
+          },
+        ],
+      });
+    expect(saved.status).toBe(200);
+    expect(saved.body.guideItems).toHaveLength(1);
+    expect(dbState.guideItems).toHaveLength(1);
+  });
+
+  it('logs Cold-Room sensor excursions automatically and persists HACCP triage acknowledgements', async () => {
+    const opsToken = tokenFor(Role.OPS);
+    expect(isColdRoomExcursion(4.9, 2.0)).toBe(true);
+    expect(isColdRoomExcursion(2.6, 2.0)).toBe(false);
+
+    const spikeRes = await request(app)
+      .patch('/api/stock/cold-rooms/cr-1')
+      .set('Authorization', `Bearer ${opsToken}`)
+      .send({ currentTempC: 5.4, humidityPct: 87 });
+
+    expect(spikeRes.status).toBe(200);
+    expect(spikeRes.body.reading.isExcursion).toBe(true);
+
+    const ackRes = await request(app)
+      .patch(`/api/stock/cold-rooms/readings/${spikeRes.body.reading.id}/acknowledge`)
+      .set('Authorization', `Bearer ${opsToken}`)
+      .send({ triageNote: 'Inspected door seal & compressor cycle reset' });
+
+    expect(ackRes.status).toBe(200);
+    expect(ackRes.body.reading.acknowledgedByName).toBe('OPS User');
+    expect(ackRes.body.reading.triageNote).toContain('door seal');
   });
 });
 

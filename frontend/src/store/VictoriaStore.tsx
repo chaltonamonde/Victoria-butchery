@@ -16,6 +16,7 @@ import {
   type LiveAuthUser,
 } from '../api/victoriaApi';
 import {
+  type AcknowledgeReadingInput,
   VictoriaStoreContext,
   type ActionResult,
   type AddCustomerInput,
@@ -25,15 +26,19 @@ import {
   type AssignDispatchInput,
   type CreateOrderInput,
   type CreatePOInput,
+  type MatchMpesaC2bInput,
   type PaySupplierInput,
   type QuickSaleInput,
   type ReconcileBatchInput,
+  type RecordCatchWeightInput,
   type RecordExpenseInput,
   type RecordGRNInput,
   type RecordPaymentInput,
   type RecordProcessingInput,
   type RecordWastageInput,
+  type SaveOrderGuideInput,
   type SendStkPushInput,
+  type SimulateMpesaC2bInput,
   type UpdateColdRoomInput,
   type UpdateProductPricesInput,
   type VictoriaStoreContextValue,
@@ -43,11 +48,14 @@ import {
   INITIAL_AUDIT_LOG,
   INITIAL_BRANCHES,
   INITIAL_COLD_ROOMS,
+  INITIAL_COLD_ROOM_READINGS,
   INITIAL_CUSTOMERS,
   INITIAL_DELIVERIES,
   INITIAL_EXPENSES,
   INITIAL_GRNS,
+  INITIAL_MPESA_C2B_INBOX,
   INITIAL_ORDERS,
+  INITIAL_ORDER_GUIDES,
   INITIAL_PAYMENTS,
   INITIAL_PROCESSING_RUNS,
   INITIAL_PRODUCTS,
@@ -63,13 +71,16 @@ import type {
   AuditEntry,
   Branch,
   ColdRoom,
+  ColdRoomReading,
   Customer,
+  CustomerOrderGuideItem,
   CustomerTier,
   DeliveryDispatch,
   DeliveryStatus,
   ExpenseRecord,
   GoodsReceivedNote,
   ModuleId,
+  MpesaC2bTransactionItem,
   MpesaStkRequestItem,
   Order,
   OrderItem,
@@ -127,9 +138,9 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
   const [theme, setTheme] = useState<ThemeMode>(() => {
     try {
       const saved = localStorage.getItem('vb_theme');
-      return saved === 'light' ? 'light' : 'dark';
+      return saved === 'dark' ? 'dark' : 'light';
     } catch {
-      return 'dark';
+      return 'light';
     }
   });
 
@@ -171,6 +182,9 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
     IS_DEMO_MODE_ALLOWED ? INITIAL_PAYMENTS : []
   );
   const [mpesaRequests, setMpesaRequests] = useState<MpesaStkRequestItem[]>([]);
+  const [mpesaC2bInbox, setMpesaC2bInbox] = useState<MpesaC2bTransactionItem[]>(
+    IS_DEMO_MODE_ALLOWED ? INITIAL_MPESA_C2B_INBOX : []
+  );
   const [expenses, setExpenses] = useState<ExpenseRecord[]>(
     IS_DEMO_MODE_ALLOWED ? INITIAL_EXPENSES : []
   );
@@ -182,6 +196,12 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
   );
   const [auditLog, setAuditLog] = useState<AuditEntry[]>(
     IS_DEMO_MODE_ALLOWED ? INITIAL_AUDIT_LOG : []
+  );
+  const [orderGuideItems, setOrderGuideItems] = useState<CustomerOrderGuideItem[]>(
+    IS_DEMO_MODE_ALLOWED ? INITIAL_ORDER_GUIDES : []
+  );
+  const [coldRoomReadings, setColdRoomReadings] = useState<ColdRoomReading[]>(
+    IS_DEMO_MODE_ALLOWED ? INITIAL_COLD_ROOM_READINGS : []
   );
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [activeDocument, setActiveDocument] = useState<PrintableDocument | null>(null);
@@ -234,10 +254,13 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
     setDeliveries(data.deliveries);
     setPayments(data.payments);
     setMpesaRequests(data.mpesaRequests);
+    setMpesaC2bInbox(data.mpesaC2bInbox);
     setExpenses(data.expenses);
     setStaffUsers(data.staffUsers);
     setApprovals(data.approvals);
     setAuditLog(data.auditLog);
+    setOrderGuideItems(data.orderGuideItems);
+    setColdRoomReadings(data.coldRoomReadings);
   }, []);
 
   const setRole = useCallback(
@@ -1724,9 +1747,22 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
             : cr
         )
       );
+      setColdRoomReadings((prev) => [
+        {
+          id: makeId('crd'),
+          coldRoomId: target.id,
+          tempC: input.currentTempC,
+          targetTempC: nextTargetTemp,
+          humidityPct: input.humidityPct ?? target.humidityPct,
+          isExcursion: nextStatus === 'attention',
+          recordedBy: roleMeta.userName,
+          recordedAt: new Date().toISOString(),
+        },
+        ...prev,
+      ]);
       appendAudit({
         module: 'stock',
-        action: 'COLD_ROOM_TELEMETRY_UPDATED',
+        action: nextStatus === 'attention' ? 'COLD_ROOM_EXCURSION_LOGGED' : 'COLD_ROOM_TELEMETRY_UPDATED',
         summary: `Logged ${target.name} reading: ${input.currentTempC}°C (target ${nextTargetTemp}°C) · ${nextStatus.toUpperCase()}.`,
         oldValue: `${target.currentTempC}°C (${target.status})`,
         newValue: `${input.currentTempC}°C (${nextStatus})`,
@@ -1738,7 +1774,48 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       });
       return { ok: true, message: nextStatus };
     },
-    [appendAudit, coldRooms, pushToast, roleMeta.canEditStockAndOrders]
+    [appendAudit, coldRooms, pushToast, roleMeta.canEditStockAndOrders, roleMeta.userName]
+  );
+
+  const acknowledgeColdRoomReadingDemo = useCallback(
+    (input: AcknowledgeReadingInput): ActionResult => {
+      if (!roleMeta.canEditStockAndOrders) {
+        return { ok: false, message: 'Only Admin, Ops, or Procurement can acknowledge cold-chain excursions.' };
+      }
+      if (input.triageNote.trim().length < 3) {
+        return { ok: false, message: 'Enter a corrective action / triage note (3+ chars).' };
+      }
+      const target = coldRoomReadings.find((r) => r.id === input.readingId);
+      if (!target) return { ok: false, message: 'Sensor reading not found.' };
+
+      const room = coldRooms.find((c) => c.id === target.coldRoomId);
+      setColdRoomReadings((prev) =>
+        prev.map((r) =>
+          r.id === input.readingId
+            ? {
+                ...r,
+                acknowledgedBy: roleMeta.userName,
+                acknowledgedAt: new Date().toISOString(),
+                triageNote: input.triageNote.trim(),
+              }
+            : r
+        )
+      );
+      appendAudit({
+        module: 'stock',
+        action: 'COLD_ROOM_EXCURSION_ACKNOWLEDGED',
+        summary: `Acknowledged ${room?.name ?? target.coldRoomId} reading (${target.tempC}°C): ${input.triageNote.trim()}.`,
+        oldValue: 'Unacknowledged Excursion',
+        newValue: `Triaged by ${roleMeta.userName}`,
+      });
+      pushToast({
+        tone: 'success',
+        title: 'HACCP Excursion Acknowledged',
+        description: `${room?.name ?? 'Cold Room'} triage logged.`,
+      });
+      return { ok: true, message: 'Acknowledged.' };
+    },
+    [appendAudit, coldRoomReadings, coldRooms, pushToast, roleMeta.canEditStockAndOrders, roleMeta.userName]
   );
 
   const reconcileStockBatch = useCallback(
@@ -1950,10 +2027,13 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
     setDeliveries(INITIAL_DELIVERIES);
     setPayments(INITIAL_PAYMENTS);
     setMpesaRequests([]);
+    setMpesaC2bInbox(INITIAL_MPESA_C2B_INBOX);
     setExpenses(INITIAL_EXPENSES);
     setStaffUsers(INITIAL_USERS);
     setApprovals(INITIAL_APPROVALS);
     setAuditLog(INITIAL_AUDIT_LOG);
+    setOrderGuideItems(INITIAL_ORDER_GUIDES);
+    setColdRoomReadings(INITIAL_COLD_ROOM_READINGS);
     setActiveDocument(null);
     pushToast({
       tone: 'info',
@@ -2008,10 +2088,13 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
     setDeliveries(IS_DEMO_MODE_ALLOWED ? INITIAL_DELIVERIES : []);
     setPayments(IS_DEMO_MODE_ALLOWED ? INITIAL_PAYMENTS : []);
     setMpesaRequests([]);
+    setMpesaC2bInbox(IS_DEMO_MODE_ALLOWED ? INITIAL_MPESA_C2B_INBOX : []);
     setExpenses(IS_DEMO_MODE_ALLOWED ? INITIAL_EXPENSES : []);
     setStaffUsers(IS_DEMO_MODE_ALLOWED ? INITIAL_USERS : []);
     setApprovals(IS_DEMO_MODE_ALLOWED ? INITIAL_APPROVALS : []);
     setAuditLog(IS_DEMO_MODE_ALLOWED ? INITIAL_AUDIT_LOG : []);
+    setOrderGuideItems(IS_DEMO_MODE_ALLOWED ? INITIAL_ORDER_GUIDES : []);
+    setColdRoomReadings(IS_DEMO_MODE_ALLOWED ? INITIAL_COLD_ROOM_READINGS : []);
     setActiveDocument(null);
     setRoleState('ops');
     setActiveModuleState('dashboard');
@@ -2210,6 +2293,269 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
     [appendAudit, mpesaRequests, pushToast, recordPayment]
   );
 
+  const queryMpesaStkStatusDemo = useCallback(
+    (stkId: string): ActionResult => {
+      const target = mpesaRequests.find((r) => r.id === stkId || r.checkoutRequestId === stkId);
+      if (!target) return { ok: false, message: 'STK request not found.' };
+      if (target.status === 'PENDING') {
+        pushToast({
+          tone: 'info',
+          title: 'STK Push Query Checked',
+          description: `${target.checkoutRequestId} is still awaiting M-Pesa PIN or Simulator action.`,
+        });
+      } else {
+        pushToast({
+          tone: target.status === 'COMPLETED' ? 'success' : 'warning',
+          title: `STK Status: ${target.status}`,
+          description: target.mpesaReceiptNumber || target.resultDesc,
+        });
+      }
+      return { ok: true, message: target.status };
+    },
+    [mpesaRequests, pushToast]
+  );
+
+  const matchMpesaC2bDemo = useCallback(
+    (input: MatchMpesaC2bInput): ActionResult => {
+      if (role !== 'cashier' && role !== 'finance' && role !== 'admin') {
+        return { ok: false, message: 'Only Cashier, Finance, or Admin can match Paybill slips.' };
+      }
+      const slip = mpesaC2bInbox.find((c) => c.id === input.c2bId);
+      if (!slip) return { ok: false, message: 'Paybill slip not found.' };
+      if (slip.status !== 'UNMATCHED') {
+        return { ok: false, message: 'Paybill slip has already been reconciled.' };
+      }
+      const payRes = recordPayment({
+        customerId: input.customerId,
+        orderId: input.orderId,
+        amountKes: slip.transAmount,
+        method: 'mpesa',
+        referenceCode: slip.transId,
+        note: input.note?.trim() || `Matched C2B Paybill Ref "${slip.billRefNumber}" (${slip.payerName})`,
+      });
+      if (!payRes.ok) return payRes;
+
+      setMpesaC2bInbox((prev) =>
+        prev.map((c) =>
+          c.id === slip.id
+            ? {
+                ...c,
+                status: 'MATCHED',
+                matchedCustomerId: input.customerId,
+                matchedOrderId: input.orderId,
+                matchedByName: roleMeta.userName,
+                matchedAt: new Date().toISOString(),
+              }
+            : c
+        )
+      );
+      return { ok: true, message: slip.transId };
+    },
+    [mpesaC2bInbox, recordPayment, role, roleMeta.userName]
+  );
+
+  const simulateIncomingMpesaC2bDemo = useCallback(
+    (input: SimulateMpesaC2bInput): ActionResult => {
+      if (role !== 'cashier' && role !== 'finance' && role !== 'admin') {
+        return { ok: false, message: 'Only Cashier, Finance, or Admin can simulate Paybill notifications.' };
+      }
+      const digits = input.msisdn.replace(/[\s\-()+]/g, '');
+      const phone254 =
+        digits.startsWith('0') && digits.length === 10 ? `254${digits.slice(1)}` : digits;
+      if (!/^254[71]\d{8}$/.test(phone254)) {
+        return { ok: false, message: 'Enter a valid Kenyan mobile number.' };
+      }
+      const transId = `SBK${Math.random().toString(36).slice(2, 9).toUpperCase()}`;
+      setMpesaC2bInbox((prev) => [
+        {
+          id: makeId('c2b'),
+          transId,
+          transTime: new Date().toISOString().replace(/\D/g, '').slice(0, 14),
+          transAmount: Number(input.amountKes.toFixed(2)),
+          businessShortCode: '522533',
+          billRefNumber: input.billRefNumber.trim(),
+          msisdn: phone254,
+          payerName: input.payerName.trim().toUpperCase(),
+          status: 'UNMATCHED',
+          createdAt: new Date().toISOString(),
+        },
+        ...prev,
+      ]);
+      pushToast({
+        tone: 'info',
+        title: `New Paybill Slip ${transId}`,
+        description: `Ref "${input.billRefNumber.trim()}" · ${formatKes(input.amountKes)} queued for matching.`,
+      });
+      return { ok: true, message: transId };
+    },
+    [pushToast, role]
+  );
+
+  const recordOrderCatchWeightDemo = useCallback(
+    (input: RecordCatchWeightInput): ActionResult => {
+      if (!roleMeta.canEditStockAndOrders) {
+        return { ok: false, message: 'Only Admin, Ops, or Procurement can record catch-weight packs.' };
+      }
+      const order = orders.find((o) => o.id === input.orderId);
+      if (!order) return { ok: false, message: 'Order not found.' };
+      if (order.status !== 'approved' && order.status !== 'packing') {
+        return {
+          ok: false,
+          message: `Catch-weight weighing is only allowed before dispatch (current: ${order.status}).`,
+        };
+      }
+
+      const workingBatches = stockBatches.map((b) => ({ ...b }));
+      const nextItems = order.items.map((item) => ({ ...item }));
+
+      for (const weighed of input.lines) {
+        if (weighed.actualWeightKg <= 0) {
+          return { ok: false, message: 'Actual weighed kg must exceed 0 kg.' };
+        }
+        const item = nextItems.find(
+          (i) => (weighed.orderItemId && i.id === weighed.orderItemId) || i.productId === weighed.productId
+        );
+        if (!item) continue;
+        const prod = products.find((p) => p.id === item.productId);
+        if (!prod) continue;
+
+        const oldReservedWeight = item.weightKg;
+        const orderedBaseline = item.orderedWeightKg ?? oldReservedWeight;
+        const deltaKg = Number((weighed.actualWeightKg - oldReservedWeight).toFixed(3));
+
+        if (deltaKg > 0.001) {
+          const freeAvail = workingBatches
+            .filter((b) => b.productId === item.productId && b.remainingKg - b.reservedKg > 0)
+            .reduce((s, b) => s + (b.remainingKg - b.reservedKg), 0);
+          if (deltaKg > freeAvail + 0.001) {
+            return {
+              ok: false,
+              message: `Insufficient stock for ${prod.name}: need +${formatKg(deltaKg)}, only ${formatKg(freeAvail)} free.`,
+            };
+          }
+          let need = deltaKg;
+          const matches = workingBatches
+            .filter((b) => b.productId === item.productId && b.remainingKg - b.reservedKg > 0)
+            .sort((a, b) => a.expiryDate.localeCompare(b.expiryDate));
+          for (const b of matches) {
+            if (need <= 0) break;
+            const take = Math.min(b.remainingKg - b.reservedKg, need);
+            b.reservedKg = Number((b.reservedKg + take).toFixed(3));
+            need = Number((need - take).toFixed(3));
+          }
+        } else if (deltaKg < -0.001) {
+          let rel = Math.abs(deltaKg);
+          const matches = workingBatches
+            .filter((b) => b.productId === item.productId && b.reservedKg > 0)
+            .sort((a, b) => a.expiryDate.localeCompare(b.expiryDate));
+          for (const b of matches) {
+            if (rel <= 0) break;
+            const drop = Math.min(b.reservedKg, rel);
+            b.reservedKg = Number((b.reservedKg - drop).toFixed(3));
+            rel = Number((rel - drop).toFixed(3));
+          }
+        }
+
+        const safeUnitKg = Math.max(0.001, prod.unitWeightKg);
+        const nextQty = Number((weighed.actualWeightKg / safeUnitKg).toFixed(3));
+        const nextLineTotal = Math.round(nextQty * item.unitPriceKes);
+        const nextVat = item.taxCategory === 'VAT_16' ? Math.round(nextLineTotal * 0.16) : 0;
+
+        item.orderedWeightKg = orderedBaseline;
+        item.actualWeightKg = Number(weighed.actualWeightKg.toFixed(3));
+        item.weightKg = Number(weighed.actualWeightKg.toFixed(3));
+        item.quantityUnits = nextQty;
+        item.lineTotalKes = nextLineTotal;
+        item.vatKes = nextVat;
+      }
+
+      const oldWeightKg = order.items.reduce((s, i) => s + i.weightKg, 0);
+      const nextSubtotal = nextItems.reduce((s, i) => s + i.lineTotalKes, 0);
+      const nextVat = nextItems.reduce((s, i) => s + i.vatKes, 0);
+      const nextTotal = nextSubtotal + nextVat;
+      const nextWeightKg = nextItems.reduce((s, i) => s + i.weightKg, 0);
+
+      setStockBatches(workingBatches);
+      setOrders((prev) =>
+        prev.map((o) =>
+          o.id === order.id
+            ? {
+                ...o,
+                status: 'packing',
+                items: nextItems,
+                subtotalKes: nextSubtotal,
+                vatKes: nextVat,
+                totalKes: nextTotal,
+                catchWeightRecordedAt: new Date().toISOString(),
+                catchWeightByName: roleMeta.userName,
+                ...(input.notes?.trim() ? { notes: input.notes.trim() } : {}),
+              }
+            : o
+        )
+      );
+
+      appendAudit({
+        module: 'orders',
+        action: 'ORDER_CATCH_WEIGHT_RECONCILED',
+        summary: `Weighed ${order.orderNumber} in packhouse: ${formatKg(oldWeightKg)} -> ${formatKg(nextWeightKg)} (${formatKes(nextTotal)}).`,
+        oldValue: `${formatKg(oldWeightKg)} · ${formatKes(order.totalKes)}`,
+        newValue: `${formatKg(nextWeightKg)} · ${formatKes(nextTotal)}`,
+      });
+      pushToast({
+        tone: 'success',
+        title: `Catch-Weight Saved (${order.orderNumber})`,
+        description: `Weighed ${formatKg(nextWeightKg)} · Invoice total updated to ${formatKes(nextTotal)}.`,
+      });
+      return { ok: true, message: order.orderNumber };
+    },
+    [appendAudit, orders, products, pushToast, roleMeta.canEditStockAndOrders, roleMeta.userName, stockBatches]
+  );
+
+  const saveCustomerOrderGuideDemo = useCallback(
+    (input: SaveOrderGuideInput): ActionResult => {
+      if (!roleMeta.canEditStockAndOrders && !roleMeta.canEditFinance) {
+        return { ok: false, message: 'Cashier role cannot edit standing customer order guides.' };
+      }
+      const customer = customers.find((c) => c.id === input.customerId);
+      if (!customer) return { ok: false, message: 'Customer not found.' };
+
+      const validItems = input.items.filter(
+        (it) => it.productId && it.defaultQuantityUnits > 0 && it.parLevelKg > 0
+      );
+      const deduped = new Map<string, CustomerOrderGuideItem>();
+      for (const it of validItems) {
+        deduped.set(it.productId, {
+          id: makeId('og'),
+          customerId: customer.id,
+          productId: it.productId,
+          defaultQuantityUnits: it.defaultQuantityUnits,
+          parLevelKg: it.parLevelKg,
+          notes: it.notes?.trim() || undefined,
+        });
+      }
+
+      setOrderGuideItems((prev) => [
+        ...prev.filter((g) => g.customerId !== customer.id),
+        ...deduped.values(),
+      ]);
+
+      appendAudit({
+        module: 'customers',
+        action: 'ORDER_GUIDE_UPDATED',
+        summary: `Updated standing order guide (${deduped.size} cuts) for ${customer.name}.`,
+        oldValue: 'Standing Guide',
+        newValue: `${deduped.size} PAR items`,
+      });
+      pushToast({
+        tone: 'success',
+        title: `Order Guide Saved (${customer.code})`,
+        description: `${deduped.size} standing cut(s) configured for fast reordering.`,
+      });
+      return { ok: true, message: customer.code };
+    },
+    [appendAudit, customers, pushToast, roleMeta.canEditFinance, roleMeta.canEditStockAndOrders]
+  );
+
   const value = useMemo<VictoriaStoreContextValue>(
     () => {
       const liveWrap = <TArgs extends unknown[]>(
@@ -2268,10 +2614,13 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         deliveries,
         payments,
         mpesaRequests,
+        mpesaC2bInbox,
         expenses,
         staffUsers,
         approvals,
         auditLog,
+        orderGuideItems,
+        coldRoomReadings,
         toasts,
         activeDocument,
         openDocument,
@@ -2494,10 +2843,54 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
             victoriaApi.simulateMpesaCallback(checkoutRequestId, succeed),
           'M-Pesa Callback Reconciled'
         ),
+        recordOrderCatchWeight: liveWrap(
+          recordOrderCatchWeightDemo,
+          (input) =>
+            victoriaApi.recordOrderCatchWeight(input.orderId, {
+              lines: input.lines
+                .filter((l): l is { orderItemId: string; productId: string; actualWeightKg: number } =>
+                  Boolean(l.orderItemId)
+                )
+                .map((l) => ({ orderItemId: l.orderItemId, actualWeightKg: l.actualWeightKg })),
+              notes: input.notes,
+            }),
+          'Catch-Weight Scale Reading Reconciled'
+        ),
+        queryMpesaStkStatus: liveWrap(
+          queryMpesaStkStatusDemo,
+          (stkId) => victoriaApi.queryMpesaStkStatus(stkId),
+          'M-Pesa STK Status Refreshed'
+        ),
+        matchMpesaC2bTransaction: liveWrap(
+          matchMpesaC2bDemo,
+          (input) =>
+            victoriaApi.matchMpesaC2b(input.c2bId, {
+              customerId: input.customerId,
+              orderId: input.orderId,
+              note: input.note,
+            }),
+          'Paybill Payment Matched & Receipt Issued'
+        ),
+        simulateIncomingMpesaC2b: liveWrap(
+          simulateIncomingMpesaC2bDemo,
+          (input) => victoriaApi.simulateMpesaC2b(input),
+          'C2B Paybill Notification Received'
+        ),
+        saveCustomerOrderGuide: liveWrap(
+          saveCustomerOrderGuideDemo,
+          (input) => victoriaApi.saveCustomerOrderGuide(input.customerId, input.items),
+          'Customer Order Guide & PAR Levels Saved'
+        ),
+        acknowledgeColdRoomReading: liveWrap(
+          acknowledgeColdRoomReadingDemo,
+          (input) => victoriaApi.acknowledgeColdRoomReading(input.readingId, input.triageNote),
+          'HACCP Cold-Chain Excursion Acknowledged'
+        ),
         resetDemoData,
       };
     },
     [
+      acknowledgeColdRoomReadingDemo,
       activeDocument,
       activeModule,
       addCustomer,
@@ -2511,6 +2904,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       branches,
       changeOwnPassword,
       closeDocument,
+      coldRoomReadings,
       coldRooms,
       createOrder,
       createPurchaseOrder,
@@ -2534,8 +2928,11 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       liveUser,
       loginToLiveServer,
       logoutToDemo,
+      matchMpesaC2bDemo,
+      mpesaC2bInbox,
       mpesaRequests,
       openDocument,
+      orderGuideItems,
       orders,
       paySupplierBalance,
       payments,
@@ -2543,8 +2940,10 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       products,
       purchaseOrders,
       pushToast,
+      queryMpesaStkStatusDemo,
       recordExpense,
       recordGoodsReceived,
+      recordOrderCatchWeightDemo,
       recordPayment,
       recordProcessingRun,
       recordWastage,
@@ -2556,10 +2955,12 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       role,
       roleMeta,
       runLiveMutation,
+      saveCustomerOrderGuideDemo,
       sendMpesaStkPushDemo,
       sessionMode,
       setActiveModule,
       setRole,
+      simulateIncomingMpesaC2bDemo,
       simulateMpesaCallbackDemo,
       staffUsers,
       stockBatches,

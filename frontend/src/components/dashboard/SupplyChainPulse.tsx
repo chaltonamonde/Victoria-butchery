@@ -15,6 +15,7 @@ import {
 import { useState } from 'react';
 import { useVictoriaStore } from '../../store/storeContext';
 import { formatKes, formatKg } from '../../utils/formatters';
+import { StatusPill } from '../ui/MotionPrimitives';
 
 interface StageNode {
   id: string;
@@ -43,9 +44,7 @@ export function SupplyChainPulse() {
     .reduce((s, p) => s + p.items.reduce((x, i) => x + i.orderedKg, 0), 0);
 
   const receivedKg = grns.reduce((s, g) => s + g.totalWeightKg, 0);
-
   const coldStorageKg = stockBatches.reduce((s, b) => s + b.remainingKg, 0);
-
   const processedKg = processingRuns.reduce(
     (s, r) => s + r.outputs.reduce((x, o) => x + o.outputWeightKg, 0),
     0
@@ -136,43 +135,27 @@ export function SupplyChainPulse() {
   const activeStage = stages.find((s) => s.id === selectedStageId) ?? stages[2];
 
   return (
-    <section className="vb-card-gold rounded-2xl p-5 relative overflow-hidden">
+    <section className="vb-card rounded-[20px] p-5 relative overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-        <div className="flex items-center gap-2.5">
-          <div
-            className="w-8 h-8 rounded-lg flex items-center justify-center border"
-            style={{
-              backgroundColor: 'var(--vb-gold-soft)',
-              borderColor: 'var(--vb-line-gold)',
-              color: 'var(--vb-gold)',
-            }}
-          >
-            <Activity className="w-4 h-4" />
+        <div className="flex items-center gap-3">
+          <div className="w-9 h-9 rounded-full vb-icon-circle flex items-center justify-center shrink-0">
+            <Activity className="w-4 h-4" strokeWidth={1.65} />
           </div>
           <div>
-            <h2 className="font-display text-lg font-semibold leading-tight">
+            <h2 className="text-[15px] font-bold tracking-tight leading-tight">
               Live End-to-End Meat &amp; Cash Chain
             </h2>
             <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
-              Click any stage to inspect Nakuru-to-branch flow in real time
+              Select any stage to inspect Nakuru-to-branch flow in real time
             </p>
           </div>
         </div>
-        <span
-          className="text-[11px] font-medium px-2.5 py-1 rounded-full border"
-          style={{
-            borderColor: 'var(--vb-line-gold)',
-            backgroundColor: 'var(--vb-gold-soft)',
-            color: 'var(--vb-gold)',
-          }}
-        >
-          Nakuru HQ Hub · Africa/Nairobi
-        </span>
+        <StatusPill label="Nakuru HQ Hub · Africa/Nairobi" tone="gold" />
       </div>
 
       {/* 9-stage horizontal scroll track */}
       <div className="overflow-x-auto pb-2">
-        <div className="min-w-[840px] flex items-center justify-between gap-1.5 relative py-2">
+        <div className="min-w-[820px] flex items-center justify-between gap-1.5 relative py-1">
           {stages.map((stage, idx) => {
             const Icon = stage.icon;
             const isSelected = stage.id === selectedStageId;
@@ -183,41 +166,37 @@ export function SupplyChainPulse() {
                   whileHover={{ y: -2 }}
                   whileTap={{ scale: 0.98 }}
                   onClick={() => setSelectedStageId(stage.id)}
-                  className="w-full rounded-xl p-2.5 text-left transition-all border cursor-pointer relative"
+                  className="w-full rounded-2xl p-2.5 text-left transition-all border cursor-pointer relative"
                   style={{
-                    backgroundColor: isSelected ? 'var(--vb-gold-soft)' : 'var(--vb-bg-elevated)',
-                    borderColor: isSelected ? 'var(--vb-gold)' : 'var(--vb-line)',
+                    background: isSelected ? 'var(--vb-accent-gradient)' : 'var(--vb-panel-solid)',
+                    borderColor: isSelected ? 'transparent' : 'var(--vb-line)',
+                    color: isSelected ? '#ffffff' : 'var(--vb-text)',
                   }}
                 >
                   <div className="flex items-center justify-between gap-1 mb-1">
                     <Icon
                       className="w-3.5 h-3.5 shrink-0"
-                      style={{ color: isSelected ? 'var(--vb-gold)' : 'var(--vb-text-muted)' }}
+                      strokeWidth={1.7}
+                      style={{ color: isSelected ? '#ffffff' : 'var(--vb-accent-strong)' }}
                     />
                     <span
-                      className="text-[10px] font-mono opacity-70"
-                      style={{ color: 'var(--vb-text-soft)' }}
+                      className="text-[10px] font-mono"
+                      style={{ color: isSelected ? 'rgba(255,255,255,0.85)' : 'var(--vb-text-soft)' }}
                     >
                       0{idx + 1}
                     </span>
                   </div>
                   <p className="text-[11px] font-semibold truncate">{stage.label}</p>
-                  <p
-                    className="text-xs font-semibold tabular-nums mt-0.5 truncate"
-                    style={{ color: isSelected ? 'var(--vb-gold)' : 'var(--vb-text)' }}
-                  >
-                    {stage.metric}
-                  </p>
+                  <p className="text-xs font-bold tabular-nums mt-0.5 truncate">{stage.metric}</p>
                 </motion.button>
 
                 {idx < stages.length - 1 && (
                   <div className="px-0.5 shrink-0 flex items-center">
-                    <motion.div
-                      animate={{ x: [0, 3, 0], opacity: [0.45, 1, 0.45] }}
-                      transition={{ repeat: Infinity, duration: 1.9, delay: idx * 0.14 }}
-                    >
-                      <ArrowRight className="w-3 h-3" style={{ color: 'var(--vb-gold)' }} />
-                    </motion.div>
+                    <ArrowRight
+                      className="w-3 h-3"
+                      strokeWidth={1.75}
+                      style={{ color: 'var(--vb-accent)' }}
+                    />
                   </div>
                 )}
               </div>
@@ -234,9 +213,9 @@ export function SupplyChainPulse() {
         <div className="flex items-center gap-2">
           <span
             className="w-2 h-2 rounded-full"
-            style={{ backgroundColor: 'var(--vb-gold)' }}
+            style={{ backgroundColor: 'var(--vb-accent-strong)' }}
           />
-          <span className="font-semibold" style={{ color: 'var(--vb-gold)' }}>
+          <span className="font-bold" style={{ color: 'var(--vb-accent-strong)' }}>
             {activeStage.label}:
           </span>
           <span style={{ color: 'var(--vb-text-muted)' }}>{activeStage.detail}</span>
@@ -246,7 +225,7 @@ export function SupplyChainPulse() {
             type="button"
             onClick={() => setActiveModule(activeStage.targetModule)}
             className="inline-flex items-center gap-1.5 font-semibold hover:underline cursor-pointer"
-            style={{ color: 'var(--vb-gold)' }}
+            style={{ color: 'var(--vb-accent-strong)' }}
           >
             Open {activeStage.label} Module
             <ArrowRight className="w-3.5 h-3.5" />
@@ -256,4 +235,3 @@ export function SupplyChainPulse() {
     </section>
   );
 }
-

@@ -5,7 +5,9 @@ import type {
   AuditEntry,
   Branch,
   ColdRoom,
+  ColdRoomReading,
   Customer,
+  CustomerOrderGuideItem,
   CustomerTier,
   DeliveryDispatch,
   DeliveryStatus,
@@ -13,6 +15,7 @@ import type {
   ExpenseRecord,
   GoodsReceivedNote,
   ModuleId,
+  MpesaC2bTransactionItem,
   MpesaStkRequestItem,
   Order,
   OrderStatus,
@@ -188,6 +191,41 @@ export interface PaySupplierInput {
   note?: string;
 }
 
+export interface RecordCatchWeightInput {
+  orderId: string;
+  lines: { orderItemId?: string; productId: string; actualWeightKg: number }[];
+  notes?: string;
+}
+
+export interface MatchMpesaC2bInput {
+  c2bId: string;
+  customerId: string;
+  orderId?: string;
+  note?: string;
+}
+
+export interface SimulateMpesaC2bInput {
+  billRefNumber: string;
+  payerName: string;
+  msisdn: string;
+  amountKes: number;
+}
+
+export interface SaveOrderGuideInput {
+  customerId: string;
+  items: {
+    productId: string;
+    defaultQuantityUnits: number;
+    parLevelKg: number;
+    notes?: string;
+  }[];
+}
+
+export interface AcknowledgeReadingInput {
+  readingId: string;
+  triageNote: string;
+}
+
 export interface ActionResult {
   ok: boolean;
   message: string;
@@ -227,10 +265,13 @@ export interface VictoriaStoreContextValue {
   deliveries: DeliveryDispatch[];
   payments: PaymentRecord[];
   mpesaRequests: MpesaStkRequestItem[];
+  mpesaC2bInbox: MpesaC2bTransactionItem[];
   expenses: ExpenseRecord[];
   staffUsers: StaffUser[];
   approvals: ApprovalRequest[];
   auditLog: AuditEntry[];
+  orderGuideItems: CustomerOrderGuideItem[];
+  coldRoomReadings: ColdRoomReading[];
   toasts: ToastItem[];
   activeDocument: PrintableDocument | null;
   openDocument: (doc: PrintableDocument) => void;
@@ -275,6 +316,12 @@ export interface VictoriaStoreContextValue {
   resolveApproval: (approvalId: string, decision: 'approved' | 'rejected') => ActionResult;
   sendMpesaStkPush: (input: SendStkPushInput) => ActionResult;
   simulateMpesaCallback: (checkoutRequestId: string, succeed: boolean) => ActionResult;
+  recordOrderCatchWeight: (input: RecordCatchWeightInput) => ActionResult;
+  queryMpesaStkStatus: (stkId: string) => ActionResult;
+  matchMpesaC2bTransaction: (input: MatchMpesaC2bInput) => ActionResult;
+  simulateIncomingMpesaC2b: (input: SimulateMpesaC2bInput) => ActionResult;
+  saveCustomerOrderGuide: (input: SaveOrderGuideInput) => ActionResult;
+  acknowledgeColdRoomReading: (input: AcknowledgeReadingInput) => ActionResult;
   resetDemoData: () => void;
 }
 

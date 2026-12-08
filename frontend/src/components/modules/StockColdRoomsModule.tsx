@@ -1,18 +1,29 @@
 import {
   AlertTriangle,
+  CheckCircle2,
+  Download,
+  FileText,
   Flame,
   Plus,
   Search,
+  ShieldAlert,
   SlidersHorizontal,
   Snowflake,
   Thermometer,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useVictoriaStore } from '../../store/storeContext';
-import type { ColdRoom, Product, ProductCategory, StockBatch } from '../../types/domain';
+import type {
+  ColdRoom,
+  ColdRoomReading,
+  Product,
+  ProductCategory,
+  StockBatch,
+} from '../../types/domain';
 import {
   CATEGORY_LABELS,
   daysUntil,
+  exportRowsToCsv,
   formatKes,
   formatKg,
   formatNairobiTime,
@@ -31,6 +42,7 @@ export function StockColdRoomsModule() {
   const {
     roleMeta,
     coldRooms,
+    coldRoomReadings,
     products,
     stockBatches,
     wastageAdjustments,
@@ -40,7 +52,9 @@ export function StockColdRoomsModule() {
     getAvailableStockKg,
     recordWastage,
     updateColdRoomTelemetry,
+    acknowledgeColdRoomReading,
     reconcileStockBatch,
+    openDocument,
   } = useVictoriaStore();
 
   const [categoryFilter, setCategoryFilter] = useState<'all' | ProductCategory>('all');
@@ -64,6 +78,65 @@ export function StockColdRoomsModule() {
   const [quantityKg, setQuantityKg] = useState<number>(6);
   const [reason, setReason] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
+
+  const [triageTarget, setTriageTarget] = useState<ColdRoomReading | null>(null);
+  const [triageNote, setTriageNote] = useState('');
+  const [triageError, setTriageError] = useState<string | null>(null);
+
+  const openExcursions = useMemo(
+    () => coldRoomReadings.filter((r) => r.isExcursion && !r.acknowledgedAt),
+    [coldRoomReadings]
+  );
+
+  const handleExportHaccpCsv = () => {
+    exportRowsToCsv(
+      'victoria-butchery-haccp-cold-chain.csv',
+      [
+        'Recorded At',
+        'Cold Room',
+        'Temp (C)',
+        'Target (C)',
+        'Deviation (C)',
+        'Humidity (%)',
+        'Status',
+        'Recorded By',
+        'Acknowledged By',
+        'Triage Note',
+      ],
+      coldRoomReadings.map((r) => {
+        const room = getColdRoom(r.coldRoomId);
+        const delta = Number((r.tempC - r.targetTempC).toFixed(1));
+        return [
+          formatNairobiTime(r.recordedAt),
+          room?.name ?? r.coldRoomId,
+          r.tempC,
+          r.targetTempC,
+          delta > 0 ? `+${delta}` : String(delta),
+          r.humidityPct,
+          r.isExcursion ? 'EXCURSION' : 'SAFE_BAND',
+          r.recordedBy,
+          r.acknowledgedBy ?? '',
+          r.triageNote ?? '',
+        ];
+      })
+    );
+  };
+
+  const handleTriageSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!triageTarget) return;
+    setTriageError(null);
+    const res = acknowledgeColdRoomReading({
+      readingId: triageTarget.id,
+      triageNote,
+    });
+    if (!res.ok) {
+      setTriageError(res.message);
+      return;
+    }
+    setTriageTarget(null);
+    setTriageNote('');
+  };
 
   const freeBatches = useMemo(
     () => stockBatches.filter((b) => b.remainingKg - b.reservedKg > 0),
@@ -184,6 +257,62 @@ export function StockColdRoomsModule() {
 
   return (
     <div className="vb-stock-screen space-y-6">
+      {/* HACCP Excursion Triage Strip */}
+      {(openExcursions.length > 0 || coldRooms.some((c) => c.status === 'attention')) && (
+        <section
+          className="rounded-[20px] p-4 border flex flex-wrap items-center justify-between gap-3"
+          style={{
+            backgroundColor: 'var(--vb-danger-soft)',
+            borderColor: 'var(--vb-danger)',
+            color: 'var(--vb-danger)',
+          }}
+        >
+          <div className="flex items-start gap-2.5 text-xs">
+            <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-bold">
+                ▲ Cold-Chain Safe-Band Alert:{' '}
+                {openExcursions.length > 0
+                  ? `${openExcursions.length} unacknowledged excursion(s) beyond ±2.5°C`
+                  : 'Inspection attention flagged on dispatch chiller'}
+              </p>
+              <p className="opacity-90 mt-0.5">
+                {openExcursions.length > 0
+                  ? `${getColdRoom(openExcursions[0].coldRoomId)?.name ?? 'Chamber'} peaked at ${
+                      openExcursions[0].tempC
+                    }°C (target ${openExcursions[0].targetTempC}°C). Verify door seals & log corrective triage.`
+                  : 'Monitor chamber drift closely during loading window.'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {openExcursions.length > 0 && roleMeta.canEditStockAndOrders && (
+              <button
+                type="button"
+                onClick={() => {
+                  setTriageError(null);
+                  setTriageNote('');
+                  setTriageTarget(openExcursions[0]);
+                }}
+                className="px-3.5 py-1.5 rounded-full text-xs font-bold cursor-pointer bg-white border"
+                style={{ borderColor: 'var(--vb-danger)', color: 'var(--vb-danger)' }}
+              >
+                Acknowledge Excursion
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => openDocument({ kind: 'haccp_cold_chain' })}
+              className="px-3 py-1.5 text-xs vb-btn-secondary inline-flex items-center gap-1 cursor-pointer"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              HACCP Report
+            </button>
+          </div>
+        </section>
+      )}
+
       {/* Cold Rooms Telemetry Grid */}
       <section className="vb-stock-rooms-grid grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
         {coldRooms.map((cr) => {
@@ -193,17 +322,21 @@ export function StockColdRoomsModule() {
           const pct = Math.min(100, Math.round((usedKg / cr.capacityKg) * 100));
           const isOptimal = cr.status === 'optimal';
           const isSelected = coldRoomFilter === cr.id;
+          const roomReadings = coldRoomReadings.filter((r) => r.coldRoomId === cr.id);
+          const hasOpenExcursion = roomReadings.some((r) => r.isExcursion && !r.acknowledgedAt);
 
           return (
             <div
               key={cr.id}
-              className={`vb-card vb-card-interactive vb-stock-card vb-stock-room-card ${isSelected ? 'is-selected' : ''} rounded-2xl p-4 border flex flex-col justify-between`}
+              className="vb-card vb-card-interactive rounded-[20px] p-4 border flex flex-col justify-between"
               style={{
                 borderColor: isSelected
-                  ? 'var(--vb-gold)'
-                  : isOptimal
-                    ? 'var(--vb-line)'
-                    : 'rgba(234,179,73,0.48)',
+                  ? 'var(--vb-accent-strong)'
+                  : hasOpenExcursion
+                    ? 'var(--vb-danger)'
+                    : isOptimal
+                      ? 'var(--vb-line)'
+                      : 'var(--vb-warning)',
               }}
             >
               <button
@@ -212,31 +345,50 @@ export function StockColdRoomsModule() {
                 className="text-left w-full cursor-pointer"
               >
                 <div className="flex items-start justify-between gap-2">
-                  <span className="vb-stock-room-name text-xs font-semibold leading-snug">{cr.name}</span>
+                  <span className="text-xs font-bold leading-snug">{cr.name}</span>
                   <Thermometer
-                    className={`vb-stock-thermometer ${isOptimal ? 'is-optimal' : 'is-warn'} w-4 h-4 shrink-0`}
-                    style={{ color: isOptimal ? 'var(--vb-success)' : 'var(--vb-warning)' }}
+                    className="w-4 h-4 shrink-0"
+                    strokeWidth={1.65}
+                    style={{
+                      color: hasOpenExcursion
+                        ? 'var(--vb-danger)'
+                        : isOptimal
+                          ? 'var(--vb-success)'
+                          : 'var(--vb-warning)',
+                    }}
                   />
                 </div>
                 <p
-                  className={`vb-stock-temp ${isOptimal ? 'vb-stock-temp-ok' : 'vb-stock-temp-warn'} font-display text-2xl font-bold mt-2 tabular-nums`}
-                  style={{ color: isOptimal ? 'var(--vb-success)' : 'var(--vb-warning)' }}
+                  className="text-2xl font-bold mt-2 tabular-nums tracking-tight"
+                  style={{
+                    color: hasOpenExcursion
+                      ? 'var(--vb-danger)'
+                      : isOptimal
+                        ? 'var(--vb-success)'
+                        : 'var(--vb-warning)',
+                  }}
                 >
                   {cr.currentTempC > 0 ? `+${cr.currentTempC}` : cr.currentTempC}°C
+                  {(!isOptimal || hasOpenExcursion) && (
+                    <span className="ml-1 text-sm align-middle" title="Attention / Excursion">
+                      ▲
+                    </span>
+                  )}
                 </p>
                 <ColdRoomSparkline
                   targetTempC={cr.targetTempC}
                   currentTempC={cr.currentTempC}
-                  isOptimal={isOptimal}
+                  isOptimal={isOptimal && !hasOpenExcursion}
+                  readings={roomReadings}
                 />
-                <div className="vb-stock-label flex justify-between text-[11px] mt-1" style={{ color: 'var(--vb-text-muted)' }}>
+                <div className="flex justify-between text-[11px] font-medium mt-1" style={{ color: 'var(--vb-text-muted)' }}>
                   <span>{formatKg(usedKg, 0)}</span>
                   <span>{pct}% full · {cr.humidityPct}% RH</span>
                 </div>
               </button>
 
               <div
-                className="vb-stock-room-footer vb-stock-label flex flex-wrap items-center justify-between text-[10px] mt-2 pt-2 border-t gap-2"
+                className="flex flex-wrap items-center justify-between text-[11px] mt-2.5 pt-2.5 border-t gap-2"
                 style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-text-soft)' }}
               >
                 <span>
@@ -246,8 +398,7 @@ export function StockColdRoomsModule() {
                   <button
                     type="button"
                     onClick={() => openTelemetryModal(cr)}
-                    className="vb-stock-outline-btn font-semibold inline-flex items-center gap-1 cursor-pointer"
-                    style={{ color: 'var(--vb-gold)' }}
+                    className="px-2.5 py-1 rounded-full vb-btn-secondary text-[11px] inline-flex items-center gap-1 cursor-pointer"
                   >
                     <SlidersHorizontal className="w-3 h-3" />
                     Log Reading
@@ -262,14 +413,15 @@ export function StockColdRoomsModule() {
       {/* Reorder Alerts Strip */}
       {lowStockProducts.length > 0 && (
         <section
-          className="vb-stock-alert rounded-2xl p-4 border flex flex-wrap items-center justify-between gap-3"
+          className="rounded-2xl p-4 border flex flex-wrap items-center justify-between gap-3"
           style={{
             backgroundColor: 'var(--vb-warning-soft)',
-            borderColor: 'rgba(234, 179, 73, 0.35)',
+            borderColor: 'rgba(154, 91, 0, 0.28)',
+            color: 'var(--vb-warning)',
           }}
         >
-          <div className="flex items-center gap-2.5 text-xs">
-            <AlertTriangle className="vb-stock-alert-icon w-4 h-4 shrink-0" style={{ color: 'var(--vb-warning)' }} />
+          <div className="flex items-center gap-2.5 text-xs font-medium">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
             <span>
               <strong>{lowStockProducts.length} Cut(s) Below Reorder Threshold:</strong>{' '}
               {lowStockProducts
@@ -293,9 +445,10 @@ export function StockColdRoomsModule() {
               key={cat}
               type="button"
               onClick={() => setCategoryFilter(active ? 'all' : cat)}
-              className={`vb-card vb-stock-category-tile ${active ? 'is-active' : ''} rounded-2xl overflow-hidden text-left relative h-36 cursor-pointer border group`}
+              className="vb-card rounded-[20px] overflow-hidden text-left relative h-36 cursor-pointer border group"
               style={{
-                borderColor: active ? 'var(--vb-gold)' : 'var(--vb-line)',
+                borderColor: active ? 'var(--vb-accent-strong)' : 'var(--vb-line)',
+                boxShadow: active ? '0 0 0 2px var(--vb-accent-soft)' : undefined,
               }}
             >
               <img
@@ -304,27 +457,27 @@ export function StockColdRoomsModule() {
                 className="absolute inset-0 w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
               />
               <div
-                className="vb-stock-category-overlay absolute inset-0"
+                className="absolute inset-0"
                 style={{
                   background:
-                    'linear-gradient(120deg, rgba(26,13,18,0.92) 15%, rgba(26,13,18,0.52) 70%, rgba(26,13,18,0.75) 100%)',
+                    'linear-gradient(120deg, rgba(28,27,38,0.88) 15%, rgba(46,44,68,0.54) 70%, rgba(28,27,38,0.78) 100%)',
                 }}
               />
-              <div className="relative z-10 h-full p-4 flex flex-col justify-between text-[#f4e8dc]">
+              <div className="relative z-10 h-full p-4 flex flex-col justify-between text-white">
                 <div className="flex items-center justify-between">
-                  <span className="vb-stock-category-name inline-flex items-center gap-1.5 text-xs font-semibold text-[#e7c27c]">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#d2cbf7]">
                     <MeatCategoryIcon category={cat} className="w-4 h-4" />
                     {CATEGORY_LABELS[cat]}
                   </span>
-                  <span className="vb-stock-category-sku text-[11px] px-2 py-0.5 rounded-full bg-black/45 border border-[#d4a95a]/40">
+                  <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-black/45 border border-white/25 text-white">
                     {catProducts.length} SKUs
                   </span>
                 </div>
                 <div>
-                  <p className="vb-stock-category-weight font-display text-2xl font-bold tabular-nums">
+                  <p className="text-2xl font-bold tabular-nums tracking-tight">
                     {formatKg(catTotalKg, 0)}
                   </p>
-                  <p className="vb-stock-category-sub text-[11px] opacity-80">
+                  <p className="text-[11px] text-white/85">
                     {active ? 'Showing filtered batches (click to clear)' : 'Click to filter cold-room batches'}
                   </p>
                 </div>
@@ -335,10 +488,10 @@ export function StockColdRoomsModule() {
       </section>
 
       {/* Toolbar & Actions */}
-      <div className="vb-card vb-stock-card vb-stock-toolbar rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+      <div className="vb-card rounded-[20px] p-4 flex flex-wrap items-center justify-between gap-3">
         <div className="relative flex-1 min-w-[220px] max-w-md">
           <Search
-            className="vb-stock-search-icon w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2"
+            className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2"
             style={{ color: 'var(--vb-text-soft)' }}
           />
           <input
@@ -346,12 +499,7 @@ export function StockColdRoomsModule() {
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search batch code (NKR-B2612-01) or cut..."
-            className="vb-stock-search-input w-full pl-10 pr-4 py-2 rounded-xl border text-sm focus:outline-none"
-            style={{
-              backgroundColor: 'var(--vb-bg-elevated)',
-              borderColor: 'var(--vb-line)',
-              color: 'var(--vb-text)',
-            }}
+            className="w-full pl-10 pr-4 py-2.5 text-sm vb-input"
           />
         </div>
 
@@ -363,12 +511,7 @@ export function StockColdRoomsModule() {
             <button
               type="button"
               onClick={() => setCatalogModal({ product: null })}
-              className="vb-stock-outline-btn px-3.5 py-2 rounded-xl text-xs font-semibold border inline-flex items-center gap-1.5 cursor-pointer"
-              style={{
-                borderColor: 'var(--vb-line-gold)',
-                backgroundColor: 'var(--vb-gold-soft)',
-                color: 'var(--vb-gold-bright)',
-              }}
+              className="px-4 py-2.5 text-xs vb-btn-secondary inline-flex items-center gap-1.5 cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
               Add Meat Cut
@@ -381,8 +524,7 @@ export function StockColdRoomsModule() {
               setFormError(null);
               setWastageOpen(true);
             }}
-            className="vb-stock-primary-btn px-4 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-            style={{ backgroundColor: 'var(--vb-wine)', color: '#f4e8dc' }}
+            className="px-4 py-2.5 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
           >
             <Plus className="w-4 h-4" />
             Record Wastage / Shrinkage
@@ -398,16 +540,15 @@ export function StockColdRoomsModule() {
           description="Clear category or cold-room filters to view all active Nakuru and branch inventory batches."
         />
       ) : (
-        <section className="vb-card vb-stock-table-card rounded-2xl overflow-hidden">
+        <section className="vb-card rounded-[20px] overflow-hidden">
           <div className="overflow-x-auto">
-            <table className="vb-stock-table w-full text-left border-collapse text-xs">
-              <thead className="vb-stock-table-head">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
                 <tr
                   className="border-b uppercase tracking-wider text-[10px]"
                   style={{
                     borderColor: 'var(--vb-line)',
                     color: 'var(--vb-text-soft)',
-                    backgroundColor: 'var(--vb-bg-elevated)',
                   }}
                 >
                   <th className="py-3.5 px-4">Batch &amp; Cut</th>
@@ -433,7 +574,7 @@ export function StockColdRoomsModule() {
                   return (
                     <tr
                       key={batch.id}
-                      className="vb-stock-table-row border-b transition-colors hover:bg-black/10"
+                      className="border-b transition-colors hover:bg-[var(--vb-panel-hover)]"
                       style={{ borderColor: 'var(--vb-line)' }}
                     >
                       <td className="py-3 px-4">
@@ -442,13 +583,13 @@ export function StockColdRoomsModule() {
                             <img
                               src={prod.imageUrl}
                               alt={prod.name}
-                              className="w-9 h-9 rounded-lg object-cover border shrink-0"
-                              style={{ borderColor: 'var(--vb-line-gold)' }}
+                              className="w-9 h-9 rounded-xl object-cover border shrink-0"
+                              style={{ borderColor: 'var(--vb-line-strong)' }}
                             />
                           )}
                           <div>
                             <p className="font-semibold">{prod?.name}</p>
-                            <p className="vb-stock-batch-code font-mono text-[11px]" style={{ color: 'var(--vb-gold)' }}>
+                            <p className="font-mono text-[11px]" style={{ color: 'var(--vb-accent-strong)' }}>
                               {batch.batchCode} · {batch.sourceType.toUpperCase()}
                             </p>
                           </div>
@@ -456,53 +597,36 @@ export function StockColdRoomsModule() {
                       </td>
                       <td className="py-3 px-4">{room?.name}</td>
                       <td className="py-3 px-4">
-                        <span className="vb-stock-grade-pill">
-                          <StatusPill label={batch.qualityGrade} tone="gold" />
-                        </span>
+                        <StatusPill label={batch.qualityGrade} tone="gold" />
                       </td>
                       <td className="py-3 px-4 text-right tabular-nums font-semibold">
                         {formatKg(batch.remainingKg)}
                       </td>
-                      <td className="vb-stock-reserved-kg py-3 px-4 text-right tabular-nums" style={{ color: 'var(--vb-warning)' }}>
+                      <td className="py-3 px-4 text-right tabular-nums font-medium" style={{ color: 'var(--vb-warning)' }}>
                         {formatKg(batch.reservedKg)}
                       </td>
-                      <td className="vb-stock-free-kg py-3 px-4 text-right tabular-nums font-bold" style={{ color: 'var(--vb-success)' }}>
+                      <td className="py-3 px-4 text-right tabular-nums font-bold" style={{ color: 'var(--vb-success)' }}>
                         {formatKg(freeKg)}
                       </td>
                       <td className="py-3 px-4 text-right tabular-nums">
                         {formatKes(batch.unitCostPerKg)}
                       </td>
                       <td className="py-3 px-4">
-                        <span
-                          className={
+                        <StatusPill
+                          label={
                             expDays <= 2
-                              ? 'vb-stock-expiry-danger'
-                              : expDays <= 5
-                                ? 'vb-stock-expiry-warning'
-                                : 'vb-stock-expiry-safe'
+                              ? `${expDays}d Urgent`
+                              : `${expDays}d (${batch.expiryDate})`
                           }
-                        >
-                          <StatusPill
-                            label={
-                              expDays <= 2
-                                ? `${expDays}d Urgent`
-                                : `${expDays}d (${batch.expiryDate})`
-                            }
-                            tone={expDays <= 2 ? 'danger' : expDays <= 5 ? 'warning' : 'success'}
-                          />
-                        </span>
+                          tone={expDays <= 2 ? 'danger' : expDays <= 5 ? 'warning' : 'success'}
+                        />
                       </td>
                       {roleMeta.canEditStockAndOrders && (
                         <td className="py-3 px-4 text-right">
                           <button
                             type="button"
                             onClick={() => openReconcileModal(batch)}
-                            className="vb-stock-outline-btn px-2.5 py-1 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
-                            style={{
-                              borderColor: 'var(--vb-line-gold)',
-                              backgroundColor: 'var(--vb-gold-soft)',
-                              color: 'var(--vb-gold)',
-                            }}
+                            className="px-3 py-1.5 rounded-full vb-btn-secondary text-[11px] inline-flex items-center gap-1 cursor-pointer"
                           >
                             <SlidersHorizontal className="w-3 h-3" />
                             Reconcile
@@ -518,16 +642,101 @@ export function StockColdRoomsModule() {
         </section>
       )}
 
+      {/* HACCP Cold-Chain Compliance Log */}
+      <section className="vb-card rounded-[20px] p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <Thermometer className="w-4 h-4" style={{ color: 'var(--vb-accent-strong)' }} />
+              <h3 className="text-[15px] font-bold tracking-tight">
+                Cold-Chain Safe-Band Log (±2.5°C Tolerance)
+              </h3>
+            </div>
+            <p className="text-xs mt-0.5" style={{ color: 'var(--vb-text-muted)' }}>
+              Shaded band on each chamber tracks ±2.5°C compliance. Excursions require Ops/Admin triage acknowledgement.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleExportHaccpCsv}
+              className="px-3.5 py-1.5 text-xs vb-btn-secondary inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Export HACCP CSV
+            </button>
+            <button
+              type="button"
+              onClick={() => openDocument({ kind: 'haccp_cold_chain' })}
+              className="px-3.5 py-1.5 text-xs vb-btn-secondary inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              Compliance PDF
+            </button>
+          </div>
+        </div>
+
+        <div className="space-y-2">
+          {coldRoomReadings.slice(0, 8).map((r) => {
+            const room = getColdRoom(r.coldRoomId);
+            const delta = Number((r.tempC - r.targetTempC).toFixed(1));
+            return (
+              <div
+                key={r.id}
+                className="vb-card-solid p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs"
+              >
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-bold">{room?.name ?? r.coldRoomId}</span>
+                    <StatusPill
+                      label={r.isExcursion ? `▲ EXCURSION (${delta > 0 ? `+${delta}` : delta}°C)` : `● SAFE BAND`}
+                      tone={r.isExcursion ? (r.acknowledgedAt ? 'warning' : 'danger') : 'success'}
+                    />
+                    <span className="font-mono font-bold tabular-nums">
+                      {r.tempC > 0 ? `+${r.tempC}` : r.tempC}°C
+                    </span>
+                    <span style={{ color: 'var(--vb-text-soft)' }}>
+                      (Target {r.targetTempC > 0 ? `+${r.targetTempC}` : r.targetTempC}°C · {r.humidityPct}% RH)
+                    </span>
+                  </div>
+                  <p className="mt-1" style={{ color: 'var(--vb-text-muted)' }}>
+                    Logged by {r.recordedBy} · {formatNairobiTime(r.recordedAt)}
+                    {r.triageNote ? ` · Action: "${r.triageNote}" (${r.acknowledgedBy})` : ''}
+                  </p>
+                </div>
+
+                {r.isExcursion && !r.acknowledgedAt && roleMeta.canEditStockAndOrders ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTriageError(null);
+                      setTriageNote('');
+                      setTriageTarget(r);
+                    }}
+                    className="px-3 py-1.5 rounded-full vb-btn-secondary text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    Acknowledge
+                  </button>
+                ) : r.acknowledgedAt ? (
+                  <StatusPill label={`Triaged · ${r.acknowledgedBy}`} tone="neutral" />
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
       {/* Wastage & Adjustments Ledger */}
-      <section className="vb-card vb-stock-card vb-stock-wastage-card rounded-2xl p-5">
+      <section className="vb-card rounded-[20px] p-5">
         <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-2">
-            <Flame className="vb-stock-wastage-icon w-4 h-4" style={{ color: 'var(--vb-warning)' }} />
-            <h3 className="font-display text-lg font-semibold">
+            <Flame className="w-4 h-4" style={{ color: 'var(--vb-warning)' }} />
+            <h3 className="text-[15px] font-bold tracking-tight">
               Wastage &amp; Cold-Room Adjustments Log
             </h3>
           </div>
-          <span className="vb-stock-label text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+          <span className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
             Threshold: &gt; 15 kg routes to Ops Manager
           </span>
         </div>
@@ -537,46 +746,32 @@ export function StockColdRoomsModule() {
             return (
               <div
                 key={w.id}
-                className="vb-stock-wastage-row p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs"
-                style={{
-                  backgroundColor: 'var(--vb-bg-elevated)',
-                  borderColor: 'var(--vb-line)',
-                }}
+                className="vb-card-solid p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs"
               >
                 <div>
                   <p className="font-semibold">
                     {w.code} · {prod?.name} ({formatKg(w.quantityKg)})
                   </p>
-                  <p className="vb-stock-label" style={{ color: 'var(--vb-text-muted)' }}>
+                  <p style={{ color: 'var(--vb-text-muted)' }}>
                     {w.reason} · By {w.reportedBy} ({formatNairobiTime(w.createdAt)})
                   </p>
                 </div>
-                <span
-                  className={
+                <StatusPill
+                  label={
                     w.status === 'applied'
-                      ? 'vb-stock-wastage-pill-ok'
+                      ? 'Deducted'
                       : w.status === 'pending_ops_approval'
-                        ? 'vb-stock-wastage-pill-warn'
-                        : 'vb-stock-wastage-pill-danger'
+                        ? 'Pending Ops (>15 kg)'
+                        : 'Rejected'
                   }
-                >
-                  <StatusPill
-                    label={
-                      w.status === 'applied'
-                        ? 'Deducted'
-                        : w.status === 'pending_ops_approval'
-                          ? 'Pending Ops (>15 kg)'
-                          : 'Rejected'
-                    }
-                    tone={
-                      w.status === 'applied'
-                        ? 'success'
-                        : w.status === 'pending_ops_approval'
-                          ? 'warning'
-                          : 'danger'
-                    }
-                  />
-                </span>
+                  tone={
+                    w.status === 'applied'
+                      ? 'success'
+                      : w.status === 'pending_ops_approval'
+                        ? 'warning'
+                        : 'danger'
+                  }
+                />
               </div>
             );
           })}
@@ -596,7 +791,7 @@ export function StockColdRoomsModule() {
               className="p-3 rounded-xl border text-xs"
               style={{
                 backgroundColor: 'var(--vb-danger-soft)',
-                borderColor: 'rgba(228,93,106,0.4)',
+                borderColor: 'var(--vb-danger)',
                 color: 'var(--vb-danger)',
               }}
             >
@@ -609,19 +804,14 @@ export function StockColdRoomsModule() {
             <select
               value={effectiveBatchId}
               onChange={(e) => setBatchId(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl border text-sm"
-              style={{
-                backgroundColor: 'var(--vb-bg-elevated)',
-                borderColor: 'var(--vb-line)',
-                color: 'var(--vb-text)',
-              }}
+              className="w-full vb-input text-sm"
             >
               {freeBatches.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.batchCode} — {getProduct(b.productId)?.name} (
-                    {formatKg(b.remainingKg - b.reservedKg)} free)
-                  </option>
-                ))}
+                <option key={b.id} value={b.id}>
+                  {b.batchCode} — {getProduct(b.productId)?.name} (
+                  {formatKg(b.remainingKg - b.reservedKg)} free)
+                </option>
+              ))}
             </select>
           </div>
 
@@ -634,12 +824,7 @@ export function StockColdRoomsModule() {
               max={selectedBatch ? selectedBatch.remainingKg - selectedBatch.reservedKg : 1000}
               value={quantityKg}
               onChange={(e) => setQuantityKg(Number(e.target.value))}
-              className="w-full px-3 py-2 rounded-xl border text-sm tabular-nums"
-              style={{
-                backgroundColor: 'var(--vb-bg-elevated)',
-                borderColor: 'var(--vb-line)',
-                color: 'var(--vb-text)',
-              }}
+              className="w-full vb-input text-sm tabular-nums"
             />
             <p
               className="text-xs mt-1.5 font-medium"
@@ -663,12 +848,7 @@ export function StockColdRoomsModule() {
               value={reason}
               onChange={(e) => setReason(e.target.value)}
               placeholder="e.g. Drip shrinkage, bone trim spoilage, seal damage"
-              className="w-full px-3 py-2 rounded-xl border text-sm"
-              style={{
-                backgroundColor: 'var(--vb-bg-elevated)',
-                borderColor: 'var(--vb-line)',
-                color: 'var(--vb-text)',
-              }}
+              className="w-full vb-input text-sm"
             />
           </div>
 
@@ -676,15 +856,13 @@ export function StockColdRoomsModule() {
             <button
               type="button"
               onClick={() => setWastageOpen(false)}
-              className="px-4 py-2 rounded-xl border text-xs font-semibold cursor-pointer"
-              style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-text-muted)' }}
+              className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="px-5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
-              style={{ backgroundColor: 'var(--vb-wine)', color: '#f4e8dc' }}
+              className="px-5 py-2 text-xs vb-btn-primary cursor-pointer"
             >
               Log Adjustment
             </button>
@@ -713,7 +891,7 @@ export function StockColdRoomsModule() {
               className="p-3 rounded-xl border text-xs"
               style={{
                 backgroundColor: 'var(--vb-danger-soft)',
-                borderColor: 'rgba(228,93,106,0.4)',
+                borderColor: 'var(--vb-danger)',
                 color: 'var(--vb-danger)',
               }}
             >
@@ -732,12 +910,7 @@ export function StockColdRoomsModule() {
                 required
                 value={tempCurrentC}
                 onChange={(e) => setTempCurrentC(Number(e.target.value))}
-                className="w-full px-3 py-2 rounded-xl border text-sm tabular-nums"
-                style={{
-                  backgroundColor: 'var(--vb-bg-elevated)',
-                  borderColor: 'var(--vb-line)',
-                  color: 'var(--vb-text)',
-                }}
+                className="w-full vb-input text-sm tabular-nums"
               />
             </div>
 
@@ -751,12 +924,7 @@ export function StockColdRoomsModule() {
                 required
                 value={tempTargetC}
                 onChange={(e) => setTempTargetC(Number(e.target.value))}
-                className="w-full px-3 py-2 rounded-xl border text-sm tabular-nums"
-                style={{
-                  backgroundColor: 'var(--vb-bg-elevated)',
-                  borderColor: 'var(--vb-line)',
-                  color: 'var(--vb-text)',
-                }}
+                className="w-full vb-input text-sm tabular-nums"
               />
             </div>
 
@@ -770,12 +938,7 @@ export function StockColdRoomsModule() {
                 required
                 value={humidityPct}
                 onChange={(e) => setHumidityPct(Number(e.target.value))}
-                className="w-full px-3 py-2 rounded-xl border text-sm tabular-nums"
-                style={{
-                  backgroundColor: 'var(--vb-bg-elevated)',
-                  borderColor: 'var(--vb-line)',
-                  color: 'var(--vb-text)',
-                }}
+                className="w-full vb-input text-sm tabular-nums"
               />
             </div>
           </div>
@@ -784,15 +947,13 @@ export function StockColdRoomsModule() {
             <button
               type="button"
               onClick={() => setTelemetryRoom(null)}
-              className="px-4 py-2 rounded-xl border text-xs font-semibold cursor-pointer"
-              style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-text-muted)' }}
+              className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="px-5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
-              style={{ backgroundColor: 'var(--vb-wine)', color: '#f4e8dc' }}
+              className="px-5 py-2 text-xs vb-btn-primary cursor-pointer"
             >
               Save Sensor Reading
             </button>
@@ -817,7 +978,7 @@ export function StockColdRoomsModule() {
               className="p-3 rounded-xl border text-xs"
               style={{
                 backgroundColor: 'var(--vb-danger-soft)',
-                borderColor: 'rgba(228,93,106,0.4)',
+                borderColor: 'var(--vb-danger)',
                 color: 'var(--vb-danger)',
               }}
             >
@@ -830,12 +991,7 @@ export function StockColdRoomsModule() {
             <select
               value={destRoomId}
               onChange={(e) => setDestRoomId(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl border text-sm"
-              style={{
-                backgroundColor: 'var(--vb-bg-elevated)',
-                borderColor: 'var(--vb-line)',
-                color: 'var(--vb-text)',
-              }}
+              className="w-full vb-input text-sm"
             >
               {coldRooms.map((cr) => (
                 <option key={cr.id} value={cr.id}>
@@ -856,12 +1012,7 @@ export function StockColdRoomsModule() {
               required
               value={countedKg}
               onChange={(e) => setCountedKg(Number(e.target.value))}
-              className="w-full px-3 py-2 rounded-xl border text-sm tabular-nums"
-              style={{
-                backgroundColor: 'var(--vb-bg-elevated)',
-                borderColor: 'var(--vb-line)',
-                color: 'var(--vb-text)',
-              }}
+              className="w-full vb-input text-sm tabular-nums"
             />
           </div>
 
@@ -873,12 +1024,7 @@ export function StockColdRoomsModule() {
               value={reconcileReason}
               onChange={(e) => setReconcileReason(e.target.value)}
               placeholder="e.g. Evening physical stock count & transfer to dispatch chiller"
-              className="w-full px-3 py-2 rounded-xl border text-sm"
-              style={{
-                backgroundColor: 'var(--vb-bg-elevated)',
-                borderColor: 'var(--vb-line)',
-                color: 'var(--vb-text)',
-              }}
+              className="w-full vb-input text-sm"
             />
           </div>
 
@@ -886,17 +1032,76 @@ export function StockColdRoomsModule() {
             <button
               type="button"
               onClick={() => setReconcileBatch(null)}
-              className="px-4 py-2 rounded-xl border text-xs font-semibold cursor-pointer"
-              style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-text-muted)' }}
+              className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="px-5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
-              style={{ backgroundColor: 'var(--vb-wine)', color: '#f4e8dc' }}
+              className="px-5 py-2 text-xs vb-btn-primary cursor-pointer"
             >
               Confirm Stock Take
+            </button>
+          </div>
+        </form>
+      </ModalShell>
+
+      {/* Acknowledge Cold-Chain Excursion Modal */}
+      <ModalShell
+        open={Boolean(triageTarget)}
+        onClose={() => setTriageTarget(null)}
+        title={`Acknowledge Cold-Chain Excursion · ${triageTarget ? (getColdRoom(triageTarget.coldRoomId)?.name ?? '') : ''}`}
+        subtitle="Logs HACCP corrective action and operator sign-off into the audit trail."
+        maxWidthClass="max-w-md"
+      >
+        <form onSubmit={handleTriageSubmit} className="space-y-4">
+          {triageError && (
+            <div
+              className="p-3 rounded-xl border text-xs"
+              style={{
+                backgroundColor: 'var(--vb-danger-soft)',
+                borderColor: 'var(--vb-danger)',
+                color: 'var(--vb-danger)',
+              }}
+            >
+              {triageError}
+            </div>
+          )}
+
+          {triageTarget && (
+            <div className="vb-card-solid p-3 text-xs space-y-1">
+              <p>
+                Peak Reading: <strong style={{ color: 'var(--vb-danger)' }}>{triageTarget.tempC}°C</strong>{' '}
+                (Target {triageTarget.targetTempC}°C)
+              </p>
+              <p style={{ color: 'var(--vb-text-muted)' }}>
+                Logged {formatNairobiTime(triageTarget.recordedAt)} by {triageTarget.recordedBy}
+              </p>
+            </div>
+          )}
+
+          <div>
+            <label className="block text-xs font-semibold mb-1">Corrective Action / Triage Note</label>
+            <input
+              type="text"
+              required
+              value={triageNote}
+              onChange={(e) => setTriageNote(e.target.value)}
+              placeholder="e.g. Closed loading bay curtain, verified compressor defrost cycle"
+              className="w-full vb-input text-sm"
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setTriageTarget(null)}
+              className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button type="submit" className="px-5 py-2 text-xs vb-btn-primary cursor-pointer">
+              Confirm HACCP Triage
             </button>
           </div>
         </form>

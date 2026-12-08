@@ -3,7 +3,9 @@ import type {
   AuditEntry,
   Branch,
   ColdRoom,
+  ColdRoomReading,
   Customer,
+  CustomerOrderGuideItem,
   CustomerTier,
   DeliveryDispatch,
   DeliveryStatus,
@@ -11,6 +13,7 @@ import type {
   ExpenseRecord,
   GoodsReceivedNote,
   ModuleId,
+  MpesaC2bTransactionItem,
   MpesaStkRequestItem,
   Order,
   OrderStatus,
@@ -70,10 +73,13 @@ export interface ApiBootstrapState {
   deliveries: DeliveryDispatch[];
   payments: PaymentRecord[];
   mpesaRequests: MpesaStkRequestItem[];
+  mpesaC2bInbox: MpesaC2bTransactionItem[];
   expenses: ExpenseRecord[];
   staffUsers: StaffUser[];
   approvals: ApprovalRequest[];
   auditLog: AuditEntry[];
+  orderGuideItems: CustomerOrderGuideItem[];
+  coldRoomReadings: ColdRoomReading[];
 }
 
 export async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -223,9 +229,12 @@ export function mapBootstrapResponse(raw: Record<string, unknown[]>): ApiBootstr
     status: String(o.status).toLowerCase() as OrderStatus,
     paymentMode: String(o.paymentMode).toLowerCase() as PaymentMode,
     items: (o.items ?? []).map((i: any) => ({
+      id: i.id,
       productId: i.productId,
       quantityUnits: Number(i.quantity),
       weightKg: Number(i.weightKg),
+      orderedWeightKg: i.orderedWeightKg !== null && i.orderedWeightKg !== undefined ? Number(i.orderedWeightKg) : undefined,
+      actualWeightKg: i.actualWeightKg !== null && i.actualWeightKg !== undefined ? Number(i.actualWeightKg) : undefined,
       unitPriceKes: Number(i.unitPriceKes),
       lineTotalKes: Number(i.lineTotalKes),
       taxCategory: i.taxCategory === 'VAT_16' ? 'VAT_16' : 'EXEMPT',
@@ -237,6 +246,8 @@ export function mapBootstrapResponse(raw: Record<string, unknown[]>): ApiBootstr
     creditFlagReason: o.creditFlagReason ?? undefined,
     overrideApprovedBy: o.overrideApprovedBy ?? undefined,
     etimsControlCode: o.etimsControlCode ?? undefined,
+    catchWeightRecordedAt: o.catchWeightRecordedAt ?? undefined,
+    catchWeightByName: o.catchWeightByName ?? undefined,
     notes: o.notes ?? undefined,
   }));
 
@@ -425,6 +436,47 @@ export function mapBootstrapResponse(raw: Record<string, unknown[]>): ApiBootstr
     newValue: a.newValue ?? undefined,
   }));
 
+  const mpesaC2bInbox: MpesaC2bTransactionItem[] = (raw.mpesaC2bInbox ?? []).map((c: any) => ({
+    id: c.id,
+    transId: c.transId,
+    transTime: c.transTime,
+    transAmount: Number(c.transAmount),
+    businessShortCode: c.businessShortCode,
+    billRefNumber: c.billRefNumber,
+    msisdn: c.msisdn,
+    payerName: c.payerName,
+    status: c.status === 'MATCHED' ? 'MATCHED' : c.status === 'IGNORED' ? 'IGNORED' : 'UNMATCHED',
+    matchedCustomerId: c.matchedCustomerId ?? undefined,
+    matchedOrderId: c.matchedOrderId ?? undefined,
+    paymentId: c.paymentId ?? undefined,
+    matchedByName: c.matchedByName ?? undefined,
+    matchedAt: c.matchedAt ?? undefined,
+    createdAt: c.createdAt,
+  }));
+
+  const orderGuideItems: CustomerOrderGuideItem[] = (raw.orderGuideItems ?? []).map((g: any) => ({
+    id: g.id,
+    customerId: g.customerId,
+    productId: g.productId,
+    defaultQuantityUnits: Number(g.defaultQuantityUnits),
+    parLevelKg: Number(g.parLevelKg),
+    notes: g.notes ?? undefined,
+  }));
+
+  const coldRoomReadings: ColdRoomReading[] = (raw.coldRoomReadings ?? []).map((r: any) => ({
+    id: r.id,
+    coldRoomId: r.coldRoomId,
+    tempC: Number(r.tempC),
+    targetTempC: Number(r.targetTempC),
+    humidityPct: Number(r.humidityPct),
+    isExcursion: Boolean(r.isExcursion),
+    recordedBy: r.recordedByName,
+    acknowledgedBy: r.acknowledgedByName ?? undefined,
+    acknowledgedAt: r.acknowledgedAt ?? undefined,
+    triageNote: r.triageNote ?? undefined,
+    recordedAt: r.recordedAt,
+  }));
+
   return {
     branches,
     coldRooms,
@@ -440,10 +492,13 @@ export function mapBootstrapResponse(raw: Record<string, unknown[]>): ApiBootstr
     deliveries,
     payments,
     mpesaRequests,
+    mpesaC2bInbox,
     expenses,
     staffUsers,
     approvals,
     auditLog,
+    orderGuideItems,
+    coldRoomReadings,
   };
 }
 
@@ -501,6 +556,52 @@ export const victoriaApi = {
     apiRequest(`/orders/${orderId}/status`, {
       method: 'PATCH',
       body: JSON.stringify({ status: mapOrderStatusToApi(status) }),
+    }),
+  recordOrderCatchWeight: (
+    orderId: string,
+    body: { lines: { orderItemId: string; actualWeightKg: number }[]; notes?: string }
+  ) =>
+    apiRequest(`/orders/${orderId}/catch-weight`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  queryMpesaStkStatus: (stkId: string) =>
+    apiRequest(`/payments/mpesa/stk-push/${stkId}/query`, { method: 'POST' }),
+  matchMpesaC2b: (
+    c2bId: string,
+    body: { customerId: string; orderId?: string; note?: string }
+  ) =>
+    apiRequest(`/payments/mpesa/c2b-inbox/${c2bId}/match`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  simulateMpesaC2b: (body: {
+    billRefNumber: string;
+    payerName: string;
+    msisdn: string;
+    amountKes: number;
+  }) =>
+    apiRequest('/payments/mpesa/c2b-simulate', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  saveCustomerOrderGuide: (
+    customerId: string,
+    items: {
+      productId: string;
+      defaultQuantityUnits: number;
+      parLevelKg: number;
+      notes?: string;
+    }[]
+  ) =>
+    apiRequest(`/customers/${customerId}/order-guide`, {
+      method: 'PUT',
+      body: JSON.stringify({ items }),
+    }),
+  acknowledgeColdRoomReading: (readingId: string, triageNote: string) =>
+    apiRequest(`/stock/cold-rooms/readings/${readingId}/acknowledge`, {
+      method: 'PATCH',
+      body: JSON.stringify({ triageNote }),
     }),
   recordWastage: (body: unknown) =>
     apiRequest('/stock/wastage', { method: 'POST', body: JSON.stringify(body) }),

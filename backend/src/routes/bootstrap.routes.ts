@@ -82,6 +82,14 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
         : Promise.resolve([]),
     ]);
 
+    const [orderGuideItems, coldRoomReadings, mpesaC2bInbox] = await Promise.all([
+      prisma.customerOrderGuideItem.findMany({ orderBy: { updatedAt: 'desc' } }),
+      prisma.coldRoomReading.findMany({ orderBy: { recordedAt: 'desc' }, take: 150 }),
+      canSeePayments
+        ? prisma.mpesaC2bTransaction.findMany({ orderBy: { createdAt: 'desc' }, take: 40 })
+        : Promise.resolve([]),
+    ]);
+
     const sanitizedProducts = products.map((p) => ({
       ...p,
       standardCostPerKg: canSeeProfit ? p.standardCostPerKg : undefined,
@@ -102,10 +110,13 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
       deliveries,
       payments,
       mpesaRequests,
+      mpesaC2bInbox,
       approvals,
       expenses,
       staffUsers,
       auditLog,
+      orderGuideItems,
+      coldRoomReadings,
     });
   } catch (err) {
     next(err);

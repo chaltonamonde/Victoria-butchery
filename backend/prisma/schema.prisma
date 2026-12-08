@@ -165,6 +165,7 @@ model ColdRoom {
   grns         GoodsReceivedNote[]
   runs         ProcessingRun[]
   wastages     WastageAdjustment[]
+  readings     ColdRoomReading[]
 }
 
 model Product {
@@ -187,6 +188,7 @@ model Product {
   tierPrices        ProductTierPrice[]
   batches           StockBatch[]
   orderItems        OrderItem[]
+  orderGuideItems   CustomerOrderGuideItem[]
   poItems           PurchaseOrderItem[]
   processingInputs  ProcessingRun[]     @relation("RawInputProduct")
   processingOutputs ProcessingOutput[]
@@ -254,6 +256,7 @@ model Customer {
   orders            Order[]
   payments          PaymentRecord[]
   dispatches        DeliveryDispatch[]
+  orderGuideItems   CustomerOrderGuideItem[]
 }
 
 model Order {
@@ -267,11 +270,13 @@ model Order {
   totalKes           Decimal     @db.Decimal(14, 2)
   creditFlagReason   String?
   overrideApprovedBy String?
-  etimsControlCode   String?
-  etimsMetadata      Json?
-  notes              String?
-  createdAt          DateTime    @default(now())
-  updatedAt          DateTime    @updatedAt
+  etimsControlCode      String?
+  etimsMetadata         Json?
+  notes                 String?
+  catchWeightRecordedAt DateTime?
+  catchWeightByName     String?
+  createdAt             DateTime    @default(now())
+  updatedAt             DateTime    @updatedAt
 
   customerId         String
   customer           Customer    @relation(fields: [customerId], references: [id])
@@ -286,13 +291,15 @@ model Order {
 }
 
 model OrderItem {
-  id           String      @id @default(cuid())
-  quantity     Decimal     @db.Decimal(12, 3)
-  weightKg     Decimal     @db.Decimal(12, 3)
-  unitPriceKes Decimal     @db.Decimal(14, 2)
-  lineTotalKes Decimal     @db.Decimal(14, 2)
-  taxCategory  TaxCategory
-  vatKes       Decimal     @db.Decimal(14, 2)
+  id              String      @id @default(cuid())
+  quantity        Decimal     @db.Decimal(12, 3)
+  weightKg        Decimal     @db.Decimal(12, 3)
+  orderedWeightKg Decimal?    @db.Decimal(12, 3)
+  actualWeightKg  Decimal?    @db.Decimal(12, 3)
+  unitPriceKes    Decimal     @db.Decimal(14, 2)
+  lineTotalKes    Decimal     @db.Decimal(14, 2)
+  taxCategory     TaxCategory
+  vatKes          Decimal     @db.Decimal(14, 2)
 
   orderId      String
   order        Order       @relation(fields: [orderId], references: [id], onDelete: Cascade)
@@ -549,4 +556,60 @@ model MpesaStkRequest {
 
   @@index([customerId, createdAt])
 }
+
+model MpesaC2bTransaction {
+  id                String    @id @default(cuid())
+  transId           String    @unique
+  transTime         String
+  transAmount       Decimal   @db.Decimal(14, 2)
+  businessShortCode String
+  billRefNumber     String
+  msisdn            String
+  payerName         String
+  status            String    @default("UNMATCHED") // UNMATCHED | MATCHED | IGNORED
+  matchedCustomerId String?
+  matchedOrderId    String?
+  paymentId         String?
+  matchedByName     String?
+  matchedAt         DateTime?
+  rawPayload        Json?
+  createdAt         DateTime  @default(now())
+
+  @@index([status, createdAt])
+}
+
+model CustomerOrderGuideItem {
+  id                   String   @id @default(cuid())
+  customerId           String
+  productId            String
+  defaultQuantityUnits Decimal  @db.Decimal(12, 3)
+  parLevelKg           Decimal  @db.Decimal(12, 3)
+  notes                String?
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  customer             Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  product              Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@unique([customerId, productId])
+}
+
+model ColdRoomReading {
+  id                 String    @id @default(cuid())
+  coldRoomId         String
+  tempC              Decimal   @db.Decimal(5, 2)
+  targetTempC        Decimal   @db.Decimal(5, 2)
+  humidityPct        Int
+  isExcursion        Boolean   @default(false)
+  recordedByName     String
+  acknowledgedByName String?
+  acknowledgedAt     DateTime?
+  triageNote         String?
+  recordedAt         DateTime  @default(now())
+
+  coldRoom           ColdRoom  @relation(fields: [coldRoomId], references: [id], onDelete: Cascade)
+
+  @@index([coldRoomId, recordedAt])
+}
+
 

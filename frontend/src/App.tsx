@@ -95,12 +95,14 @@ function AppContent() {
     return (
       <div
         className="min-h-screen flex flex-col items-center justify-center gap-4 px-4"
-        style={{ backgroundColor: 'var(--vb-bg)', color: 'var(--vb-text)' }}
+        style={{ backgroundColor: 'var(--vb-backdrop)', color: 'var(--vb-text)' }}
       >
-        <VictoriaCrest size={56} />
-        <p className="text-xs uppercase tracking-[0.2em]" style={{ color: 'var(--vb-gold)' }}>
-          Verifying Victoria Butchery Session...
-        </p>
+        <div className="vb-shell-frame rounded-3xl px-8 py-7 flex flex-col items-center gap-3">
+          <VictoriaCrest size={52} />
+          <p className="text-xs font-semibold uppercase tracking-[0.18em]" style={{ color: 'var(--vb-accent-strong)' }}>
+            Verifying Victoria Butchery Session...
+          </p>
+        </div>
       </div>
     );
   }

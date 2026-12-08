@@ -4,18 +4,24 @@ import {
   ArrowUpRight,
   BadgeCheck,
   Check,
+  ChevronRight,
   CreditCard,
   DollarSign,
   Factory,
+  FileText,
   Lock,
+  Minus,
   Package,
+  Plus,
   ShieldAlert,
   ShoppingBag,
   Snowflake,
   TrendingUp,
+  Truck,
   Wallet,
   X,
 } from 'lucide-react';
+import { useMemo, useState } from 'react';
 import { useVictoriaStore } from '../../store/storeContext';
 import {
   daysUntil,
@@ -23,10 +29,44 @@ import {
   formatKg,
   formatNairobiTime,
   ORDER_STATUS_META,
+  TIER_LABELS,
 } from '../../utils/formatters';
 import { AnimatedNumber } from '../ui/AnimatedNumber';
-import { ColdRoomSparkline, StatusPill } from '../ui/MotionPrimitives';
+import {
+  ColdRoomSparkline,
+  MiniBarChart,
+  MiniDotLineChart,
+  MiniRangeChart,
+  SegmentedGauge,
+  StatusPill,
+} from '../ui/MotionPrimitives';
 import { SupplyChainPulse } from './SupplyChainPulse';
+
+function getCityShortCode(cityOrBranch?: string): string {
+  const s = (cityOrBranch ?? '').toLowerCase();
+  if (s.includes('nairobi')) return 'NBO';
+  if (s.includes('kisumu')) return 'KSM';
+  if (s.includes('eldoret')) return 'ELD';
+  if (s.includes('mombasa')) return 'MBA';
+  return 'NKR';
+}
+
+function getOrderCompletionPct(status: string): number {
+  switch (status) {
+    case 'pending_credit_override':
+      return 15;
+    case 'approved':
+      return 35;
+    case 'packing':
+      return 60;
+    case 'dispatched':
+      return 82;
+    case 'delivered':
+      return 100;
+    default:
+      return 0;
+  }
+}
 
 export function RoleDashboard() {
   const {
@@ -38,6 +78,7 @@ export function RoleDashboard() {
     stockBatches,
     customers,
     orders,
+    deliveries,
     processingRuns,
     suppliers,
     purchaseOrders,
@@ -45,11 +86,18 @@ export function RoleDashboard() {
     auditLog,
     resolveApproval,
     setActiveModule,
+    openDocument,
     getCustomer,
+    getBranch,
     getProduct,
   } = useVictoriaStore();
 
+  const [selectedOrderId, setSelectedOrderId] = useState<string>('');
+  const [mapZoom, setMapZoom] = useState<1 | 1.15>(1);
+
   const totalColdKg = stockBatches.reduce((s, b) => s + b.remainingKg, 0);
+  const totalCapacityKg = coldRooms.reduce((s, c) => s + c.capacityKg, 0);
+  const coldFillPct = totalCapacityKg > 0 ? Math.min(100, (totalColdKg / totalCapacityKg) * 100) : 0;
   const totalReservedKg = stockBatches.reduce((s, b) => s + b.reservedKg, 0);
   const totalStockValueKes = stockBatches.reduce(
     (s, b) => s + b.remainingKg * b.unitCostPerKg,
@@ -63,18 +111,23 @@ export function RoleDashboard() {
   const avgYieldPct =
     processingRuns.length > 0
       ? processingRuns.reduce((s, r) => s + r.yieldPercent, 0) / processingRuns.length
-      : 0;
+      : coldFillPct;
 
-  // Simulated branch P&L breakdown (strictly visible only to Finance & Admin!)
-  const branchPnl = [
-    { name: 'Nakuru Plant & Flagship', revKes: 1985000, marginPct: 24.8 },
-    { name: 'Nairobi CBD & Kilimani', revKes: 2420000, marginPct: 22.1 },
-    { name: 'Mombasa Coastal Hub', revKes: 1180000, marginPct: 20.4 },
-    { name: 'Kisumu & Eldoret Depots', revKes: 940000, marginPct: 19.6 },
-  ];
+  // Simulated branch P&L breakdown (strictly visible only to Finance & Admin)
+  const branchPnl = useMemo(
+    () => [
+      { name: 'Nakuru Plant & Flagship', revKes: 1985000, marginPct: 24.8 },
+      { name: 'Nairobi CBD & Kilimani', revKes: 2420000, marginPct: 22.1 },
+      { name: 'Mombasa Coastal Hub', revKes: 1180000, marginPct: 20.4 },
+      { name: 'Kisumu & Eldoret Depots', revKes: 940000, marginPct: 19.6 },
+    ],
+    []
+  );
   const companyGrossProfitKes = 1482400;
 
-  const expiringBatches = stockBatches.filter((b) => daysUntil(b.expiryDate) <= 4 && b.remainingKg > 0);
+  const expiringBatches = stockBatches.filter(
+    (b) => daysUntil(b.expiryDate) <= 4 && b.remainingKg > 0
+  );
   const lowStockProducts = products.filter((p) => {
     const kg = stockBatches
       .filter((b) => b.productId === p.id)
@@ -87,7 +140,53 @@ export function RoleDashboard() {
     (a) => role === 'admin' || a.requiredRole === role
   );
 
-  // Role-specific KPI cards (strictly enforces role visibility!)
+  // Real data series for KPI mini charts
+  const coldRoomFillSeries = useMemo(() => {
+    const list = coldRooms.slice(0, 5).map((cr) => {
+      const kg = stockBatches
+        .filter((b) => b.coldRoomId === cr.id)
+        .reduce((s, b) => s + b.remainingKg, 0);
+      return cr.capacityKg > 0 ? Math.max(15, Math.round((kg / cr.capacityKg) * 100)) : 20;
+    });
+    return {
+      values: list.length > 0 ? list : [40, 62, 55, 78, 86],
+      labels: coldRooms.slice(0, 5).map((c) => c.name.slice(0, 2).toUpperCase()),
+    };
+  }, [coldRooms, stockBatches]);
+
+  const orderTotalsSeries = useMemo(() => {
+    const vals = orders
+      .slice(0, 6)
+      .map((o) => Math.max(1, Math.round(o.totalKes / 1000)))
+      .reverse();
+    return vals.length >= 2 ? vals : [85, 110, 96, 145, 132, 168];
+  }, [orders]);
+
+  // Featured order for Bento cards
+  const featuredOrder = orders.find((o) => o.id === selectedOrderId) ?? orders[0];
+  const featuredCustomer = featuredOrder ? getCustomer(featuredOrder.customerId) : undefined;
+  const featuredBranch = featuredOrder ? getBranch(featuredOrder.branchId) : undefined;
+  const featuredDispatch = featuredOrder
+    ? deliveries.find((d) => d.orderId === featuredOrder.id)
+    : deliveries[0];
+  const featuredOrderWeightKg =
+    featuredOrder?.items.reduce((s, i) => s + i.weightKg, 0) ?? 0;
+  const featuredOrderCompletion = featuredOrder
+    ? getOrderCompletionPct(featuredOrder.status)
+    : 0;
+
+  // Corridor hubs derived cleanly from real branches + deliveries
+  const corridorCities = ['Eldoret', 'Kisumu', 'Nakuru', 'Nairobi', 'Mombasa'];
+  const activeDispatchCities = new Set(
+    deliveries
+      .filter((d) => d.status === 'in_transit' || d.status === 'staged')
+      .map((d) => d.destinationCity)
+  );
+  if (featuredCustomer?.city) {
+    activeDispatchCities.add(featuredCustomer.city);
+  }
+
+  // Role-specific KPI cards (strictly enforces role visibility)
   const kpiCards = (() => {
     if (role === 'finance' || role === 'admin') {
       return [
@@ -95,33 +194,33 @@ export function RoleDashboard() {
           label: role === 'admin' ? 'Company Gross Profit (MTD)' : 'Net Gross Margin (MTD)',
           value: companyGrossProfitKes,
           format: (v: number) => formatKes(v),
-          sub: '22.7% avg across Nakuru & 4 branches',
+          sub: '22.7% avg across Nakuru & 4 hubs',
           icon: TrendingUp,
-          tone: 'gold' as const,
+          chart: 'bar' as const,
         },
         {
           label: 'Customer Receivables',
           value: totalReceivablesKes,
           format: (v: number) => formatKes(v),
-          sub: `${customers.filter((c) => c.overdueDays > 30).length} account >30d hard-locked`,
+          sub: `${customers.filter((c) => c.overdueDays > 30).length} account >30d locked`,
           icon: Wallet,
-          tone: 'warning' as const,
+          chart: 'dot' as const,
         },
         {
           label: 'Supplier Payables',
           value: totalPayablesKes,
           format: (v: number) => formatKes(v),
-          sub: `${suppliers.length} Rift Valley livestock suppliers`,
+          sub: `${suppliers.length} Rift Valley partner(s)`,
           icon: DollarSign,
-          tone: 'info' as const,
+          chart: 'range' as const,
         },
         {
-          label: 'Cold-Room Stock Valuation',
+          label: 'Cold-Room Stock Value',
           value: totalStockValueKes,
           format: (v: number) => formatKes(v),
-          sub: `${formatKg(totalColdKg, 0)} chilled & frozen inventory`,
+          sub: `${formatKg(totalColdKg, 0)} chilled & frozen`,
           icon: Snowflake,
-          tone: 'success' as const,
+          chart: 'bar' as const,
         },
       ];
     }
@@ -129,20 +228,20 @@ export function RoleDashboard() {
     if (role === 'ops') {
       return [
         {
-          label: 'Nakuru & Branch Stock On Hand',
+          label: 'Nakuru & Branch Stock',
           value: totalColdKg,
           format: (v: number) => formatKg(v, 0),
-          sub: `${formatKg(totalReservedKg, 0)} reserved for active orders`,
+          sub: `${formatKg(totalReservedKg, 0)} reserved for orders`,
           icon: Snowflake,
-          tone: 'gold' as const,
+          chart: 'bar' as const,
         },
         {
           label: 'Average Cutting Yield',
           value: avgYieldPct,
           format: (v: number) => `${v.toFixed(1)}%`,
-          sub: `${processingRuns.length} logged runs at Nakuru Plant`,
+          sub: `${processingRuns.length} de-boning run(s)`,
           icon: Factory,
-          tone: 'success' as const,
+          chart: 'range' as const,
         },
         {
           label: 'Active Orders Queue',
@@ -150,15 +249,15 @@ export function RoleDashboard() {
           format: (v: number) => `${Math.round(v)} Orders`,
           sub: `${orders.filter((o) => o.status === 'pending_credit_override').length} held on credit`,
           icon: ShoppingBag,
-          tone: 'warning' as const,
+          chart: 'dot' as const,
         },
         {
-          label: 'Batches Expiring <= 4 Days',
+          label: 'Batches Expiring <= 4d',
           value: expiringBatches.length,
           format: (v: number) => `${Math.round(v)} Batches`,
-          sub: 'FEFO priority dispatch recommended',
+          sub: 'FEFO priority dispatch',
           icon: AlertTriangle,
-          tone: 'danger' as const,
+          chart: 'range' as const,
         },
       ];
     }
@@ -171,17 +270,17 @@ export function RoleDashboard() {
             .filter((p) => p.status !== 'received' && p.status !== 'rejected')
             .reduce((s, p) => s + p.totalKes, 0),
           format: (v: number) => formatKes(v),
-          sub: `${purchaseOrders.filter((p) => p.status === 'pending_finance_approval').length} awaiting Finance (>KSh 250k)`,
+          sub: `${purchaseOrders.filter((p) => p.status === 'pending_finance_approval').length} awaiting Finance (>250k)`,
           icon: Package,
-          tone: 'gold' as const,
+          chart: 'bar' as const,
         },
         {
           label: 'Reorder Alerts',
           value: lowStockProducts.length,
           format: (v: number) => `${Math.round(v)} Cuts Low`,
-          sub: 'Below Nakuru safety stock threshold',
+          sub: 'Below Nakuru safety threshold',
           icon: AlertTriangle,
-          tone: 'warning' as const,
+          chart: 'range' as const,
         },
         {
           label: 'Raw Carcass Stock',
@@ -189,9 +288,9 @@ export function RoleDashboard() {
             .filter((b) => getProduct(b.productId)?.isRawInput)
             .reduce((s, b) => s + b.remainingKg, 0),
           format: (v: number) => formatKg(v, 0),
-          sub: 'Beef sides, Baringo goats & Dorper lamb',
+          sub: 'Beef sides, Baringo goats & Dorper',
           icon: Snowflake,
-          tone: 'success' as const,
+          chart: 'dot' as const,
         },
         {
           label: 'Active Suppliers',
@@ -199,186 +298,124 @@ export function RoleDashboard() {
           format: (v: number) => `${Math.round(v)} Partners`,
           sub: 'Nakuru, Naivasha, Baringo & Eldoret',
           icon: BadgeCheck,
-          tone: 'info' as const,
+          chart: 'bar' as const,
         },
       ];
     }
 
-    // Cashier
     return [
       {
-        label: 'Orders Ready / Awaiting Release',
+        label: 'Orders Ready / Staging',
         value: orders.filter((o) => o.status === 'approved' || o.status === 'packing').length,
         format: (v: number) => `${Math.round(v)} Orders`,
-        sub: 'Check customer balance before release',
+        sub: 'Check balance before release',
         icon: ShoppingBag,
-        tone: 'gold' as const,
+        chart: 'bar' as const,
       },
       {
         label: 'Overdue Locked Accounts',
         value: customers.filter((c) => c.overdueDays > 30).length,
-        format: (v: number) => `${Math.round(v)} Hard-Locked`,
-        sub: '>30 days overdue — cash/M-Pesa only',
+        format: (v: number) => `${Math.round(v)} Locked`,
+        sub: '>30d overdue — M-Pesa/Cash only',
         icon: Lock,
-        tone: 'danger' as const,
+        chart: 'range' as const,
       },
       {
         label: 'Active Order Book Today',
         value: totalOrderBookKes,
         format: (v: number) => formatKes(v),
-        sub: 'Includes VAT on value-added packs',
+        sub: 'Includes 16% VAT on packs',
         icon: CreditCard,
-        tone: 'info' as const,
+        chart: 'dot' as const,
       },
       {
         label: 'Branches Connected',
         value: branches.length,
-        format: (v: number) => `${Math.round(v)} Locations`,
+        format: (v: number) => `${Math.round(v)} Hubs`,
         sub: 'Nakuru, Nairobi, Kisumu, Eldoret, Mombasa',
         icon: BadgeCheck,
-        tone: 'success' as const,
+        chart: 'bar' as const,
       },
     ];
   })();
 
+  const orderSteps = [
+    {
+      key: 'approved',
+      label: 'Approved',
+      meta: featuredOrder?.paymentMode.toUpperCase() ?? 'CREDIT',
+      done: Boolean(
+        featuredOrder &&
+          ['approved', 'packing', 'dispatched', 'delivered'].includes(featuredOrder.status)
+      ),
+      current: featuredOrder?.status === 'approved' || featuredOrder?.status === 'pending_credit_override',
+    },
+    {
+      key: 'packing',
+      label: 'Packing',
+      meta: formatKg(featuredOrderWeightKg),
+      done: Boolean(
+        featuredOrder && ['packing', 'dispatched', 'delivered'].includes(featuredOrder.status)
+      ),
+      current: featuredOrder?.status === 'packing',
+    },
+    {
+      key: 'dispatched',
+      label: 'Dispatch',
+      meta: featuredDispatch?.vehicleReg.split(' ')[0] ?? 'Reefer',
+      done: Boolean(featuredOrder && ['dispatched', 'delivered'].includes(featuredOrder.status)),
+      current: featuredOrder?.status === 'dispatched',
+    },
+    {
+      key: 'delivered',
+      label: 'Receiving',
+      meta: featuredOrder?.deliveryDate ?? 'Today',
+      done: featuredOrder?.status === 'delivered',
+      current: featuredOrder?.status === 'delivered',
+    },
+  ];
+
   return (
-    <div className="space-y-6">
-      {/* Nakuru Plant Hero Strip */}
-      <section className="vb-card-gold rounded-2xl overflow-hidden relative">
-        <div className="grid grid-cols-1 lg:grid-cols-12">
-          <div className="lg:col-span-8 p-6 flex flex-col justify-between gap-4 relative z-10">
-            <div className="flex flex-wrap items-center gap-2">
-              <StatusPill label="Nakuru Central Processing Plant" tone="gold" pulse />
-              <StatusPill
-                label={`${branches.length} Kenyan Branches Connected`}
-                tone="info"
-              />
-              {!roleMeta.canViewCompanyProfit && (
-                <StatusPill label="Finance P&L Restricted for Role" tone="neutral" />
-              )}
-            </div>
-            <div>
-              <h2 className="font-display text-2xl sm:text-3xl font-semibold leading-snug">
-                Karibu, {roleMeta.userName}
-              </h2>
-              <p className="text-sm mt-1 max-w-2xl" style={{ color: 'var(--vb-text-muted)' }}>
-                {role === 'ops' &&
-                  'Manage Nakuru cutting runs, cold-room integrity, dispatch queues, and wastage approvals (>15 kg). Company-wide profit figures remain hidden per policy.'}
-                {role === 'finance' &&
-                  'Review Nakuru & branch margins, approve Purchase Orders > KSh 250,000, authorize credit overrides, and track receivables. Stock/orders are read-only.'}
-                {role === 'procurement' &&
-                  'Monitor Rift Valley livestock sourcing, raise Purchase Orders, log cold-intake GRNs, and watch reorder alerts.'}
-                {role === 'cashier' &&
-                  'Verify customer balances before dispatch release, process quick counter orders, and protect against >30-day overdue accounts.'}
-                {role === 'admin' &&
-                  'Complete executive command across Nakuru HQ Plant, 4 regional depots, cold-chain yields, approvals, P&L, and immutable audit history.'}
-              </p>
-            </div>
-            <div className="flex flex-wrap gap-2.5 pt-1">
-              {roleMeta.allowedModules.includes('orders') && (
-                <button
-                  type="button"
-                  onClick={() => setActiveModule('orders')}
-                  className="px-4 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-transform hover:scale-[1.01]"
-                  style={{ backgroundColor: 'var(--vb-wine)', color: '#f4e8dc' }}
-                >
-                  Open Orders Queue
-                  <ArrowUpRight className="w-3.5 h-3.5" />
-                </button>
-              )}
-              {roleMeta.allowedModules.includes('stock') && (
-                <button
-                  type="button"
-                  onClick={() => setActiveModule('stock')}
-                  className="px-4 py-2 rounded-xl text-xs font-semibold border inline-flex items-center gap-1.5 cursor-pointer"
-                  style={{
-                    borderColor: 'var(--vb-line-gold)',
-                    backgroundColor: 'var(--vb-gold-soft)',
-                    color: 'var(--vb-gold-bright)',
-                  }}
-                >
-                  Inspect Cold Rooms
-                </button>
-              )}
-              {roleMeta.allowedModules.includes('purchases') && (
-                <button
-                  type="button"
-                  onClick={() => setActiveModule('purchases')}
-                  className="px-4 py-2 rounded-xl text-xs font-semibold border inline-flex items-center gap-1.5 cursor-pointer"
-                  style={{
-                    borderColor: 'var(--vb-line)',
-                    color: 'var(--vb-text)',
-                  }}
-                >
-                  Suppliers &amp; POs
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div className="lg:col-span-4 relative min-h-[190px] lg:min-h-full">
-            <img
-              src="/images/nakuru-plant.jpg"
-              alt="Victoria Butchery Nakuru Central Processing Plant & Cold Rooms"
-              className="absolute inset-0 w-full h-full object-cover"
-            />
-            <div
-              className="absolute inset-0"
-              style={{
-                background:
-                  'linear-gradient(90deg, var(--vb-panel) 0%, rgba(26,13,18,0.28) 55%, rgba(26,13,18,0.68) 100%)',
-              }}
-            />
-            <div className="relative z-10 h-full p-5 flex flex-col justify-end items-end text-right">
-              <div
-                className="px-3 py-2 rounded-xl backdrop-blur-md border text-xs"
-                style={{
-                  backgroundColor: 'rgba(26, 13, 18, 0.78)',
-                  borderColor: 'var(--vb-line-gold)',
-                  color: '#f4e8dc',
-                }}
-              >
-                <p className="font-semibold" style={{ color: '#e7c27c' }}>
-                  Nakuru Chiller A1 · +1.4°C
-                </p>
-                <p className="text-[11px] opacity-85">5 Cold Rooms Online · FEFO Active</p>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Animated KPI Cards */}
-      <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+    <div className="space-y-5">
+      {/* Row 1: KPI Cards with Mini Charts */}
+      <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
         {kpiCards.map((card, i) => {
           const Icon = card.icon;
           return (
             <motion.div
               key={card.label}
-              initial={{ opacity: 0, y: 12 }}
+              initial={{ opacity: 0, y: 8 }}
               animate={{ opacity: 1, y: 0 }}
-              transition={{ delay: i * 0.05 }}
-              className="vb-card vb-card-interactive rounded-2xl p-5"
+              transition={{ delay: i * 0.04, duration: 0.2 }}
+              className="vb-card vb-card-interactive rounded-[20px] p-5 flex flex-col justify-between gap-3"
             >
-              <div className="flex items-start justify-between gap-3">
-                <p className="text-xs font-medium" style={{ color: 'var(--vb-text-muted)' }}>
-                  {card.label}
-                </p>
-                <div
-                  className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0 border"
-                  style={{
-                    backgroundColor: 'var(--vb-gold-soft)',
-                    borderColor: 'var(--vb-line-gold)',
-                    color: 'var(--vb-gold)',
-                  }}
-                >
-                  <Icon className="w-4 h-4" />
-                </div>
-              </div>
-              <p className="font-display text-2xl sm:text-[26px] font-bold mt-2.5 leading-tight">
-                <AnimatedNumber value={card.value} formatter={card.format} />
+              <p className="text-xs font-medium" style={{ color: 'var(--vb-text-muted)' }}>
+                {card.label}
               </p>
-              <p className="text-xs mt-1.5" style={{ color: 'var(--vb-text-soft)' }}>
+
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-9 h-9 vb-icon-circle flex items-center justify-center shrink-0">
+                    <Icon className="w-4 h-4" strokeWidth={1.65} />
+                  </div>
+                  <p className="text-[17px] sm:text-[18px] font-bold tracking-tight whitespace-nowrap tabular-nums">
+                    <AnimatedNumber value={card.value} formatter={card.format} />
+                  </p>
+                </div>
+
+                {card.chart === 'bar' && (
+                  <MiniBarChart values={coldRoomFillSeries.values} labels={coldRoomFillSeries.labels} />
+                )}
+                {card.chart === 'range' && (
+                  <MiniRangeChart
+                    values={coldRoomFillSeries.values}
+                    labels={coldRoomFillSeries.labels}
+                  />
+                )}
+                {card.chart === 'dot' && <MiniDotLineChart values={orderTotalsSeries} />}
+              </div>
+
+              <p className="text-[11px] font-medium truncate" style={{ color: 'var(--vb-text-soft)' }}>
                 {card.sub}
               </p>
             </motion.div>
@@ -386,22 +423,422 @@ export function RoleDashboard() {
         })}
       </section>
 
-      {/* Live 9-stage supply chain */}
+      {/* Row 2: Bento Grid (Package/Account + Yield Gauge | Order Info | Corridor Network Map) */}
+      <section className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+        {/* Left Stack */}
+        <div className="xl:col-span-4 flex flex-col gap-5">
+          {/* Focus Order & Receiver Details Card */}
+          <div className="vb-card rounded-[20px] p-5 space-y-4">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h2 className="text-[15px] font-bold tracking-tight">Batch &amp; Order Details</h2>
+                <p className="text-xs mt-0.5" style={{ color: 'var(--vb-text-muted)' }}>
+                  {featuredCustomer ? TIER_LABELS[featuredCustomer.tier] : 'Cold Chain'} ·{' '}
+                  {featuredOrder ? ORDER_STATUS_META[featuredOrder.status].label : 'Ready'}
+                </p>
+              </div>
+              {!roleMeta.canViewCompanyProfit && (
+                <StatusPill label="Margin Locked" tone="neutral" />
+              )}
+            </div>
+
+            <div className="grid grid-cols-3 gap-2.5">
+              <div className="vb-card-solid rounded-2xl p-3">
+                <p className="text-sm font-bold tabular-nums">{formatKg(featuredOrderWeightKg, 0)}</p>
+                <p className="text-[11px] mt-0.5" style={{ color: 'var(--vb-text-soft)' }}>
+                  Order Weight
+                </p>
+              </div>
+              <div className="vb-card-solid rounded-2xl p-3">
+                <p className="text-sm font-bold tabular-nums">
+                  {featuredOrder?.items.length ?? 0} SKUs
+                </p>
+                <p className="text-[11px] mt-0.5" style={{ color: 'var(--vb-text-soft)' }}>
+                  Cut Lines
+                </p>
+              </div>
+              <div className="vb-card-solid rounded-2xl p-3">
+                <p className="text-sm font-bold tabular-nums">
+                  +
+                  {featuredDispatch
+                    ? featuredDispatch.coldBoxTempC
+                    : coldRooms[0]?.currentTempC ?? 1.4}
+                  °C
+                </p>
+                <p className="text-[11px] mt-0.5" style={{ color: 'var(--vb-text-soft)' }}>
+                  Chiller Temp
+                </p>
+              </div>
+            </div>
+
+            <div
+              className="pt-3 border-t flex items-center justify-between gap-3"
+              style={{ borderColor: 'var(--vb-line)' }}
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div
+                  className="w-10 h-10 rounded-full flex items-center justify-center text-xs font-bold text-white shrink-0"
+                  style={{ backgroundColor: 'var(--vb-charcoal)' }}
+                >
+                  {(featuredCustomer?.name ?? 'VB').slice(0, 2).toUpperCase()}
+                </div>
+                <div className="min-w-0">
+                  <p className="text-[10px] font-semibold uppercase tracking-wider" style={{ color: 'var(--vb-text-soft)' }}>
+                    Customer Account
+                  </p>
+                  <p className="text-xs font-bold truncate">
+                    {featuredCustomer?.name ?? 'Nakuru Counter'}
+                  </p>
+                  <p className="text-[11px] truncate" style={{ color: 'var(--vb-text-muted)' }}>
+                    {featuredCustomer?.phone ?? '+254 712 340 110'}
+                  </p>
+                </div>
+              </div>
+
+              {featuredOrder && (
+                <button
+                  type="button"
+                  onClick={() => openDocument({ kind: 'invoice', orderId: featuredOrder.id })}
+                  title="Preview Branded Tax Invoice"
+                  aria-label="Preview Branded Tax Invoice"
+                  className="w-10 h-10 rounded-full vb-btn-primary inline-flex items-center justify-center shrink-0 cursor-pointer"
+                >
+                  <FileText className="w-4 h-4" strokeWidth={1.75} />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Segmented Radial Operational Gauge (Real Yield % or Cold Fill %) */}
+          <div className="vb-card rounded-[20px] p-5 flex-1 flex flex-col justify-between gap-3">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-[15px] font-bold tracking-tight">
+                {processingRuns.length > 0 ? 'Plant Yield Gauge' : 'Cold-Room Fill Gauge'}
+              </h2>
+              <div className="flex items-center gap-3 text-[11px]" style={{ color: 'var(--vb-text-muted)' }}>
+                <span className="inline-flex items-center gap-1">
+                  <span className="w-2 h-2 rounded-full" style={{ backgroundColor: 'var(--vb-text)' }} />
+                  {processingRuns.length > 0 ? 'Yield' : 'Stocked'}
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="w-2 h-2 rounded-full" style={{ backgroundColor: 'var(--vb-accent)' }} />
+                  Cold Fill
+                </span>
+              </div>
+            </div>
+
+            <SegmentedGauge
+              valuePct={avgYieldPct}
+              centerLabel={`${avgYieldPct.toFixed(1)}%`}
+              subLabel={processingRuns.length > 0 ? 'cut yield avg' : 'cold capacity'}
+            />
+
+            <div className="flex items-center justify-between text-xs pt-1" style={{ color: 'var(--vb-text-muted)' }}>
+              <span>Cold storage occupied: {Math.round(coldFillPct)}%</span>
+              {roleMeta.allowedModules.includes('processing') && (
+                <button
+                  type="button"
+                  onClick={() => setActiveModule('processing')}
+                  className="font-semibold hover:underline cursor-pointer"
+                  style={{ color: 'var(--vb-accent-strong)' }}
+                >
+                  Cutting Runs
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Center: Fulfillment Info Card */}
+        <div className="xl:col-span-4 vb-card rounded-[20px] p-5 flex flex-col justify-between gap-4">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-[15px] font-bold tracking-tight">Order Info</h2>
+            {roleMeta.allowedModules.includes('orders') && (
+              <button
+                type="button"
+                onClick={() => setActiveModule('orders')}
+                className="text-xs font-semibold inline-flex items-center gap-0.5 cursor-pointer hover:underline"
+                style={{ color: 'var(--vb-text-muted)' }}
+              >
+                View more
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-[0.95fr_1.25fr] gap-3 flex-1">
+            {/* Purple Gradient Highlight Sub-Card */}
+            <div
+              className="rounded-2xl p-4 text-white flex flex-col justify-between gap-4"
+              style={{ background: 'var(--vb-accent-gradient)' }}
+            >
+              <div className="flex items-center justify-between text-base font-bold tracking-tight">
+                <span>
+                  {featuredBranch?.city === featuredCustomer?.city
+                    ? 'NKR'
+                    : getCityShortCode(featuredBranch?.city ?? 'Nakuru')}
+                </span>
+                <span className="text-xs font-normal opacity-80">→</span>
+                <span>{getCityShortCode(featuredCustomer?.city)}</span>
+              </div>
+
+              <div className="flex flex-col items-center justify-center py-2 gap-2">
+                <Truck className="w-9 h-9 text-white/95" strokeWidth={1.5} />
+                <div className="w-full h-1 rounded-full bg-white/30 relative overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-white transition-all duration-300"
+                    style={{ width: `${featuredOrderCompletion}%` }}
+                  />
+                </div>
+                <span className="text-[11px] font-medium text-white/90 text-center">
+                  {featuredDispatch ? featuredDispatch.vehicleReg : 'Nakuru Cold Hub'}
+                </span>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 text-[11px] pt-2 border-t border-white/20">
+                <div>
+                  <span className="block text-white/75 text-[10px]">Delivery</span>
+                  <span className="font-semibold whitespace-nowrap">{featuredOrder?.deliveryDate ?? 'Today'}</span>
+                </div>
+                <div className="text-right">
+                  <span className="block text-white/75 text-[10px]">Value</span>
+                  <span className="font-semibold whitespace-nowrap">
+                    {featuredOrder ? formatKes(featuredOrder.totalKes) : '—'}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* White Lifecycle Timeline Card */}
+            <div className="vb-card-solid rounded-2xl p-4 flex flex-col justify-between">
+              <p className="text-sm font-bold tracking-tight truncate">
+                {featuredOrder?.orderNumber ?? 'No Orders'}
+              </p>
+
+              <div className="space-y-3 my-3">
+                {orderSteps.map((step) => (
+                  <div key={step.key} className="flex items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className="w-3 h-3 rounded-full shrink-0 border-2 flex items-center justify-center"
+                        style={{
+                          borderColor:
+                            step.done || step.current
+                              ? 'var(--vb-accent-strong)'
+                              : 'var(--vb-line-strong)',
+                          backgroundColor: step.current
+                            ? 'var(--vb-accent-strong)'
+                            : step.done
+                              ? 'var(--vb-accent-soft)'
+                              : 'transparent',
+                        }}
+                      />
+                      <span
+                        className={`truncate ${step.done || step.current ? 'font-semibold' : ''}`}
+                        style={{
+                          color:
+                            step.done || step.current ? 'var(--vb-text)' : 'var(--vb-text-soft)',
+                        }}
+                      >
+                        {step.label}
+                      </span>
+                    </div>
+                    <span className="text-[10px] font-mono shrink-0" style={{ color: 'var(--vb-text-soft)' }}>
+                      {step.meta}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Completion Bar & Selector */}
+          <div className="vb-card-solid rounded-2xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-semibold">
+              <span
+                className="w-4 h-4 rounded-full border-2 inline-block shrink-0"
+                style={{
+                  borderColor: 'var(--vb-accent-strong)',
+                  background: `conic-gradient(var(--vb-accent-strong) ${featuredOrderCompletion}%, var(--vb-line) 0)`,
+                }}
+              />
+              <span>{featuredOrderCompletion}% Completed</span>
+            </div>
+
+            {orders.length > 0 && (
+              <select
+                aria-label="Select order to inspect"
+                value={featuredOrder?.id ?? ''}
+                onChange={(e) => setSelectedOrderId(e.target.value)}
+                className="text-xs font-semibold bg-transparent cursor-pointer focus:outline-none"
+                style={{ color: 'var(--vb-text-muted)' }}
+              >
+                {orders.slice(0, 8).map((o) => (
+                  <option key={o.id} value={o.id}>
+                    {o.orderNumber}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+        </div>
+
+        {/* Right: Kenya Cold-Chain Corridor Schematic (Strictly Data-Backed) */}
+        <div className="xl:col-span-4 vb-card rounded-[20px] p-5 flex flex-col justify-between gap-3">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h2 className="text-[15px] font-bold tracking-tight">Branch Corridor Network</h2>
+              <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+                Nakuru Central Plant to {branches.length} Kenyan Hubs
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveModule('deliveries')}
+              className="text-xs font-semibold inline-flex items-center gap-0.5 cursor-pointer hover:underline"
+              style={{ color: 'var(--vb-accent-strong)' }}
+            >
+              Dispatch
+              <ArrowUpRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div
+            className="relative rounded-2xl border overflow-hidden h-56 flex items-center justify-center"
+            style={{
+              backgroundColor: 'var(--vb-panel-solid)',
+              borderColor: 'var(--vb-line)',
+            }}
+          >
+            {/* Subtle Nakuru Plant background photo strip */}
+            <img
+              src="/images/nakuru-plant.jpg"
+              alt="Victoria Butchery Nakuru Central Cold Hub"
+              className="absolute inset-0 w-full h-full object-cover opacity-12 pointer-events-none"
+            />
+
+            <svg
+              viewBox="0 0 320 220"
+              className="w-full h-full transition-transform duration-200 relative z-10"
+              style={{ transform: `scale(${mapZoom})` }}
+              aria-label="Nakuru cold-chain regional hub connections"
+            >
+              <defs>
+                <pattern id="vbGrid" width="24" height="24" patternUnits="userSpaceOnUse">
+                  <path
+                    d="M 24 0 L 0 0 0 24"
+                    fill="none"
+                    stroke="var(--vb-line)"
+                    strokeWidth="0.7"
+                  />
+                </pattern>
+              </defs>
+              <rect width="320" height="220" fill="url(#vbGrid)" opacity="0.65" />
+
+              {/* Real Kenyan Hub Corridors radiating from Nakuru HQ (145, 108) */}
+              {[
+                { city: 'Eldoret', x: 75, y: 58, code: 'ELD' },
+                { city: 'Kisumu', x: 48, y: 120, code: 'KSM' },
+                { city: 'Nairobi', x: 196, y: 136, code: 'NBO' },
+                { city: 'Mombasa', x: 248, y: 168, code: 'MBA' },
+              ].map((hub) => {
+                const isActive = activeDispatchCities.has(hub.city);
+                return (
+                  <g key={hub.code}>
+                    <path
+                      d={`M 145 108 Q ${(145 + hub.x) / 2} ${(108 + hub.y) / 2 - 14}, ${hub.x} ${hub.y}`}
+                      fill="none"
+                      stroke={isActive ? 'var(--vb-accent-strong)' : 'var(--vb-line-strong)'}
+                      strokeWidth={isActive ? '2.5' : '1.4'}
+                      strokeDasharray={isActive ? undefined : '4 4'}
+                    />
+                    <circle
+                      cx={hub.x}
+                      cy={hub.y}
+                      r={isActive ? '6' : '4.5'}
+                      fill={isActive ? 'var(--vb-accent-strong)' : 'var(--vb-text-muted)'}
+                    />
+                    <text
+                      x={hub.x + 8}
+                      y={hub.y + 4}
+                      fontSize="10"
+                      fontWeight="700"
+                      fill="var(--vb-text)"
+                    >
+                      {hub.code}
+                    </text>
+                  </g>
+                );
+              })}
+
+              {/* Nakuru Central Plant Node */}
+              <circle cx="145" cy="108" r="10" fill="var(--vb-accent-soft)" />
+              <circle cx="145" cy="108" r="6" fill="var(--vb-charcoal)" />
+              <text x="158" y="102" fontSize="10.5" fontWeight="800" fill="var(--vb-text)">
+                NKR HQ
+              </text>
+            </svg>
+
+            {/* Zoom +/- Controls */}
+            <div className="absolute bottom-3 right-3 z-20 flex flex-col gap-1.5">
+              <button
+                type="button"
+                aria-label="Zoom in hub map"
+                onClick={() => setMapZoom(1.15)}
+                className="w-7 h-7 rounded-full border flex items-center justify-center cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--vb-bg)',
+                  borderColor: 'var(--vb-line-strong)',
+                  color: 'var(--vb-text)',
+                }}
+              >
+                <Plus className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                aria-label="Reset hub map zoom"
+                onClick={() => setMapZoom(1)}
+                className="w-7 h-7 rounded-full border flex items-center justify-center cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--vb-bg)',
+                  borderColor: 'var(--vb-line-strong)',
+                  color: 'var(--vb-text)',
+                }}
+              >
+                <Minus className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-bold tabular-nums">
+              {deliveries.length} Dispatch(es) · {corridorCities.length} Hubs
+            </span>
+            <StatusPill
+              label={`Chiller A1: +${coldRooms[0]?.currentTempC ?? 1.4}°C`}
+              tone="success"
+              pulse
+            />
+          </div>
+        </div>
+      </section>
+
+      {/* Row 3: Interactive 9-Stage Supply Chain */}
       <SupplyChainPulse />
 
-      {/* Main Split Grid: Approvals & Role Specifics */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
+      {/* Row 4: Manager Approval Inbox & Telemetry / Queue */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
         {/* Left 7 cols */}
-        <div className="xl:col-span-7 space-y-6">
-          {/* Actionable Approval Queue */}
-          <section className="vb-card rounded-2xl p-5">
+        <div className="xl:col-span-7 space-y-5">
+          {/* Actionable Approval Inbox */}
+          <section className="vb-card rounded-[20px] p-5">
             <div className="flex items-center justify-between gap-3 mb-4">
-              <div className="flex items-center gap-2">
-                <ShieldAlert className="w-5 h-5" style={{ color: 'var(--vb-gold)' }} />
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-full vb-icon-circle flex items-center justify-center shrink-0">
+                  <ShieldAlert className="w-4 h-4" strokeWidth={1.65} />
+                </div>
                 <div>
-                  <h3 className="font-display text-lg font-semibold">
-                    Manager Approval Inbox
-                  </h3>
+                  <h3 className="text-[15px] font-bold tracking-tight">Manager Approval Inbox</h3>
                   <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
                     POs &gt; KSh 250k, Credit Overrides &amp; Wastage &gt; 15 kg
                   </p>
@@ -415,8 +852,8 @@ export function RoleDashboard() {
 
             {pendingApprovals.length === 0 ? (
               <div
-                className="rounded-xl p-6 text-center border text-sm"
-                style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-text-muted)' }}
+                className="vb-card-solid rounded-2xl p-6 text-center text-sm"
+                style={{ color: 'var(--vb-text-muted)' }}
               >
                 All pending approvals are resolved. Zero blocked workflows.
               </div>
@@ -431,9 +868,8 @@ export function RoleDashboard() {
                   return (
                     <div
                       key={req.id}
-                      className="rounded-xl p-4 border flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                      className="vb-card-solid rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                       style={{
-                        backgroundColor: 'var(--vb-bg-elevated)',
                         borderColor: canAct ? 'var(--vb-line-gold)' : 'var(--vb-line)',
                       }}
                     >
@@ -458,11 +894,11 @@ export function RoleDashboard() {
                           <button
                             type="button"
                             onClick={() => resolveApproval(req.id, 'approved')}
-                            className="px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            className="px-3.5 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
                             style={{
                               backgroundColor: 'var(--vb-success-soft)',
                               color: 'var(--vb-success)',
-                              border: '1px solid rgba(70,196,134,0.35)',
+                              border: '1px solid rgba(20, 122, 80, 0.28)',
                             }}
                           >
                             <Check className="w-3.5 h-3.5" />
@@ -471,11 +907,11 @@ export function RoleDashboard() {
                           <button
                             type="button"
                             onClick={() => resolveApproval(req.id, 'rejected')}
-                            className="px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            className="px-3.5 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
                             style={{
                               backgroundColor: 'var(--vb-danger-soft)',
                               color: 'var(--vb-danger)',
-                              border: '1px solid rgba(228,93,106,0.35)',
+                              border: '1px solid rgba(185, 43, 59, 0.28)',
                             }}
                           >
                             <X className="w-3.5 h-3.5" />
@@ -495,12 +931,12 @@ export function RoleDashboard() {
             )}
           </section>
 
-          {/* Finance/Admin Branch P&L OR Operational Order Snapshot */}
+          {/* Finance/Admin Branch P&L OR Operational Order Queue */}
           {roleMeta.canViewCompanyProfit ? (
-            <section className="vb-card rounded-2xl p-5">
+            <section className="vb-card rounded-[20px] p-5">
               <div className="flex items-center justify-between gap-2 mb-4">
                 <div>
-                  <h3 className="font-display text-lg font-semibold">
+                  <h3 className="text-[15px] font-bold tracking-tight">
                     Profitability by Branch &amp; Hub
                   </h3>
                   <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
@@ -513,24 +949,22 @@ export function RoleDashboard() {
                 {branchPnl.map((row) => (
                   <div key={row.name} className="space-y-1.5">
                     <div className="flex items-center justify-between text-xs">
-                      <span className="font-medium">{row.name}</span>
-                      <span className="tabular-nums font-semibold">
+                      <span className="font-semibold">{row.name}</span>
+                      <span className="tabular-nums font-bold">
                         {formatKes(row.revKes)}{' '}
                         <span style={{ color: 'var(--vb-success)' }}>({row.marginPct}% GP)</span>
                       </span>
                     </div>
                     <div
-                      className="h-2 rounded-full overflow-hidden"
-                      style={{ backgroundColor: 'var(--vb-bg-elevated)' }}
+                      className="h-2.5 rounded-full overflow-hidden"
+                      style={{ backgroundColor: 'var(--vb-panel-solid)' }}
                     >
                       <motion.div
                         initial={{ width: 0 }}
                         animate={{ width: `${Math.min(100, (row.revKes / 2500000) * 100)}%` }}
-                        transition={{ duration: 0.7 }}
+                        transition={{ duration: 0.65 }}
                         className="h-full rounded-full"
-                        style={{
-                          background: 'linear-gradient(90deg, var(--vb-wine), var(--vb-gold))',
-                        }}
+                        style={{ background: 'var(--vb-accent-gradient)' }}
                       />
                     </div>
                   </div>
@@ -538,10 +972,10 @@ export function RoleDashboard() {
               </div>
             </section>
           ) : (
-            <section className="vb-card rounded-2xl p-5">
+            <section className="vb-card rounded-[20px] p-5">
               <div className="flex items-center justify-between mb-4">
                 <div>
-                  <h3 className="font-display text-lg font-semibold">
+                  <h3 className="text-[15px] font-bold tracking-tight">
                     Active Dispatch &amp; Balance Check Queue
                   </h3>
                   <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
@@ -553,7 +987,7 @@ export function RoleDashboard() {
                     type="button"
                     onClick={() => setActiveModule('orders')}
                     className="text-xs font-semibold cursor-pointer hover:underline"
-                    style={{ color: 'var(--vb-gold)' }}
+                    style={{ color: 'var(--vb-accent-strong)' }}
                   >
                     Manage All
                   </button>
@@ -566,14 +1000,10 @@ export function RoleDashboard() {
                   return (
                     <div
                       key={ord.id}
-                      className="p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs"
-                      style={{
-                        backgroundColor: 'var(--vb-bg-elevated)',
-                        borderColor: 'var(--vb-line)',
-                      }}
+                      className="vb-card-solid p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs"
                     >
                       <div>
-                        <p className="font-semibold">
+                        <p className="font-bold">
                           {ord.orderNumber} · {cust?.name}
                         </p>
                         <p style={{ color: 'var(--vb-text-muted)' }}>
@@ -590,12 +1020,12 @@ export function RoleDashboard() {
           )}
         </div>
 
-        {/* Right 5 cols: Cold-Room Telemetry + Live Audit Stream */}
-        <div className="xl:col-span-5 space-y-6">
-          <section className="vb-card rounded-2xl p-5">
+        {/* Right 5 cols */}
+        <div className="xl:col-span-5 space-y-5">
+          <section className="vb-card rounded-[20px] p-5">
             <div className="flex items-center justify-between mb-4">
               <div>
-                <h3 className="font-display text-lg font-semibold">Cold-Room Telemetry</h3>
+                <h3 className="text-[15px] font-bold tracking-tight">Cold-Room Telemetry</h3>
                 <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
                   Nakuru Plant &amp; Nairobi Transit sensors
                 </p>
@@ -612,15 +1042,14 @@ export function RoleDashboard() {
                 return (
                   <div
                     key={cr.id}
-                    className="p-3.5 rounded-xl border"
+                    className="vb-card-solid p-3.5"
                     style={{
-                      backgroundColor: 'var(--vb-bg-elevated)',
-                      borderColor: isOptimal ? 'var(--vb-line)' : 'rgba(234,179,73,0.45)',
+                      borderColor: isOptimal ? 'var(--vb-line)' : 'rgba(154, 91, 0, 0.38)',
                     }}
                   >
                     <div className="flex items-center justify-between gap-2">
                       <div>
-                        <p className="text-xs font-semibold">{cr.name}</p>
+                        <p className="text-xs font-bold">{cr.name}</p>
                         <p className="text-[11px]" style={{ color: 'var(--vb-text-muted)' }}>
                           {formatKg(roomKg, 0)} / {formatKg(cr.capacityKg, 0)} · {cr.humidityPct}% RH
                         </p>
@@ -650,26 +1079,18 @@ export function RoleDashboard() {
             </div>
           </section>
 
-          {/* Live Audit Trail Feed */}
-          <section className="vb-card rounded-2xl p-5">
+          <section className="vb-card rounded-[20px] p-5">
             <div className="flex items-center justify-between mb-3">
-              <h3 className="font-display text-lg font-semibold">Live Audit Trail</h3>
-              <span className="text-[11px]" style={{ color: 'var(--vb-gold)' }}>
+              <h3 className="text-[15px] font-bold tracking-tight">Live Audit Trail</h3>
+              <span className="text-[11px] font-semibold" style={{ color: 'var(--vb-accent-strong)' }}>
                 {auditLog.length} events
               </span>
             </div>
             <div className="space-y-2.5 max-h-64 overflow-y-auto pr-1">
               {auditLog.slice(0, 6).map((entry) => (
-                <div
-                  key={entry.id}
-                  className="p-3 rounded-xl border text-xs"
-                  style={{
-                    backgroundColor: 'var(--vb-bg-elevated)',
-                    borderColor: 'var(--vb-line)',
-                  }}
-                >
+                <div key={entry.id} className="vb-card-solid p-3 text-xs">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold" style={{ color: 'var(--vb-gold)' }}>
+                    <span className="font-bold" style={{ color: 'var(--vb-accent-strong)' }}>
                       {entry.action}
                     </span>
                     <span className="text-[10px]" style={{ color: 'var(--vb-text-soft)' }}>

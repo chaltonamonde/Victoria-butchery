@@ -301,8 +301,7 @@ export function AccountsReportsModule() {
           <button
             type="button"
             onClick={() => openDocument({ kind: 'daily_summary' })}
-            className="px-4 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-            style={{ backgroundColor: 'var(--vb-wine)', color: '#f4e8dc' }}
+            className="px-4 py-2 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
           >
             <FileText className="w-4 h-4" />
             Daily Summary Report (PDF)
@@ -310,8 +309,7 @@ export function AccountsReportsModule() {
           <button
             type="button"
             onClick={handleExportOrdersCsv}
-            className="px-3.5 py-2 rounded-xl text-xs font-semibold border inline-flex items-center gap-1.5 cursor-pointer"
-            style={{ borderColor: 'var(--vb-line-gold)', color: 'var(--vb-gold)' }}
+            className="px-3.5 py-2 text-xs vb-btn-secondary inline-flex items-center gap-1.5 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
             Sales CSV
@@ -319,8 +317,7 @@ export function AccountsReportsModule() {
           <button
             type="button"
             onClick={handleExportAgingCsv}
-            className="px-3.5 py-2 rounded-xl text-xs font-semibold border inline-flex items-center gap-1.5 cursor-pointer"
-            style={{ borderColor: 'var(--vb-line-gold)', color: 'var(--vb-gold)' }}
+            className="px-3.5 py-2 text-xs vb-btn-secondary inline-flex items-center gap-1.5 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
             Aging CSV
@@ -328,8 +325,7 @@ export function AccountsReportsModule() {
           <button
             type="button"
             onClick={handleExportStockCsv}
-            className="px-3.5 py-2 rounded-xl text-xs font-semibold border inline-flex items-center gap-1.5 cursor-pointer"
-            style={{ borderColor: 'var(--vb-line-gold)', color: 'var(--vb-gold)' }}
+            className="px-3.5 py-2 text-xs vb-btn-secondary inline-flex items-center gap-1.5 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
             Stock CSV
@@ -348,7 +344,7 @@ export function AccountsReportsModule() {
               Calculated dynamically from active order books and Nakuru batch unit costs.
             </p>
           </div>
-          <div className="flex flex-wrap gap-1.5 p-1 rounded-xl border" style={{ borderColor: 'var(--vb-line)', backgroundColor: 'var(--vb-bg-elevated)' }}>
+          <div className="flex flex-wrap gap-1.5 p-1 rounded-full border" style={{ borderColor: 'var(--vb-line)', backgroundColor: 'var(--vb-bg-elevated)' }}>
             {([
               { id: 'product', label: 'Per Product' },
               { id: 'customer', label: 'Per Customer' },
@@ -359,10 +355,10 @@ export function AccountsReportsModule() {
                 key={t.id}
                 type="button"
                 onClick={() => setTab(t.id)}
-                className="px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors"
+                className="px-3.5 py-1.5 rounded-full text-xs font-semibold cursor-pointer transition-colors"
                 style={{
-                  backgroundColor: tab === t.id ? 'var(--vb-wine)' : 'transparent',
-                  color: tab === t.id ? '#f4e8dc' : 'var(--vb-text-muted)',
+                  backgroundColor: tab === t.id ? 'var(--vb-accent)' : 'transparent',
+                  color: tab === t.id ? '#ffffff' : 'var(--vb-text-muted)',
                 }}
               >
                 {t.label}
@@ -405,7 +401,7 @@ export function AccountsReportsModule() {
                   transition={{ duration: 0.55 }}
                   className="h-full rounded-full"
                   style={{
-                    background: 'linear-gradient(90deg, var(--vb-wine), var(--vb-gold))',
+                    background: 'var(--vb-accent-gradient)',
                   }}
                 />
               </div>
@@ -427,8 +423,7 @@ export function AccountsReportsModule() {
             <button
               type="button"
               onClick={() => setExpOpen(true)}
-              className="px-4 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-              style={{ backgroundColor: 'var(--vb-wine)', color: '#f4e8dc' }}
+              className="px-4 py-2 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
             >
               <Plus className="w-4 h-4" />
               Log Expense
@@ -552,15 +547,13 @@ export function AccountsReportsModule() {
             <button
               type="button"
               onClick={() => setExpOpen(false)}
-              className="px-4 py-2 rounded-xl border text-xs font-semibold cursor-pointer"
-              style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-text-muted)' }}
+              className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="px-5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
-              style={{ backgroundColor: 'var(--vb-wine)', color: '#f4e8dc' }}
+              className="px-5 py-2 text-xs vb-btn-primary cursor-pointer"
             >
               Save Expense
             </button>

@@ -1,4 +1,4 @@
-import { PaymentMode } from '@prisma/client';
+import { PaymentMode, TaxCategory } from '@prisma/client';
 import { AppError } from '../middleware/errorHandler.js';
 
 export type CreditEvaluation =
@@ -127,4 +127,44 @@ export function calculateProcessingAllocation(params: {
     allocatedOutputs,
   };
 }
+
+export const COLD_CHAIN_TOLERANCE_C = 2.5;
+
+export function isColdRoomExcursion(
+  currentTempC: number,
+  targetTempC: number,
+  toleranceC = COLD_CHAIN_TOLERANCE_C
+): boolean {
+  return Math.abs(currentTempC - targetTempC) > toleranceC;
+}
+
+export function computeCatchWeightLineTotals(params: {
+  orderedWeightKg: number;
+  actualWeightKg: number;
+  unitWeightKg: number;
+  unitPriceKes: number;
+  taxCategory: TaxCategory;
+}): {
+  effectiveQuantity: number;
+  weightKg: number;
+  lineTotalKes: number;
+  vatKes: number;
+  weightDeltaKg: number;
+} {
+  if (params.actualWeightKg <= 0) {
+    throw new AppError(400, 'INVALID_CATCH_WEIGHT', 'Actual weighed kg must be positive.');
+  }
+  const safeUnitKg = Math.max(0.001, params.unitWeightKg);
+  const effectiveQuantity = Number((params.actualWeightKg / safeUnitKg).toFixed(3));
+  const lineTotalKes = Math.round(effectiveQuantity * params.unitPriceKes);
+  const vatKes = params.taxCategory === TaxCategory.VAT_16 ? Math.round(lineTotalKes * 0.16) : 0;
+  return {
+    effectiveQuantity,
+    weightKg: Number(params.actualWeightKg.toFixed(3)),
+    lineTotalKes,
+    vatKes,
+    weightDeltaKg: Number((params.actualWeightKg - params.orderedWeightKg).toFixed(3)),
+  };
+}
+
 

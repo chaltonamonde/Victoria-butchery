@@ -31,11 +31,30 @@ const mpesaState = {
     recordedById: string;
   }>,
   payments: [] as unknown[],
+  c2bTransactions: [] as Array<{
+    id: string;
+    transId: string;
+    transTime: string;
+    transAmount: number;
+    businessShortCode: string;
+    billRefNumber: string;
+    msisdn: string;
+    payerName: string;
+    status: string;
+    matchedCustomerId?: string | null;
+    matchedOrderId?: string | null;
+    paymentId?: string | null;
+    matchedByName?: string | null;
+    matchedAt?: Date | null;
+  }>,
   ledger: [] as unknown[],
   audits: [] as unknown[],
 };
 
 const txMock = {
+  staffUser: {
+    findFirst: vi.fn(async () => ({ id: 'usr-cashier', role: Role.CASHIER })),
+  },
   mpesaStkRequest: {
     findUnique: vi.fn(async ({ where }: { where: { checkoutRequestId: string } }) =>
       mpesaState.stkRequests.find((r) => r.checkoutRequestId === where.checkoutRequestId) ?? null
@@ -51,7 +70,37 @@ const txMock = {
       return row;
     }),
   },
+  mpesaC2bTransaction: {
+    findUnique: vi.fn(async ({ where }: { where: { id?: string; transId?: string } }) => {
+      if (where.id) return mpesaState.c2bTransactions.find((c) => c.id === where.id) ?? null;
+      if (where.transId) return mpesaState.c2bTransactions.find((c) => c.transId === where.transId) ?? null;
+      return null;
+    }),
+    create: vi.fn(
+      async ({
+        data,
+      }: {
+        data: Omit<(typeof mpesaState.c2bTransactions)[number], 'id' | 'status'> & {
+          status?: string;
+        };
+      }) => {
+        const row = {
+          id: `c2b-${mpesaState.c2bTransactions.length + 1}`,
+          status: data.status ?? 'UNMATCHED',
+          ...data,
+        };
+        mpesaState.c2bTransactions.push(row);
+        return row;
+      }
+    ),
+    update: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+      const row = mpesaState.c2bTransactions.find((c) => c.id === where.id)!;
+      Object.assign(row, data);
+      return row;
+    }),
+  },
   customer: {
+    findMany: vi.fn(async () => [mpesaState.customer]),
     findUniqueOrThrow: vi.fn(async () => mpesaState.customer),
     update: vi.fn(async ({ data }: { data: Partial<typeof mpesaState.customer> }) => {
       Object.assign(mpesaState.customer, data);
@@ -88,9 +137,16 @@ vi.mock('../src/lib/prisma.js', () => ({
     },
     mpesaStkRequest: {
       findMany: vi.fn(async () => mpesaState.stkRequests),
-      findUnique: vi.fn(async ({ where }: { where: { checkoutRequestId: string } }) =>
-        mpesaState.stkRequests.find((r) => r.checkoutRequestId === where.checkoutRequestId) ?? null
-      ),
+      findUnique: vi.fn(async ({ where }: { where: { id?: string; checkoutRequestId?: string } }) => {
+        if (where.id) return mpesaState.stkRequests.find((r) => r.id === where.id) ?? null;
+        if (where.checkoutRequestId) {
+          return mpesaState.stkRequests.find((r) => r.checkoutRequestId === where.checkoutRequestId) ?? null;
+        }
+        return null;
+      }),
+    },
+    mpesaC2bTransaction: {
+      findMany: vi.fn(async () => mpesaState.c2bTransactions),
     },
     order: {
       findUniqueOrThrow: vi.fn(async () => ({
@@ -153,6 +209,7 @@ describe('Phase 4 — M-Pesa Daraja STK Push, Callbacks & KRA eTIMS Adapter', ()
     mpesaState.customer.overdueDays = 34;
     mpesaState.stkRequests = [];
     mpesaState.payments = [];
+    mpesaState.c2bTransactions = [];
     mpesaState.ledger = [];
     mpesaState.audits = [];
   });
@@ -299,6 +356,71 @@ describe('Phase 4 — M-Pesa Daraja STK Push, Callbacks & KRA eTIMS Adapter', ()
     expect(Buffer.from(encoded, 'base64').toString('utf8')).toBe(
       '174379sample-passkey20261208103000'
     );
+  });
+
+  it('queries pending Daraja STK Push status and reconciles C2B Paybill slips (auto-match & manual matcher)', async () => {
+    const cashierToken = tokenFor(Role.CASHIER);
+
+    const initRes = await request(app)
+      .post('/api/payments/mpesa/stk-push')
+      .set('Authorization', `Bearer ${cashierToken}`)
+      .send({ customerId: 'cust-1', phoneNumber: '0712345678', amountKes: 50000 });
+
+    const queryRes = await request(app)
+      .post(`/api/payments/mpesa/stk-push/${initRes.body.stkRequest.id}/query`)
+      .set('Authorization', `Bearer ${cashierToken}`);
+    expect(queryRes.status).toBe(200);
+    expect(queryRes.body.status).toBe('PENDING');
+
+    // Unmatched Paybill slip queues into C2B inbox
+    const unmatchedCb = await request(app)
+      .post('/api/payments/mpesa/c2b-confirmation')
+      .send({
+        TransID: 'SBK88TEST1',
+        TransTime: '20261208120000',
+        TransAmount: 60000,
+        BusinessShortCode: '522533',
+        BillRefNumber: 'NAIVAS-RANDOM',
+        MSISDN: '254712345678',
+        FirstName: 'Naivas',
+        LastName: 'Westlands',
+      });
+    expect(unmatchedCb.status).toBe(200);
+    expect(unmatchedCb.body.outcome.status).toBe('UNMATCHED');
+    expect(mpesaState.c2bTransactions).toHaveLength(1);
+
+    // Cashier reconciles unmatched slip manually & replay guard prevents double-match
+    const slipId = mpesaState.c2bTransactions[0].id;
+    const matchRes = await request(app)
+      .post(`/api/payments/mpesa/c2b-inbox/${slipId}/match`)
+      .set('Authorization', `Bearer ${cashierToken}`)
+      .send({ customerId: 'cust-1', note: 'Verified bank desk' });
+    expect(matchRes.status).toBe(200);
+    expect(mpesaState.customer.currentBalanceKes).toBe(140000);
+    expect(mpesaState.payments).toHaveLength(1);
+
+    const doubleMatchRes = await request(app)
+      .post(`/api/payments/mpesa/c2b-inbox/${slipId}/match`)
+      .set('Authorization', `Bearer ${cashierToken}`)
+      .send({ customerId: 'cust-1' });
+    expect(doubleMatchRes.status).toBe(409);
+
+    // Exact code BillRef auto-matches on arrival
+    const autoCb = await request(app)
+      .post('/api/payments/mpesa/c2b-confirmation')
+      .send({
+        TransID: 'SBK88AUTO2',
+        TransTime: '20261208120500',
+        TransAmount: 40000,
+        BusinessShortCode: '522533',
+        BillRefNumber: 'KEY-001',
+        MSISDN: '254712345678',
+        FirstName: 'Naivas',
+      });
+    expect(autoCb.status).toBe(200);
+    expect(autoCb.body.outcome.status).toBe('MATCHED');
+    expect(mpesaState.customer.currentBalanceKes).toBe(100000);
+    expect(mpesaState.payments).toHaveLength(2);
   });
 });
 

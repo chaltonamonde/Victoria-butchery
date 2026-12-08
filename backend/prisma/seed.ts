@@ -639,6 +639,134 @@ async function main() {
     });
   }
 
+  // 8. Customer Order Guides (PAR levels & recurring cuts) — idempotent upsert
+  const ribeyeId = productIds.get('BF-RIBEYE-PRM');
+  const tboneIdGuide = productIds.get('BF-TBONE-SIR');
+  const mbuziId = productIds.get('GT-MBUZI-CUT');
+  const sausageIdGuide = productIds.get('VA-SAUS-1KG');
+  const naivasGuideId = customerIds.get('KEY-001');
+  const quickmartGuideId = customerIds.get('KEY-002');
+  const sarovaGuideId = customerIds.get('CORP-011');
+
+  const guideSeeds = [
+    ...(naivasGuideId && tboneIdGuide
+      ? [{ customerId: naivasGuideId, productId: tboneIdGuide, defaultQuantityUnits: 140, parLevelKg: 280, notes: 'Mon/Thu Nairobi Westlands standing allocation' }]
+      : []),
+    ...(naivasGuideId && sausageIdGuide
+      ? [{ customerId: naivasGuideId, productId: sausageIdGuide, defaultQuantityUnits: 60, parLevelKg: 120, notes: '16% VAT deli packs · 1 kg sealed trays' }]
+      : []),
+    ...(naivasGuideId && mbuziId
+      ? [{ customerId: naivasGuideId, productId: mbuziId, defaultQuantityUnits: 80, parLevelKg: 160, notes: 'Weekend retail counter cut allocation' }]
+      : []),
+    ...(quickmartGuideId && tboneIdGuide
+      ? [{ customerId: quickmartGuideId, productId: tboneIdGuide, defaultQuantityUnits: 90, parLevelKg: 180, notes: 'Kilimani chiller replenishment' }]
+      : []),
+    ...(sarovaGuideId && ribeyeId
+      ? [{ customerId: sarovaGuideId, productId: ribeyeId, defaultQuantityUnits: 45, parLevelKg: 90, notes: 'Aged 14-day banquet fillet & ribeye' }]
+      : []),
+    ...(sarovaGuideId && mbuziId
+      ? [{ customerId: sarovaGuideId, productId: mbuziId, defaultQuantityUnits: 35, parLevelKg: 70, notes: 'Grill restaurant weekend PAR' }]
+      : []),
+  ];
+
+  for (const g of guideSeeds) {
+    await prisma.customerOrderGuideItem.upsert({
+      where: { customerId_productId: { customerId: g.customerId, productId: g.productId } },
+      update: {
+        defaultQuantityUnits: g.defaultQuantityUnits,
+        parLevelKg: g.parLevelKg,
+        notes: g.notes,
+      },
+      create: g,
+    });
+  }
+
+  // 9. Sample Unmatched C2B Paybill Slips (if none seeded yet)
+  const c2bCount = await prisma.mpesaC2bTransaction.count();
+  if (c2bCount === 0) {
+    await prisma.mpesaC2bTransaction.createMany({
+      data: [
+        {
+          transId: 'SBK4P91QRT',
+          transTime: '20261207111500',
+          transAmount: 85000,
+          businessShortCode: '522533',
+          billRefNumber: 'NAIVAS-WSTLND',
+          msisdn: '254722891004',
+          payerName: 'NAIVAS WESTLANDS ACCT',
+          status: 'UNMATCHED',
+        },
+        {
+          transId: 'SBK5M22PLK',
+          transTime: '20261207124000',
+          transAmount: 42500,
+          businessShortCode: '522533',
+          billRefNumber: 'SAROVA-KITCHEN',
+          msisdn: '254720331500',
+          payerName: 'SAROVA WOODLANDS LTD',
+          status: 'UNMATCHED',
+        },
+      ],
+    });
+  }
+
+  // 10. Cold-Room Sensor Readings & Excursion Triage Seed (if none seeded yet)
+  const readingCount = await prisma.coldRoomReading.count();
+  if (readingCount === 0) {
+    const allRooms = await prisma.coldRoom.findMany();
+    const readingRows: {
+      coldRoomId: string;
+      tempC: number;
+      targetTempC: number;
+      humidityPct: number;
+      isExcursion: boolean;
+      recordedByName: string;
+      acknowledgedByName?: string;
+      acknowledgedAt?: Date;
+      triageNote?: string;
+      recordedAt: Date;
+    }[] = [];
+
+    const now = Date.now();
+    for (const room of allRooms) {
+      const target = Number(room.targetTempC);
+      const current = Number(room.currentTempC);
+      const isDispatchC1 = room.name.includes('Dispatch C1');
+
+      readingRows.push(
+        {
+          coldRoomId: room.id,
+          tempC: Number((target - 0.1).toFixed(1)),
+          targetTempC: target,
+          humidityPct: room.humidityPct,
+          isExcursion: false,
+          recordedByName: 'Samuel Kiprop',
+          recordedAt: new Date(now - 6 * 3600 * 1000),
+        },
+        {
+          coldRoomId: room.id,
+          tempC: isDispatchC1 ? Number((target + 3.1).toFixed(1)) : Number((target + 0.2).toFixed(1)),
+          targetTempC: target,
+          humidityPct: room.humidityPct,
+          isExcursion: isDispatchC1,
+          recordedByName: 'Automated Chamber Sensor',
+          recordedAt: new Date(now - 2 * 3600 * 1000),
+        },
+        {
+          coldRoomId: room.id,
+          tempC: current,
+          targetTempC: target,
+          humidityPct: room.humidityPct,
+          isExcursion: Math.abs(current - target) > 2.5,
+          recordedByName: 'Samuel Kiprop',
+          recordedAt: new Date(now - 20 * 60 * 1000),
+        }
+      );
+    }
+
+    await prisma.coldRoomReading.createMany({ data: readingRows });
+  }
+
   console.log('Victoria Butchery PostgreSQL seed complete.');
 }
 
