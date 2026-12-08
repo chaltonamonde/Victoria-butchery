@@ -3,12 +3,13 @@ import {
   Flame,
   Plus,
   Search,
+  SlidersHorizontal,
   Snowflake,
   Thermometer,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useVictoriaStore } from '../../store/storeContext';
-import type { Product, ProductCategory } from '../../types/domain';
+import type { ColdRoom, Product, ProductCategory, StockBatch } from '../../types/domain';
 import {
   CATEGORY_LABELS,
   daysUntil,
@@ -38,6 +39,8 @@ export function StockColdRoomsModule() {
     getTotalStockKg,
     getAvailableStockKg,
     recordWastage,
+    updateColdRoomTelemetry,
+    reconcileStockBatch,
   } = useVictoriaStore();
 
   const [categoryFilter, setCategoryFilter] = useState<'all' | ProductCategory>('all');
@@ -45,6 +48,17 @@ export function StockColdRoomsModule() {
   const [search, setSearch] = useState('');
   const [wastageOpen, setWastageOpen] = useState(false);
   const [catalogModal, setCatalogModal] = useState<{ product: Product | null } | null>(null);
+  const [telemetryRoom, setTelemetryRoom] = useState<ColdRoom | null>(null);
+  const [tempCurrentC, setTempCurrentC] = useState(1.8);
+  const [tempTargetC, setTempTargetC] = useState(1.5);
+  const [humidityPct, setHumidityPct] = useState(84);
+  const [telemetryError, setTelemetryError] = useState<string | null>(null);
+
+  const [reconcileBatch, setReconcileBatch] = useState<StockBatch | null>(null);
+  const [destRoomId, setDestRoomId] = useState('');
+  const [countedKg, setCountedKg] = useState(0);
+  const [reconcileReason, setReconcileReason] = useState('');
+  const [reconcileError, setReconcileError] = useState<string | null>(null);
 
   const [batchId, setBatchId] = useState('');
   const [quantityKg, setQuantityKg] = useState<number>(6);
@@ -93,6 +107,81 @@ export function StockColdRoomsModule() {
     setQuantityKg(6);
   };
 
+  const openTelemetryModal = (room: ColdRoom) => {
+    setTelemetryError(null);
+    setTempCurrentC(room.currentTempC);
+    setTempTargetC(room.targetTempC);
+    setHumidityPct(room.humidityPct);
+    setTelemetryRoom(room);
+  };
+
+  const handleTelemetrySubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!telemetryRoom) return;
+    setTelemetryError(null);
+    if (tempCurrentC < -25 || tempCurrentC > 15 || tempTargetC < -25 || tempTargetC > 15) {
+      setTelemetryError('Temperatures must be between -25°C and +15°C.');
+      return;
+    }
+    if (humidityPct < 30 || humidityPct > 100) {
+      setTelemetryError('Relative humidity must be between 30% and 100%.');
+      return;
+    }
+    const res = updateColdRoomTelemetry({
+      coldRoomId: telemetryRoom.id,
+      currentTempC: tempCurrentC,
+      targetTempC: tempTargetC,
+      humidityPct,
+    });
+    if (!res.ok) {
+      setTelemetryError(res.message);
+      return;
+    }
+    setTelemetryRoom(null);
+  };
+
+  const openReconcileModal = (batch: StockBatch) => {
+    setReconcileError(null);
+    setDestRoomId(batch.coldRoomId);
+    setCountedKg(batch.remainingKg);
+    setReconcileReason('');
+    setReconcileBatch(batch);
+  };
+
+  const handleReconcileSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!reconcileBatch) return;
+    setReconcileError(null);
+    if (reconcileReason.trim().length < 3) {
+      setReconcileError('Enter a brief physical count or transfer reason (3+ chars).');
+      return;
+    }
+    if (countedKg < reconcileBatch.reservedKg) {
+      setReconcileError(
+        `Counted stock cannot be below reserved orders (${formatKg(reconcileBatch.reservedKg)}).`
+      );
+      return;
+    }
+    const deltaKg = countedKg - reconcileBatch.remainingKg;
+    if (deltaKg < -15 && !roleMeta.canApproveWastageOver15kg) {
+      setReconcileError(
+        'Negative write-down > 15 kg requires Ops/Admin sign-off or use Record Wastage.'
+      );
+      return;
+    }
+    const res = reconcileStockBatch({
+      batchId: reconcileBatch.id,
+      coldRoomId: destRoomId,
+      countedRemainingKg: countedKg,
+      reason: reconcileReason,
+    });
+    if (!res.ok) {
+      setReconcileError(res.message);
+      return;
+    }
+    setReconcileBatch(null);
+  };
+
   return (
     <div className="space-y-6">
       {/* Cold Rooms Telemetry Grid */}
@@ -106,11 +195,9 @@ export function StockColdRoomsModule() {
           const isSelected = coldRoomFilter === cr.id;
 
           return (
-            <button
+            <div
               key={cr.id}
-              type="button"
-              onClick={() => setColdRoomFilter(isSelected ? 'all' : cr.id)}
-              className="vb-card vb-card-interactive rounded-2xl p-4 text-left cursor-pointer border"
+              className="vb-card vb-card-interactive rounded-2xl p-4 border flex flex-col justify-between"
               style={{
                 borderColor: isSelected
                   ? 'var(--vb-gold)'
@@ -119,29 +206,55 @@ export function StockColdRoomsModule() {
                     : 'rgba(234,179,73,0.48)',
               }}
             >
-              <div className="flex items-start justify-between gap-2">
-                <span className="text-xs font-semibold leading-snug">{cr.name}</span>
-                <Thermometer
-                  className="w-4 h-4 shrink-0"
-                  style={{ color: isOptimal ? 'var(--vb-success)' : 'var(--vb-warning)' }}
-                />
-              </div>
-              <p
-                className="font-display text-2xl font-bold mt-2 tabular-nums"
-                style={{ color: isOptimal ? 'var(--vb-success)' : 'var(--vb-warning)' }}
+              <button
+                type="button"
+                onClick={() => setColdRoomFilter(isSelected ? 'all' : cr.id)}
+                className="text-left w-full cursor-pointer"
               >
-                {cr.currentTempC > 0 ? `+${cr.currentTempC}` : cr.currentTempC}°C
-              </p>
-              <ColdRoomSparkline
-                targetTempC={cr.targetTempC}
-                currentTempC={cr.currentTempC}
-                isOptimal={isOptimal}
-              />
-              <div className="flex justify-between text-[11px] mt-1" style={{ color: 'var(--vb-text-muted)' }}>
-                <span>{formatKg(usedKg, 0)}</span>
-                <span>{pct}% full</span>
+                <div className="flex items-start justify-between gap-2">
+                  <span className="text-xs font-semibold leading-snug">{cr.name}</span>
+                  <Thermometer
+                    className="w-4 h-4 shrink-0"
+                    style={{ color: isOptimal ? 'var(--vb-success)' : 'var(--vb-warning)' }}
+                  />
+                </div>
+                <p
+                  className="font-display text-2xl font-bold mt-2 tabular-nums"
+                  style={{ color: isOptimal ? 'var(--vb-success)' : 'var(--vb-warning)' }}
+                >
+                  {cr.currentTempC > 0 ? `+${cr.currentTempC}` : cr.currentTempC}°C
+                </p>
+                <ColdRoomSparkline
+                  targetTempC={cr.targetTempC}
+                  currentTempC={cr.currentTempC}
+                  isOptimal={isOptimal}
+                />
+                <div className="flex justify-between text-[11px] mt-1" style={{ color: 'var(--vb-text-muted)' }}>
+                  <span>{formatKg(usedKg, 0)}</span>
+                  <span>{pct}% full · {cr.humidityPct}% RH</span>
+                </div>
+              </button>
+
+              <div
+                className="flex items-center justify-between text-[10px] mt-2 pt-2 border-t"
+                style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-text-soft)' }}
+              >
+                <span>
+                  Target {cr.targetTempC > 0 ? `+${cr.targetTempC}` : cr.targetTempC}°C
+                </span>
+                {roleMeta.canEditStockAndOrders && (
+                  <button
+                    type="button"
+                    onClick={() => openTelemetryModal(cr)}
+                    className="font-semibold inline-flex items-center gap-1 cursor-pointer"
+                    style={{ color: 'var(--vb-gold)' }}
+                  >
+                    <SlidersHorizontal className="w-3 h-3" />
+                    Log Reading
+                  </button>
+                )}
               </div>
-            </button>
+            </div>
           );
         })}
       </section>
@@ -305,6 +418,9 @@ export function StockColdRoomsModule() {
                   <th className="py-3.5 px-4 text-right">Free Stock</th>
                   <th className="py-3.5 px-4 text-right">Cost / kg</th>
                   <th className="py-3.5 px-4">FEFO Expiry</th>
+                  {roleMeta.canEditStockAndOrders && (
+                    <th className="py-3.5 px-4 text-right">Stock Take</th>
+                  )}
                 </tr>
               </thead>
               <tbody>
@@ -364,6 +480,23 @@ export function StockColdRoomsModule() {
                           tone={expDays <= 2 ? 'danger' : expDays <= 5 ? 'warning' : 'success'}
                         />
                       </td>
+                      {roleMeta.canEditStockAndOrders && (
+                        <td className="py-3 px-4 text-right">
+                          <button
+                            type="button"
+                            onClick={() => openReconcileModal(batch)}
+                            className="px-2.5 py-1 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            style={{
+                              borderColor: 'var(--vb-line-gold)',
+                              backgroundColor: 'var(--vb-gold-soft)',
+                              color: 'var(--vb-gold)',
+                            }}
+                          >
+                            <SlidersHorizontal className="w-3 h-3" />
+                            Reconcile
+                          </button>
+                        </td>
+                      )}
                     </tr>
                   );
                 })}
@@ -544,6 +677,208 @@ export function StockColdRoomsModule() {
           onClose={() => setCatalogModal(null)}
         />
       )}
+
+      {/* Cold Room Telemetry Modal */}
+      <ModalShell
+        open={Boolean(telemetryRoom)}
+        onClose={() => setTelemetryRoom(null)}
+        title={`Log Cold-Room Sensor Reading · ${telemetryRoom?.name ?? ''}`}
+        subtitle="Drift above 2.5°C from target automatically triggers an Attention cold-chain alert."
+      >
+        <form onSubmit={handleTelemetrySubmit} className="space-y-4">
+          {telemetryError && (
+            <div
+              className="p-3 rounded-xl border text-xs"
+              style={{
+                backgroundColor: 'var(--vb-danger-soft)',
+                borderColor: 'rgba(228,93,106,0.4)',
+                color: 'var(--vb-danger)',
+              }}
+            >
+              {telemetryError}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs font-semibold mb-1">Current Temp (°C)</label>
+              <input
+                type="number"
+                step={0.1}
+                min={-25}
+                max={15}
+                required
+                value={tempCurrentC}
+                onChange={(e) => setTempCurrentC(Number(e.target.value))}
+                className="w-full px-3 py-2 rounded-xl border text-sm tabular-nums"
+                style={{
+                  backgroundColor: 'var(--vb-bg-elevated)',
+                  borderColor: 'var(--vb-line)',
+                  color: 'var(--vb-text)',
+                }}
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold mb-1">Target Setpoint (°C)</label>
+              <input
+                type="number"
+                step={0.1}
+                min={-25}
+                max={15}
+                required
+                value={tempTargetC}
+                onChange={(e) => setTempTargetC(Number(e.target.value))}
+                className="w-full px-3 py-2 rounded-xl border text-sm tabular-nums"
+                style={{
+                  backgroundColor: 'var(--vb-bg-elevated)',
+                  borderColor: 'var(--vb-line)',
+                  color: 'var(--vb-text)',
+                }}
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold mb-1">Humidity (% RH)</label>
+              <input
+                type="number"
+                step={1}
+                min={30}
+                max={100}
+                required
+                value={humidityPct}
+                onChange={(e) => setHumidityPct(Number(e.target.value))}
+                className="w-full px-3 py-2 rounded-xl border text-sm tabular-nums"
+                style={{
+                  backgroundColor: 'var(--vb-bg-elevated)',
+                  borderColor: 'var(--vb-line)',
+                  color: 'var(--vb-text)',
+                }}
+              />
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setTelemetryRoom(null)}
+              className="px-4 py-2 rounded-xl border text-xs font-semibold cursor-pointer"
+              style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-text-muted)' }}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="px-5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+              style={{ backgroundColor: 'var(--vb-wine)', color: '#f4e8dc' }}
+            >
+              Save Sensor Reading
+            </button>
+          </div>
+        </form>
+      </ModalShell>
+
+      {/* Physical Stock Take / Batch Transfer Modal */}
+      <ModalShell
+        open={Boolean(reconcileBatch)}
+        onClose={() => setReconcileBatch(null)}
+        title={`Physical Stock Take & Transfer · ${reconcileBatch?.batchCode ?? ''}`}
+        subtitle={
+          reconcileBatch
+            ? `Reserved by active orders: ${formatKg(reconcileBatch.reservedKg)} (minimum allowed physical weight).`
+            : ''
+        }
+      >
+        <form onSubmit={handleReconcileSubmit} className="space-y-4">
+          {reconcileError && (
+            <div
+              className="p-3 rounded-xl border text-xs"
+              style={{
+                backgroundColor: 'var(--vb-danger-soft)',
+                borderColor: 'rgba(228,93,106,0.4)',
+                color: 'var(--vb-danger)',
+              }}
+            >
+              {reconcileError}
+            </div>
+          )}
+
+          <div>
+            <label className="block text-xs font-semibold mb-1">Cold Room Location</label>
+            <select
+              value={destRoomId}
+              onChange={(e) => setDestRoomId(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl border text-sm"
+              style={{
+                backgroundColor: 'var(--vb-bg-elevated)',
+                borderColor: 'var(--vb-line)',
+                color: 'var(--vb-text)',
+              }}
+            >
+              {coldRooms.map((cr) => (
+                <option key={cr.id} value={cr.id}>
+                  {cr.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold mb-1">
+              Physical Scale Count (Remaining kg)
+            </label>
+            <input
+              type="number"
+              min={reconcileBatch?.reservedKg ?? 0}
+              step={0.5}
+              required
+              value={countedKg}
+              onChange={(e) => setCountedKg(Number(e.target.value))}
+              className="w-full px-3 py-2 rounded-xl border text-sm tabular-nums"
+              style={{
+                backgroundColor: 'var(--vb-bg-elevated)',
+                borderColor: 'var(--vb-line)',
+                color: 'var(--vb-text)',
+              }}
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold mb-1">Count / Transfer Reason</label>
+            <input
+              type="text"
+              required
+              value={reconcileReason}
+              onChange={(e) => setReconcileReason(e.target.value)}
+              placeholder="e.g. Evening physical stock count & transfer to dispatch chiller"
+              className="w-full px-3 py-2 rounded-xl border text-sm"
+              style={{
+                backgroundColor: 'var(--vb-bg-elevated)',
+                borderColor: 'var(--vb-line)',
+                color: 'var(--vb-text)',
+              }}
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setReconcileBatch(null)}
+              className="px-4 py-2 rounded-xl border text-xs font-semibold cursor-pointer"
+              style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-text-muted)' }}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="px-5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+              style={{ backgroundColor: 'var(--vb-wine)', color: '#f4e8dc' }}
+            >
+              Confirm Stock Take
+            </button>
+          </div>
+        </form>
+      </ModalShell>
     </div>
   );
 }

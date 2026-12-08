@@ -40,6 +40,24 @@ const dbState = {
     taxCategory: TaxCategory.EXEMPT,
     tierPrices: [{ tier: CustomerTier.KEY_SUPERMARKET, priceKes: 1000 }],
   },
+  coldRoom: {
+    id: 'cr-1',
+    branchId: 'br-1',
+    name: 'Chiller 1 — Beef Aging',
+    targetTempC: 1.5,
+    currentTempC: 1.8,
+    humidityPct: 84,
+    status: 'optimal',
+  },
+  coldRoom2: {
+    id: 'cr-2',
+    branchId: 'br-2',
+    name: 'Nairobi Dispatch Cold Room',
+    targetTempC: 2.0,
+    currentTempC: 2.1,
+    humidityPct: 82,
+    status: 'optimal',
+  },
   batch: {
     id: 'bat-1',
     batchCode: 'PRC-RIB-01',
@@ -116,9 +134,22 @@ const txMock = {
   productTierPrice: {
     upsert: vi.fn(async ({ create }: { create: Record<string, unknown> }) => create),
   },
+  coldRoom: {
+    findUniqueOrThrow: vi.fn(async ({ where }: { where: { id: string } }) =>
+      where.id === 'cr-2' ? dbState.coldRoom2 : dbState.coldRoom
+    ),
+    update: vi.fn(async ({ data }: { data: Partial<typeof dbState.coldRoom> }) => {
+      Object.assign(dbState.coldRoom, data);
+      return dbState.coldRoom;
+    }),
+  },
   stockBatch: {
     findMany: vi.fn(async () => [dbState.batch]),
-    findUniqueOrThrow: vi.fn(async () => ({ ...dbState.batch, product: dbState.product })),
+    findUniqueOrThrow: vi.fn(async () => ({
+      ...dbState.batch,
+      product: dbState.product,
+      coldRoom: dbState.coldRoom,
+    })),
     update: vi.fn(async ({ data }: { data: Partial<typeof dbState.batch> }) => {
       Object.assign(dbState.batch, data);
       return dbState.batch;
@@ -245,6 +276,11 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
     dbState.customer.overdueDays = 5;
     dbState.batch.remainingKg = 200;
     dbState.batch.reservedKg = 0;
+    dbState.batch.coldRoomId = 'cr-1';
+    dbState.batch.branchId = 'br-1';
+    dbState.coldRoom.currentTempC = 1.8;
+    dbState.coldRoom.targetTempC = 1.5;
+    dbState.coldRoom.status = 'optimal';
     dbState.order.status = OrderStatus.APPROVED;
     dbState.supplier.payableBalanceKes = 100000;
     dbState.po.status = PurchaseOrderStatus.APPROVED;
@@ -556,6 +592,71 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
       });
     expect(created.status).toBe(201);
     expect(created.body.supplier.code).toBe('SUP-102');
+  });
+
+  it('updates cold room telemetry, enforces reconciliation safety guards, and records supplier settlements', async () => {
+    const opsToken = tokenFor(Role.OPS);
+    const procToken = tokenFor(Role.PROCUREMENT);
+    const finToken = tokenFor(Role.FINANCE);
+    const cashierToken = tokenFor(Role.CASHIER);
+
+    // 1. Cold room telemetry update auto-flags attention on >2.5°C drift
+    const cashierTelemetry = await request(app)
+      .patch('/api/stock/cold-rooms/cr-1')
+      .set('Authorization', `Bearer ${cashierToken}`)
+      .send({ currentTempC: 6.2 });
+    expect(cashierTelemetry.status).toBe(403);
+
+    const hotReading = await request(app)
+      .patch('/api/stock/cold-rooms/cr-1')
+      .set('Authorization', `Bearer ${opsToken}`)
+      .send({ currentTempC: 6.2, humidityPct: 88 });
+    expect(hotReading.status).toBe(200);
+    expect(hotReading.body.coldRoom.status).toBe('attention');
+
+    // 2. Batch reconciliation respects reserved stock and >15 kg write-down role threshold
+    dbState.batch.reservedKg = 40;
+    const belowReserved = await request(app)
+      .post('/api/stock/batches/bat-1/reconcile')
+      .set('Authorization', `Bearer ${opsToken}`)
+      .send({ countedRemainingKg: 35, reason: 'Scale check' });
+    expect(belowReserved.status).toBe(409);
+
+    const procLargeWriteDown = await request(app)
+      .post('/api/stock/batches/bat-1/reconcile')
+      .set('Authorization', `Bearer ${procToken}`)
+      .send({ countedRemainingKg: 170, reason: 'Large write-down attempt' });
+    expect(procLargeWriteDown.status).toBe(403);
+
+    const opsReconciled = await request(app)
+      .post('/api/stock/batches/bat-1/reconcile')
+      .set('Authorization', `Bearer ${opsToken}`)
+      .send({ coldRoomId: 'cr-2', countedRemainingKg: 192, reason: 'Transferred & weighed' });
+    expect(opsReconciled.status).toBe(200);
+    expect(dbState.batch.coldRoomId).toBe('cr-2');
+    expect(dbState.batch.branchId).toBe('br-2');
+    expect(dbState.batch.remainingKg).toBe(192);
+
+    // 3. Supplier payable settlement strictly requires Finance/Admin & rejects overpayment
+    const procPayBlocked = await request(app)
+      .post('/api/purchases/suppliers/sup-1/pay')
+      .set('Authorization', `Bearer ${procToken}`)
+      .send({ amountKes: 50000, method: 'BANK', referenceCode: 'EFT-901' });
+    expect(procPayBlocked.status).toBe(403);
+
+    const overPayBlocked = await request(app)
+      .post('/api/purchases/suppliers/sup-1/pay')
+      .set('Authorization', `Bearer ${finToken}`)
+      .send({ amountKes: 150000, method: 'BANK', referenceCode: 'EFT-901' });
+    expect(overPayBlocked.status).toBe(409);
+
+    const paid = await request(app)
+      .post('/api/purchases/suppliers/sup-1/pay')
+      .set('Authorization', `Bearer ${finToken}`)
+      .send({ amountKes: 40000, method: 'BANK', referenceCode: 'EFT-901' });
+    expect(paid.status).toBe(201);
+    expect(paid.body.supplier.payableBalanceKes).toBe(60000);
+    expect(dbState.createdLedger.length).toBe(1);
   });
 });
 

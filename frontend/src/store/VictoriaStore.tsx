@@ -25,13 +25,16 @@ import {
   type AssignDispatchInput,
   type CreateOrderInput,
   type CreatePOInput,
+  type PaySupplierInput,
   type QuickSaleInput,
+  type ReconcileBatchInput,
   type RecordExpenseInput,
   type RecordGRNInput,
   type RecordPaymentInput,
   type RecordProcessingInput,
   type RecordWastageInput,
   type SendStkPushInput,
+  type UpdateColdRoomInput,
   type UpdateProductPricesInput,
   type VictoriaStoreContextValue,
 } from './storeContext';
@@ -1650,6 +1653,163 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
     [appendAudit, pushToast, roleMeta.canEditStockAndOrders, suppliers.length]
   );
 
+  const paySupplierBalance = useCallback(
+    (input: PaySupplierInput): ActionResult => {
+      if (!roleMeta.canEditFinance) {
+        return {
+          ok: false,
+          message: 'Only Owner / Admin or Finance Manager can settle supplier payables.',
+        };
+      }
+      const target = suppliers.find((s) => s.id === input.supplierId);
+      if (!target) return { ok: false, message: 'Supplier not found.' };
+      if (target.payableBalanceKes <= 0) {
+        return { ok: false, message: `${target.name} has zero outstanding payable balance.` };
+      }
+      if (input.amountKes <= 0 || input.amountKes > target.payableBalanceKes) {
+        return {
+          ok: false,
+          message: `Settlement amount must be between KSh 1 and ${formatKes(target.payableBalanceKes)}.`,
+        };
+      }
+      if (input.referenceCode.trim().length < 2) {
+        return { ok: false, message: 'Enter a bank/M-Pesa payment reference.' };
+      }
+      const newBal = Math.max(0, Number((target.payableBalanceKes - input.amountKes).toFixed(2)));
+      const refCode = input.referenceCode.trim().toUpperCase();
+      setSuppliers((prev) =>
+        prev.map((s) => (s.id === input.supplierId ? { ...s, payableBalanceKes: newBal } : s))
+      );
+
+      appendAudit({
+        module: 'purchases',
+        action: 'SUPPLIER_PAYMENT_RECORDED',
+        summary: `Paid ${target.name} ${formatKes(input.amountKes)} via ${input.method.toUpperCase()} (${refCode}).`,
+        oldValue: `Payable ${formatKes(target.payableBalanceKes)}`,
+        newValue: `Payable ${formatKes(newBal)}`,
+      });
+      pushToast({
+        tone: 'success',
+        title: `Supplier Paid · ${target.name}`,
+        description: `${formatKes(input.amountKes)} (${refCode}) · Remaining ${formatKes(newBal)}`,
+      });
+      return { ok: true, message: refCode };
+    },
+    [appendAudit, pushToast, roleMeta.canEditFinance, suppliers]
+  );
+
+  const updateColdRoomTelemetry = useCallback(
+    (input: UpdateColdRoomInput): ActionResult => {
+      if (!roleMeta.canEditStockAndOrders) {
+        return {
+          ok: false,
+          message: 'Only Admin, Ops, or Procurement can update cold-room telemetry.',
+        };
+      }
+      const target = coldRooms.find((cr) => cr.id === input.coldRoomId);
+      if (!target) return { ok: false, message: 'Cold room not found.' };
+      const nextTargetTemp = input.targetTempC ?? target.targetTempC;
+      const nextStatus: 'optimal' | 'attention' =
+        Math.abs(input.currentTempC - nextTargetTemp) > 2.5 ? 'attention' : 'optimal';
+      setColdRooms((prev) =>
+        prev.map((cr) =>
+          cr.id === input.coldRoomId
+            ? {
+                ...cr,
+                currentTempC: input.currentTempC,
+                targetTempC: nextTargetTemp,
+                humidityPct: input.humidityPct ?? cr.humidityPct,
+                status: nextStatus,
+              }
+            : cr
+        )
+      );
+      appendAudit({
+        module: 'stock',
+        action: 'COLD_ROOM_TELEMETRY_UPDATED',
+        summary: `Logged ${target.name} reading: ${input.currentTempC}°C (target ${nextTargetTemp}°C) · ${nextStatus.toUpperCase()}.`,
+        oldValue: `${target.currentTempC}°C (${target.status})`,
+        newValue: `${input.currentTempC}°C (${nextStatus})`,
+      });
+      pushToast({
+        tone: nextStatus === 'attention' ? 'warning' : 'success',
+        title: `${target.name} Updated`,
+        description: `Temp ${input.currentTempC}°C · Status ${nextStatus.toUpperCase()}`,
+      });
+      return { ok: true, message: nextStatus };
+    },
+    [appendAudit, coldRooms, pushToast, roleMeta.canEditStockAndOrders]
+  );
+
+  const reconcileStockBatch = useCallback(
+    (input: ReconcileBatchInput): ActionResult => {
+      if (!roleMeta.canEditStockAndOrders) {
+        return {
+          ok: false,
+          message: 'Only Admin, Ops, or Procurement can transfer or reconcile stock batches.',
+        };
+      }
+      const batch = stockBatches.find((b) => b.id === input.batchId);
+      if (!batch) return { ok: false, message: 'Stock batch not found.' };
+      if (input.reason.trim().length < 3) {
+        return { ok: false, message: 'Provide a short physical count / transfer reason (3+ chars).' };
+      }
+      const destRoomId = input.coldRoomId || batch.coldRoomId;
+      const destRoom = coldRooms.find((cr) => cr.id === destRoomId);
+      if (!destRoom) return { ok: false, message: 'Destination cold room not found.' };
+
+      const nextRemaining =
+        input.countedRemainingKg !== undefined ? input.countedRemainingKg : batch.remainingKg;
+      if (nextRemaining < batch.reservedKg) {
+        return {
+          ok: false,
+          message: `Counted weight (${formatKg(nextRemaining)}) cannot be below reserved orders (${formatKg(batch.reservedKg)}).`,
+        };
+      }
+      const deltaKg = Number((nextRemaining - batch.remainingKg).toFixed(3));
+      if (deltaKg < -15 && !roleMeta.canApproveWastageOver15kg) {
+        return {
+          ok: false,
+          message: 'Negative stock variance > 15 kg requires Ops/Admin sign-off or Record Wastage.',
+        };
+      }
+      const oldRoom = coldRooms.find((cr) => cr.id === batch.coldRoomId);
+      setStockBatches((prev) =>
+        prev.map((b) =>
+          b.id === input.batchId
+            ? {
+                ...b,
+                coldRoomId: destRoom.id,
+                branchId: destRoom.branchId,
+                remainingKg: Number(nextRemaining.toFixed(3)),
+              }
+            : b
+        )
+      );
+      appendAudit({
+        module: 'stock',
+        action: 'STOCK_BATCH_RECONCILED',
+        summary: `Reconciled ${batch.batchCode}: ${input.reason.trim()}.`,
+        oldValue: `${oldRoom?.name ?? batch.coldRoomId} · ${formatKg(batch.remainingKg)}`,
+        newValue: `${destRoom.name} · ${formatKg(nextRemaining)}`,
+      });
+      pushToast({
+        tone: 'success',
+        title: `Batch ${batch.batchCode} Reconciled`,
+        description: `${destRoom.name} · Remaining ${formatKg(nextRemaining)}`,
+      });
+      return { ok: true, message: batch.batchCode };
+    },
+    [
+      appendAudit,
+      coldRooms,
+      pushToast,
+      roleMeta.canApproveWastageOver15kg,
+      roleMeta.canEditStockAndOrders,
+      stockBatches,
+    ]
+  );
+
   const recordExpense = useCallback(
     (input: RecordExpenseInput): ActionResult => {
       if (!roleMeta.canEditFinance) {
@@ -2247,6 +2407,39 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
             }),
           'Supplier Saved to PostgreSQL'
         ),
+        paySupplierBalance: liveWrap(
+          paySupplierBalance,
+          (input) =>
+            victoriaApi.paySupplierBalance(input.supplierId, {
+              amountKes: input.amountKes,
+              method: input.method.toUpperCase(),
+              referenceCode: input.referenceCode.trim().toUpperCase(),
+              ...(input.note?.trim() ? { note: input.note.trim() } : {}),
+            }),
+          'Supplier Payable Settled'
+        ),
+        updateColdRoomTelemetry: liveWrap(
+          updateColdRoomTelemetry,
+          (input) =>
+            victoriaApi.updateColdRoomTelemetry(input.coldRoomId, {
+              currentTempC: input.currentTempC,
+              ...(input.targetTempC !== undefined ? { targetTempC: input.targetTempC } : {}),
+              ...(input.humidityPct !== undefined ? { humidityPct: input.humidityPct } : {}),
+            }),
+          'Cold Room Telemetry Saved'
+        ),
+        reconcileStockBatch: liveWrap(
+          reconcileStockBatch,
+          (input) =>
+            victoriaApi.reconcileStockBatch(input.batchId, {
+              ...(input.coldRoomId ? { coldRoomId: input.coldRoomId } : {}),
+              ...(input.countedRemainingKg !== undefined
+                ? { countedRemainingKg: input.countedRemainingKg }
+                : {}),
+              reason: input.reason.trim(),
+            }),
+          'Stock Batch Reconciled'
+        ),
         recordExpense: liveWrap(
           recordExpense,
           (input) => victoriaApi.recordExpense(input),
@@ -2332,6 +2525,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       mpesaRequests,
       openDocument,
       orders,
+      paySupplierBalance,
       payments,
       processingRuns,
       products,
@@ -2342,6 +2536,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       recordPayment,
       recordProcessingRun,
       recordWastage,
+      reconcileStockBatch,
       resetDemoData,
       resetUserPassword,
       resolveApproval,
@@ -2360,6 +2555,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       toasts,
       toggleStaffActive,
       toggleTheme,
+      updateColdRoomTelemetry,
       updateCustomerCreditLimit,
       updateDeliveryStatus,
       updateProductPrices,

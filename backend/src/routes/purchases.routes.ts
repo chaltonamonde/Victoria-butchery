@@ -52,6 +52,13 @@ const createSupplierSchema = z.object({
   kraPin: z.string().max(30).optional(),
 });
 
+const paySupplierSchema = z.object({
+  amountKes: z.number().positive(),
+  method: z.enum(['MPESA', 'CASH', 'BANK']),
+  referenceCode: z.string().min(2).max(80),
+  note: z.string().max(400).optional(),
+});
+
 purchasesRouter.get('/overview', async (_req, res, next) => {
   try {
     const [suppliers, purchaseOrders, grns] = await Promise.all([
@@ -305,6 +312,75 @@ purchasesRouter.post(
         });
 
         return created;
+      });
+
+      res.status(201).json({ supplier });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+purchasesRouter.post(
+  '/suppliers/:id/pay',
+  requireCapability('canEditFinance'),
+  validateBody(paySupplierSchema),
+  async (req, res, next) => {
+    try {
+      const id = String(req.params.id);
+      const actor = req.user!;
+      const input = req.body as z.infer<typeof paySupplierSchema>;
+
+      const supplier = await prisma.$transaction(async (tx) => {
+        const existing = await tx.supplier.findUniqueOrThrow({ where: { id } });
+        const oldBal = Number(existing.payableBalanceKes);
+
+        if (oldBal <= 0) {
+          throw new AppError(
+            409,
+            'NO_PAYABLE_BALANCE',
+            `${existing.name} has zero outstanding payable balance.`
+          );
+        }
+        if (input.amountKes > oldBal) {
+          throw new AppError(
+            409,
+            'OVERPAYMENT_NOT_ALLOWED',
+            `Payment KSh ${input.amountKes.toLocaleString()} exceeds payable balance KSh ${oldBal.toLocaleString()}.`
+          );
+        }
+
+        const newBal = Math.max(0, Number((oldBal - input.amountKes).toFixed(2)));
+        const refCode = input.referenceCode.trim().toUpperCase();
+
+        const updated = await tx.supplier.update({
+          where: { id },
+          data: { payableBalanceKes: newBal },
+        });
+
+        await tx.financialLedgerEntry.create({
+          data: {
+            entryType: LedgerEntryType.SUPPLIER_PAYMENT,
+            referenceCode: refCode,
+            amountKes: input.amountKes,
+            supplierId: existing.id,
+            branchId: actor.branchId,
+            note: input.note?.trim() || `${input.method} supplier settlement (${refCode})`,
+          },
+        });
+
+        await writeAuditLog(tx, {
+          actorId: actor.sub,
+          actorRole: actor.role,
+          actorName: actor.name,
+          module: 'purchases',
+          action: 'SUPPLIER_PAYMENT_RECORDED',
+          summary: `Paid ${existing.name} KSh ${input.amountKes.toLocaleString()} via ${input.method} (${refCode}).`,
+          oldValue: `Payable KSh ${oldBal.toLocaleString()}`,
+          newValue: `Payable KSh ${newBal.toLocaleString()}`,
+        });
+
+        return updated;
       });
 
       res.status(201).json({ supplier });

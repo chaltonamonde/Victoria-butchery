@@ -19,6 +19,19 @@ const wastageSchema = z.object({
   reason: z.string().min(3).max(400),
 });
 
+const coldRoomUpdateSchema = z.object({
+  currentTempC: z.number().min(-25).max(15),
+  targetTempC: z.number().min(-25).max(15).optional(),
+  humidityPct: z.number().int().min(30).max(100).optional(),
+  status: z.enum(['optimal', 'attention']).optional(),
+});
+
+const reconcileBatchSchema = z.object({
+  coldRoomId: z.string().min(1).optional(),
+  countedRemainingKg: z.number().min(0).optional(),
+  reason: z.string().min(3).max(400),
+});
+
 stockRouter.get('/batches', async (_req, res, next) => {
   try {
     const [batches, coldRooms, wastages] = await Promise.all([
@@ -132,6 +145,140 @@ stockRouter.post(
       });
 
       res.status(201).json({ wastage: result });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+stockRouter.patch(
+  '/cold-rooms/:id',
+  requireCapability('canEditStockAndOrders'),
+  validateBody(coldRoomUpdateSchema),
+  async (req, res, next) => {
+    try {
+      const id = String(req.params.id);
+      const actor = req.user!;
+      const input = req.body as z.infer<typeof coldRoomUpdateSchema>;
+
+      const coldRoom = await prisma.$transaction(async (tx) => {
+        const existing = await tx.coldRoom.findUniqueOrThrow({ where: { id } });
+        const nextTarget = input.targetTempC ?? Number(existing.targetTempC);
+        const derivedStatus =
+          input.status ?? (Math.abs(input.currentTempC - nextTarget) > 2.5 ? 'attention' : 'optimal');
+
+        const updated = await tx.coldRoom.update({
+          where: { id },
+          data: {
+            currentTempC: input.currentTempC,
+            ...(input.targetTempC !== undefined ? { targetTempC: input.targetTempC } : {}),
+            ...(input.humidityPct !== undefined ? { humidityPct: input.humidityPct } : {}),
+            status: derivedStatus,
+          },
+        });
+
+        await writeAuditLog(tx, {
+          actorId: actor.sub,
+          actorRole: actor.role,
+          actorName: actor.name,
+          module: 'stock',
+          action: 'COLD_ROOM_TELEMETRY_UPDATED',
+          summary: `Logged ${existing.name} reading: ${input.currentTempC}°C (target ${nextTarget}°C) · ${derivedStatus.toUpperCase()}.`,
+          oldValue: `${Number(existing.currentTempC)}°C (${existing.status})`,
+          newValue: `${input.currentTempC}°C (${derivedStatus})`,
+        });
+
+        return updated;
+      });
+
+      res.json({ coldRoom });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+stockRouter.post(
+  '/batches/:id/reconcile',
+  requireCapability('canEditStockAndOrders'),
+  validateBody(reconcileBatchSchema),
+  async (req, res, next) => {
+    try {
+      const id = String(req.params.id);
+      const actor = req.user!;
+      const input = req.body as z.infer<typeof reconcileBatchSchema>;
+
+      if (input.coldRoomId === undefined && input.countedRemainingKg === undefined) {
+        throw new AppError(
+          400,
+          'NO_UPDATES_PROVIDED',
+          'Provide a destination cold room or a counted remaining weight.'
+        );
+      }
+
+      const batch = await prisma.$transaction(async (tx) => {
+        const existing = await tx.stockBatch.findUniqueOrThrow({
+          where: { id },
+          include: { product: true, coldRoom: true },
+        });
+
+        let targetColdRoom = existing.coldRoom;
+        if (input.coldRoomId && input.coldRoomId !== existing.coldRoomId) {
+          targetColdRoom = await tx.coldRoom.findUniqueOrThrow({
+            where: { id: input.coldRoomId },
+          });
+        }
+
+        const oldKg = Number(existing.remainingKg);
+        const reservedKg = Number(existing.reservedKg);
+        let nextRemainingKg = oldKg;
+
+        if (input.countedRemainingKg !== undefined) {
+          if (input.countedRemainingKg < reservedKg) {
+            throw new AppError(
+              409,
+              'RESERVED_STOCK_CONFLICT',
+              `Counted stock (${input.countedRemainingKg.toFixed(1)} kg) cannot be below reserved allocation (${reservedKg.toFixed(1)} kg).`
+            );
+          }
+          const deltaKg = Number((input.countedRemainingKg - oldKg).toFixed(3));
+          if (
+            deltaKg < -env.APPROVAL_WASTAGE_THRESHOLD_KG &&
+            !hasCapability(actor.role, 'canApproveWastageOver15kg')
+          ) {
+            throw new AppError(
+              403,
+              'WASTAGE_APPROVAL_REQUIRED',
+              `Negative variance (${Math.abs(deltaKg).toFixed(1)} kg) exceeds ${env.APPROVAL_WASTAGE_THRESHOLD_KG} kg limit; submit via Record Wastage for Ops approval.`
+            );
+          }
+          nextRemainingKg = Number(input.countedRemainingKg.toFixed(3));
+        }
+
+        const updated = await tx.stockBatch.update({
+          where: { id },
+          data: {
+            coldRoomId: targetColdRoom.id,
+            branchId: targetColdRoom.branchId,
+            remainingKg: nextRemainingKg,
+          },
+        });
+
+        await writeAuditLog(tx, {
+          actorId: actor.sub,
+          actorRole: actor.role,
+          actorName: actor.name,
+          module: 'stock',
+          action: 'STOCK_BATCH_RECONCILED',
+          summary: `Reconciled ${existing.batchCode} (${existing.product.name}): ${input.reason.trim()}.`,
+          oldValue: `${existing.coldRoom.name} · ${oldKg.toFixed(1)} kg`,
+          newValue: `${targetColdRoom.name} · ${nextRemainingKg.toFixed(1)} kg`,
+        });
+
+        return updated;
+      });
+
+      res.json({ batch });
     } catch (err) {
       next(err);
     }

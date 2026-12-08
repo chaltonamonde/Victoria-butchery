@@ -6,11 +6,12 @@ import {
   Plus,
   Star,
   Truck,
+  Wallet,
   X,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useVictoriaStore } from '../../store/storeContext';
-import type { PurchaseOrder } from '../../types/domain';
+import type { PurchaseOrder, Supplier } from '../../types/domain';
 import {
   formatKes,
   formatKg,
@@ -38,6 +39,7 @@ export function PurchasesSuppliersModule() {
     createPurchaseOrder,
     recordGoodsReceived,
     addSupplier,
+    paySupplierBalance,
     resolveApproval,
     openDocument,
   } = useVictoriaStore();
@@ -45,6 +47,7 @@ export function PurchasesSuppliersModule() {
   const [poModalOpen, setPoModalOpen] = useState(false);
   const [supplierModalOpen, setSupplierModalOpen] = useState(false);
   const [grnPo, setGrnPo] = useState<PurchaseOrder | null>(null);
+  const [payTarget, setPayTarget] = useState<Supplier | null>(null);
 
   const rawProducts = useMemo(() => products.filter((p) => p.isRawInput), [products]);
 
@@ -65,6 +68,13 @@ export function PurchasesSuppliersModule() {
   const [supPhone, setSupPhone] = useState('+254 7');
   const [supKraPin, setSupKraPin] = useState('');
   const [supError, setSupError] = useState<string | null>(null);
+
+  // Pay Supplier form state
+  const [payAmountKes, setPayAmountKes] = useState(0);
+  const [payMethod, setPayMethod] = useState<'bank' | 'mpesa' | 'cash'>('bank');
+  const [payReference, setPayReference] = useState('');
+  const [payNote, setPayNote] = useState('');
+  const [payError, setPayError] = useState<string | null>(null);
 
   // GRN form state
   const [coldRoomId, setColdRoomId] = useState('');
@@ -130,6 +140,43 @@ export function PurchasesSuppliersModule() {
     setSupPhone('+254 7');
   };
 
+  const openPaySupplierModal = (sup: Supplier) => {
+    setPayError(null);
+    setPayAmountKes(sup.payableBalanceKes);
+    setPayMethod('bank');
+    setPayReference('');
+    setPayNote('');
+    setPayTarget(sup);
+  };
+
+  const handlePaySupplierSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!payTarget) return;
+    setPayError(null);
+    if (payAmountKes <= 0 || payAmountKes > payTarget.payableBalanceKes) {
+      setPayError(
+        `Amount must be between KSh 1 and ${formatKes(payTarget.payableBalanceKes)}.`
+      );
+      return;
+    }
+    if (payReference.trim().length < 2) {
+      setPayError('Enter bank EFT / M-Pesa / voucher reference code.');
+      return;
+    }
+    const res = paySupplierBalance({
+      supplierId: payTarget.id,
+      amountKes: payAmountKes,
+      method: payMethod,
+      referenceCode: payReference,
+      note: payNote || undefined,
+    });
+    if (!res.ok) {
+      setPayError(res.message);
+      return;
+    }
+    setPayTarget(null);
+  };
+
   const handleGrnSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!grnPo) return;
@@ -181,13 +228,33 @@ export function PurchasesSuppliersModule() {
               {sup.region} · {sup.specialty}
             </p>
             <div
-              className="pt-3 border-t flex items-center justify-between text-xs"
+              className="pt-3 border-t flex items-center justify-between gap-2 text-xs"
               style={{ borderColor: 'var(--vb-line)' }}
             >
-              <span style={{ color: 'var(--vb-text-soft)' }}>Payable Balance</span>
-              <span className="font-display text-base font-bold tabular-nums" style={{ color: 'var(--vb-gold)' }}>
-                {formatKes(sup.payableBalanceKes)}
-              </span>
+              <div>
+                <span className="block text-[11px]" style={{ color: 'var(--vb-text-soft)' }}>
+                  Payable Balance
+                </span>
+                <span className="font-display text-base font-bold tabular-nums" style={{ color: 'var(--vb-gold)' }}>
+                  {formatKes(sup.payableBalanceKes)}
+                </span>
+              </div>
+              {roleMeta.canEditFinance && (
+                <button
+                  type="button"
+                  disabled={sup.payableBalanceKes <= 0}
+                  onClick={() => openPaySupplierModal(sup)}
+                  className="px-3 py-1.5 rounded-xl border text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                  style={{
+                    borderColor: 'var(--vb-line-gold)',
+                    backgroundColor: 'var(--vb-gold-soft)',
+                    color: 'var(--vb-gold-bright)',
+                  }}
+                >
+                  <Wallet className="w-3.5 h-3.5" />
+                  Settle
+                </button>
+              )}
             </div>
           </div>
         ))}
@@ -833,6 +900,119 @@ export function PurchasesSuppliersModule() {
               style={{ backgroundColor: 'var(--vb-wine)', color: '#f4e8dc' }}
             >
               Save Supplier
+            </button>
+          </div>
+        </form>
+      </ModalShell>
+
+      {/* Settle Supplier Payable Modal */}
+      <ModalShell
+        open={Boolean(payTarget)}
+        onClose={() => setPayTarget(null)}
+        title={`Settle Supplier Payable · ${payTarget?.name ?? ''}`}
+        subtitle={`Outstanding balance: ${formatKes(payTarget?.payableBalanceKes ?? 0)} · Posts directly to Financial Ledger.`}
+      >
+        <form onSubmit={handlePaySupplierSubmit} className="space-y-4">
+          {payError && (
+            <div
+              className="p-3 rounded-xl border text-xs"
+              style={{
+                backgroundColor: 'var(--vb-danger-soft)',
+                borderColor: 'rgba(228,93,106,0.4)',
+                color: 'var(--vb-danger)',
+              }}
+            >
+              {payError}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold mb-1">Amount Paid (KSh)</label>
+              <input
+                type="number"
+                min={1}
+                max={payTarget?.payableBalanceKes ?? undefined}
+                step={100}
+                required
+                value={payAmountKes}
+                onChange={(e) => setPayAmountKes(Number(e.target.value))}
+                className="w-full px-3 py-2 rounded-xl border text-sm tabular-nums"
+                style={{
+                  backgroundColor: 'var(--vb-bg-elevated)',
+                  borderColor: 'var(--vb-line)',
+                  color: 'var(--vb-text)',
+                }}
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold mb-1">Remittance Method</label>
+              <select
+                value={payMethod}
+                onChange={(e) => setPayMethod(e.target.value as 'bank' | 'mpesa' | 'cash')}
+                className="w-full px-3 py-2 rounded-xl border text-sm"
+                style={{
+                  backgroundColor: 'var(--vb-bg-elevated)',
+                  borderColor: 'var(--vb-line)',
+                  color: 'var(--vb-text)',
+                }}
+              >
+                <option value="bank">Bank EFT / RTGS</option>
+                <option value="mpesa">M-Pesa Paybill / B2B</option>
+                <option value="cash">Cash Voucher</option>
+              </select>
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold mb-1">Bank / M-Pesa Reference</label>
+              <input
+                type="text"
+                required
+                value={payReference}
+                onChange={(e) => setPayReference(e.target.value.toUpperCase())}
+                placeholder="e.g. EFT-KCB-90421 or TKL88X12"
+                className="w-full px-3 py-2 rounded-xl border text-sm font-mono"
+                style={{
+                  backgroundColor: 'var(--vb-bg-elevated)',
+                  borderColor: 'var(--vb-line)',
+                  color: 'var(--vb-text)',
+                }}
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold mb-1">Payment Note (optional)</label>
+              <input
+                type="text"
+                value={payNote}
+                onChange={(e) => setPayNote(e.target.value)}
+                placeholder="e.g. Weekly abattoir settlement against GRN-2026-0195"
+                className="w-full px-3 py-2 rounded-xl border text-sm"
+                style={{
+                  backgroundColor: 'var(--vb-bg-elevated)',
+                  borderColor: 'var(--vb-line)',
+                  color: 'var(--vb-text)',
+                }}
+              />
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setPayTarget(null)}
+              className="px-4 py-2 rounded-xl border text-xs font-semibold cursor-pointer"
+              style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-text-muted)' }}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="px-5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+              style={{ backgroundColor: 'var(--vb-wine)', color: '#f4e8dc' }}
+            >
+              Post Supplier Payment
             </button>
           </div>
         </form>

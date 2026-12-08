@@ -536,6 +536,21 @@ export const victoriaApi = {
     }),
   addSupplier: (body: unknown) =>
     apiRequest('/purchases/suppliers', { method: 'POST', body: JSON.stringify(body) }),
+  paySupplierBalance: (supplierId: string, body: unknown) =>
+    apiRequest(`/purchases/suppliers/${supplierId}/pay`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateColdRoomTelemetry: (coldRoomId: string, body: unknown) =>
+    apiRequest(`/stock/cold-rooms/${coldRoomId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  reconcileStockBatch: (batchId: string, body: unknown) =>
+    apiRequest(`/stock/batches/${batchId}/reconcile`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   recordExpense: (body: unknown) =>
     apiRequest('/reports/expenses', { method: 'POST', body: JSON.stringify(body) }),
   addStaffUser: (body: unknown) =>

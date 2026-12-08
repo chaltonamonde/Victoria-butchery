@@ -166,6 +166,28 @@ export interface AddSupplierInput {
   kraPin?: string;
 }
 
+export interface UpdateColdRoomInput {
+  coldRoomId: string;
+  currentTempC: number;
+  targetTempC?: number;
+  humidityPct?: number;
+}
+
+export interface ReconcileBatchInput {
+  batchId: string;
+  coldRoomId?: string;
+  countedRemainingKg?: number;
+  reason: string;
+}
+
+export interface PaySupplierInput {
+  supplierId: string;
+  amountKes: number;
+  method: 'mpesa' | 'cash' | 'bank';
+  referenceCode: string;
+  note?: string;
+}
+
 export interface ActionResult {
   ok: boolean;
   message: string;
@@ -243,6 +265,9 @@ export interface VictoriaStoreContextValue {
   addProduct: (input: AddProductInput) => ActionResult;
   updateProductPrices: (input: UpdateProductPricesInput) => ActionResult;
   addSupplier: (input: AddSupplierInput) => ActionResult;
+  paySupplierBalance: (input: PaySupplierInput) => ActionResult;
+  updateColdRoomTelemetry: (input: UpdateColdRoomInput) => ActionResult;
+  reconcileStockBatch: (input: ReconcileBatchInput) => ActionResult;
   recordExpense: (input: RecordExpenseInput) => ActionResult;
   addStaffUser: (input: AddStaffUserInput) => ActionResult;
   toggleStaffActive: (userId: string) => ActionResult;

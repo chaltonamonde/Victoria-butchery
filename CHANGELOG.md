@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.5.6-coldroom-reconcile-payables] - 2026-12-08
+### Added
+- **Cold-Room Telemetry & Physical Stock Reconciliation:** Added `PATCH /api/stock/cold-rooms/:id` (with automatic `optimal`/`attention` drift alerting at `>2.5°C`) and `POST /api/stock/batches/:id/reconcile` (supporting cross-room transfers and scale reconciliation while protecting reserved order stock `409` and enforcing the `>15 kg` write-down approval guardrail `403`) plus UI modals in `StockColdRoomsModule.tsx`.
+- **Supplier Payable Settlement:** Added `POST /api/purchases/suppliers/:id/pay` (`canEditFinance`, overpayment guard `409`, `SUPPLIER_PAYMENT` entry in `FinancialLedgerEntry`, audit log) and **Settle** payable modal on supplier cards in `PurchasesSuppliersModule.tsx`.
+
 ## [0.5.5-catalog-supplier-tools] - 2026-12-08
 ### Added
 - **Catalog Cut Creation & 4-Tier Price Editing:** Added `POST /api/catalog/products` and `PATCH /api/catalog/products/:id/prices` (`backend/src/routes/catalog.routes.ts`) gated strictly to `canEditFinance` (`ADMIN` / `FINANCE`), with SKU uniqueness enforcement (`409 DUPLICATE_SKU`), 4-tier upsert, audit logging, shared `CatalogProductModal.tsx` UI across `CustomersCreditModule.tsx` and `StockColdRoomsModule.tsx`, and Vitest integration coverage.
