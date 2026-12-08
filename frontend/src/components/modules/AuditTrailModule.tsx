@@ -49,9 +49,9 @@ export function AuditTrailModule() {
         <div className="flex items-center gap-3">
           <History className="w-5 h-5" style={{ color: 'var(--vb-gold)' }} />
           <div>
-            <h2 className="font-display text-xl font-semibold">Immutable Audit Trail</h2>
+            <h2 className="font-display text-xl font-semibold">Staff Activity Log</h2>
             <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
-              Records who performed every critical action, when (EAT), and exact old vs. new values.
+              Shows who created, edited, approved, or paid anything and the exact time (East Africa Time).
             </p>
           </div>
         </div>
@@ -62,7 +62,7 @@ export function AuditTrailModule() {
           className="px-4 py-2 text-xs vb-btn-secondary inline-flex items-center gap-1.5 cursor-pointer"
         >
           <Download className="w-3.5 h-3.5" />
-          Export Audit CSV ({filtered.length})
+          Download Log CSV ({filtered.length})
         </button>
       </section>
 

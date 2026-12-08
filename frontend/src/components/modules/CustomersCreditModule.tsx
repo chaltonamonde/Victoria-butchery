@@ -153,7 +153,7 @@ export function CustomersCreditModule() {
       {/* Top Toolbar */}
       <section className="vb-card rounded-2xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-3 flex-1">
-          <div className="relative flex-1 min-w-[220px] max-w-md">
+          <div className="relative flex-1 min-w-[220px] max-w-lg">
             <Search
               className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2"
               style={{ color: 'var(--vb-text-soft)' }}
@@ -202,7 +202,7 @@ export function CustomersCreditModule() {
             }}
           >
             <Tag className="w-3.5 h-3.5" />
-            {showPriceMatrix ? 'Hide Tier Price Matrix' : 'View 4-Tier Price Lists'}
+            {showPriceMatrix ? 'Hide Price Table' : 'Edit Meat Prices'}
           </button>
 
           {!canEditLimits && (
@@ -238,7 +238,7 @@ export function CustomersCreditModule() {
             className="px-4 py-2 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
           >
             <Plus className="w-4 h-4" />
-            Onboard Customer
+            Add Customer
           </button>
         </div>
       </section>
@@ -471,7 +471,7 @@ export function CustomersCreditModule() {
                       className="px-3 py-1 rounded-full vb-btn-secondary text-[11px] inline-flex items-center gap-1 cursor-pointer"
                     >
                       <BookmarkCheck className="w-3 h-3" />
-                      Order Guide ({orderGuideItems.filter((g) => g.customerId === c.id).length})
+                      Saved Cuts ({orderGuideItems.filter((g) => g.customerId === c.id).length})
                     </button>
 
                     {canEditLimits && (
@@ -737,8 +737,8 @@ export function CustomersCreditModule() {
       <ModalShell
         open={Boolean(guideTarget)}
         onClose={() => setGuideTarget(null)}
-        title={`Order Guide & PAR Levels — ${guideTarget?.name ?? ''}`}
-        subtitle="Standing customer cuts allow one-click order loading inside Orders while comparing cold-room free kg against PAR thresholds."
+        title={`Saved Usual Cuts — ${guideTarget?.name ?? ''}`}
+        subtitle="Save cuts this customer orders often so staff can load them in 1 click when taking a new order."
       >
         {guideTarget && (
           <form onSubmit={handleSaveGuide} className="space-y-4">
@@ -758,8 +758,8 @@ export function CustomersCreditModule() {
             <div className="flex items-center justify-between text-xs">
               <span style={{ color: 'var(--vb-text-muted)' }}>
                 {canEditGuides
-                  ? 'Add recurring cuts, default order quantities, and PAR safety weights.'
-                  : 'View-only order guide (Cashier can load this guide inside Create Customer Order).'}
+                  ? 'Add cuts they order regularly, normal quantities, and minimum stock alerts.'
+                  : 'View-only saved cuts (Cashier or Ops can load these inside New Order).'}
               </span>
               {canEditGuides && (
                 <button
@@ -815,7 +815,7 @@ export function CustomersCreditModule() {
                         className="text-[10px] mt-1 font-medium"
                         style={{ color: belowPar ? 'var(--vb-warning)' : 'var(--vb-success)' }}
                       >
-                        Cold-Room Free: {formatKg(freeKg)} {belowPar ? '(Below PAR)' : '(PAR Met)'}
+                        Free in Fridge: {formatKg(freeKg)} {belowPar ? '(Running Low)' : '(Enough Stock)'}
                       </p>
                     </div>
 

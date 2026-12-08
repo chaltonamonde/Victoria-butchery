@@ -1,9 +1,11 @@
 import { AnimatePresence, motion } from 'framer-motion';
 import {
+  ArrowRight,
   BarChart3,
   Bell,
   Building2,
   ChevronRight,
+  Compass,
   CreditCard,
   Factory,
   History,
@@ -36,21 +38,109 @@ import { SkeletonDashboard, StatusPill, ToastStack } from '../ui/MotionPrimitive
 interface NavItem {
   id: ModuleId;
   label: string;
+  shortHint: string;
+  summary: string;
+  stepsHint: string;
+  nextAction?: { label: string; module: ModuleId };
   icon: LucideIcon;
 }
 
 const NAV_ITEMS: NavItem[] = [
-  { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-  { id: 'orders', label: 'Orders', icon: ShoppingCart },
-  { id: 'stock', label: 'Stock & Cold Rooms', icon: Snowflake },
-  { id: 'processing', label: 'Processing & Packing', icon: Factory },
-  { id: 'purchases', label: 'Purchases & Suppliers', icon: PackageCheck },
-  { id: 'deliveries', label: 'Deliveries (Manual)', icon: Truck },
-  { id: 'customers', label: 'Customers & Credit', icon: Building2 },
-  { id: 'payments', label: 'Payments & Cashier', icon: CreditCard },
-  { id: 'reports', label: 'Accounts & Reports', icon: BarChart3 },
-  { id: 'users', label: 'Users & Roles', icon: Users },
-  { id: 'audit', label: 'Audit Trail', icon: History },
+  {
+    id: 'dashboard',
+    label: 'Home',
+    shortHint: 'Tasks & today',
+    summary: 'Your starting point — pending tasks, quick shortcuts, and today’s status',
+    stepsHint: 'Pick any quick task below to jump straight to what you need.',
+    icon: LayoutDashboard,
+  },
+  {
+    id: 'orders',
+    label: 'Orders',
+    shortHint: 'Take & weigh',
+    summary: 'Create customer orders, enter scale weights, print invoices, and send orders',
+    stepsHint: '1. Click "New Order" → 2. Enter actual scale weight → 3. Click "Send Order & Make Invoice"',
+    nextAction: { label: 'Send Truck', module: 'deliveries' },
+    icon: ShoppingCart,
+  },
+  {
+    id: 'stock',
+    label: 'Stock & Fridges',
+    shortHint: 'Meat & temps',
+    summary: 'Check available meat in each cold room, log fridge temps, and record spoilage',
+    stepsHint: '1. Click a cold room to filter batches → 2. Log fridge temps regularly → 3. Record spoilage under Wastage',
+    nextAction: { label: 'Cut Carcasses', module: 'processing' },
+    icon: Snowflake,
+  },
+  {
+    id: 'processing',
+    label: 'Cutting & Packing',
+    shortHint: 'Debone & yield',
+    summary: 'Turn whole carcasses into packed cuts and check trim loss & cost per kg',
+    stepsHint: 'Click "New Cutting Run", pick a raw carcass batch, and enter weights of packed cuts produced',
+    nextAction: { label: 'Check Fridges', module: 'stock' },
+    icon: Factory,
+  },
+  {
+    id: 'purchases',
+    label: 'Buying & Suppliers',
+    shortHint: 'Buy meat & GRN',
+    summary: 'Order meat from suppliers, record deliveries when trucks arrive, and pay suppliers',
+    stepsHint: '1. Click "Order From Supplier" → 2. When truck arrives click "Receive Stock (GRN)" → 3. Settle unpaid bills',
+    nextAction: { label: 'Check Stock', module: 'stock' },
+    icon: PackageCheck,
+  },
+  {
+    id: 'deliveries',
+    label: 'Truck Dispatch',
+    shortHint: 'Load & deliver',
+    summary: 'Assign refrigerated trucks to ready orders, log truck temperature, and confirm delivery',
+    stepsHint: '1. Pick a ready order and assign a driver/truck → 2. Mark "Left Plant" when leaving → 3. Mark "Delivered" on sign-off',
+    nextAction: { label: 'Check Balance First', module: 'payments' },
+    icon: Truck,
+  },
+  {
+    id: 'customers',
+    label: 'Customers & Credit',
+    shortHint: 'Balances & prices',
+    summary: 'View buyer balances, check overdue locks, edit meat price tiers, and save usual cuts',
+    stepsHint: 'Check who owes money, click "Edit Meat Prices" to update rates, or save "Usual Cuts" for 1-click reorders',
+    nextAction: { label: 'Take Payment', module: 'payments' },
+    icon: Building2,
+  },
+  {
+    id: 'payments',
+    label: 'Cashier & M-Pesa',
+    shortHint: 'Cash, POS & Paybill',
+    summary: 'Check customer balance before loading, record cash/M-Pesa receipts, and match Paybill slips',
+    stepsHint: 'Always verify customer balance before loading · Use "Request M-Pesa" or "Quick Counter Sale" for walk-ins',
+    nextAction: { label: 'Customer Credit', module: 'customers' },
+    icon: CreditCard,
+  },
+  {
+    id: 'reports',
+    label: 'Money & Reports',
+    shortHint: 'Profit & costs',
+    summary: 'Track profit vs shop/plant expenses and download Excel spreadsheets or Daily Summary PDF',
+    stepsHint: 'Download Excel/PDF reports at the top, or record daily electricity, fuel, and packaging expenses below',
+    icon: BarChart3,
+  },
+  {
+    id: 'users',
+    label: 'Staff & Roles',
+    shortHint: 'Logins & access',
+    summary: 'Add staff accounts, reset passwords, and see what each role can access',
+    stepsHint: 'Admin only: add new staff logins, pause leavers, or reset a staff member’s password',
+    icon: Users,
+  },
+  {
+    id: 'audit',
+    label: 'Activity Log',
+    shortHint: 'Who did what',
+    summary: 'Search who created, changed, approved, or paid anything and when',
+    stepsHint: 'Search by staff name, order number, or batch code to verify any past action',
+    icon: History,
+  },
 ];
 
 const ROLE_ORDER: RoleId[] = ['ops', 'finance', 'procurement', 'cashier', 'admin'];
@@ -101,10 +191,10 @@ export function AppShell({ children }: { children: ReactNode }) {
   const activeNavMeta = NAV_ITEMS.find((n) => n.id === activeModule) ?? NAV_ITEMS[0];
 
   const primaryHeaderCta: { label: string; module: ModuleId } = (() => {
-    if (role === 'procurement') return { label: 'New Purchase', module: 'purchases' };
-    if (role === 'finance') return { label: 'P&L Reports', module: 'reports' };
-    if (role === 'cashier') return { label: 'Quick POS', module: 'payments' };
-    return { label: 'Create order', module: 'orders' };
+    if (role === 'procurement') return { label: 'Order Stock', module: 'purchases' };
+    if (role === 'finance') return { label: 'View Reports', module: 'reports' };
+    if (role === 'cashier') return { label: 'Quick Sale', module: 'payments' };
+    return { label: 'New Order', module: 'orders' };
   })();
 
   const handleThemeSwitch = (target: 'light' | 'dark') => {
@@ -123,7 +213,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 VICTORIA BUTCHERY
               </p>
               <p className="text-[11px] font-medium truncate" style={{ color: 'var(--vb-text-muted)' }}>
-                Nakuru Cold Hub · KES
+                Nakuru Main Plant · KSh
               </p>
             </div>
           </div>
@@ -161,7 +251,8 @@ export function AppShell({ children }: { children: ReactNode }) {
                   onNavigate?.();
                 }}
                 aria-current={isActive ? 'page' : undefined}
-                className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-full text-[13px] font-semibold transition-all duration-200 cursor-pointer border ${
+                title={item.summary}
+                className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-2xl text-[13px] font-semibold transition-all duration-200 cursor-pointer border ${
                   isActive ? 'vb-nav-active' : 'border-transparent hover:bg-[var(--vb-panel-hover)]'
                 }`}
                 style={{
@@ -174,7 +265,17 @@ export function AppShell({ children }: { children: ReactNode }) {
                     strokeWidth={1.65}
                     style={{ color: isActive ? '#ffffff' : 'var(--vb-text-muted)' }}
                   />
-                  <span className="truncate">{item.label}</span>
+                  <span className="min-w-0 text-left">
+                    <span className="block truncate leading-tight">{item.label}</span>
+                    <span
+                      className="block truncate text-[10px] font-normal mt-0.5"
+                      style={{
+                        color: isActive ? 'rgba(255,255,255,0.82)' : 'var(--vb-text-soft)',
+                      }}
+                    >
+                      {item.shortHint}
+                    </span>
+                  </span>
                 </span>
 
                 <span className="flex items-center gap-1.5 shrink-0">
@@ -330,12 +431,13 @@ export function AppShell({ children }: { children: ReactNode }) {
   return (
     <div
       data-vb-screen={activeModule}
-      className="min-h-screen p-2 sm:p-4 lg:p-6 flex items-stretch justify-center vb-no-print"
+      className="min-h-screen w-full flex vb-no-print"
+      style={{ backgroundColor: 'var(--vb-bg)' }}
     >
-      <div className="vb-shell-frame rounded-[24px] w-full max-w-[1440px] flex min-h-[calc(100vh-1rem)] sm:min-h-[calc(100vh-2rem)] lg:min-h-[calc(100vh-3rem)] overflow-x-clip">
+      <div className="w-full min-h-screen flex overflow-x-clip">
         {/* Desktop Sidebar Rail */}
         <aside
-          className="hidden lg:flex lg:sticky lg:top-6 lg:h-[calc(100vh-3rem)] lg:w-[244px] lg:shrink-0 lg:flex-col p-4 border-r"
+          className="hidden lg:flex lg:sticky lg:top-0 lg:h-screen lg:w-[252px] lg:shrink-0 lg:flex-col p-4 border-r"
           style={{
             backgroundColor: 'var(--vb-bg)',
             borderColor: 'var(--vb-line)',
@@ -378,7 +480,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                   </h1>
                   {sessionMode === 'live' && (
                     <StatusPill
-                      label={isSyncingApi ? 'Syncing DB...' : 'Live PostgreSQL'}
+                      label={isSyncingApi ? 'Saving...' : 'Online'}
                       tone="success"
                       pulse
                     />
@@ -386,8 +488,12 @@ export function AppShell({ children }: { children: ReactNode }) {
                 </div>
                 <p className="text-xs truncate" style={{ color: 'var(--vb-text-muted)' }}>
                   {activeModule === 'dashboard'
-                    ? `${pendingForRole} actionable approval(s) · ${activeDeliveriesCount} truck(s) in transit · ${roleMeta.branchName}`
-                    : roleMeta.tagline}
+                    ? `${
+                        pendingForRole > 0
+                          ? `${pendingForRole} approval(s) waiting for you`
+                          : 'No approvals waiting'
+                      } · ${activeDeliveriesCount} truck(s) on the road · ${roleMeta.branchName}`
+                    : activeNavMeta.summary}
                 </p>
               </div>
             </div>
@@ -464,8 +570,8 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <button
                   type="button"
                   onClick={() => setActiveModule('audit')}
-                  aria-label="Open Audit Trail"
-                  title="Open Audit Trail"
+                  aria-label="Open Activity Log"
+                  title="Open Activity Log"
                   className="hidden sm:inline-flex w-10 h-10 vb-icon-circle items-center justify-center cursor-pointer"
                 >
                   <History className="w-4 h-4" strokeWidth={1.65} />
@@ -501,7 +607,40 @@ export function AppShell({ children }: { children: ReactNode }) {
           </header>
 
           {/* Main Workspace Body */}
-          <main className="flex-1 px-4 sm:px-7 py-6 space-y-5 min-w-0">
+          <main className="flex-1 px-4 sm:px-6 lg:px-8 py-5 space-y-5 min-w-0">
+            {activeModule !== 'dashboard' && (
+              <div
+                className="vb-card rounded-2xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                style={{
+                  backgroundColor: 'var(--vb-panel)',
+                  borderColor: 'var(--vb-line)',
+                }}
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <Compass
+                    className="w-4 h-4 shrink-0"
+                    style={{ color: 'var(--vb-accent-strong)' }}
+                  />
+                  <span style={{ color: 'var(--vb-text)' }}>
+                    <strong className="font-semibold">What to do here:</strong>{' '}
+                    <span style={{ color: 'var(--vb-text-muted)' }}>
+                      {activeNavMeta.stepsHint}
+                    </span>
+                  </span>
+                </div>
+                {activeNavMeta.nextAction &&
+                  roleMeta.allowedModules.includes(activeNavMeta.nextAction.module) && (
+                    <button
+                      type="button"
+                      onClick={() => setActiveModule(activeNavMeta.nextAction!.module)}
+                      className="px-3 py-1 rounded-full vb-btn-secondary text-[11px] inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                    >
+                      <span>{activeNavMeta.nextAction.label}</span>
+                      <ArrowRight className="w-3 h-3" />
+                    </button>
+                  )}
+              </div>
+            )}
             {sessionMode === 'live' && liveUser?.usingDefaultPassword && (
               <div
                 className="rounded-2xl p-3.5 border flex flex-wrap items-center justify-between gap-3 text-xs"

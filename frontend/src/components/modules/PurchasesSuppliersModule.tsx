@@ -263,9 +263,9 @@ export function PurchasesSuppliersModule() {
       {/* Toolbar */}
       <div className="vb-card rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h3 className="font-display text-lg font-semibold">Purchase Orders &amp; Cold Intake</h3>
+          <h3 className="font-display text-lg font-semibold">Supplier Purchase Orders</h3>
           <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
-            POs above KSh 250,000 require Finance Manager approval. Recording a GRN increases stock &amp; supplier payable.
+            Orders above KSh 250,000 wait for Finance approval. Click &quot;Receive Stock (GRN)&quot; when a supplier truck arrives.
           </p>
         </div>
 
@@ -285,7 +285,7 @@ export function PurchasesSuppliersModule() {
             }}
           >
             <Plus className="w-3.5 h-3.5" />
-            Onboard Supplier
+            Add Supplier
           </button>
 
           <button
@@ -298,7 +298,7 @@ export function PurchasesSuppliersModule() {
             className="px-4 py-2.5 text-xs vb-btn-primary inline-flex items-center gap-2 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
           >
             <Plus className="w-4 h-4" />
-            New Purchase Order
+            Order From Supplier
           </button>
         </div>
       </div>
@@ -404,7 +404,7 @@ export function PurchasesSuppliersModule() {
                       className="px-3.5 py-1.5 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       <PackagePlus className="w-3.5 h-3.5" />
-                      Record Goods Received (GRN)
+                      Receive Stock (GRN)
                     </button>
                   )}
                 </div>
@@ -418,7 +418,7 @@ export function PurchasesSuppliersModule() {
       <section className="vb-card rounded-2xl p-5">
         <div className="flex items-center gap-2 mb-3">
           <ClipboardCheck className="w-4 h-4" style={{ color: 'var(--vb-gold)' }} />
-          <h3 className="font-display text-lg font-semibold">Goods Received Notes (GRN)</h3>
+          <h3 className="font-display text-lg font-semibold">Deliveries Received (GRN)</h3>
         </div>
         <div className="space-y-2.5">
           {grns.map((g) => {

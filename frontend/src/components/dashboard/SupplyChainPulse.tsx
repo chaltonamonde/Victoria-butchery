@@ -68,23 +68,23 @@ export function SupplyChainPulse() {
       id: 'received',
       label: 'Received',
       metric: formatKg(receivedKg, 0),
-      detail: `${grns.length} cold-intake GRN(s) verified at Nakuru dock`,
+      detail: `${grns.length} supplier deliveries received at Nakuru dock`,
       icon: ClipboardCheck,
       targetModule: 'purchases',
     },
     {
       id: 'cold_storage',
-      label: 'Cold Storage',
+      label: 'In Fridges',
       metric: formatKg(coldStorageKg, 0),
-      detail: `${stockBatches.length} active FEFO batches across 5 chillers/freezers`,
+      detail: `${stockBatches.length} active meat batches across 5 cold rooms`,
       icon: Snowflake,
       targetModule: 'stock',
     },
     {
       id: 'processed',
-      label: 'Processed',
+      label: 'Cut & Packed',
       metric: formatKg(processedKg, 0),
-      detail: `${processingRuns.length} Nakuru deboning & cut runs completed`,
+      detail: `${processingRuns.length} carcass cutting & packing runs completed`,
       icon: Sparkles,
       targetModule: 'processing',
     },
@@ -126,7 +126,7 @@ export function SupplyChainPulse() {
       metric: roleMeta.canViewCompanyProfit
         ? formatKes(deliveredOrders.reduce((s, o) => s + o.totalKes, 0))
         : `${deliveredOrders.length} settled`,
-      detail: 'M-Pesa, Cash & Bank receipts reconciled to ledger',
+      detail: 'M-Pesa, Cash & Bank receipts recorded in cashier ledger',
       icon: Wallet,
       targetModule: 'payments',
     },
@@ -143,19 +143,19 @@ export function SupplyChainPulse() {
           </div>
           <div>
             <h2 className="text-[15px] font-bold tracking-tight leading-tight">
-              Live End-to-End Meat &amp; Cash Chain
+              How Meat Moves From Farm to Paid
             </h2>
             <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
-              Select any stage to inspect Nakuru-to-branch flow in real time
+              Click any step below to see today&apos;s counts and open that screen
             </p>
           </div>
         </div>
-        <StatusPill label="Nakuru HQ Hub · Africa/Nairobi" tone="gold" />
+        <StatusPill label="Nakuru Main Plant · EAT" tone="gold" />
       </div>
 
-      {/* 9-stage horizontal scroll track */}
+      {/* 9-stage responsive pipeline */}
       <div className="overflow-x-auto pb-2">
-        <div className="min-w-[820px] flex items-center justify-between gap-1.5 relative py-1">
+        <div className="min-w-[780px] lg:min-w-0 flex items-center justify-between gap-1.5 relative py-1">
           {stages.map((stage, idx) => {
             const Icon = stage.icon;
             const isSelected = stage.id === selectedStageId;
@@ -227,7 +227,7 @@ export function SupplyChainPulse() {
             className="inline-flex items-center gap-1.5 font-semibold hover:underline cursor-pointer"
             style={{ color: 'var(--vb-accent-strong)' }}
           >
-            Open {activeStage.label} Module
+            Open {activeStage.label} Page
             <ArrowRight className="w-3.5 h-3.5" />
           </button>
         )}

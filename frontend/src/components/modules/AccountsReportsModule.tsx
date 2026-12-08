@@ -290,10 +290,10 @@ export function AccountsReportsModule() {
       <section className="vb-card-gold rounded-2xl p-5 flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="font-display text-xl font-semibold">
-            Executive Reports, Excel Exports &amp; Daily Summary PDF
+            Profit Reports &amp; Daily Downloads
           </h2>
           <p className="text-xs mt-0.5" style={{ color: 'var(--vb-text-muted)' }}>
-            Export UTF-8 BOM spreadsheets for Excel or print the branded Victoria Butchery Daily Executive Summary.
+            Download Excel spreadsheets or print today&apos;s Victoria Butchery summary report.
           </p>
         </div>
 
@@ -304,7 +304,7 @@ export function AccountsReportsModule() {
             className="px-4 py-2 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
           >
             <FileText className="w-4 h-4" />
-            Daily Summary Report (PDF)
+            Print Daily Report (PDF)
           </button>
           <button
             type="button"
@@ -320,7 +320,7 @@ export function AccountsReportsModule() {
             className="px-3.5 py-2 text-xs vb-btn-secondary inline-flex items-center gap-1.5 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
-            Aging CSV
+            Unpaid Bills CSV
           </button>
           <button
             type="button"
@@ -414,7 +414,7 @@ export function AccountsReportsModule() {
       <section className="vb-card rounded-2xl p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h3 className="font-display text-lg font-semibold">Operating Expenses Ledger</h3>
+            <h3 className="font-display text-lg font-semibold">Daily Shop &amp; Plant Expenses</h3>
             <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
               Cold-room power, Nakuru-Mombasa reefer diesel, vacuum packaging &amp; veterinary inspection fees.
             </p>

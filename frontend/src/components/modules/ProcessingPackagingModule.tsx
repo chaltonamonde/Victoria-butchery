@@ -153,15 +153,14 @@ export function ProcessingPackagingModule() {
           )}
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
-              <StatusPill label="Nakuru Deboning & Value-Add Line" tone="gold" pulse />
+              <StatusPill label="Nakuru Cutting Line" tone="gold" pulse />
               {latestRun && <StatusPill label={`Latest: ${latestRun.runCode}`} tone="info" />}
             </div>
             <h2 className="font-display text-2xl font-semibold">
-              Processing Yields &amp; Cost-Per-Cut Engine
+              Meat Cutting &amp; Packing
             </h2>
             <p className="text-xs max-w-xl" style={{ color: 'var(--vb-text-muted)' }}>
-              Deducts raw carcass batches, calculates yield %, trim waste &amp; cold-room shrinkage,
-              allocates market-value-weighted KES cost per cut, and stocks packed trays automatically.
+              Pick a raw carcass from stock, enter the weights of packed cuts produced, and add them straight to your cold rooms.
             </p>
           </div>
         </div>
@@ -180,7 +179,7 @@ export function ProcessingPackagingModule() {
             className="px-4 py-2.5 text-xs vb-btn-primary inline-flex items-center gap-2 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
           >
             <Scissors className="w-4 h-4" />
-            Record Processing &amp; Packing Run
+            New Cutting Run
           </button>
         </div>
       </section>

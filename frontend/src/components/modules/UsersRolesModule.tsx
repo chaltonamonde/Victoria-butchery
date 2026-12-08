@@ -86,10 +86,10 @@ export function UsersRolesModule() {
           </div>
           <div>
             <h2 className="font-display text-xl font-semibold">
-              Staff Accounts, Roles &amp; Approval Thresholds
+              Staff Logins, Passwords &amp; Permissions
             </h2>
             <p className="text-xs mt-0.5" style={{ color: 'var(--vb-text-muted)' }}>
-              Enforces PO &gt; KSh 250,000 Finance sign-off, Wastage &gt; 15 kg Ops approval, and &gt;30-day overdue credit hard blocks.
+              Purchases over KSh 250,000 need Finance approval, wastage over 15 kg needs Ops approval, and accounts over 30 days overdue are blocked automatically.
             </p>
           </div>
         </div>
@@ -104,7 +104,7 @@ export function UsersRolesModule() {
           className="px-4 py-2.5 text-xs vb-btn-primary inline-flex items-center gap-2 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
         >
           <Plus className="w-4 h-4" />
-          Provision Staff Account
+          Add Staff Member
         </button>
       </section>
 
@@ -194,7 +194,7 @@ export function UsersRolesModule() {
       <section className="vb-card rounded-2xl overflow-hidden">
         <div className="px-5 py-4 border-b flex items-center gap-2" style={{ borderColor: 'var(--vb-line)' }}>
           <ShieldCheck className="w-5 h-5" style={{ color: 'var(--vb-gold)' }} />
-          <h3 className="font-display text-lg font-semibold">Role Permission Matrix</h3>
+          <h3 className="font-display text-lg font-semibold">What Each Role Can Do</h3>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs">

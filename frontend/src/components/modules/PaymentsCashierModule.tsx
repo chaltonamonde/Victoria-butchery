@@ -278,12 +278,12 @@ export function PaymentsCashierModule() {
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="font-display text-xl font-semibold">
-                Balance Check Before Goods Release
+                Check Customer Balance Before Loading
               </h2>
-              <StatusPill label="Immutable Cashier Records" tone="gold" />
+              <StatusPill label="Locked Payment Records" tone="gold" />
             </div>
             <p className="text-xs mt-1" style={{ color: 'var(--vb-text-muted)' }}>
-              Verify any customer&apos;s arrears before loading a truck. Cashier cannot change prices, credit limits, or past receipts.
+              Check if a buyer owes overdue money before loading the truck. Cashiers cannot change prices, credit limits, or old receipts.
             </p>
           </div>
 
@@ -298,7 +298,7 @@ export function PaymentsCashierModule() {
               className="px-4 py-2.5 text-xs vb-btn-primary inline-flex items-center gap-2 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
             >
               <Plus className="w-4 h-4" />
-              Record Payment &amp; Issue Receipt
+              Record Payment
             </button>
 
             <button
@@ -321,7 +321,7 @@ export function PaymentsCashierModule() {
               }}
             >
               <Smartphone className="w-4 h-4" />
-              Send M-Pesa STK Push
+              Request M-Pesa on Phone
             </button>
 
             <button
@@ -339,7 +339,7 @@ export function PaymentsCashierModule() {
               }}
             >
               <Zap className="w-4 h-4" />
-              Quick Counter Sale (POS)
+              Quick Counter Sale
             </button>
           </div>
         </div>
@@ -412,7 +412,7 @@ export function PaymentsCashierModule() {
             <div className="flex items-center gap-2">
               <Smartphone className="w-4 h-4" style={{ color: 'var(--vb-success)' }} />
               <h3 className="font-display text-lg font-semibold">
-                Safaricom Daraja STK Push Prompts
+                M-Pesa Phone Payment Prompts
               </h3>
             </div>
             <div className="flex items-center gap-2">
@@ -431,7 +431,7 @@ export function PaymentsCashierModule() {
                   Refresh Status
                 </button>
               )}
-              <StatusPill label="Daraja STK / Callback Ready" tone="success" />
+              <StatusPill label="M-Pesa STK Connected" tone="success" />
             </div>
           </div>
 
@@ -528,7 +528,7 @@ export function PaymentsCashierModule() {
             <div className="flex items-center gap-2">
               <Smartphone className="w-4 h-4" style={{ color: 'var(--vb-accent-strong)' }} />
               <h3 className="text-[15px] font-bold tracking-tight">
-                M-Pesa Paybill C2B Unmatched Inbox
+                Unmatched M-Pesa Paybill Payments
               </h3>
               <StatusPill
                 label={`${mpesaC2bInbox.filter((c) => c.status === 'UNMATCHED').length} Unmatched`}
@@ -536,7 +536,7 @@ export function PaymentsCashierModule() {
               />
             </div>
             <p className="text-xs mt-0.5" style={{ color: 'var(--vb-text-muted)' }}>
-              Incoming Paybill slips with typos in Account No. queue here for one-click cashier reconciliation.
+              When a customer pays Paybill with the wrong account number, match their slip to the right customer here.
             </p>
           </div>
 
@@ -611,7 +611,7 @@ export function PaymentsCashierModule() {
 
       {/* Filter & Search */}
       <div className="vb-card rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="relative flex-1 min-w-[220px] max-w-md">
+        <div className="relative flex-1 min-w-[220px] max-w-lg">
           <Search
             className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2"
             style={{ color: 'var(--vb-text-soft)' }}
@@ -1249,8 +1249,8 @@ export function PaymentsCashierModule() {
       <ModalShell
         open={Boolean(matchTarget)}
         onClose={() => setMatchTarget(null)}
-        title={`Match Paybill Slip · ${matchTarget?.transId ?? ''}`}
-        subtitle="Posts official M-Pesa receipt, deducts customer receivable balance, and unlocks >30d arrears when threshold is cleared."
+        title={`Match M-Pesa Slip · ${matchTarget?.transId ?? ''}`}
+        subtitle="Creates an official receipt, lowers the customer's balance owed, and lifts overdue blocks once cleared."
         maxWidthClass="max-w-md"
       >
         {matchTarget && (

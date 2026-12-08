@@ -1,10 +1,13 @@
 import { motion } from 'framer-motion';
 import {
   AlertTriangle,
+  ArrowRight,
   ArrowUpRight,
   BadgeCheck,
+  Building2,
   Check,
   ChevronRight,
+  Compass,
   CreditCard,
   DollarSign,
   Factory,
@@ -13,6 +16,7 @@ import {
   Minus,
   Package,
   Plus,
+  Scale,
   ShieldAlert,
   ShoppingBag,
   Snowflake,
@@ -23,6 +27,7 @@ import {
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useVictoriaStore } from '../../store/storeContext';
+import type { ModuleId } from '../../types/domain';
 import {
   daysUntil,
   formatKes,
@@ -252,10 +257,10 @@ export function RoleDashboard() {
           chart: 'dot' as const,
         },
         {
-          label: 'Batches Expiring <= 4d',
+          label: 'Batches Expiring Soon (<=4d)',
           value: expiringBatches.length,
           format: (v: number) => `${Math.round(v)} Batches`,
-          sub: 'FEFO priority dispatch',
+          sub: 'Oldest batches ship first',
           icon: AlertTriangle,
           chart: 'range' as const,
         },
@@ -265,12 +270,12 @@ export function RoleDashboard() {
     if (role === 'procurement') {
       return [
         {
-          label: 'Pending POs Value',
+          label: 'Open Supplier Orders',
           value: purchaseOrders
             .filter((p) => p.status !== 'received' && p.status !== 'rejected')
             .reduce((s, p) => s + p.totalKes, 0),
           format: (v: number) => formatKes(v),
-          sub: `${purchaseOrders.filter((p) => p.status === 'pending_finance_approval').length} awaiting Finance (>250k)`,
+          sub: `${purchaseOrders.filter((p) => p.status === 'pending_finance_approval').length} waiting Finance (>250k)`,
           icon: Package,
           chart: 'bar' as const,
         },
@@ -375,8 +380,254 @@ export function RoleDashboard() {
     },
   ];
 
+  const quickTasks: Array<{
+    step: string;
+    title: string;
+    hint: string;
+    target: ModuleId | 'approvals';
+    icon: typeof Compass;
+    badge?: string;
+  }> = (() => {
+    if (role === 'cashier') {
+      return [
+        {
+          step: 'Step 1',
+          title: 'Take Counter Sale (POS)',
+          hint: 'Ring up walk-in buyers in Cash or M-Pesa',
+          target: 'payments',
+          icon: ShoppingBag,
+        },
+        {
+          step: 'Step 2',
+          title: 'Check Balance Before Loading',
+          hint: 'Verify arrears & send M-Pesa phone prompt',
+          target: 'payments',
+          icon: Wallet,
+        },
+        {
+          step: 'Step 3',
+          title: 'See Who Owes Money',
+          hint: 'Check credit limits & overdue >30d locks',
+          target: 'customers',
+          icon: Building2,
+        },
+        {
+          step: 'Step 4',
+          title: 'View Customer Orders',
+          hint: 'See packed orders waiting for release',
+          target: 'orders',
+          icon: FileText,
+        },
+      ];
+    }
+    if (role === 'procurement') {
+      return [
+        {
+          step: 'Step 1',
+          title: 'Order From Supplier',
+          hint: 'Create a purchase order for cattle, goats, or cuts',
+          target: 'purchases',
+          icon: Package,
+        },
+        {
+          step: 'Step 2',
+          title: 'Receive Delivery (GRN)',
+          hint: 'Log arriving meat weights into cold rooms',
+          target: 'purchases',
+          icon: Truck,
+        },
+        {
+          step: 'Step 3',
+          title: 'Check Low Stock Alerts',
+          hint: `${lowStockProducts.length} cut(s) below reorder target`,
+          target: 'stock',
+          icon: Snowflake,
+          badge: lowStockProducts.length > 0 ? `${lowStockProducts.length} low` : undefined,
+        },
+        {
+          step: 'Step 4',
+          title: 'Check Today’s Orders',
+          hint: 'See what customers need stocked next',
+          target: 'orders',
+          icon: ShoppingBag,
+        },
+      ];
+    }
+    if (role === 'ops') {
+      return [
+        {
+          step: 'Step 1',
+          title: 'Weigh & Pack Orders',
+          hint: 'Enter scale kg, print invoices, mark ready',
+          target: 'orders',
+          icon: Scale,
+        },
+        {
+          step: 'Step 2',
+          title: 'Send Delivery Trucks',
+          hint: 'Assign driver & mark left plant or delivered',
+          target: 'deliveries',
+          icon: Truck,
+        },
+        {
+          step: 'Step 3',
+          title: 'Check Fridges & Temps',
+          hint: 'Log fridge temps & check expiring batches',
+          target: 'stock',
+          icon: Snowflake,
+        },
+        {
+          step: 'Step 4',
+          title: 'Cut Carcasses',
+          hint: 'Record meat cutting & packed tray yields',
+          target: 'processing',
+          icon: Factory,
+        },
+      ];
+    }
+    if (role === 'finance') {
+      return [
+        {
+          step: 'Step 1',
+          title: 'Approve Waiting Requests',
+          hint: 'Clear large POs & customer credit overrides',
+          target: 'approvals',
+          icon: ShieldAlert,
+          badge: myPendingApprovals.length > 0 ? `${myPendingApprovals.length} waiting` : undefined,
+        },
+        {
+          step: 'Step 2',
+          title: 'Check Customer Credit',
+          hint: 'Review balances, >30d locks & price tiers',
+          target: 'customers',
+          icon: Building2,
+        },
+        {
+          step: 'Step 3',
+          title: 'Match M-Pesa & Receipts',
+          hint: 'Verify Paybill slips & recorded payments',
+          target: 'payments',
+          icon: Wallet,
+        },
+        {
+          step: 'Step 4',
+          title: 'Profit & Daily Reports',
+          hint: 'Record expenses & download Excel / PDFs',
+          target: 'reports',
+          icon: FileText,
+        },
+      ];
+    }
+    return [
+      {
+        step: 'Step 1',
+        title: 'Approve Waiting Items',
+        hint: 'Clear credit overrides, POs & wastage requests',
+        target: 'approvals',
+        icon: ShieldAlert,
+        badge: myPendingApprovals.length > 0 ? `${myPendingApprovals.length} waiting` : undefined,
+      },
+      {
+        step: 'Step 2',
+        title: 'Take or Weigh Orders',
+        hint: 'Create orders, enter scale kg & print invoices',
+        target: 'orders',
+        icon: ShoppingBag,
+      },
+      {
+        step: 'Step 3',
+        title: 'Check Fridges & Stock',
+        hint: 'Monitor cold rooms, batches & temp alerts',
+        target: 'stock',
+        icon: Snowflake,
+      },
+      {
+        step: 'Step 4',
+        title: 'Money, Expenses & Reports',
+        hint: 'View branch profit, expenses & daily PDFs',
+        target: 'reports',
+        icon: FileText,
+      },
+    ];
+  })();
+
   return (
     <div className="space-y-5">
+      {/* Start Here: Plain-English Role Quick Tasks */}
+      <section className="vb-card rounded-[20px] p-4 sm:p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-full vb-icon-circle flex items-center justify-center shrink-0">
+              <Compass className="w-4 h-4" strokeWidth={1.7} />
+            </div>
+            <div>
+              <h2 className="text-[15px] font-bold tracking-tight">
+                Start Here — Quick Tasks for {roleMeta.shortLabel}
+              </h2>
+              <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+                Not sure where to go? Click any box below to open that job right away.
+              </p>
+            </div>
+          </div>
+          {myPendingApprovals.length > 0 && (
+            <StatusPill label={`${myPendingApprovals.length} waiting approval`} tone="warning" />
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+          {quickTasks
+            .filter((t) => t.target === 'approvals' || roleMeta.allowedModules.includes(t.target))
+            .map((task) => {
+              const Icon = task.icon;
+              return (
+                <button
+                  key={`${task.step}-${task.title}`}
+                  type="button"
+                  onClick={() => {
+                    if (task.target === 'approvals') {
+                      document
+                        .getElementById('dashboard-approvals')
+                        ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                      return;
+                    }
+                    setActiveModule(task.target);
+                  }}
+                  className="vb-card-solid rounded-2xl p-3.5 text-left transition-all border hover:border-[var(--vb-accent-strong)] hover:bg-[var(--vb-panel-hover)] cursor-pointer flex flex-col justify-between gap-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span
+                      className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full"
+                      style={{
+                        backgroundColor: 'var(--vb-accent-soft)',
+                        color: 'var(--vb-accent-strong)',
+                      }}
+                    >
+                      {task.step}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      {task.badge && <StatusPill label={task.badge} tone="warning" />}
+                      <Icon className="w-4 h-4" style={{ color: 'var(--vb-accent-strong)' }} />
+                    </div>
+                  </div>
+                  <div>
+                    <p className="text-[13px] font-bold leading-snug">{task.title}</p>
+                    <p className="text-[11px] mt-0.5 leading-snug" style={{ color: 'var(--vb-text-muted)' }}>
+                      {task.hint}
+                    </p>
+                  </div>
+                  <span
+                    className="text-[11px] font-semibold inline-flex items-center gap-1"
+                    style={{ color: 'var(--vb-accent-strong)' }}
+                  >
+                    Open
+                    <ArrowRight className="w-3 h-3" />
+                  </span>
+                </button>
+              );
+            })}
+        </div>
+      </section>
+
       {/* Row 1: KPI Cards with Mini Charts */}
       <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
         {kpiCards.map((card, i) => {
@@ -431,14 +682,14 @@ export function RoleDashboard() {
           <div className="vb-card rounded-[20px] p-5 space-y-4">
             <div className="flex items-start justify-between gap-2">
               <div>
-                <h2 className="text-[15px] font-bold tracking-tight">Batch &amp; Order Details</h2>
+                <h2 className="text-[15px] font-bold tracking-tight">Current Focus Order</h2>
                 <p className="text-xs mt-0.5" style={{ color: 'var(--vb-text-muted)' }}>
                   {featuredCustomer ? TIER_LABELS[featuredCustomer.tier] : 'Cold Chain'} ·{' '}
                   {featuredOrder ? ORDER_STATUS_META[featuredOrder.status].label : 'Ready'}
                 </p>
               </div>
               {!roleMeta.canViewCompanyProfit && (
-                <StatusPill label="Margin Locked" tone="neutral" />
+                <StatusPill label="Costs Hidden" tone="neutral" />
               )}
             </div>
 
@@ -513,7 +764,7 @@ export function RoleDashboard() {
           <div className="vb-card rounded-[20px] p-5 flex-1 flex flex-col justify-between gap-3">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-[15px] font-bold tracking-tight">
-                {processingRuns.length > 0 ? 'Plant Yield Gauge' : 'Cold-Room Fill Gauge'}
+                {processingRuns.length > 0 ? 'Carcass Cutting Yield' : 'Fridge Space Used'}
               </h2>
               <div className="flex items-center gap-3 text-[11px]" style={{ color: 'var(--vb-text-muted)' }}>
                 <span className="inline-flex items-center gap-1">
@@ -552,7 +803,7 @@ export function RoleDashboard() {
         {/* Center: Fulfillment Info Card */}
         <div className="xl:col-span-4 vb-card rounded-[20px] p-5 flex flex-col justify-between gap-4">
           <div className="flex items-center justify-between gap-2">
-            <h2 className="text-[15px] font-bold tracking-tight">Order Info</h2>
+            <h2 className="text-[15px] font-bold tracking-tight">Order Progress</h2>
             {roleMeta.allowedModules.includes('orders') && (
               <button
                 type="button"
@@ -687,7 +938,7 @@ export function RoleDashboard() {
         <div className="xl:col-span-4 vb-card rounded-[20px] p-5 flex flex-col justify-between gap-3">
           <div className="flex items-center justify-between gap-2">
             <div>
-              <h2 className="text-[15px] font-bold tracking-tight">Branch Corridor Network</h2>
+              <h2 className="text-[15px] font-bold tracking-tight">Kenya Delivery Routes</h2>
               <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
                 Nakuru Central Plant to {branches.length} Kenyan Hubs
               </p>
@@ -831,21 +1082,21 @@ export function RoleDashboard() {
         {/* Left 7 cols */}
         <div className="xl:col-span-7 space-y-5">
           {/* Actionable Approval Inbox */}
-          <section className="vb-card rounded-[20px] p-5">
+          <section id="dashboard-approvals" className="vb-card rounded-[20px] p-5">
             <div className="flex items-center justify-between gap-3 mb-4">
               <div className="flex items-center gap-2.5">
                 <div className="w-9 h-9 rounded-full vb-icon-circle flex items-center justify-center shrink-0">
                   <ShieldAlert className="w-4 h-4" strokeWidth={1.65} />
                 </div>
                 <div>
-                  <h3 className="text-[15px] font-bold tracking-tight">Manager Approval Inbox</h3>
+                  <h3 className="text-[15px] font-bold tracking-tight">Waiting for Approval</h3>
                   <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
-                    POs &gt; KSh 250k, Credit Overrides &amp; Wastage &gt; 15 kg
+                    Supplier orders over KSh 250k, customer credit overrides, and wastage over 15 kg
                   </p>
                 </div>
               </div>
               <StatusPill
-                label={`${myPendingApprovals.length} Actionable`}
+                label={`${myPendingApprovals.length} For You`}
                 tone={myPendingApprovals.length > 0 ? 'warning' : 'success'}
               />
             </div>
@@ -976,7 +1227,7 @@ export function RoleDashboard() {
               <div className="flex items-center justify-between mb-4">
                 <div>
                   <h3 className="text-[15px] font-bold tracking-tight">
-                    Active Dispatch &amp; Balance Check Queue
+                    Recent Orders &amp; Balance Checks
                   </h3>
                   <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
                     Live orders across Nakuru, Nairobi, Kisumu, Eldoret &amp; Mombasa
@@ -1025,12 +1276,12 @@ export function RoleDashboard() {
           <section className="vb-card rounded-[20px] p-5">
             <div className="flex items-center justify-between mb-4">
               <div>
-                <h3 className="text-[15px] font-bold tracking-tight">Cold-Room Telemetry</h3>
+                <h3 className="text-[15px] font-bold tracking-tight">Fridge Temperatures</h3>
                 <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
-                  Nakuru Plant &amp; Nairobi Transit sensors
+                  Latest temperature checks across cold rooms
                 </p>
               </div>
-              <StatusPill label="Live Pulse" tone="success" pulse />
+              <StatusPill label="Live" tone="success" pulse />
             </div>
 
             <div className="space-y-3">
@@ -1081,7 +1332,7 @@ export function RoleDashboard() {
 
           <section className="vb-card rounded-[20px] p-5">
             <div className="flex items-center justify-between mb-3">
-              <h3 className="text-[15px] font-bold tracking-tight">Live Audit Trail</h3>
+              <h3 className="text-[15px] font-bold tracking-tight">Recent Activity</h3>
               <span className="text-[11px] font-semibold" style={{ color: 'var(--vb-accent-strong)' }}>
                 {auditLog.length} events
               </span>

@@ -114,13 +114,12 @@ export function DeliveriesModule() {
           </div>
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="font-display text-xl font-semibold">Manual Reefer Dispatch Board</h2>
-              <StatusPill label="GPS Plug-In Ready Slot" tone="gold" />
+              <h2 className="font-display text-xl font-semibold">Truck Delivery Schedule</h2>
+              <StatusPill label="GPS Ready" tone="gold" />
             </div>
             <p className="text-xs mt-1 max-w-2xl" style={{ color: 'var(--vb-text-muted)' }}>
-              Assign Nakuru plant reefer trucks, log box temperatures, print branded Delivery Notes,
-              and confirm client sign-off manually. Each dispatch carries a dormant{' '}
-              <code className="text-[11px]">gpsPluginSlot</code> interface for seamless live GPS tracking later.
+              Assign a refrigerated truck, record truck fridge temperature, print Delivery Notes, and
+              mark delivered once the customer signs.
             </p>
           </div>
         </div>
@@ -136,7 +135,7 @@ export function DeliveriesModule() {
           className="px-4 py-2.5 text-xs vb-btn-primary inline-flex items-center gap-2 shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
         >
           <Plus className="w-4 h-4" />
-          Assign Truck Dispatch ({readyOrders.length} Ready)
+          Send Order on Truck ({readyOrders.length} Ready)
         </button>
       </section>
 

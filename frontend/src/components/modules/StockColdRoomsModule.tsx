@@ -271,17 +271,17 @@ export function StockColdRoomsModule() {
             <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
             <div>
               <p className="font-bold">
-                ▲ Cold-Chain Safe-Band Alert:{' '}
+                ▲ Fridge Temperature Alert:{' '}
                 {openExcursions.length > 0
-                  ? `${openExcursions.length} unacknowledged excursion(s) beyond ±2.5°C`
-                  : 'Inspection attention flagged on dispatch chiller'}
+                  ? `${openExcursions.length} reading(s) outside safe range (±2.5°C)`
+                  : 'Dispatch fridge temperature needs attention'}
               </p>
               <p className="opacity-90 mt-0.5">
                 {openExcursions.length > 0
-                  ? `${getColdRoom(openExcursions[0].coldRoomId)?.name ?? 'Chamber'} peaked at ${
+                  ? `${getColdRoom(openExcursions[0].coldRoomId)?.name ?? 'Fridge'} reached ${
                       openExcursions[0].tempC
-                    }°C (target ${openExcursions[0].targetTempC}°C). Verify door seals & log corrective triage.`
-                  : 'Monitor chamber drift closely during loading window.'}
+                    }°C (target ${openExcursions[0].targetTempC}°C). Check door seals and mark checked below.`
+                  : 'Watch this fridge temperature closely while loading trucks.'}
               </p>
             </div>
           </div>
@@ -298,7 +298,7 @@ export function StockColdRoomsModule() {
                 className="px-3.5 py-1.5 rounded-full text-xs font-bold cursor-pointer bg-white border"
                 style={{ borderColor: 'var(--vb-danger)', color: 'var(--vb-danger)' }}
               >
-                Acknowledge Excursion
+                Mark Checked
               </button>
             )}
             <button
@@ -307,7 +307,7 @@ export function StockColdRoomsModule() {
               className="px-3 py-1.5 text-xs vb-btn-secondary inline-flex items-center gap-1 cursor-pointer"
             >
               <FileText className="w-3.5 h-3.5" />
-              HACCP Report
+              Temp Report PDF
             </button>
           </div>
         </section>
@@ -489,7 +489,7 @@ export function StockColdRoomsModule() {
 
       {/* Toolbar & Actions */}
       <div className="vb-card rounded-[20px] p-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="relative flex-1 min-w-[220px] max-w-md">
+        <div className="relative flex-1 min-w-[220px] max-w-lg">
           <Search
             className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2"
             style={{ color: 'var(--vb-text-soft)' }}
@@ -558,7 +558,7 @@ export function StockColdRoomsModule() {
                   <th className="py-3.5 px-4 text-right">Reserved</th>
                   <th className="py-3.5 px-4 text-right">Free Stock</th>
                   <th className="py-3.5 px-4 text-right">Cost / kg</th>
-                  <th className="py-3.5 px-4">FEFO Expiry</th>
+                  <th className="py-3.5 px-4">Expiry Date</th>
                   {roleMeta.canEditStockAndOrders && (
                     <th className="py-3.5 px-4 text-right">Stock Take</th>
                   )}
@@ -629,7 +629,7 @@ export function StockColdRoomsModule() {
                             className="px-3 py-1.5 rounded-full vb-btn-secondary text-[11px] inline-flex items-center gap-1 cursor-pointer"
                           >
                             <SlidersHorizontal className="w-3 h-3" />
-                            Reconcile
+                            Update Count
                           </button>
                         </td>
                       )}
@@ -649,11 +649,11 @@ export function StockColdRoomsModule() {
             <div className="flex items-center gap-2">
               <Thermometer className="w-4 h-4" style={{ color: 'var(--vb-accent-strong)' }} />
               <h3 className="text-[15px] font-bold tracking-tight">
-                Cold-Chain Safe-Band Log (±2.5°C Tolerance)
+                Fridge Temperature Checks (±2.5°C Safe Range)
               </h3>
             </div>
             <p className="text-xs mt-0.5" style={{ color: 'var(--vb-text-muted)' }}>
-              Shaded band on each chamber tracks ±2.5°C compliance. Excursions require Ops/Admin triage acknowledgement.
+              Each fridge should stay inside the ±2.5°C green band. Any alert needs Ops or Admin sign-off.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -663,7 +663,7 @@ export function StockColdRoomsModule() {
               className="px-3.5 py-1.5 text-xs vb-btn-secondary inline-flex items-center gap-1.5 cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
-              Export HACCP CSV
+              Download Temp CSV
             </button>
             <button
               type="button"
@@ -671,7 +671,7 @@ export function StockColdRoomsModule() {
               className="px-3.5 py-1.5 text-xs vb-btn-secondary inline-flex items-center gap-1.5 cursor-pointer"
             >
               <FileText className="w-3.5 h-3.5" />
-              Compliance PDF
+              Print Temp Report
             </button>
           </div>
         </div>
@@ -689,7 +689,7 @@ export function StockColdRoomsModule() {
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-bold">{room?.name ?? r.coldRoomId}</span>
                     <StatusPill
-                      label={r.isExcursion ? `▲ EXCURSION (${delta > 0 ? `+${delta}` : delta}°C)` : `● SAFE BAND`}
+                      label={r.isExcursion ? `▲ TEMP ALERT (${delta > 0 ? `+${delta}` : delta}°C)` : `● SAFE TEMP`}
                       tone={r.isExcursion ? (r.acknowledgedAt ? 'warning' : 'danger') : 'success'}
                     />
                     <span className="font-mono font-bold tabular-nums">
@@ -716,10 +716,10 @@ export function StockColdRoomsModule() {
                     className="px-3 py-1.5 rounded-full vb-btn-secondary text-[11px] inline-flex items-center gap-1 cursor-pointer"
                   >
                     <CheckCircle2 className="w-3.5 h-3.5" />
-                    Acknowledge
+                    Mark Checked
                   </button>
                 ) : r.acknowledgedAt ? (
-                  <StatusPill label={`Triaged · ${r.acknowledgedBy}`} tone="neutral" />
+                  <StatusPill label={`Checked · ${r.acknowledgedBy}`} tone="neutral" />
                 ) : null}
               </div>
             );
@@ -965,7 +965,7 @@ export function StockColdRoomsModule() {
       <ModalShell
         open={Boolean(reconcileBatch)}
         onClose={() => setReconcileBatch(null)}
-        title={`Physical Stock Take & Transfer · ${reconcileBatch?.batchCode ?? ''}`}
+        title={`Count & Move Stock · ${reconcileBatch?.batchCode ?? ''}`}
         subtitle={
           reconcileBatch
             ? `Reserved by active orders: ${formatKg(reconcileBatch.reservedKg)} (minimum allowed physical weight).`
@@ -1050,8 +1050,8 @@ export function StockColdRoomsModule() {
       <ModalShell
         open={Boolean(triageTarget)}
         onClose={() => setTriageTarget(null)}
-        title={`Acknowledge Cold-Chain Excursion · ${triageTarget ? (getColdRoom(triageTarget.coldRoomId)?.name ?? '') : ''}`}
-        subtitle="Logs HACCP corrective action and operator sign-off into the audit trail."
+        title={`Check Fridge Temp Alert · ${triageTarget ? (getColdRoom(triageTarget.coldRoomId)?.name ?? '') : ''}`}
+        subtitle="Write down what you fixed so other staff know the fridge was checked."
         maxWidthClass="max-w-md"
       >
         <form onSubmit={handleTriageSubmit} className="space-y-4">
@@ -1081,7 +1081,7 @@ export function StockColdRoomsModule() {
           )}
 
           <div>
-            <label className="block text-xs font-semibold mb-1">Corrective Action / Triage Note</label>
+            <label className="block text-xs font-semibold mb-1">What Was Fixed?</label>
             <input
               type="text"
               required
@@ -1101,7 +1101,7 @@ export function StockColdRoomsModule() {
               Cancel
             </button>
             <button type="submit" className="px-5 py-2 text-xs vb-btn-primary cursor-pointer">
-              Confirm HACCP Triage
+              Save Check
             </button>
           </div>
         </form>

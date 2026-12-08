@@ -208,7 +208,7 @@ export function OrdersModule() {
       {/* Header Bar */}
       <div className="vb-card rounded-2xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-3 flex-1">
-          <div className="relative flex-1 min-w-[220px] max-w-md">
+          <div className="relative flex-1 min-w-[220px] max-w-lg">
             <Search
               className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2"
               style={{ color: 'var(--vb-text-soft)' }}
@@ -237,11 +237,11 @@ export function OrdersModule() {
               color: 'var(--vb-text)',
             }}
           >
-            <option value="all">All Order Statuses ({orders.length})</option>
-            <option value="pending_credit_override">Pending Credit Override</option>
-            <option value="approved">Approved for Packing</option>
-            <option value="packing">Packing &amp; Labeling</option>
-            <option value="dispatched">Dispatched</option>
+            <option value="all">All Orders ({orders.length})</option>
+            <option value="pending_credit_override">Waiting Credit Approval</option>
+            <option value="approved">Ready to Pack</option>
+            <option value="packing">Packing &amp; Weighing</option>
+            <option value="dispatched">On the Way</option>
             <option value="delivered">Delivered</option>
           </select>
         </div>
@@ -260,7 +260,7 @@ export function OrdersModule() {
             className="px-4 py-2.5 text-xs vb-btn-primary inline-flex items-center gap-2 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
           >
             <Plus className="w-4 h-4" />
-            Create Customer Order
+            New Order
           </button>
         </div>
       </div>
@@ -448,14 +448,14 @@ export function OrdersModule() {
                       className="px-3.5 py-1.5 text-xs vb-btn-secondary inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       <FileText className="w-3.5 h-3.5" />
-                      Invoice / eTIMS View
+                      View Invoice
                     </button>
                     <span className="text-[11px] hidden sm:inline" style={{ color: 'var(--vb-text-soft)' }}>
                       {ord.status === 'pending_credit_override'
-                        ? 'Dispatch locked until Finance approves override.'
+                        ? 'Blocked until Finance approves credit limit.'
                         : ord.status === 'delivered'
-                          ? 'Invoice finalized & delivered.'
-                          : 'Advancing to Dispatched deducts FEFO stock & posts balance.'}
+                          ? 'Invoice finished & delivered.'
+                          : 'Next: Enter scale weight, pack, or send order to deduct stock and update balance.'}
                     </span>
                   </div>
 
@@ -468,7 +468,7 @@ export function OrdersModule() {
                           className="px-3.5 py-1.5 text-xs vb-btn-secondary inline-flex items-center gap-1.5 cursor-pointer"
                         >
                           <Scale className="w-3.5 h-3.5" />
-                          {ord.catchWeightRecordedAt ? 'Re-Weigh Catch-Weight' : 'Catch-Weight Scale'}
+                          {ord.catchWeightRecordedAt ? 'Update Scale Weight' : 'Enter Scale Weight'}
                         </button>
                       )}
                       {ord.status === 'approved' && (
@@ -487,7 +487,7 @@ export function OrdersModule() {
                           onClick={() => advanceOrderStatus(ord.id, 'dispatched')}
                           className="px-4 py-1.5 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
                         >
-                          Dispatch &amp; Finalize Invoice
+                          Send Order &amp; Make Invoice
                           <ArrowRight className="w-3.5 h-3.5" />
                         </button>
                       )}
@@ -678,7 +678,7 @@ export function OrdersModule() {
                       style={{ borderColor: 'var(--vb-accent-strong)', color: 'var(--vb-accent-strong)' }}
                     >
                       <BookmarkCheck className="w-3 h-3" />
-                      Load Order Guide ({customerGuide.length} cuts)
+                      Load Saved Cuts ({customerGuide.length})
                     </button>
                   )}
                   {lastOrderForCustomer && (
@@ -851,8 +851,8 @@ export function OrdersModule() {
       <ModalShell
         open={Boolean(weighTarget)}
         onClose={() => setWeighTarget(null)}
-        title={`Catch-Weight Scale Reconciliation · ${weighTarget?.orderNumber ?? ''}`}
-        subtitle="Enter exact weighed scale kg per line. Adjusts FEFO reserved stock, invoice totals, and VAT prior to dispatch."
+        title={`Enter Actual Scale Weight · ${weighTarget?.orderNumber ?? ''}`}
+        subtitle="Type the exact weight from the scale for each cut. Totals and reserved stock update before dispatch."
       >
         {weighTarget && (
           <form onSubmit={handleSaveCatchWeight} className="space-y-4">
@@ -949,7 +949,7 @@ export function OrdersModule() {
                 Cancel
               </button>
               <button type="submit" className="px-5 py-2 text-xs vb-btn-primary cursor-pointer">
-                Save Scale Weights &amp; Lock Packing
+                Save Scale Weights
               </button>
             </div>
           </form>

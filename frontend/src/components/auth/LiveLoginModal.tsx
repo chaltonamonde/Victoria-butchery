@@ -1,6 +1,5 @@
 import { KeyRound, Moon, Server, ShieldCheck, Sun } from 'lucide-react';
 import { useState } from 'react';
-import { victoriaApi } from '../../api/victoriaApi';
 import { useVictoriaStore } from '../../store/storeContext';
 import { VictoriaCrest } from '../brand/VictoriaCrest';
 import { ModalShell } from '../ui/MotionPrimitives';
@@ -100,7 +99,7 @@ function StaffLoginForm({
       </div>
 
       <p className="text-[11px]" style={{ color: 'var(--vb-text-soft)' }}>
-        API Endpoint: <span className="font-mono">{victoriaApi.baseUrl}</span> · Server-side RBAC enforced.
+        Forgot your password? Ask an Admin to reset it in Staff &amp; Roles.
       </p>
 
       <div className="flex justify-end gap-2 pt-2">
@@ -137,17 +136,17 @@ export function LiveLoginModal({
     <ModalShell
       open={open}
       onClose={onClose}
-      title="Staff Login — Connect Live PostgreSQL API"
-      subtitle={`Authenticates against ${victoriaApi.baseUrl} with httpOnly session cookies & server RBAC.`}
+      title="Staff Sign In"
+      subtitle="Sign in with your work email and password to switch into your live workspace."
       maxWidthClass="max-w-md"
     >
       <StaffLoginForm
         onSuccess={onClose}
         onCancel={onClose}
         cancelLabel="Stay in Demo Mode"
-        submitLabel="Sign In to Live DB"
-        bannerTitle="Live Backend Mode"
-        bannerBody="Switches off the client demo role switcher and enforces server-side RBAC."
+        submitLabel="Sign In"
+        bannerTitle="Staff Portal"
+        bannerBody="Enforces your role permissions (Admin, Ops, Finance, Procurement, or Cashier)."
       />
     </ModalShell>
   );
@@ -180,14 +179,14 @@ export function StaffLoginGate() {
           </div>
           <h1 className="text-2xl font-bold tracking-tight">VICTORIA BUTCHERY</h1>
           <p className="text-[11px] font-semibold uppercase tracking-[0.18em]" style={{ color: 'var(--vb-accent-strong)' }}>
-            Nakuru Central Cold Hub · Staff Portal
+            Nakuru Main Plant · Staff Sign In
           </p>
         </div>
 
         <StaffLoginForm
-          submitLabel="Sign In to Victoria Butchery"
-          bannerTitle="Protected Production Access"
-          bannerBody="Authorized staff credentials required. All orders, credit overrides, and payouts are audited."
+          submitLabel="Sign In"
+          bannerTitle="Staff Portal"
+          bannerBody="Enter your work email and password to view today's orders, stock, and payments."
         />
 
         <div
