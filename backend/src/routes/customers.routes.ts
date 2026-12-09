@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { writeAuditLog } from '../lib/audit.js';
 import { prisma } from '../lib/prisma.js';
 import { hasCapability } from '../lib/rbac.js';
-import { requireAuth, requireCapability } from '../middleware/auth.js';
+import { requireAuth, requireCapability, requireRoles } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { validateBody } from '../middleware/validate.js';
 
@@ -40,7 +40,10 @@ const orderGuideSchema = z.object({
     .max(40),
 });
 
-customersRouter.get('/', async (_req, res, next) => {
+customersRouter.get(
+  '/',
+  requireRoles(Role.ADMIN, Role.OPS, Role.FINANCE, Role.CASHIER),
+  async (_req, res, next) => {
   try {
     const customers = await prisma.customer.findMany({
       where: { active: true },
@@ -52,12 +55,13 @@ customersRouter.get('/', async (_req, res, next) => {
   }
 });
 
-customersRouter.post('/', validateBody(createCustomerSchema), async (req, res, next) => {
-  try {
-    const actor = req.user!;
-    if (actor.role === Role.CASHIER) {
-      throw new AppError(403, 'FORBIDDEN', 'Cashier role cannot create customer credit accounts.');
-    }
+customersRouter.post(
+  '/',
+  requireRoles(Role.ADMIN, Role.OPS, Role.FINANCE),
+  validateBody(createCustomerSchema),
+  async (req, res, next) => {
+    try {
+      const actor = req.user!;
 
     const input = req.body as z.infer<typeof createCustomerSchema>;
     const allowedLimit = hasCapability(actor.role, 'canEditFinance') ? input.creditLimitKes : 0;
@@ -139,7 +143,10 @@ customersRouter.patch(
   }
 );
 
-customersRouter.get('/:id/order-guide', async (req, res, next) => {
+customersRouter.get(
+  '/:id/order-guide',
+  requireRoles(Role.ADMIN, Role.OPS, Role.FINANCE, Role.CASHIER),
+  async (req, res, next) => {
   try {
     const guideItems = await prisma.customerOrderGuideItem.findMany({
       where: { customerId: String(req.params.id) },
@@ -154,20 +161,11 @@ customersRouter.get('/:id/order-guide', async (req, res, next) => {
 
 customersRouter.put(
   '/:id/order-guide',
+  requireRoles(Role.ADMIN, Role.OPS, Role.FINANCE),
   validateBody(orderGuideSchema),
   async (req, res, next) => {
     try {
       const actor = req.user!;
-      if (
-        !hasCapability(actor.role, 'canEditStockAndOrders') &&
-        !hasCapability(actor.role, 'canEditFinance')
-      ) {
-        throw new AppError(
-          403,
-          'FORBIDDEN',
-          'Cashier role cannot modify standing customer order guides.'
-        );
-      }
 
       const id = String(req.params.id);
       const { items } = req.body as z.infer<typeof orderGuideSchema>;

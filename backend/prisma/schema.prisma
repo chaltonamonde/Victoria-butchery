@@ -132,18 +132,22 @@ model StaffUser {
   email        String    @unique
   phone        String
   passwordHash String
+  pinHash      String?
+  pinUpdatedAt DateTime?
   role         Role
   active       Boolean   @default(true)
   lastLoginAt  DateTime?
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
 
-  branchId     String
-  branch       Branch    @relation(fields: [branchId], references: [id])
+  branchId       String
+  branch         Branch            @relation(fields: [branchId], references: [id])
 
-  orders       Order[]
-  payments     PaymentRecord[]
-  auditLogs    AuditLog[]
+  orders         Order[]
+  payments       PaymentRecord[]
+  auditLogs      AuditLog[]
+  sessions       AuthSession[]
+  trustedDevices DeviceUserTrust[]
 }
 
 model ColdRoom {
@@ -520,15 +524,18 @@ model ApprovalRequest {
 }
 
 model AuditLog {
-  id        String   @id @default(cuid())
-  actorRole Role
+  id        String     @id @default(cuid())
+  actorRole Role?
   actorName String
   module    String
   action    String
   summary   String
   oldValue  String?
   newValue  String?
-  createdAt DateTime @default(now())
+  ipAddress String?
+  userAgent String?
+  sessionId String?
+  createdAt DateTime   @default(now())
 
   actorId   String?
   actor     StaffUser? @relation(fields: [actorId], references: [id])
@@ -610,6 +617,46 @@ model ColdRoomReading {
   coldRoom           ColdRoom  @relation(fields: [coldRoomId], references: [id], onDelete: Cascade)
 
   @@index([coldRoomId, recordedAt])
+}
+
+model AuthSession {
+  id             String    @id @default(cuid())
+  tokenHash      String    @unique
+  csrfSecretHash String
+  userId         String
+  deviceHash     String?
+  isLocked       Boolean   @default(false)
+  lockedAt       DateTime?
+  lockedReason   String?
+  lastActivityAt DateTime  @default(now())
+  expiresAt      DateTime
+  revokedAt      DateTime?
+  revokedReason  String?
+  ipAddress      String?
+  userAgent      String?
+  createdAt      DateTime  @default(now())
+
+  user           StaffUser @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revokedAt])
+  @@index([expiresAt])
+}
+
+model DeviceUserTrust {
+  id                      String    @id @default(cuid())
+  deviceHash              String
+  userId                  String
+  lastPasswordAuthAt      DateTime
+  pinFailedAttempts       Int       @default(0)
+  pinBlockedUntilPassword Boolean   @default(false)
+  lastPinFailedAt         DateTime?
+  createdAt               DateTime  @default(now())
+  updatedAt               DateTime  @updatedAt
+
+  user                    StaffUser @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([deviceHash, userId])
+  @@index([deviceHash, updatedAt])
 }
 
 

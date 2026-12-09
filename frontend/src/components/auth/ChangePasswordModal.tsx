@@ -2,6 +2,7 @@ import { KeyRound, ShieldCheck } from 'lucide-react';
 import { useState } from 'react';
 import { useVictoriaStore } from '../../store/storeContext';
 import { ModalShell } from '../ui/MotionPrimitives';
+import { QuickPinModal } from './QuickPinModal';
 
 export function ChangePasswordModal({
   open,
@@ -10,7 +11,8 @@ export function ChangePasswordModal({
   open: boolean;
   onClose: () => void;
 }) {
-  const { liveUser, changeOwnPassword } = useVictoriaStore();
+  const { liveUser, deviceTrustMeta, changeOwnPassword } = useVictoriaStore();
+  const [pinModalOpen, setPinModalOpen] = useState(false);
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -43,7 +45,8 @@ export function ChangePasswordModal({
   };
 
   return (
-    <ModalShell
+    <>
+      <ModalShell
       open={open}
       onClose={onClose}
       title="Change Account Password"
@@ -110,24 +113,37 @@ export function ChangePasswordModal({
           />
         </div>
 
-        <div className="flex justify-end gap-2 pt-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
           <button
             type="button"
-            onClick={onClose}
-            className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer"
+            onClick={() => setPinModalOpen(true)}
+            className="px-3.5 py-2 text-xs vb-btn-secondary inline-flex items-center gap-1.5 cursor-pointer"
           >
-            Cancel
+            <ShieldCheck className="w-3.5 h-3.5" strokeWidth={1.75} />
+            {deviceTrustMeta?.hasPin || liveUser?.hasPin ? 'Manage Quick PIN' : 'Set Quick PIN'}
           </button>
-          <button
-            type="submit"
-            disabled={loading}
-            className="px-5 py-2 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <KeyRound className="w-3.5 h-3.5" strokeWidth={1.75} />
-            {loading ? 'Updating...' : 'Update Password'}
-          </button>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={loading}
+              className="px-5 py-2 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <KeyRound className="w-3.5 h-3.5" strokeWidth={1.75} />
+              {loading ? 'Updating...' : 'Update Password'}
+            </button>
+          </div>
         </div>
       </form>
     </ModalShell>
+    <QuickPinModal open={pinModalOpen} onClose={() => setPinModalOpen(false)} />
+    </>
   );
 }

@@ -16,7 +16,40 @@ import {
   evaluateOrderCreditGuard,
   isColdRoomExcursion,
 } from '../src/lib/domainRules.js';
-import { signAuthToken } from '../src/lib/jwt.js';
+import { env } from '../src/config/env.js';
+import {
+  CSRF_COOKIE_NAME,
+  generateOpaqueSecret,
+  sha256Hex,
+} from '../src/lib/sessions.js';
+
+const mockSessions = new Map<
+  string,
+  {
+    id: string;
+    tokenHash: string;
+    csrfSecretHash: string;
+    userId: string;
+    deviceHash: string | null;
+    isLocked: boolean;
+    lockedAt: Date | null;
+    lockedReason: string | null;
+    lastActivityAt: Date;
+    expiresAt: Date;
+    revokedAt: Date | null;
+    revokedReason: string | null;
+    user: {
+      id: string;
+      name: string;
+      email: string;
+      phone: string;
+      role: Role;
+      active: boolean;
+      branchId: string;
+      branch: { id: string; code: string; name: string; city: string };
+    };
+  }
+>();
 
 // Stateful in-memory Prisma double to verify transactional stock deduction, balance updates & RBAC
 const dbState = {
@@ -334,6 +367,26 @@ const txMock = {
 vi.mock('../src/lib/prisma.js', () => ({
   prisma: {
     $transaction: async (fn: (tx: typeof txMock) => Promise<unknown>) => fn(txMock),
+    authSession: {
+      findUnique: vi.fn(async ({ where }: { where: { tokenHash: string } }) =>
+        mockSessions.get(where.tokenHash) ?? null
+      ),
+      update: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+        for (const sess of mockSessions.values()) {
+          if (sess.id === where.id) {
+            Object.assign(sess, data);
+            return sess;
+          }
+        }
+        return null;
+      }),
+    },
+    auditLog: {
+      create: vi.fn(async ({ data }: { data: unknown }) => {
+        dbState.auditEntries.push(data);
+        return data;
+      }),
+    },
     order: { findMany: vi.fn(async () => []) },
     expenseRecord: { findMany: vi.fn(async () => []) },
     customer: { findMany: vi.fn(async () => []) },
@@ -343,14 +396,39 @@ vi.mock('../src/lib/prisma.js', () => ({
 
 const { createApp } = await import('../src/app.js');
 
-function tokenFor(role: Role) {
-  return signAuthToken({
-    sub: `usr-${role.toLowerCase()}`,
-    email: `${role.toLowerCase()}@victoriabutchery.co.ke`,
-    name: `${role} User`,
-    role,
-    branchId: 'br-1',
+function authHeadersFor(role: Role) {
+  const rawToken = generateOpaqueSecret(24);
+  const csrf = generateOpaqueSecret(16);
+  const tokenHash = sha256Hex(rawToken);
+  const userId = `usr-${role.toLowerCase()}`;
+  mockSessions.set(tokenHash, {
+    id: `sess-${mockSessions.size + 1}`,
+    tokenHash,
+    csrfSecretHash: sha256Hex(csrf),
+    userId,
+    deviceHash: null,
+    isLocked: false,
+    lockedAt: null,
+    lockedReason: null,
+    lastActivityAt: new Date(),
+    expiresAt: new Date(Date.now() + 3_600_000),
+    revokedAt: null,
+    revokedReason: null,
+    user: {
+      id: userId,
+      name: `${role} User`,
+      email: `${role.toLowerCase()}@victoriabutchery.co.ke`,
+      phone: '+254 712 000 000',
+      role,
+      active: true,
+      branchId: 'br-1',
+      branch: { id: 'br-1', code: 'NKR-HQ', name: 'Nakuru HQ', city: 'Nakuru' },
+    },
   });
+  return {
+    Cookie: `${env.COOKIE_NAME}=${rawToken}; ${CSRF_COOKIE_NAME}=${csrf}`,
+    'X-CSRF-Token': csrf,
+  };
 }
 
 describe('Critical Business Flows — Stock, Payments, Approvals & Permissions', () => {
@@ -390,14 +468,15 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
     dbState.createdPayments = [];
     dbState.createdLedger = [];
     dbState.auditEntries = [];
+    mockSessions.clear();
   });
 
   it('reserves stock on order creation and deducts stock + posts receivable on dispatch', async () => {
-    const opsToken = tokenFor(Role.OPS);
+    const opsAuth = authHeadersFor(Role.OPS);
 
     const createRes = await request(app)
       .post('/api/orders')
-      .set('Authorization', `Bearer ${opsToken}`)
+      .set(opsAuth)
       .send({
         customerId: 'cust-1',
         branchId: 'br-1',
@@ -414,7 +493,7 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
     // Advance order to DISPATCHED -> physical remainingKg reduces & balance increases
     const dispatchRes = await request(app)
       .patch('/api/orders/ord-1/status')
-      .set('Authorization', `Bearer ${opsToken}`)
+      .set(opsAuth)
       .send({ status: 'DISPATCHED' });
 
     expect(dispatchRes.status).toBe(200);
@@ -425,13 +504,13 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
   });
 
   it('hard-blocks credit orders >30 days overdue and soft-blocks orders exceeding credit limit', async () => {
-    const opsToken = tokenFor(Role.OPS);
+    const opsAuth = authHeadersFor(Role.OPS);
 
     // 1. Overdue > 30 days hard lock
     dbState.customer.overdueDays = 37;
     const hardRes = await request(app)
       .post('/api/orders')
-      .set('Authorization', `Bearer ${opsToken}`)
+      .set(opsAuth)
       .send({
         customerId: 'cust-1',
         branchId: 'br-1',
@@ -448,7 +527,7 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
     dbState.customer.currentBalanceKes = 470000;
     const softRes = await request(app)
       .post('/api/orders')
-      .set('Authorization', `Bearer ${opsToken}`)
+      .set(opsAuth)
       .send({
         customerId: 'cust-1',
         branchId: 'br-1',
@@ -463,13 +542,13 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
   });
 
   it('reduces customer balance on Cashier payment and deducts stock on Quick Sale', async () => {
-    const cashierToken = tokenFor(Role.CASHIER);
+    const cashierAuth = authHeadersFor(Role.CASHIER);
     dbState.customer.currentBalanceKes = 200000;
     dbState.customer.overdueDays = 35;
 
     const payRes = await request(app)
       .post('/api/payments')
-      .set('Authorization', `Bearer ${cashierToken}`)
+      .set(cashierAuth)
       .send({
         customerId: 'cust-1',
         amountKes: 150000,
@@ -484,7 +563,7 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
 
     const posRes = await request(app)
       .post('/api/payments/quick-sale')
-      .set('Authorization', `Bearer ${cashierToken}`)
+      .set(cashierAuth)
       .send({
         customerId: 'cust-1',
         branchId: 'br-1',
@@ -498,12 +577,12 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
   });
 
   it('routes POs > KSh 250,000 to Finance and records stock + payable upon GRN', async () => {
-    const procToken = tokenFor(Role.PROCUREMENT);
-    const financeToken = tokenFor(Role.FINANCE);
+    const procAuth = authHeadersFor(Role.PROCUREMENT);
+    const financeAuth = authHeadersFor(Role.FINANCE);
 
     const poRes = await request(app)
       .post('/api/purchases/orders')
-      .set('Authorization', `Bearer ${procToken}`)
+      .set(procAuth)
       .send({
         supplierId: 'sup-1',
         destinationBranchId: 'br-1',
@@ -518,14 +597,14 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
     // Ops Manager cannot approve >250k PO (403)
     const opsTry = await request(app)
       .post('/api/approvals/apr-po-1/decision')
-      .set('Authorization', `Bearer ${tokenFor(Role.OPS)}`)
+      .set(authHeadersFor(Role.OPS))
       .send({ decision: 'APPROVED' });
     expect(opsTry.status).toBe(403);
 
     // Finance approves
     const finApprove = await request(app)
       .post('/api/approvals/apr-po-1/decision')
-      .set('Authorization', `Bearer ${financeToken}`)
+      .set(financeAuth)
       .send({ decision: 'APPROVED' });
     expect(finApprove.status).toBe(200);
 
@@ -533,7 +612,7 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
     dbState.po.status = PurchaseOrderStatus.APPROVED;
     const grnRes = await request(app)
       .post('/api/purchases/grn')
-      .set('Authorization', `Bearer ${procToken}`)
+      .set(procAuth)
       .send({
         poId: 'po-1',
         coldRoomId: 'cr-1',
@@ -550,12 +629,12 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
   });
 
   it('routes wastage > 15 kg for Ops approval when logged by Procurement and blocks Cashier from credit edits', async () => {
-    const procToken = tokenFor(Role.PROCUREMENT);
-    const cashierToken = tokenFor(Role.CASHIER);
+    const procAuth = authHeadersFor(Role.PROCUREMENT);
+    const cashierAuth = authHeadersFor(Role.CASHIER);
 
     const wstRes = await request(app)
       .post('/api/stock/wastage')
-      .set('Authorization', `Bearer ${procToken}`)
+      .set(procAuth)
       .send({
         batchId: 'bat-1',
         quantityKg: 20,
@@ -568,7 +647,7 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
 
     const cashierLimitTry = await request(app)
       .patch('/api/customers/cust-1/credit-limit')
-      .set('Authorization', `Bearer ${cashierToken}`)
+      .set(cashierAuth)
       .send({ creditLimitKes: 999999 });
     expect(cashierLimitTry.status).toBe(403);
   });
@@ -602,12 +681,12 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
   });
 
   it('allows Finance/Admin to create products & update 4-tier prices while blocking Ops/Cashier', async () => {
-    const finToken = tokenFor(Role.FINANCE);
-    const opsToken = tokenFor(Role.OPS);
+    const finAuth = authHeadersFor(Role.FINANCE);
+    const opsAuth = authHeadersFor(Role.OPS);
 
     const opsBlocked = await request(app)
       .post('/api/catalog/products')
-      .set('Authorization', `Bearer ${opsToken}`)
+      .set(opsAuth)
       .send({
         sku: 'LB-CHOPS-FRC',
         name: 'French-Trimmed Dorper Lamb Chops',
@@ -630,7 +709,7 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
 
     const created = await request(app)
       .post('/api/catalog/products')
-      .set('Authorization', `Bearer ${finToken}`)
+      .set(finAuth)
       .send({
         sku: 'LB-CHOPS-FRC',
         name: 'French-Trimmed Dorper Lamb Chops',
@@ -654,7 +733,7 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
 
     const updated = await request(app)
       .patch('/api/catalog/products/prd-ribeye/prices')
-      .set('Authorization', `Bearer ${finToken}`)
+      .set(finAuth)
       .send({
         standardCostPerKg: 910,
         tierPrices: { KEY_SUPERMARKET: 1220 },
@@ -663,12 +742,12 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
   });
 
   it('allows Procurement to onboard suppliers while blocking Cashier', async () => {
-    const procToken = tokenFor(Role.PROCUREMENT);
-    const cashierToken = tokenFor(Role.CASHIER);
+    const procAuth = authHeadersFor(Role.PROCUREMENT);
+    const cashierAuth = authHeadersFor(Role.CASHIER);
 
     const blocked = await request(app)
       .post('/api/purchases/suppliers')
-      .set('Authorization', `Bearer ${cashierToken}`)
+      .set(cashierAuth)
       .send({
         name: 'Kajiado Dorper Ranchers',
         region: 'Kajiado County',
@@ -679,7 +758,7 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
 
     const created = await request(app)
       .post('/api/purchases/suppliers')
-      .set('Authorization', `Bearer ${procToken}`)
+      .set(procAuth)
       .send({
         name: 'Kajiado Dorper Ranchers',
         region: 'Kajiado County',
@@ -692,21 +771,21 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
   });
 
   it('updates cold room telemetry, enforces reconciliation safety guards, and records supplier settlements', async () => {
-    const opsToken = tokenFor(Role.OPS);
-    const procToken = tokenFor(Role.PROCUREMENT);
-    const finToken = tokenFor(Role.FINANCE);
-    const cashierToken = tokenFor(Role.CASHIER);
+    const opsAuth = authHeadersFor(Role.OPS);
+    const procAuth = authHeadersFor(Role.PROCUREMENT);
+    const finAuth = authHeadersFor(Role.FINANCE);
+    const cashierAuth = authHeadersFor(Role.CASHIER);
 
     // 1. Cold room telemetry update auto-flags attention on >2.5°C drift
     const cashierTelemetry = await request(app)
       .patch('/api/stock/cold-rooms/cr-1')
-      .set('Authorization', `Bearer ${cashierToken}`)
+      .set(cashierAuth)
       .send({ currentTempC: 6.2 });
     expect(cashierTelemetry.status).toBe(403);
 
     const hotReading = await request(app)
       .patch('/api/stock/cold-rooms/cr-1')
-      .set('Authorization', `Bearer ${opsToken}`)
+      .set(opsAuth)
       .send({ currentTempC: 6.2, humidityPct: 88 });
     expect(hotReading.status).toBe(200);
     expect(hotReading.body.coldRoom.status).toBe('attention');
@@ -715,19 +794,19 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
     dbState.batch.reservedKg = 40;
     const belowReserved = await request(app)
       .post('/api/stock/batches/bat-1/reconcile')
-      .set('Authorization', `Bearer ${opsToken}`)
+      .set(opsAuth)
       .send({ countedRemainingKg: 35, reason: 'Scale check' });
     expect(belowReserved.status).toBe(409);
 
     const procLargeWriteDown = await request(app)
       .post('/api/stock/batches/bat-1/reconcile')
-      .set('Authorization', `Bearer ${procToken}`)
+      .set(procAuth)
       .send({ countedRemainingKg: 170, reason: 'Large write-down attempt' });
     expect(procLargeWriteDown.status).toBe(403);
 
     const opsReconciled = await request(app)
       .post('/api/stock/batches/bat-1/reconcile')
-      .set('Authorization', `Bearer ${opsToken}`)
+      .set(opsAuth)
       .send({ coldRoomId: 'cr-2', countedRemainingKg: 192, reason: 'Transferred & weighed' });
     expect(opsReconciled.status).toBe(200);
     expect(dbState.batch.coldRoomId).toBe('cr-2');
@@ -737,19 +816,19 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
     // 3. Supplier payable settlement strictly requires Finance/Admin & rejects overpayment
     const procPayBlocked = await request(app)
       .post('/api/purchases/suppliers/sup-1/pay')
-      .set('Authorization', `Bearer ${procToken}`)
+      .set(procAuth)
       .send({ amountKes: 50000, method: 'BANK', referenceCode: 'EFT-901' });
     expect(procPayBlocked.status).toBe(403);
 
     const overPayBlocked = await request(app)
       .post('/api/purchases/suppliers/sup-1/pay')
-      .set('Authorization', `Bearer ${finToken}`)
+      .set(finAuth)
       .send({ amountKes: 150000, method: 'BANK', referenceCode: 'EFT-901' });
     expect(overPayBlocked.status).toBe(409);
 
     const paid = await request(app)
       .post('/api/purchases/suppliers/sup-1/pay')
-      .set('Authorization', `Bearer ${finToken}`)
+      .set(finAuth)
       .send({ amountKes: 40000, method: 'BANK', referenceCode: 'EFT-901' });
     expect(paid.status).toBe(201);
     expect(paid.body.supplier.payableBalanceKes).toBe(60000);
@@ -757,8 +836,8 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
   });
 
   it('reconciles packhouse catch-weight on orders, updates FEFO reservedKg & recalculates totals', async () => {
-    const opsToken = tokenFor(Role.OPS);
-    const finToken = tokenFor(Role.FINANCE);
+    const opsAuth = authHeadersFor(Role.OPS);
+    const finAuth = authHeadersFor(Role.FINANCE);
 
     expect(
       computeCatchWeightLineTotals({
@@ -779,14 +858,14 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
     // Finance cannot weigh orders in packhouse
     const finBlocked = await request(app)
       .post('/api/orders/ord-1/catch-weight')
-      .set('Authorization', `Bearer ${finToken}`)
+      .set(finAuth)
       .send({ lines: [{ orderItemId: 'oi-1', actualWeightKg: 54 }] });
     expect(finBlocked.status).toBe(403);
 
     dbState.batch.reservedKg = 50;
     const weighed = await request(app)
       .post('/api/orders/ord-1/catch-weight')
-      .set('Authorization', `Bearer ${opsToken}`)
+      .set(opsAuth)
       .send({ lines: [{ orderItemId: 'oi-1', actualWeightKg: 54.2 }] });
 
     expect(weighed.status).toBe(200);
@@ -798,12 +877,12 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
   });
 
   it('saves customer PAR order guides for Ops/Finance while blocking Cashier edits', async () => {
-    const opsToken = tokenFor(Role.OPS);
-    const cashierToken = tokenFor(Role.CASHIER);
+    const opsAuth = authHeadersFor(Role.OPS);
+    const cashierAuth = authHeadersFor(Role.CASHIER);
 
     const cashierBlocked = await request(app)
       .put('/api/customers/cust-1/order-guide')
-      .set('Authorization', `Bearer ${cashierToken}`)
+      .set(cashierAuth)
       .send({
         items: [{ productId: 'prd-ribeye', defaultQuantityUnits: 30, parLevelKg: 60 }],
       });
@@ -811,7 +890,7 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
 
     const saved = await request(app)
       .put('/api/customers/cust-1/order-guide')
-      .set('Authorization', `Bearer ${opsToken}`)
+      .set(opsAuth)
       .send({
         items: [
           {
@@ -828,13 +907,13 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
   });
 
   it('logs Cold-Room sensor excursions automatically and persists HACCP triage acknowledgements', async () => {
-    const opsToken = tokenFor(Role.OPS);
+    const opsAuth = authHeadersFor(Role.OPS);
     expect(isColdRoomExcursion(4.9, 2.0)).toBe(true);
     expect(isColdRoomExcursion(2.6, 2.0)).toBe(false);
 
     const spikeRes = await request(app)
       .patch('/api/stock/cold-rooms/cr-1')
-      .set('Authorization', `Bearer ${opsToken}`)
+      .set(opsAuth)
       .send({ currentTempC: 5.4, humidityPct: 87 });
 
     expect(spikeRes.status).toBe(200);
@@ -842,7 +921,7 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
 
     const ackRes = await request(app)
       .patch(`/api/stock/cold-rooms/readings/${spikeRes.body.reading.id}/acknowledge`)
-      .set('Authorization', `Bearer ${opsToken}`)
+      .set(opsAuth)
       .send({ triageNote: 'Inspected door seal & compressor cycle reset' });
 
     expect(ackRes.status).toBe(200);

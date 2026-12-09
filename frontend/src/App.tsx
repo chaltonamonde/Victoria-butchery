@@ -1,4 +1,5 @@
 import { lazy, Suspense } from 'react';
+import { LockScreenGate } from './components/auth/LockScreenGate';
 import { StaffLoginGate } from './components/auth/LiveLoginModal';
 import { VictoriaCrest } from './components/brand/VictoriaCrest';
 import { RoleDashboard } from './components/dashboard/RoleDashboard';
@@ -88,7 +89,7 @@ function ActiveModuleView() {
 }
 
 function AppContent() {
-  const { isDemoModeAllowed, isAuthChecking, sessionMode, toasts, dismissToast } =
+  const { isDemoModeAllowed, isAuthChecking, sessionMode, isSessionLocked, toasts, dismissToast } =
     useVictoriaStore();
 
   if (!isDemoModeAllowed && isAuthChecking) {
@@ -104,6 +105,15 @@ function AppContent() {
           </p>
         </div>
       </div>
+    );
+  }
+
+  if (sessionMode === 'live' && isSessionLocked) {
+    return (
+      <>
+        <LockScreenGate />
+        <ToastStack toasts={toasts} onDismiss={dismissToast} />
+      </>
     );
   }
 

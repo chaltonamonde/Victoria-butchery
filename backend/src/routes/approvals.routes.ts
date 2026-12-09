@@ -11,7 +11,7 @@ import { z } from 'zod';
 import { writeAuditLog } from '../lib/audit.js';
 import { prisma } from '../lib/prisma.js';
 import { hasCapability } from '../lib/rbac.js';
-import { requireAuth } from '../middleware/auth.js';
+import { requireAuth, requireRoles } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { validateBody } from '../middleware/validate.js';
 
@@ -23,16 +23,19 @@ const decisionSchema = z.object({
   decision: z.enum(['APPROVED', 'REJECTED']),
 });
 
-approvalsRouter.get('/', async (_req, res, next) => {
-  try {
-    const approvals = await prisma.approvalRequest.findMany({
-      orderBy: { createdAt: 'desc' },
-    });
-    res.json({ approvals });
-  } catch (err) {
-    next(err);
-  }
-});
+approvalsRouter.get(
+  '/',
+  requireRoles(Role.ADMIN, Role.OPS, Role.FINANCE, Role.PROCUREMENT),
+  async (_req, res, next) => {
+    try {
+      const approvals = await prisma.approvalRequest.findMany({
+        orderBy: { createdAt: 'desc' },
+      });
+      res.json({ approvals });
+    } catch (err) {
+      next(err);
+    }
+  });
 
 approvalsRouter.post(
   '/:id/decision',

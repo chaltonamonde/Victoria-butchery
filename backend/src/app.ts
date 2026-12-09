@@ -3,6 +3,7 @@ import cors from 'cors';
 import express from 'express';
 import helmet from 'helmet';
 import { env } from './config/env.js';
+import { createCsrfMiddleware } from './middleware/auth.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import { approvalsRouter } from './routes/approvals.routes.js';
 import { authRouter } from './routes/auth.routes.js';
@@ -51,6 +52,7 @@ export function createApp() {
   );
   app.use(cookieParser());
   app.use(express.json({ limit: '1mb' }));
+  app.use(createCsrfMiddleware(allowedOrigins));
 
   app.use('/api', healthRouter);
   app.use('/api', bootstrapRouter);

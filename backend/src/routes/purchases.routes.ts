@@ -10,7 +10,7 @@ import { z } from 'zod';
 import { env } from '../config/env.js';
 import { writeAuditLog } from '../lib/audit.js';
 import { prisma } from '../lib/prisma.js';
-import { requireAuth, requireCapability } from '../middleware/auth.js';
+import { requireAuth, requireCapability, requireRoles } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { validateBody } from '../middleware/validate.js';
 
@@ -59,7 +59,10 @@ const paySupplierSchema = z.object({
   note: z.string().max(400).optional(),
 });
 
-purchasesRouter.get('/overview', async (_req, res, next) => {
+purchasesRouter.get(
+  '/overview',
+  requireRoles(Role.ADMIN, Role.OPS, Role.FINANCE, Role.PROCUREMENT),
+  async (_req, res, next) => {
   try {
     const [suppliers, purchaseOrders, grns] = await Promise.all([
       prisma.supplier.findMany({ orderBy: { name: 'asc' } }),
@@ -77,7 +80,7 @@ purchasesRouter.get('/overview', async (_req, res, next) => {
 
 purchasesRouter.post(
   '/orders',
-  requireCapability('canEditStockAndOrders'),
+  requireRoles(Role.ADMIN, Role.OPS, Role.PROCUREMENT),
   validateBody(createPoSchema),
   async (req, res, next) => {
     try {
@@ -159,7 +162,7 @@ purchasesRouter.post(
 
 purchasesRouter.post(
   '/grn',
-  requireCapability('canEditStockAndOrders'),
+  requireRoles(Role.ADMIN, Role.OPS, Role.PROCUREMENT),
   validateBody(grnSchema),
   async (req, res, next) => {
     try {
@@ -276,7 +279,7 @@ purchasesRouter.post(
 
 purchasesRouter.post(
   '/suppliers',
-  requireCapability('canEditStockAndOrders'),
+  requireRoles(Role.ADMIN, Role.OPS, Role.PROCUREMENT),
   validateBody(createSupplierSchema),
   async (req, res, next) => {
     try {

@@ -1,5 +1,6 @@
 import { AnimatePresence, motion } from 'framer-motion';
 import {
+  ArrowLeftRight,
   ArrowRight,
   BarChart3,
   Bell,
@@ -11,6 +12,7 @@ import {
   History,
   KeyRound,
   LayoutDashboard,
+  Lock,
   LogOut,
   Menu,
   Moon,
@@ -160,6 +162,10 @@ export function AppShell({ children }: { children: ReactNode }) {
     isDemoModeAllowed,
     liveUser,
     isSyncingApi,
+    isSwitchModalOpen,
+    setSwitchModalOpen,
+    lockScreen,
+    initiateSwitchUser,
     logoutToDemo,
     role,
     roleMeta,
@@ -174,11 +180,11 @@ export function AppShell({ children }: { children: ReactNode }) {
     auditLog,
     toasts,
     dismissToast,
+    pushToast,
     resetDemoData,
   } = useVictoriaStore();
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [loginModalOpen, setLoginModalOpen] = useState(false);
   const [changePwdOpen, setChangePwdOpen] = useState(false);
 
   const visibleNav = NAV_ITEMS.filter((item) => roleMeta.allowedModules.includes(item.id));
@@ -186,7 +192,8 @@ export function AppShell({ children }: { children: ReactNode }) {
     (a) => a.status === 'pending' && (role === 'admin' || a.requiredRole === role)
   ).length;
   const activeDeliveriesCount = deliveries.filter((d) => d.status === 'in_transit').length;
-  const firstName = (liveUser?.name ?? roleMeta.userName).split(' ')[0] || 'Team';
+  const activeUserName = liveUser?.name ?? roleMeta.userName;
+  const firstName = activeUserName.split(' ')[0] || 'Team';
 
   const activeNavMeta = NAV_ITEMS.find((n) => n.id === activeModule) ?? NAV_ITEMS[0];
 
@@ -339,7 +346,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <button
                   type="button"
                   onClick={() => {
-                    setLoginModalOpen(true);
+                    void initiateSwitchUser();
                     onNavigate?.();
                   }}
                   className="flex-1 py-1.5 px-2.5 rounded-full text-[11px] font-semibold vb-btn-secondary inline-flex items-center justify-center gap-1 cursor-pointer"
@@ -498,8 +505,91 @@ export function AppShell({ children }: { children: ReactNode }) {
               </div>
             </div>
 
-            {/* Right Quick Actions & Primary Pill CTA */}
+            {/* Right Identity, Session Controls, Quick Actions & Primary CTA */}
             <div className="flex items-center gap-2 flex-wrap">
+              {/* Logged-in User Name & Role Pill + Lock / Switch user / Logout */}
+              <div
+                data-testid="topbar-session-bar"
+                className="flex flex-wrap items-center gap-1.5 px-2 py-1 rounded-full border"
+                style={{
+                  backgroundColor: 'var(--vb-panel)',
+                  borderColor: 'var(--vb-line)',
+                }}
+              >
+                <div className="flex items-center gap-2 pl-0.5 pr-1.5 min-w-0">
+                  <span
+                    className="w-7 h-7 rounded-full flex items-center justify-center text-[11px] font-bold text-white shrink-0"
+                    style={{ background: 'var(--vb-accent-gradient)' }}
+                  >
+                    {getInitials(activeUserName)}
+                  </span>
+                  <div className="min-w-0 leading-tight">
+                    <span className="block text-xs font-bold truncate max-w-[160px]">
+                      {activeUserName}
+                    </span>
+                    <span
+                      className="block text-[10px] font-semibold truncate max-w-[160px]"
+                      style={{ color: 'var(--vb-accent-strong)' }}
+                    >
+                      {roleMeta.label}
+                    </span>
+                  </div>
+                </div>
+
+                <div
+                  className="hidden sm:block w-px h-5"
+                  style={{ backgroundColor: 'var(--vb-line-strong)' }}
+                />
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (sessionMode !== 'live') {
+                      pushToast({
+                        tone: 'info',
+                        title: 'Live Session Required',
+                        description: 'Sign in with a live staff account to lock and unlock the terminal.',
+                      });
+                      return;
+                    }
+                    void lockScreen('manual');
+                  }}
+                  aria-label="Lock session"
+                  title="Lock screen"
+                  className="h-8 px-2.5 rounded-full text-[11px] font-semibold vb-btn-secondary inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Lock className="w-3.5 h-3.5" strokeWidth={1.75} />
+                  <span>Lock</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void initiateSwitchUser()}
+                  aria-label="Switch user"
+                  title="Switch active staff user"
+                  className="h-8 px-2.5 rounded-full text-[11px] font-semibold vb-btn-secondary inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <ArrowLeftRight className="w-3.5 h-3.5" strokeWidth={1.75} />
+                  <span>Switch user</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void logoutToDemo()}
+                  aria-label="Logout"
+                  title="Log out"
+                  className="h-8 px-2.5 rounded-full text-[11px] font-semibold border inline-flex items-center gap-1 cursor-pointer transition-opacity hover:opacity-90"
+                  style={{
+                    borderColor: 'rgba(185, 43, 59, 0.35)',
+                    backgroundColor: 'var(--vb-danger-soft)',
+                    color: 'var(--vb-danger)',
+                  }}
+                >
+                  <LogOut className="w-3.5 h-3.5" strokeWidth={1.75} />
+                  <span>Logout</span>
+                </button>
+              </div>
+
               {sessionMode === 'demo' && isDemoModeAllowed && (
                 <>
                   <div
@@ -581,7 +671,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               <button
                 type="button"
                 onClick={() =>
-                  sessionMode === 'live' ? setChangePwdOpen(true) : setLoginModalOpen(true)
+                  sessionMode === 'live' ? setChangePwdOpen(true) : void initiateSwitchUser()
                 }
                 aria-label={sessionMode === 'live' ? 'Change password' : 'Staff Login'}
                 title={sessionMode === 'live' ? 'Change password' : 'Connect Live PostgreSQL'}
@@ -715,7 +805,10 @@ export function AppShell({ children }: { children: ReactNode }) {
       </AnimatePresence>
 
       <ToastStack toasts={toasts} onDismiss={dismissToast} />
-      <LiveLoginModal open={loginModalOpen} onClose={() => setLoginModalOpen(false)} />
+      <LiveLoginModal
+        open={isSwitchModalOpen}
+        onClose={() => setSwitchModalOpen(false)}
+      />
       <ChangePasswordModal open={changePwdOpen} onClose={() => setChangePwdOpen(false)} />
     </div>
   );

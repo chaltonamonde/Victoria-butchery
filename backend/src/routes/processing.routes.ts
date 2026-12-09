@@ -1,9 +1,10 @@
+import { Role } from '@prisma/client';
 import { Router } from 'express';
 import { z } from 'zod';
 import { writeAuditLog } from '../lib/audit.js';
 import { calculateProcessingAllocation } from '../lib/domainRules.js';
 import { prisma } from '../lib/prisma.js';
-import { requireAuth, requireCapability } from '../middleware/auth.js';
+import { requireAuth, requireRoles } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { validateBody } from '../middleware/validate.js';
 
@@ -28,7 +29,10 @@ const createRunSchema = z.object({
     .min(1),
 });
 
-processingRouter.get('/runs', async (_req, res, next) => {
+processingRouter.get(
+  '/runs',
+  requireRoles(Role.ADMIN, Role.OPS, Role.PROCUREMENT),
+  async (_req, res, next) => {
   try {
     const runs = await prisma.processingRun.findMany({
       orderBy: { createdAt: 'desc' },
@@ -46,7 +50,7 @@ processingRouter.get('/runs', async (_req, res, next) => {
 
 processingRouter.post(
   '/runs',
-  requireCapability('canEditStockAndOrders'),
+  requireRoles(Role.ADMIN, Role.OPS, Role.PROCUREMENT),
   validateBody(createRunSchema),
   async (req, res, next) => {
     try {

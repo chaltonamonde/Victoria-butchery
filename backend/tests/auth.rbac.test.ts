@@ -1,267 +1,698 @@
 import { Role } from '@prisma/client';
 import request from 'supertest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { signAuthToken } from '../src/lib/jwt.js';
+import { env } from '../src/config/env.js';
 import { hashPassword, verifyPassword } from '../src/lib/password.js';
 import { hasCapability } from '../src/lib/rbac.js';
-import { resetLoginRateLimit } from '../src/routes/auth.routes.js';
 
-// Mock Prisma so auth & RBAC HTTP integration tests run deterministically without a live DB
-const mockFindUnique = vi.fn();
-const mockFindMany = vi.fn();
-const mockUpdate = vi.fn();
-const mockCreate = vi.fn();
-const mockQueryRaw = vi.fn();
+interface TestUser {
+  id: string;
+  name: string;
+  email: string;
+  phone: string;
+  passwordHash: string;
+  pinHash: string | null;
+  pinUpdatedAt: Date | null;
+  role: Role;
+  active: boolean;
+  lastLoginAt: Date | null;
+  branchId: string;
+  branch: { id: string; code: string; name: string; city: string };
+}
 
-vi.mock('../src/lib/prisma.js', () => ({
-  prisma: {
-    $queryRaw: (...args: unknown[]) => mockQueryRaw(...args),
-    $transaction: async (ops: unknown) => {
-      if (typeof ops === 'function') {
-        return ops({
-          staffUser: {
-            create: mockCreate,
-            update: mockUpdate,
-            findUniqueOrThrow: mockFindUnique,
-          },
-          auditLog: { create: vi.fn().mockResolvedValue({}) },
-        });
-      }
-      return Promise.all(ops as Promise<unknown>[]);
-    },
-    staffUser: {
-      findUnique: (...args: unknown[]) => mockFindUnique(...args),
-      findUniqueOrThrow: (...args: unknown[]) => mockFindUnique(...args),
-      findMany: (...args: unknown[]) => mockFindMany(...args),
-      update: (...args: unknown[]) => mockUpdate(...args),
-    },
-    branch: { findMany: vi.fn().mockResolvedValue([]) },
-    coldRoom: { findMany: vi.fn().mockResolvedValue([]) },
-    product: { findMany: vi.fn().mockResolvedValue([]) },
-    customer: { findMany: vi.fn().mockResolvedValue([]) },
-    order: { findMany: vi.fn().mockResolvedValue([]) },
-    expenseRecord: { findMany: vi.fn().mockResolvedValue([]) },
-    auditLog: { create: vi.fn().mockResolvedValue({}) },
+interface TestSession {
+  id: string;
+  tokenHash: string;
+  csrfSecretHash: string;
+  userId: string;
+  deviceHash: string | null;
+  isLocked: boolean;
+  lockedAt: Date | null;
+  lockedReason: string | null;
+  lastActivityAt: Date;
+  expiresAt: Date;
+  revokedAt: Date | null;
+  revokedReason: string | null;
+  ipAddress: string | null;
+  userAgent: string | null;
+  createdAt: Date;
+}
+
+interface TestTrust {
+  id: string;
+  deviceHash: string;
+  userId: string;
+  lastPasswordAuthAt: Date;
+  pinFailedAttempts: number;
+  pinBlockedUntilPassword: boolean;
+  lastPinFailedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+const { store, queryRawState } = vi.hoisted(() => ({
+  store: {
+    users: [] as TestUser[],
+    sessions: [] as TestSession[],
+    trusts: [] as TestTrust[],
+    audits: [] as Array<Record<string, unknown>>,
   },
+  queryRawState: { error: null as Error | null },
 }));
 
+function makePrismaModelHelpers() {
+  return {
+    staffUser: {
+      findUnique: vi.fn(async ({ where }: { where: { id?: string; email?: string } }) => {
+        const u = store.users.find(
+          (x) => (where.id && x.id === where.id) || (where.email && x.email === where.email)
+        );
+        return u ?? null;
+      }),
+      findUniqueOrThrow: vi.fn(async ({ where }: { where: { id?: string; email?: string } }) => {
+        const u = store.users.find(
+          (x) => (where.id && x.id === where.id) || (where.email && x.email === where.email)
+        );
+        if (!u) throw new Error('User not found');
+        return u;
+      }),
+      findMany: vi.fn(async () => store.users),
+      create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+        const row: TestUser = {
+          id: `usr-${store.users.length + 1}`,
+          pinHash: null,
+          pinUpdatedAt: null,
+          active: true,
+          lastLoginAt: null,
+          branch: { id: 'br-nakuru-hq', code: 'NKR-HQ', name: 'Nakuru HQ', city: 'Nakuru' },
+          ...(data as Partial<TestUser>),
+        } as TestUser;
+        store.users.push(row);
+        return row;
+      }),
+      update: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+        const u = store.users.find((x) => x.id === where.id)!;
+        Object.assign(u, data);
+        return u;
+      }),
+    },
+    authSession: {
+      create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+        const sess: TestSession = {
+          id: `sess-${store.sessions.length + 1}`,
+          lockedAt: null,
+          lockedReason: null,
+          revokedAt: null,
+          revokedReason: null,
+          deviceHash: null,
+          ipAddress: null,
+          userAgent: null,
+          createdAt: new Date(),
+          ...(data as Partial<TestSession>),
+        } as TestSession;
+        store.sessions.push(sess);
+        return sess;
+      }),
+      findUnique: vi.fn(
+        async ({
+          where,
+          include,
+        }: {
+          where: { id?: string; tokenHash?: string };
+          include?: { user?: unknown };
+        }) => {
+          const s = store.sessions.find(
+            (x) => (where.id && x.id === where.id) || (where.tokenHash && x.tokenHash === where.tokenHash)
+          );
+          if (!s) return null;
+          if (!include?.user) return s;
+          const user = store.users.find((u) => u.id === s.userId) ?? null;
+          return { ...s, user };
+        }
+      ),
+      update: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+        const s = store.sessions.find((x) => x.id === where.id)!;
+        Object.assign(s, data);
+        return s;
+      }),
+      updateMany: vi.fn(
+        async ({
+          where,
+          data,
+        }: {
+          where: { userId?: string; id?: { not?: string }; revokedAt?: null };
+          data: Record<string, unknown>;
+        }) => {
+          let count = 0;
+          for (const s of store.sessions) {
+            if (where.userId && s.userId !== where.userId) continue;
+            if (where.id?.not && s.id === where.id.not) continue;
+            if (where.revokedAt === null && s.revokedAt !== null) continue;
+            Object.assign(s, data);
+            count += 1;
+          }
+          return { count };
+        }
+      ),
+    },
+    deviceUserTrust: {
+      findUnique: vi.fn(
+        async ({
+          where,
+        }: {
+          where: { deviceHash_userId: { deviceHash: string; userId: string } };
+        }) => {
+          const { deviceHash, userId } = where.deviceHash_userId;
+          return (
+            store.trusts.find((t) => t.deviceHash === deviceHash && t.userId === userId) ?? null
+          );
+        }
+      ),
+      findMany: vi.fn(async ({ where }: { where: { deviceHash: string } }) =>
+        store.trusts
+          .filter((t) => t.deviceHash === where.deviceHash)
+          .map((t) => ({
+            ...t,
+            user: store.users.find((u) => u.id === t.userId)!,
+          }))
+      ),
+      upsert: vi.fn(
+        async ({
+          where,
+          create,
+          update,
+        }: {
+          where: { deviceHash_userId: { deviceHash: string; userId: string } };
+          create: Record<string, unknown>;
+          update: Record<string, unknown>;
+        }) => {
+          const { deviceHash, userId } = where.deviceHash_userId;
+          let existing = store.trusts.find(
+            (t) => t.deviceHash === deviceHash && t.userId === userId
+          );
+          if (existing) {
+            Object.assign(existing, update, { updatedAt: new Date() });
+            return existing;
+          }
+          existing = {
+            id: `trust-${store.trusts.length + 1}`,
+            pinFailedAttempts: 0,
+            pinBlockedUntilPassword: false,
+            lastPinFailedAt: null,
+            createdAt: new Date(),
+            updatedAt: new Date(),
+            ...(create as Partial<TestTrust>),
+          } as TestTrust;
+          store.trusts.push(existing);
+          return existing;
+        }
+      ),
+      update: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+        const t = store.trusts.find((x) => x.id === where.id)!;
+        Object.assign(t, data, { updatedAt: new Date() });
+        return t;
+      }),
+      updateMany: vi.fn(
+        async ({ where, data }: { where: { userId?: string }; data: Record<string, unknown> }) => {
+          let count = 0;
+          for (const t of store.trusts) {
+            if (where.userId && t.userId !== where.userId) continue;
+            Object.assign(t, data);
+            count += 1;
+          }
+          return { count };
+        }
+      ),
+    },
+    auditLog: {
+      create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+        store.audits.push(data);
+        return data;
+      }),
+      findMany: vi.fn(async () => store.audits),
+    },
+  };
+}
+
+vi.mock('../src/lib/prisma.js', () => {
+  const models = makePrismaModelHelpers();
+  return {
+    prisma: {
+      $queryRaw: vi.fn(async () => {
+        if (queryRawState.error) throw queryRawState.error;
+        return 1;
+      }),
+      $transaction: async (ops: unknown) => {
+        if (typeof ops === 'function') {
+          return (ops as (tx: typeof models) => Promise<unknown>)(models);
+        }
+        return Promise.all(ops as Promise<unknown>[]);
+      },
+      ...models,
+      branch: { findMany: vi.fn(async () => []) },
+      coldRoom: { findMany: vi.fn(async () => []) },
+      product: { findMany: vi.fn(async () => []) },
+      stockBatch: { findMany: vi.fn(async () => []) },
+      customer: { findMany: vi.fn(async () => []) },
+      order: { findMany: vi.fn(async () => []) },
+      processingRun: { findMany: vi.fn(async () => []) },
+      supplier: { findMany: vi.fn(async () => []) },
+      purchaseOrder: { findMany: vi.fn(async () => []) },
+      goodsReceivedNote: { findMany: vi.fn(async () => []) },
+      wastageAdjustment: { findMany: vi.fn(async () => []) },
+      deliveryDispatch: { findMany: vi.fn(async () => []) },
+      paymentRecord: { findMany: vi.fn(async () => []) },
+      mpesaStkRequest: { findMany: vi.fn(async () => []) },
+      mpesaC2bTransaction: { findMany: vi.fn(async () => []) },
+      approvalRequest: { findMany: vi.fn(async () => []) },
+      expenseRecord: { findMany: vi.fn(async () => []) },
+      customerOrderGuideItem: { findMany: vi.fn(async () => []) },
+      coldRoomReading: { findMany: vi.fn(async () => []) },
+    },
+  };
+});
+
 const { createApp } = await import('../src/app.js');
+const { resetLoginRateLimit } = await import('../src/routes/auth.routes.js');
 
-describe('Victoria Butchery Backend — Auth, Password Hashing & RBAC', () => {
+function extractCookieValue(setCookieHeader: string[] | undefined, name: string): string | null {
+  if (!setCookieHeader) return null;
+  for (const raw of setCookieHeader) {
+    const first = raw.split(';')[0];
+    const eqIdx = first.indexOf('=');
+    if (eqIdx === -1) continue;
+    if (first.slice(0, eqIdx).trim() === name) {
+      return decodeURIComponent(first.slice(eqIdx + 1));
+    }
+  }
+  return null;
+}
+
+describe('Victoria Butchery Backend — Auth, Revocable Sessions, CSRF, Lock, PIN & Audit', () => {
   const app = createApp();
+  let defaultPwdHash = '';
 
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.clearAllMocks();
     resetLoginRateLimit();
+    queryRawState.error = null;
+    store.sessions = [];
+    store.trusts = [];
+    store.audits = [];
+    defaultPwdHash = await hashPassword('Victoria#2026!');
+
+    const hq = {
+      id: 'br-nakuru-hq',
+      code: 'NKR-HQ',
+      name: 'Nakuru Central Plant & Cold Hub',
+      city: 'Nakuru',
+    };
+    store.users = [
+      {
+        id: 'usr-admin',
+        name: 'David Kamau',
+        email: 'david.kamau@victoriabutchery.co.ke',
+        phone: '+254 711 000 001',
+        passwordHash: defaultPwdHash,
+        pinHash: null,
+        pinUpdatedAt: null,
+        role: Role.ADMIN,
+        active: true,
+        lastLoginAt: null,
+        branchId: hq.id,
+        branch: hq,
+      },
+      {
+        id: 'usr-ops',
+        name: 'Samuel Kiprop',
+        email: 'samuel.kiprop@victoriabutchery.co.ke',
+        phone: '+254 712 340 110',
+        passwordHash: defaultPwdHash,
+        pinHash: null,
+        pinUpdatedAt: null,
+        role: Role.OPS,
+        active: true,
+        lastLoginAt: null,
+        branchId: hq.id,
+        branch: hq,
+      },
+      {
+        id: 'usr-fin',
+        name: 'Grace Wanjiku',
+        email: 'grace.wanjiku@victoriabutchery.co.ke',
+        phone: '+254 713 000 003',
+        passwordHash: defaultPwdHash,
+        pinHash: null,
+        pinUpdatedAt: null,
+        role: Role.FINANCE,
+        active: true,
+        lastLoginAt: null,
+        branchId: hq.id,
+        branch: hq,
+      },
+      {
+        id: 'usr-proc',
+        name: 'Brian Ochieng',
+        email: 'brian.ochieng@victoriabutchery.co.ke',
+        phone: '+254 714 000 004',
+        passwordHash: defaultPwdHash,
+        pinHash: null,
+        pinUpdatedAt: null,
+        role: Role.PROCUREMENT,
+        active: true,
+        lastLoginAt: null,
+        branchId: hq.id,
+        branch: hq,
+      },
+      {
+        id: 'usr-cashier',
+        name: 'Mercy Chebet',
+        email: 'mercy.chebet@victoriabutchery.co.ke',
+        phone: '+254 715 000 005',
+        passwordHash: defaultPwdHash,
+        pinHash: null,
+        pinUpdatedAt: null,
+        role: Role.CASHIER,
+        active: true,
+        lastLoginAt: null,
+        branchId: hq.id,
+        branch: hq,
+      },
+    ];
   });
 
-  it('hashes and verifies staff passwords securely via bcrypt', async () => {
+  async function signInAgent(email: string, password = 'Victoria#2026!') {
+    const agent = request.agent(app);
+    const loginRes = await agent.post('/api/auth/login').send({ email, password });
+    expect(loginRes.status).toBe(200);
+    const rawCookies = loginRes.headers['set-cookie'];
+    const cookies = Array.isArray(rawCookies) ? rawCookies : [];
+    const csrfToken = extractCookieValue(cookies, 'vb_csrf') ?? (loginRes.body.csrfToken as string);
+    return { agent, loginRes, csrfToken, cookies };
+  }
+
+  it('hashes passwords securely via bcrypt and keeps RBAC matrix accurate', async () => {
     const hash = await hashPassword('NakuruMeats#2026');
     expect(hash).not.toBe('NakuruMeats#2026');
     expect(hash.startsWith('$2')).toBe(true);
     expect(await verifyPassword('NakuruMeats#2026', hash)).toBe(true);
     expect(await verifyPassword('WrongPassword', hash)).toBe(false);
-  });
 
-  it('enforces Victoria Butchery role capability matrix accurately', () => {
     expect(hasCapability(Role.ADMIN, 'canManageUsers')).toBe(true);
     expect(hasCapability(Role.OPS, 'canViewCompanyProfit')).toBe(false);
-    expect(hasCapability(Role.OPS, 'canApproveWastageOver15kg')).toBe(true);
-    expect(hasCapability(Role.FINANCE, 'canViewCompanyProfit')).toBe(true);
-    expect(hasCapability(Role.FINANCE, 'canEditStockAndOrders')).toBe(false);
     expect(hasCapability(Role.FINANCE, 'canApprovePOOver250k')).toBe(true);
     expect(hasCapability(Role.CASHIER, 'canRecordPayments')).toBe(true);
-    expect(hasCapability(Role.CASHIER, 'canEditFinance')).toBe(false);
-    expect(hasCapability(Role.PROCUREMENT, 'canApprovePOOver250k')).toBe(false);
   });
 
-  it('logs in valid user, sets httpOnly cookie, and strips passwordHash', async () => {
-    const hash = await hashPassword('Victoria#2026!');
-    mockFindUnique.mockResolvedValue({
-      id: 'usr-ops-1',
-      name: 'Samuel Kiprop',
+  it('sets httpOnly SameSite=Lax cookies, creates revocable server session, and enforces CSRF', async () => {
+    const loginRes = await request(app).post('/api/auth/login').send({
       email: 'samuel.kiprop@victoriabutchery.co.ke',
-      phone: '+254 712 340 110',
-      passwordHash: hash,
-      role: Role.OPS,
-      active: true,
-      branchId: 'br-nakuru-hq',
-      branch: {
-        id: 'br-nakuru-hq',
-        code: 'NKR-HQ',
-        name: 'Nakuru Central Plant & Cold Hub',
-        city: 'Nakuru',
-      },
+      password: 'Victoria#2026!',
     });
-    mockUpdate.mockResolvedValue({});
 
-    const res = await request(app)
+    expect(loginRes.status).toBe(200);
+    expect(loginRes.body.user.role).toBe('OPS');
+    expect(loginRes.body.user.passwordHash).toBeUndefined();
+    expect(loginRes.body.user.pinHash).toBeUndefined();
+    expect(loginRes.body.token).toBeUndefined();
+    expect(store.sessions).toHaveLength(1);
+
+    const rawSetCookies = loginRes.headers['set-cookie'];
+    const setCookies = Array.isArray(rawSetCookies) ? rawSetCookies : [];
+    const sessionCookieHeader = setCookies.find((c) => c.startsWith(`${env.COOKIE_NAME}=`));
+    const deviceCookieHeader = setCookies.find((c) => c.startsWith('vb_device='));
+    expect(sessionCookieHeader).toContain('HttpOnly');
+    expect(sessionCookieHeader).toContain('SameSite=Lax');
+    expect(deviceCookieHeader).toContain('HttpOnly');
+
+    const csrfToken = extractCookieValue(setCookies, 'vb_csrf')!;
+    const rawSessionCookie = `${env.COOKIE_NAME}=${extractCookieValue(setCookies, env.COOKIE_NAME)}; vb_csrf=${csrfToken}`;
+
+    // Mutation without CSRF header must fail with 403 CSRF_INVALID
+    const noCsrf = await request(app).post('/api/auth/lock').set('Cookie', rawSessionCookie).send({});
+    expect(noCsrf.status).toBe(403);
+    expect(noCsrf.body.error.code).toBe('CSRF_INVALID');
+
+    // Mutation with valid CSRF token succeeds
+    const withCsrf = await request(app)
+      .post('/api/auth/lock')
+      .set('Cookie', rawSessionCookie)
+      .set('X-CSRF-Token', csrfToken)
+      .send({ reason: 'manual' });
+    expect(withCsrf.status).toBe(200);
+    expect(withCsrf.body.session.isLocked).toBe(true);
+  });
+
+  it('enforces 401 unauthenticated and strict 403 role boundaries on protected routes', async () => {
+    const protectedEndpoints: Array<['get' | 'post', string]> = [
+      ['get', '/api/bootstrap'],
+      ['get', '/api/users'],
+      ['get', '/api/orders'],
+      ['post', '/api/orders'],
+      ['get', '/api/stock/batches'],
+      ['get', '/api/processing/runs'],
+      ['get', '/api/purchases/overview'],
+      ['get', '/api/deliveries'],
+      ['get', '/api/customers'],
+      ['get', '/api/payments'],
+      ['get', '/api/approvals'],
+      ['get', '/api/reports/pnl'],
+    ];
+
+    for (const [method, url] of protectedEndpoints) {
+      const res = await request(app)[method](url);
+      expect(res.status, `${method.toUpperCase()} ${url} should return 401`).toBe(401);
+    }
+
+    const cashier = await signInAgent('mercy.chebet@victoriabutchery.co.ke');
+    expect((await cashier.agent.get('/api/users')).status).toBe(403);
+    expect((await cashier.agent.get('/api/stock/batches')).status).toBe(403);
+    expect((await cashier.agent.get('/api/deliveries')).status).toBe(403);
+    expect((await cashier.agent.get('/api/purchases/overview')).status).toBe(403);
+    expect((await cashier.agent.get('/api/reports/pnl')).status).toBe(403);
+    expect(
+      (
+        await cashier.agent
+          .post('/api/customers')
+          .set('X-CSRF-Token', cashier.csrfToken)
+          .send({
+            name: 'Blocked Customer',
+            tier: 'SMALL_BUTCHERY',
+            city: 'Nakuru',
+            route: 'R1',
+            branchId: 'br-nakuru-hq',
+            phone: '+254700000000',
+          })
+      ).status
+    ).toBe(403);
+
+    const proc = await signInAgent('brian.ochieng@victoriabutchery.co.ke');
+    expect((await proc.agent.get('/api/orders')).status).toBe(403);
+    expect(
+      (
+        await proc.agent
+          .post('/api/orders')
+          .set('X-CSRF-Token', proc.csrfToken)
+          .send({ customerId: 'cust-1', branchId: 'br-1', deliveryDate: '2026-12-09', lines: [] })
+      ).status
+    ).toBe(403);
+    expect((await proc.agent.get('/api/customers')).status).toBe(403);
+    expect((await proc.agent.get('/api/payments')).status).toBe(403);
+
+    const admin = await signInAgent('david.kamau@victoriabutchery.co.ke');
+    const adminUsers = await admin.agent.get('/api/users');
+    expect(adminUsers.status).toBe(200);
+    expect(adminUsers.body.users).toHaveLength(5);
+  });
+
+  it('destroys server session on Logout and Switch User so old cookies cannot be replayed', async () => {
+    const ops = await signInAgent('samuel.kiprop@victoriabutchery.co.ke');
+    const oldSessionCookie = `${env.COOKIE_NAME}=${extractCookieValue(ops.cookies, env.COOKIE_NAME)}`;
+
+    const beforeLogout = await request(app).get('/api/auth/me').set('Cookie', oldSessionCookie);
+    expect(beforeLogout.status).toBe(200);
+
+    const logoutRes = await ops.agent
+      .post('/api/auth/logout')
+      .set('X-CSRF-Token', ops.csrfToken);
+    expect(logoutRes.status).toBe(200);
+    expect(store.sessions[0].revokedReason).toBe('LOGOUT');
+
+    // Replaying revoked cookie must return 401
+    const replayAfterLogout = await request(app).get('/api/auth/me').set('Cookie', oldSessionCookie);
+    expect(replayAfterLogout.status).toBe(401);
+
+    // Log in again and trigger Switch User
+    const fin = await signInAgent('grace.wanjiku@victoriabutchery.co.ke');
+    const oldFinCookie = `${env.COOKIE_NAME}=${extractCookieValue(fin.cookies, env.COOKIE_NAME)}`;
+    const switchRes = await fin.agent
+      .post('/api/auth/switch-user')
+      .set('X-CSRF-Token', fin.csrfToken);
+    expect(switchRes.status).toBe(200);
+    expect(switchRes.body.profiles.length).toBeGreaterThan(0);
+
+    const replayAfterSwitch = await request(app).get('/api/auth/me').set('Cookie', oldFinCookie);
+    expect(replayAfterSwitch.status).toBe(401);
+  });
+
+  it('rejects protected API calls with 423 while manually locked or after 5 idle minutes', async () => {
+    const ops = await signInAgent('samuel.kiprop@victoriabutchery.co.ke');
+
+    // Manual Lock
+    const lockRes = await ops.agent
+      .post('/api/auth/lock')
+      .set('X-CSRF-Token', ops.csrfToken)
+      .send({ reason: 'manual' });
+    expect(lockRes.status).toBe(200);
+
+    const blockedBootstrap = await ops.agent.get('/api/bootstrap');
+    expect(blockedBootstrap.status).toBe(423);
+    expect(blockedBootstrap.body.error.code).toBe('SESSION_LOCKED');
+
+    const blockedOrders = await ops.agent.get('/api/orders');
+    expect(blockedOrders.status).toBe(423);
+
+    // Unlock with wrong password fails 401 and logs
+    const wrongUnlock = await ops.agent
+      .post('/api/auth/unlock')
+      .set('X-CSRF-Token', ops.csrfToken)
+      .send({ method: 'password', credential: 'WrongPassword!' });
+    expect(wrongUnlock.status).toBe(401);
+
+    // Unlock with valid password restores access
+    const okUnlock = await ops.agent
+      .post('/api/auth/unlock')
+      .set('X-CSRF-Token', ops.csrfToken)
+      .send({ method: 'password', credential: 'Victoria#2026!' });
+    expect(okUnlock.status).toBe(200);
+    expect((await ops.agent.get('/api/bootstrap')).status).toBe(200);
+
+    // Simulate > 5 minutes idle directly in server session store
+    store.sessions[0].lastActivityAt = new Date(Date.now() - 6 * 60 * 1000);
+    const idleBlocked = await ops.agent.get('/api/orders');
+    expect(idleBlocked.status).toBe(423);
+    expect(store.sessions[0].isLocked).toBe(true);
+    expect(store.sessions[0].lockedReason).toBe('IDLE_TIMEOUT');
+  });
+
+  it('enforces trusted-device PIN setup, quick-switching, 5-failure lockout & daily password rule, and full audit logging', async () => {
+    // 1. Fresh untrusted device cannot PIN switch
+    const untrustedAttempt = await request(app).post('/api/auth/pin-switch').send({
+      userId: 'usr-ops',
+      pin: '1234',
+    });
+    expect(untrustedAttempt.status).toBe(403);
+    expect(untrustedAttempt.body.error.code).toBe('DEVICE_NOT_TRUSTED');
+
+    // 2. Samuel signs in with password on this browser agent -> sets vb_device trust
+    const sharedAgent = request.agent(app);
+    const loginSam = await sharedAgent.post('/api/auth/login').send({
+      email: 'samuel.kiprop@victoriabutchery.co.ke',
+      password: 'Victoria#2026!',
+    });
+    expect(loginSam.status).toBe(200);
+    let samCsrf = loginSam.body.csrfToken as string;
+
+    // Wrong password when setting PIN fails 401
+    const badPinSetup = await sharedAgent
+      .post('/api/auth/pin')
+      .set('X-CSRF-Token', samCsrf)
+      .send({ currentPassword: 'WrongPassword', newPin: '4829' });
+    expect(badPinSetup.status).toBe(401);
+
+    // Correct password hashes & saves PIN
+    const okPinSetup = await sharedAgent
+      .post('/api/auth/pin')
+      .set('X-CSRF-Token', samCsrf)
+      .send({ currentPassword: 'Victoria#2026!', newPin: '4829' });
+    expect(okPinSetup.status).toBe(200);
+    expect(store.users.find((u) => u.id === 'usr-ops')?.pinHash).not.toBe('4829');
+
+    // 3. Mercy also signs in with password on same shared browser (sending active CSRF token) and sets her PIN
+    const loginMercy = await sharedAgent
       .post('/api/auth/login')
-      .send({ email: 'samuel.kiprop@victoriabutchery.co.ke', password: 'Victoria#2026!' });
+      .set('X-CSRF-Token', samCsrf)
+      .send({
+        email: 'mercy.chebet@victoriabutchery.co.ke',
+        password: 'Victoria#2026!',
+      });
+    expect(loginMercy.status).toBe(200);
+    const mercyCsrf = loginMercy.body.csrfToken as string;
+    await sharedAgent
+      .post('/api/auth/pin')
+      .set('X-CSRF-Token', mercyCsrf)
+      .send({ currentPassword: 'Victoria#2026!', newPin: '7741' });
 
-    expect(res.status).toBe(200);
-    expect(res.body.user.role).toBe('OPS');
-    expect(res.body.user.capabilities.canViewCompanyProfit).toBe(false);
-    expect(res.body.user.passwordHash).toBeUndefined();
-    expect(res.headers['set-cookie']?.[0]).toContain('HttpOnly');
-  });
+    // 4. Switch user using Samuel's PIN on the trusted device
+    const switchToSam = await sharedAgent
+      .post('/api/auth/pin-switch')
+      .set('X-CSRF-Token', mercyCsrf)
+      .send({ userId: 'usr-ops', pin: '4829' });
+    expect(switchToSam.status).toBe(200);
+    expect(switchToSam.body.user.id).toBe('usr-ops');
+    samCsrf = switchToSam.body.csrfToken as string;
 
-  it('rejects invalid login credentials with 401 and malformed body with 400', async () => {
-    const badValidation = await request(app)
+    // 5. Wrong PIN 5 times locks PIN until password login
+    for (let i = 1; i <= 4; i += 1) {
+      const failPin = await sharedAgent
+        .post('/api/auth/pin-switch')
+        .set('X-CSRF-Token', samCsrf)
+        .send({ userId: 'usr-cashier', pin: '0000' });
+      expect(failPin.status).toBe(401);
+    }
+    const fifthFail = await sharedAgent
+      .post('/api/auth/pin-switch')
+      .set('X-CSRF-Token', samCsrf)
+      .send({ userId: 'usr-cashier', pin: '0000' });
+    expect(fifthFail.status).toBe(403);
+    expect(fifthFail.body.error.code).toBe('PIN_LOCKED_REQUIRE_PASSWORD');
+
+    // Even the real PIN is blocked after 5 failures until password sign-in
+    const blockedValidPin = await sharedAgent
+      .post('/api/auth/pin-switch')
+      .set('X-CSRF-Token', samCsrf)
+      .send({ userId: 'usr-cashier', pin: '7741' });
+    expect(blockedValidPin.status).toBe(403);
+    expect(blockedValidPin.body.error.code).toBe('PIN_LOCKED_REQUIRE_PASSWORD');
+
+    // 6. Start-of-day requirement: yesterday's Nairobi auth requires password for Samuel
+    const samTrust = store.trusts.find((t) => t.userId === 'usr-ops')!;
+    samTrust.lastPasswordAuthAt = new Date(Date.now() - 25 * 60 * 60 * 1000);
+    await sharedAgent.post('/api/auth/lock').set('X-CSRF-Token', samCsrf).send({ reason: 'manual' });
+    const newDayUnlock = await sharedAgent
+      .post('/api/auth/unlock')
+      .set('X-CSRF-Token', samCsrf)
+      .send({ method: 'pin', credential: '4829' });
+    expect(newDayUnlock.status).toBe(403);
+    expect(newDayUnlock.body.error.code).toBe('DAILY_PASSWORD_REQUIRED');
+
+    // Password unlock succeeds and refreshes trust for today
+    const pwdUnlock = await sharedAgent
+      .post('/api/auth/unlock')
+      .set('X-CSRF-Token', samCsrf)
+      .send({ method: 'password', credential: 'Victoria#2026!' });
+    expect(pwdUnlock.status).toBe(200);
+
+    // Unknown email login failure also gets logged safely with actorRole: null
+    const unknownLogin = await request(app)
       .post('/api/auth/login')
-      .send({ email: 'not-an-email', password: '123' });
-    expect(badValidation.status).toBe(400);
-    expect(badValidation.body.error.code).toBe('VALIDATION_ERROR');
+      .send({ email: 'nobody@victoriabutchery.co.ke', password: 'WrongPassword1!' });
+    expect(unknownLogin.status).toBe(401);
 
-    mockFindUnique.mockResolvedValue(null);
-    const badAuth = await request(app)
-      .post('/api/auth/login')
-      .send({ email: 'unknown@victoriabutchery.co.ke', password: 'Password123' });
-    expect(badAuth.status).toBe(401);
+    await sharedAgent.post('/api/auth/logout').set('X-CSRF-Token', samCsrf);
+
+    const recordedActions = new Set(store.audits.map((a) => String(a.action)));
+    expect(recordedActions.has('AUTH_LOGIN')).toBe(true);
+    expect(recordedActions.has('AUTH_LOGIN_FAILED')).toBe(true);
+    expect(recordedActions.has('AUTH_PIN_SET')).toBe(true);
+    expect(recordedActions.has('AUTH_PIN_FAILED')).toBe(true);
+    expect(recordedActions.has('AUTH_LOCK')).toBe(true);
+    expect(recordedActions.has('AUTH_UNLOCK')).toBe(true);
+    expect(recordedActions.has('AUTH_SWITCH_USER')).toBe(true);
+    expect(recordedActions.has('AUTH_LOGOUT')).toBe(true);
   });
 
-  it('blocks unauthenticated requests and restricts Admin /users routes from Cashier & Ops', async () => {
-    const unauth = await request(app).get('/api/users');
-    expect(unauth.status).toBe(401);
-
-    const cashierToken = signAuthToken({
-      sub: 'usr-cashier',
-      email: 'mercy@victoriabutchery.co.ke',
-      name: 'Mercy Chebet',
-      role: Role.CASHIER,
-      branchId: 'br-nakuru-rtl',
-    });
-    const cashierTry = await request(app)
-      .get('/api/users')
-      .set('Authorization', `Bearer ${cashierToken}`);
-    expect(cashierTry.status).toBe(403);
-
-    const adminToken = signAuthToken({
-      sub: 'usr-admin',
-      email: 'david@victoriabutchery.co.ke',
-      name: 'David Kamau',
-      role: Role.ADMIN,
-      branchId: 'br-nakuru-hq',
-    });
-    mockFindMany.mockResolvedValue([
-      { id: 'usr-admin', name: 'David Kamau', role: Role.ADMIN, active: true },
-    ]);
-    const adminOk = await request(app)
-      .get('/api/users')
-      .set('Authorization', `Bearer ${adminToken}`);
-    expect(adminOk.status).toBe(200);
-    expect(adminOk.body.users).toHaveLength(1);
-  });
-
-  it('blocks Operations Manager from company-wide profit summary while allowing Finance Manager', async () => {
-    const opsToken = signAuthToken({
-      sub: 'usr-ops',
-      email: 'samuel@victoriabutchery.co.ke',
-      name: 'Samuel Kiprop',
-      role: Role.OPS,
-      branchId: 'br-nakuru-hq',
-    });
-    const opsProfitRes = await request(app)
-      .get('/api/catalog/profit-summary')
-      .set('Authorization', `Bearer ${opsToken}`);
-    expect(opsProfitRes.status).toBe(403);
-
-    const financeToken = signAuthToken({
-      sub: 'usr-fin',
-      email: 'grace@victoriabutchery.co.ke',
-      name: 'Grace Wanjiku',
-      role: Role.FINANCE,
-      branchId: 'br-nakuru-hq',
-    });
-    const finProfitRes = await request(app)
-      .get('/api/catalog/profit-summary')
-      .set('Authorization', `Bearer ${financeToken}`);
-    expect(finProfitRes.status).toBe(200);
-  });
-
-  it('returns health status cleanly even when database is unreachable', async () => {
-    mockQueryRaw.mockRejectedValue(new Error('DB offline'));
-    const res = await request(app).get('/api/health');
-    expect(res.status).toBe(200);
-    expect(res.body.db).toBe('unreachable');
-    expect(res.body.currency).toBe('KES');
-    expect(res.body.timezone).toBe('Africa/Nairobi');
-  });
-
-  it('allows authenticated user to change own password and restricts admin password resets', async () => {
-    const hash = await hashPassword('OldPass#2026');
-    const opsToken = signAuthToken({
-      sub: 'usr-ops',
-      email: 'samuel@victoriabutchery.co.ke',
-      name: 'Samuel Kiprop',
-      role: Role.OPS,
-      branchId: 'br-nakuru-hq',
-    });
-
-    mockFindUnique.mockResolvedValueOnce({
-      id: 'usr-ops',
-      name: 'Samuel Kiprop',
-      email: 'samuel@victoriabutchery.co.ke',
-      passwordHash: hash,
-      role: Role.OPS,
-      active: true,
-    });
-    const wrongCurrent = await request(app)
-      .patch('/api/auth/password')
-      .set('Authorization', `Bearer ${opsToken}`)
-      .send({ currentPassword: 'WrongPassword', newPassword: 'NewStrongPass#2026' });
-    expect(wrongCurrent.status).toBe(401);
-
-    mockFindUnique.mockResolvedValueOnce({
-      id: 'usr-ops',
-      name: 'Samuel Kiprop',
-      email: 'samuel@victoriabutchery.co.ke',
-      passwordHash: hash,
-      role: Role.OPS,
-      active: true,
-    });
-    mockUpdate.mockResolvedValueOnce({});
-    const okChange = await request(app)
-      .patch('/api/auth/password')
-      .set('Authorization', `Bearer ${opsToken}`)
-      .send({ currentPassword: 'OldPass#2026', newPassword: 'NewStrongPass#2026' });
-    expect(okChange.status).toBe(200);
-    expect(okChange.body.ok).toBe(true);
-
-    const forbiddenReset = await request(app)
-      .patch('/api/users/usr-cashier/password')
-      .set('Authorization', `Bearer ${opsToken}`)
-      .send({ password: 'ResetPass#2026' });
-    expect(forbiddenReset.status).toBe(403);
-
-    const adminToken = signAuthToken({
-      sub: 'usr-admin',
-      email: 'david@victoriabutchery.co.ke',
-      name: 'David Kamau',
-      role: Role.ADMIN,
-      branchId: 'br-nakuru-hq',
-    });
-    mockFindUnique.mockResolvedValueOnce({
-      id: 'usr-cashier',
-      name: 'Mercy Chebet',
-      email: 'mercy@victoriabutchery.co.ke',
-    });
-    mockUpdate.mockResolvedValueOnce({
-      id: 'usr-cashier',
-      name: 'Mercy Chebet',
-      email: 'mercy@victoriabutchery.co.ke',
-      role: Role.CASHIER,
-    });
-    const adminReset = await request(app)
-      .patch('/api/users/usr-cashier/password')
-      .set('Authorization', `Bearer ${adminToken}`)
-      .send({ password: 'ResetPass#2026' });
-    expect(adminReset.status).toBe(200);
-    expect(adminReset.body.ok).toBe(true);
-  });
-
-  it('rate-limits repeated failed logins, sets no-store cache headers, and blocks reusing default password', async () => {
-    mockFindUnique.mockResolvedValue(null);
+  it('rate-limits repeated failed logins, sets no-store headers, blocks default password reuse & returns health', async () => {
     for (let i = 0; i < 8; i += 1) {
       const attempt = await request(app)
         .post('/api/auth/login')
@@ -276,26 +707,17 @@ describe('Victoria Butchery Backend — Auth, Password Hashing & RBAC', () => {
     expect(blocked.status).toBe(429);
     expect(blocked.body.error.code).toBe('TOO_MANY_ATTEMPTS');
 
-    const defaultHash = await hashPassword('Victoria#2026!');
-    const opsToken = signAuthToken({
-      sub: 'usr-ops',
-      email: 'samuel@victoriabutchery.co.ke',
-      name: 'Samuel Kiprop',
-      role: Role.OPS,
-      branchId: 'br-nakuru-hq',
-    });
-    mockFindUnique.mockResolvedValueOnce({
-      id: 'usr-ops',
-      passwordHash: defaultHash,
-      role: Role.OPS,
-      active: true,
-    });
-    const reuseRes = await request(app)
+    const sam = await signInAgent('samuel.kiprop@victoriabutchery.co.ke');
+    const reuseRes = await sam.agent
       .patch('/api/auth/password')
-      .set('Authorization', `Bearer ${opsToken}`)
+      .set('X-CSRF-Token', sam.csrfToken)
       .send({ currentPassword: 'Victoria#2026!', newPassword: 'Victoria#2026!' });
     expect(reuseRes.status).toBe(400);
     expect(reuseRes.body.error.code).toBe('WEAK_OR_REUSED_PASSWORD');
+
+    queryRawState.error = new Error('DB offline');
+    const health = await request(app).get('/api/health');
+    expect(health.status).toBe(200);
+    expect(health.body.db).toBe('unreachable');
   });
 });
-

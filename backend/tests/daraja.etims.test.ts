@@ -3,7 +3,40 @@ import request from 'supertest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { normalizeKenyanPhone } from '../src/lib/daraja.js';
 import { buildKraEtimsPayload } from '../src/lib/etims.js';
-import { signAuthToken } from '../src/lib/jwt.js';
+import { env } from '../src/config/env.js';
+import {
+  CSRF_COOKIE_NAME,
+  generateOpaqueSecret,
+  sha256Hex,
+} from '../src/lib/sessions.js';
+
+const mockSessions = new Map<
+  string,
+  {
+    id: string;
+    tokenHash: string;
+    csrfSecretHash: string;
+    userId: string;
+    deviceHash: string | null;
+    isLocked: boolean;
+    lockedAt: Date | null;
+    lockedReason: string | null;
+    lastActivityAt: Date;
+    expiresAt: Date;
+    revokedAt: Date | null;
+    revokedReason: string | null;
+    user: {
+      id: string;
+      name: string;
+      email: string;
+      phone: string;
+      role: Role;
+      active: boolean;
+      branchId: string;
+      branch: { id: string; code: string; name: string; city: string };
+    };
+  }
+>();
 
 const mpesaState = {
   customer: {
@@ -132,6 +165,26 @@ const txMock = {
 vi.mock('../src/lib/prisma.js', () => ({
   prisma: {
     $transaction: async (fn: (tx: typeof txMock) => Promise<unknown>) => fn(txMock),
+    authSession: {
+      findUnique: vi.fn(async ({ where }: { where: { tokenHash: string } }) =>
+        mockSessions.get(where.tokenHash) ?? null
+      ),
+      update: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+        for (const sess of mockSessions.values()) {
+          if (sess.id === where.id) {
+            Object.assign(sess, data);
+            return sess;
+          }
+        }
+        return null;
+      }),
+    },
+    auditLog: {
+      create: vi.fn(async ({ data }: { data: unknown }) => {
+        mpesaState.audits.push(data);
+        return data;
+      }),
+    },
     customer: {
       findUniqueOrThrow: vi.fn(async () => mpesaState.customer),
     },
@@ -190,14 +243,39 @@ vi.mock('../src/lib/prisma.js', () => ({
 
 const { createApp } = await import('../src/app.js');
 
-function tokenFor(role: Role) {
-  return signAuthToken({
-    sub: `usr-${role.toLowerCase()}`,
-    email: `${role.toLowerCase()}@victoriabutchery.co.ke`,
-    name: `${role} Staff`,
-    role,
-    branchId: 'br-1',
+function authHeadersFor(role: Role) {
+  const rawToken = generateOpaqueSecret(24);
+  const csrf = generateOpaqueSecret(16);
+  const tokenHash = sha256Hex(rawToken);
+  const userId = `usr-${role.toLowerCase()}`;
+  mockSessions.set(tokenHash, {
+    id: `sess-${mockSessions.size + 1}`,
+    tokenHash,
+    csrfSecretHash: sha256Hex(csrf),
+    userId,
+    deviceHash: null,
+    isLocked: false,
+    lockedAt: null,
+    lockedReason: null,
+    lastActivityAt: new Date(),
+    expiresAt: new Date(Date.now() + 3_600_000),
+    revokedAt: null,
+    revokedReason: null,
+    user: {
+      id: userId,
+      name: `${role} Staff`,
+      email: `${role.toLowerCase()}@victoriabutchery.co.ke`,
+      phone: '+254 712 000 000',
+      role,
+      active: true,
+      branchId: 'br-1',
+      branch: { id: 'br-1', code: 'NKR-HQ', name: 'Nakuru HQ', city: 'Nakuru' },
+    },
   });
+  return {
+    Cookie: `${env.COOKIE_NAME}=${rawToken}; ${CSRF_COOKIE_NAME}=${csrf}`,
+    'X-CSRF-Token': csrf,
+  };
 }
 
 describe('Phase 4 — M-Pesa Daraja STK Push, Callbacks & KRA eTIMS Adapter', () => {
@@ -212,6 +290,7 @@ describe('Phase 4 — M-Pesa Daraja STK Push, Callbacks & KRA eTIMS Adapter', ()
     mpesaState.c2bTransactions = [];
     mpesaState.ledger = [];
     mpesaState.audits = [];
+    mockSessions.clear();
   });
 
   it('normalizes Kenyan phone formats and rejects invalid mobile numbers', () => {
@@ -222,20 +301,20 @@ describe('Phase 4 — M-Pesa Daraja STK Push, Callbacks & KRA eTIMS Adapter', ()
   });
 
   it('initiates STK Push for Cashier, reconciles Daraja callback once, and guards against replay', async () => {
-    const cashierToken = tokenFor(Role.CASHIER);
-    const opsToken = tokenFor(Role.OPS);
+    const cashierAuth = authHeadersFor(Role.CASHIER);
+    const opsAuth = authHeadersFor(Role.OPS);
 
     // Ops cannot trigger Cashier STK Push
     const forbiddenRes = await request(app)
       .post('/api/payments/mpesa/stk-push')
-      .set('Authorization', `Bearer ${opsToken}`)
+      .set(opsAuth)
       .send({ customerId: 'cust-1', phoneNumber: '0712345678', amountKes: 120000 });
     expect(forbiddenRes.status).toBe(403);
 
     // Cashier sends STK Push
     const initRes = await request(app)
       .post('/api/payments/mpesa/stk-push')
-      .set('Authorization', `Bearer ${cashierToken}`)
+      .set(cashierAuth)
       .send({ customerId: 'cust-1', phoneNumber: '0712345678', amountKes: 120000 });
 
     expect(initRes.status).toBe(201);
@@ -282,15 +361,15 @@ describe('Phase 4 — M-Pesa Daraja STK Push, Callbacks & KRA eTIMS Adapter', ()
   });
 
   it('supports sandbox simulator cancellation (ResultCode 1032) without altering customer balance', async () => {
-    const cashierToken = tokenFor(Role.CASHIER);
+    const cashierAuth = authHeadersFor(Role.CASHIER);
     const initRes = await request(app)
       .post('/api/payments/mpesa/stk-push')
-      .set('Authorization', `Bearer ${cashierToken}`)
+      .set(cashierAuth)
       .send({ customerId: 'cust-1', phoneNumber: '254722111222', amountKes: 50000 });
 
     const simCancel = await request(app)
       .post('/api/payments/mpesa/simulate-callback')
-      .set('Authorization', `Bearer ${cashierToken}`)
+      .set(cashierAuth)
       .send({
         checkoutRequestId: initRes.body.stkRequest.checkoutRequestId,
         succeed: false,
@@ -341,10 +420,10 @@ describe('Phase 4 — M-Pesa Daraja STK Push, Callbacks & KRA eTIMS Adapter', ()
     expect(payload.itemList[0].taxTyCd).toBe('D');
     expect(payload.itemList[1].taxTyCd).toBe('B');
 
-    const finToken = tokenFor(Role.FINANCE);
+    const finAuth = authHeadersFor(Role.FINANCE);
     const previewRes = await request(app)
       .get('/api/orders/ord-101/etims-preview')
-      .set('Authorization', `Bearer ${finToken}`);
+      .set(finAuth);
     expect(previewRes.status).toBe(200);
     expect(previewRes.body.mode).toBe('READY_FOR_ACTIVATION');
     expect(previewRes.body.payload.totTaxAmt).toBe(6672);
@@ -359,16 +438,16 @@ describe('Phase 4 — M-Pesa Daraja STK Push, Callbacks & KRA eTIMS Adapter', ()
   });
 
   it('queries pending Daraja STK Push status and reconciles C2B Paybill slips (auto-match & manual matcher)', async () => {
-    const cashierToken = tokenFor(Role.CASHIER);
+    const cashierAuth = authHeadersFor(Role.CASHIER);
 
     const initRes = await request(app)
       .post('/api/payments/mpesa/stk-push')
-      .set('Authorization', `Bearer ${cashierToken}`)
+      .set(cashierAuth)
       .send({ customerId: 'cust-1', phoneNumber: '0712345678', amountKes: 50000 });
 
     const queryRes = await request(app)
       .post(`/api/payments/mpesa/stk-push/${initRes.body.stkRequest.id}/query`)
-      .set('Authorization', `Bearer ${cashierToken}`);
+      .set(cashierAuth);
     expect(queryRes.status).toBe(200);
     expect(queryRes.body.status).toBe('PENDING');
 
@@ -393,7 +472,7 @@ describe('Phase 4 — M-Pesa Daraja STK Push, Callbacks & KRA eTIMS Adapter', ()
     const slipId = mpesaState.c2bTransactions[0].id;
     const matchRes = await request(app)
       .post(`/api/payments/mpesa/c2b-inbox/${slipId}/match`)
-      .set('Authorization', `Bearer ${cashierToken}`)
+      .set(cashierAuth)
       .send({ customerId: 'cust-1', note: 'Verified bank desk' });
     expect(matchRes.status).toBe(200);
     expect(mpesaState.customer.currentBalanceKes).toBe(140000);
@@ -401,7 +480,7 @@ describe('Phase 4 — M-Pesa Daraja STK Push, Callbacks & KRA eTIMS Adapter', ()
 
     const doubleMatchRes = await request(app)
       .post(`/api/payments/mpesa/c2b-inbox/${slipId}/match`)
-      .set('Authorization', `Bearer ${cashierToken}`)
+      .set(cashierAuth)
       .send({ customerId: 'cust-1' });
     expect(doubleMatchRes.status).toBe(409);
 

@@ -123,6 +123,13 @@ usersRouter.patch('/:id/status', validateBody(toggleStatusSchema), async (req, r
         },
       });
 
+      if (!active) {
+        await tx.authSession.updateMany({
+          where: { userId: id, revokedAt: null },
+          data: { revokedAt: new Date(), revokedReason: 'ADMIN_DISABLED' },
+        });
+      }
+
       await tx.auditLog.create({
         data: {
           actorId: actor.sub,
@@ -165,6 +172,11 @@ usersRouter.patch('/:id/password', validateBody(resetPasswordSchema), async (req
         },
       });
 
+      await tx.authSession.updateMany({
+        where: { userId: id, revokedAt: null },
+        data: { revokedAt: new Date(), revokedReason: 'ADMIN_PASSWORD_RESET' },
+      });
+
       await tx.auditLog.create({
         data: {
           actorId: actor.sub,
@@ -180,6 +192,42 @@ usersRouter.patch('/:id/password', validateBody(resetPasswordSchema), async (req
     });
 
     res.json({ ok: true, user: target, message: `Password reset for ${target.name}.` });
+  } catch (err) {
+    next(err);
+  }
+});
+
+usersRouter.delete('/:id/pin', async (req, res, next) => {
+  try {
+    const id = String(req.params.id);
+    const actor = req.user!;
+
+    const target = await prisma.$transaction(async (tx) => {
+      const existing = await tx.staffUser.findUniqueOrThrow({ where: { id } });
+      await tx.staffUser.update({
+        where: { id },
+        data: { pinHash: null, pinUpdatedAt: new Date() },
+      });
+      await tx.deviceUserTrust.updateMany({
+        where: { userId: id },
+        data: { pinFailedAttempts: 0, pinBlockedUntilPassword: false },
+      });
+      await tx.auditLog.create({
+        data: {
+          actorId: actor.sub,
+          actorRole: actor.role,
+          actorName: actor.name,
+          module: 'auth',
+          action: 'AUTH_PIN_RESET',
+          summary: `Admin ${actor.name} cleared quick PIN for ${existing.name}.`,
+          oldValue: existing.pinHash ? 'PIN_CONFIGURED' : 'NO_PIN',
+          newValue: 'PIN_CLEARED_BY_ADMIN',
+        },
+      });
+      return existing;
+    });
+
+    res.json({ ok: true, message: `Cleared quick PIN for ${target.name}.` });
   } catch (err) {
     next(err);
   }

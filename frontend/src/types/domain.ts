@@ -356,7 +356,7 @@ export type PrintableDocument =
 export interface AuditEntry {
   id: string;
   timestamp: string;
-  actorRole: RoleId;
+  actorRole: RoleId | null;
   actorName: string;
   module: ModuleId;
   action: string;

@@ -15,8 +15,7 @@ import { writeAuditLog } from '../lib/audit.js';
 import { computeCatchWeightLineTotals, evaluateOrderCreditGuard } from '../lib/domainRules.js';
 import { buildKraEtimsPayload, submitToEtimsAdapter } from '../lib/etims.js';
 import { prisma } from '../lib/prisma.js';
-import { hasCapability } from '../lib/rbac.js';
-import { requireAuth, requireCapability } from '../middleware/auth.js';
+import { requireAuth, requireRoles } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { validateBody } from '../middleware/validate.js';
 
@@ -119,7 +118,10 @@ export async function deductFefoStockAndPostReceivable(
   }
 }
 
-ordersRouter.get('/', async (_req, res, next) => {
+ordersRouter.get(
+  '/',
+  requireRoles(Role.ADMIN, Role.OPS, Role.FINANCE, Role.CASHIER),
+  async (_req, res, next) => {
   try {
     const orders = await prisma.order.findMany({
       orderBy: { createdAt: 'desc' },
@@ -136,12 +138,13 @@ ordersRouter.get('/', async (_req, res, next) => {
   }
 });
 
-ordersRouter.post('/', validateBody(createOrderSchema), async (req, res, next) => {
-  try {
-    const actor = req.user!;
-    if (!hasCapability(actor.role, 'canEditStockAndOrders') && actor.role !== Role.CASHIER) {
-      throw new AppError(403, 'FORBIDDEN', 'Finance role has read-only access to order creation.');
-    }
+ordersRouter.post(
+  '/',
+  requireRoles(Role.ADMIN, Role.OPS, Role.CASHIER),
+  validateBody(createOrderSchema),
+  async (req, res, next) => {
+    try {
+      const actor = req.user!;
 
     const input = req.body as z.infer<typeof createOrderSchema>;
 
@@ -308,7 +311,7 @@ ordersRouter.post('/', validateBody(createOrderSchema), async (req, res, next) =
 
 ordersRouter.patch(
   '/:id/status',
-  requireCapability('canEditStockAndOrders'),
+  requireRoles(Role.ADMIN, Role.OPS),
   validateBody(updateStatusSchema),
   async (req, res, next) => {
     try {
@@ -363,7 +366,7 @@ ordersRouter.patch(
 
 ordersRouter.post(
   '/:id/catch-weight',
-  requireCapability('canEditStockAndOrders'),
+  requireRoles(Role.ADMIN, Role.OPS),
   validateBody(catchWeightSchema),
   async (req, res, next) => {
     try {
@@ -518,7 +521,10 @@ ordersRouter.post(
   }
 );
 
-ordersRouter.get('/:id/etims-preview', async (req, res, next) => {
+ordersRouter.get(
+  '/:id/etims-preview',
+  requireRoles(Role.ADMIN, Role.OPS, Role.FINANCE, Role.CASHIER),
+  async (req, res, next) => {
   try {
     const order = await prisma.order.findUniqueOrThrow({
       where: { id: req.params.id },

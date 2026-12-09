@@ -42,10 +42,47 @@ const API_BASE =
     ? configuredApiUrl.replace(/\/+$/, '')
     : '/api';
 
-let sessionBearerToken: string | null = null;
+let csrfTokenCache: string | null = null;
 
-export function clearBearerToken() {
-  sessionBearerToken = null;
+function readCookie(name: string): string | null {
+  if (typeof document === 'undefined') return null;
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const match = document.cookie.match(new RegExp(`(?:^|;\\s*)${escaped}=([^;]*)`));
+  return match ? decodeURIComponent(match[1]) : null;
+}
+
+export function clearClientCsrfCache() {
+  csrfTokenCache = null;
+}
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code?: string;
+  readonly details?: Record<string, unknown>;
+
+  constructor(
+    status: number,
+    message: string,
+    code?: string,
+    details?: Record<string, unknown>
+  ) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+    this.details = details;
+  }
+}
+
+interface ApiAuthHandlers {
+  onLocked?: (err: ApiError) => void;
+  onUnauthorized?: (err: ApiError) => void;
+}
+
+let apiAuthHandlers: ApiAuthHandlers = {};
+
+export function setApiAuthHandlers(handlers: ApiAuthHandlers) {
+  apiAuthHandlers = handlers;
 }
 
 export interface LiveAuthUser {
@@ -56,6 +93,42 @@ export interface LiveAuthUser {
   role: string;
   branch: { id: string; code: string; name: string; city: string };
   usingDefaultPassword?: boolean;
+  hasPin?: boolean;
+  pinUpdatedAt?: string | null;
+}
+
+export interface AuthSessionInfo {
+  id: string;
+  isLocked: boolean;
+  lockedAt: string | null;
+  lockedReason: 'manual' | 'idle' | null;
+  lastActivityAt: string;
+  expiresAt: string;
+}
+
+export interface DeviceTrustMeta {
+  hasPin: boolean;
+  pinUpdatedAt: string | null;
+  deviceTrusted: boolean;
+  requiresPasswordToday: boolean;
+  pinBlockedUntilPassword: boolean;
+  pinFailedAttempts: number;
+  pinAttemptsRemaining: number;
+  canUsePinNow: boolean;
+}
+
+export interface TrustedDeviceProfile extends DeviceTrustMeta {
+  id: string;
+  name: string;
+  role: string;
+}
+
+export interface AuthSessionResponse {
+  user: LiveAuthUser;
+  session: AuthSessionInfo;
+  trustMeta: DeviceTrustMeta;
+  trustedProfiles: TrustedDeviceProfile[];
+  csrfToken: string;
 }
 
 export interface ApiBootstrapState {
@@ -82,28 +155,86 @@ export interface ApiBootstrapState {
   coldRoomReadings: ColdRoomReading[];
 }
 
-export async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function ensureCsrfToken(): Promise<string | null> {
+  const fromCookie = readCookie('vb_csrf');
+  if (fromCookie) {
+    csrfTokenCache = fromCookie;
+    return fromCookie;
+  }
+  if (csrfTokenCache) return csrfTokenCache;
+
+  try {
+    const res = await fetch(`${API_BASE}/auth/csrf`, {
+      method: 'GET',
+      credentials: 'include',
+    });
+    const data = (await res.json().catch(() => ({}))) as { csrfToken?: string };
+    const refreshed = readCookie('vb_csrf') || data.csrfToken || null;
+    if (refreshed) csrfTokenCache = refreshed;
+    return refreshed;
+  } catch {
+    return null;
+  }
+}
+
+export async function apiRequest<T>(
+  path: string,
+  init: RequestInit = {},
+  hasRetriedCsrf = false
+): Promise<T> {
+  const method = (init.method ?? 'GET').toUpperCase();
+  const isMutation = !['GET', 'HEAD', 'OPTIONS'].includes(method);
+  const csrfToken = isMutation ? await ensureCsrfToken() : readCookie('vb_csrf') || csrfTokenCache;
+
   const res = await fetch(`${API_BASE}${path}`, {
     ...init,
     credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
-      ...(sessionBearerToken ? { Authorization: `Bearer ${sessionBearerToken}` } : {}),
+      ...(isMutation && csrfToken ? { 'X-CSRF-Token': csrfToken } : {}),
       ...(init.headers ?? {}),
     },
   });
 
-  const payload = await res.json().catch(() => ({}));
+  const payload = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (typeof payload.csrfToken === 'string' && payload.csrfToken) {
+    csrfTokenCache = payload.csrfToken;
+  }
+
   if (!res.ok) {
+    const errObj = (payload.error as Record<string, unknown> | undefined) ?? {};
+    const code = typeof errObj.code === 'string' ? errObj.code : undefined;
     const msg =
-      (payload as { error?: { message?: string } })?.error?.message ||
+      (typeof errObj.message === 'string' ? errObj.message : undefined) ||
       `Request failed (${res.status})`;
-    throw new Error(msg);
+
+    if (!hasRetriedCsrf && isMutation && res.status === 403 && code === 'CSRF_INVALID') {
+      csrfTokenCache = null;
+      const refreshed = await ensureCsrfToken();
+      if (refreshed) {
+        return apiRequest<T>(path, init, true);
+      }
+    }
+
+    const apiErr = new ApiError(res.status, msg, code, errObj);
+    if (res.status === 423 || code === 'SESSION_LOCKED') {
+      apiAuthHandlers.onLocked?.(apiErr);
+    } else if (
+      res.status === 401 &&
+      (code === 'AUTH_REQUIRED' ||
+        code === 'SESSION_EXPIRED' ||
+        code === 'SESSION_REVOKED' ||
+        (!code && !path.startsWith('/auth/')))
+    ) {
+      apiAuthHandlers.onUnauthorized?.(apiErr);
+    }
+    throw apiErr;
   }
   return payload as T;
 }
 
-export function mapServerRole(role: string): RoleId {
+export function mapOptionalServerRole(role: string | null | undefined): RoleId | null {
+  if (!role) return null;
   const lower = role.toLowerCase();
   if (
     lower === 'admin' ||
@@ -114,7 +245,11 @@ export function mapServerRole(role: string): RoleId {
   ) {
     return lower;
   }
-  return 'ops';
+  return null;
+}
+
+export function mapServerRole(role: string): RoleId {
+  return mapOptionalServerRole(role) ?? 'ops';
 }
 
 export function mapTierToApi(tier: CustomerTier): string {
@@ -427,7 +562,7 @@ export function mapBootstrapResponse(raw: Record<string, unknown[]>): ApiBootstr
   const auditLog: AuditEntry[] = (raw.auditLog ?? []).map((a: any) => ({
     id: a.id,
     timestamp: a.createdAt,
-    actorRole: mapServerRole(a.actorRole),
+    actorRole: mapOptionalServerRole(a.actorRole),
     actorName: a.actorName,
     module: a.module as ModuleId,
     action: a.action,
@@ -504,27 +639,55 @@ export function mapBootstrapResponse(raw: Record<string, unknown[]>): ApiBootstr
 
 export const victoriaApi = {
   baseUrl: API_BASE,
-  login: async (email: string, password: string) => {
-    const res = await apiRequest<{ user: LiveAuthUser; token?: string }>('/auth/login', {
+  fetchCsrf: () => apiRequest<{ csrfToken: string }>('/auth/csrf'),
+  fetchDeviceProfiles: () =>
+    apiRequest<{ profiles: TrustedDeviceProfile[]; csrfToken: string }>('/auth/device-profiles'),
+  login: async (email: string, password: string) =>
+    apiRequest<AuthSessionResponse>('/auth/login', {
       method: 'POST',
       body: JSON.stringify({ email, password }),
-    });
-    sessionBearerToken = res.token ?? null;
-    return res;
-  },
-  fetchMe: () => apiRequest<{ user: LiveAuthUser }>('/auth/me'),
+    }),
+  pinSwitch: async (userId: string, pin: string) =>
+    apiRequest<AuthSessionResponse>('/auth/pin-switch', {
+      method: 'POST',
+      body: JSON.stringify({ userId, pin }),
+    }),
+  fetchMe: () => apiRequest<AuthSessionResponse>('/auth/me'),
+  sendActivityHeartbeat: () =>
+    apiRequest<{ ok: boolean; lastActivityAt: string }>('/auth/activity', { method: 'POST' }),
+  lockSession: (reason: 'manual' | 'idle' = 'manual') =>
+    apiRequest<{ ok: boolean; session: AuthSessionInfo }>('/auth/lock', {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
+  unlockSession: (method: 'password' | 'pin', credential: string) =>
+    apiRequest<{
+      ok: boolean;
+      user: LiveAuthUser;
+      session: AuthSessionInfo;
+      trustMeta: DeviceTrustMeta;
+    }>('/auth/unlock', {
+      method: 'POST',
+      body: JSON.stringify({ method, credential }),
+    }),
+  switchUser: async () =>
+    apiRequest<{ ok: boolean; profiles: TrustedDeviceProfile[]; csrfToken: string }>(
+      '/auth/switch-user',
+      { method: 'POST' }
+    ),
   changeOwnPassword: (currentPassword: string, newPassword: string) =>
     apiRequest<{ ok: boolean; message: string }>('/auth/password', {
       method: 'PATCH',
       body: JSON.stringify({ currentPassword, newPassword }),
     }),
-  logout: async () => {
-    try {
-      return await apiRequest<{ ok: boolean }>('/auth/logout', { method: 'POST' });
-    } finally {
-      clearBearerToken();
-    }
-  },
+  updatePin: (currentPassword: string, newPin: string | null) =>
+    apiRequest<{ ok: boolean; trustMeta: DeviceTrustMeta; message: string }>('/auth/pin', {
+      method: 'POST',
+      body: JSON.stringify({ currentPassword, newPin }),
+    }),
+  logout: async () => apiRequest<{ ok: boolean; csrfToken?: string }>('/auth/logout', { method: 'POST' }),
+  adminResetUserPin: (userId: string) =>
+    apiRequest<{ ok: boolean; message: string }>(`/users/${userId}/pin`, { method: 'DELETE' }),
   fetchBootstrap: async (): Promise<ApiBootstrapState> => {
     const raw = await apiRequest<Record<string, unknown[]>>('/bootstrap');
     return mapBootstrapResponse(raw);

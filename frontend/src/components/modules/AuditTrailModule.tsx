@@ -32,7 +32,7 @@ export function AuditTrailModule() {
       filtered.map((a) => [
         a.timestamp,
         a.actorName,
-        a.actorRole,
+        a.actorRole ?? 'unauthenticated',
         a.module,
         a.action,
         a.summary,
@@ -161,7 +161,7 @@ export function AuditTrailModule() {
                     <td className="py-3 px-4 font-semibold whitespace-nowrap">
                       {entry.actorName}{' '}
                       <span className="font-normal" style={{ color: 'var(--vb-text-soft)' }}>
-                        ({entry.actorRole})
+                        ({entry.actorRole ?? 'unauthenticated'})
                       </span>
                     </td>
                     <td className="py-3 px-4 uppercase text-[10px] font-mono">{entry.module}</td>

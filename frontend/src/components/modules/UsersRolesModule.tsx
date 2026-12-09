@@ -16,6 +16,8 @@ export function UsersRolesModule() {
     addStaffUser,
     toggleStaffActive,
     resetUserPassword,
+    adminResetUserPin,
+    pushToast,
   } = useVictoriaStore();
 
   const [addOpen, setAddOpen] = useState(false);
@@ -158,19 +160,37 @@ export function UsersRolesModule() {
                   <td className="py-3 px-4 text-right">
                     <div className="inline-flex items-center gap-2">
                       {sessionMode === 'live' && role === 'admin' && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setResetError(null);
-                            setResetPwd('');
-                            setResetTarget(u);
-                          }}
-                          className="px-3 py-1 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                          style={{ borderColor: 'var(--vb-line-gold)', color: 'var(--vb-gold)' }}
-                        >
-                          <KeyRound className="w-3 h-3" />
-                          Reset Password
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setResetError(null);
+                              setResetPwd('');
+                              setResetTarget(u);
+                            }}
+                            className="px-3 py-1 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            style={{ borderColor: 'var(--vb-line-gold)', color: 'var(--vb-gold)' }}
+                          >
+                            <KeyRound className="w-3 h-3" />
+                            Reset Password
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void adminResetUserPin(u.id).catch((err) =>
+                                pushToast({
+                                  tone: 'danger',
+                                  title: 'Unable to Clear PIN',
+                                  description: err instanceof Error ? err.message : 'Request failed.',
+                                })
+                              );
+                            }}
+                            className="px-3 py-1 rounded-lg border text-xs font-semibold cursor-pointer"
+                            style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-text-muted)' }}
+                          >
+                            Clear PIN
+                          </button>
+                        </>
                       )}
                       <button
                         type="button"

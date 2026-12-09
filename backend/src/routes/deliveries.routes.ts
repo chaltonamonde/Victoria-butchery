@@ -1,9 +1,9 @@
-import { DeliveryStatus, OrderStatus } from '@prisma/client';
+import { DeliveryStatus, OrderStatus, Role } from '@prisma/client';
 import { Router } from 'express';
 import { z } from 'zod';
 import { writeAuditLog } from '../lib/audit.js';
 import { prisma } from '../lib/prisma.js';
-import { requireAuth, requireCapability } from '../middleware/auth.js';
+import { requireAuth, requireRoles } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { validateBody } from '../middleware/validate.js';
 import { deductFefoStockAndPostReceivable } from './orders.routes.js';
@@ -27,7 +27,10 @@ const statusSchema = z.object({
   receiverName: z.string().max(120).optional(),
 });
 
-deliveriesRouter.get('/', async (_req, res, next) => {
+deliveriesRouter.get(
+  '/',
+  requireRoles(Role.ADMIN, Role.OPS),
+  async (_req, res, next) => {
   try {
     const dispatches = await prisma.deliveryDispatch.findMany({
       orderBy: { departureTime: 'desc' },
@@ -44,7 +47,7 @@ deliveriesRouter.get('/', async (_req, res, next) => {
 
 deliveriesRouter.post(
   '/',
-  requireCapability('canEditStockAndOrders'),
+  requireRoles(Role.ADMIN, Role.OPS),
   validateBody(assignSchema),
   async (req, res, next) => {
     try {
@@ -117,7 +120,7 @@ deliveriesRouter.post(
 
 deliveriesRouter.patch(
   '/:id/status',
-  requireCapability('canEditStockAndOrders'),
+  requireRoles(Role.ADMIN, Role.OPS),
   validateBody(statusSchema),
   async (req, res, next) => {
     try {

@@ -6,7 +6,7 @@ import { writeAuditLog } from '../lib/audit.js';
 import { isColdRoomExcursion } from '../lib/domainRules.js';
 import { prisma } from '../lib/prisma.js';
 import { hasCapability } from '../lib/rbac.js';
-import { requireAuth, requireCapability } from '../middleware/auth.js';
+import { requireAuth, requireCapability, requireRoles } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { validateBody } from '../middleware/validate.js';
 
@@ -37,7 +37,10 @@ const acknowledgeReadingSchema = z.object({
   triageNote: z.string().min(3).max(300),
 });
 
-stockRouter.get('/batches', async (_req, res, next) => {
+stockRouter.get(
+  '/batches',
+  requireRoles(Role.ADMIN, Role.OPS, Role.FINANCE, Role.PROCUREMENT),
+  async (_req, res, next) => {
   try {
     const [batches, coldRooms, wastages, coldRoomReadings] = await Promise.all([
       prisma.stockBatch.findMany({
