@@ -12,6 +12,7 @@ import {
   ensurePreAuthCsrfCookie,
   extractRequestMeta,
   getDeviceHashFromRequest,
+  isDefaultSeedPassword,
   isSameNairobiDay,
   MAX_PIN_FAILURES,
   serializeAuthUser,
@@ -69,35 +70,6 @@ function isBucketLimited(
 ): boolean {
   const entry = buckets.get(key);
   return Boolean(entry && entry.resetAt > Date.now() && entry.count >= maxAttempts);
-}
-
-async function listTrustedDeviceProfiles(deviceHash: string | null) {
-  if (!deviceHash || typeof prisma.deviceUserTrust?.findMany !== 'function') return [];
-  const trusts = await prisma.deviceUserTrust.findMany({
-    where: { deviceHash },
-    include: {
-      user: {
-        select: {
-          id: true,
-          name: true,
-          role: true,
-          active: true,
-          pinHash: true,
-          pinUpdatedAt: true,
-        },
-      },
-    },
-    orderBy: { updatedAt: 'desc' },
-  });
-
-  return trusts
-    .filter((t) => t.user.active)
-    .map((t) => ({
-      id: t.user.id,
-      name: t.user.name,
-      role: t.user.role,
-      ...buildDeviceTrustMeta(t.user, t),
-    }));
 }
 
 async function verifyDevicePinOrThrow(params: {
@@ -230,11 +202,6 @@ const unlockSchema = z.object({
   credential: z.string().min(4, 'Enter your PIN or password').max(128),
 });
 
-const pinSwitchSchema = z.object({
-  userId: z.string().min(1),
-  pin: z.string().regex(/^\d{4,6}$/, 'PIN must be 4 to 6 digits'),
-});
-
 const updatePinSchema = z.object({
   currentPassword: z.string().min(6, 'Confirm your current password'),
   newPin: z
@@ -251,17 +218,6 @@ const changePasswordSchema = z.object({
 authRouter.get('/csrf', (req, res) => {
   const csrfToken = ensurePreAuthCsrfCookie(req, res);
   res.json({ csrfToken });
-});
-
-authRouter.get('/device-profiles', async (req, res, next) => {
-  try {
-    const csrfToken = ensurePreAuthCsrfCookie(req, res);
-    const deviceHash = getDeviceHashFromRequest(req);
-    const profiles = await listTrustedDeviceProfiles(deviceHash);
-    res.json({ profiles, csrfToken });
-  } catch (err) {
-    next(err);
-  }
 });
 
 authRouter.post('/login', validateBody(loginSchema), async (req, res, next) => {
@@ -356,7 +312,7 @@ authRouter.post('/login', validateBody(loginSchema), async (req, res, next) => {
             where: { id: existingSession.id },
             data: {
               revokedAt: now,
-              revokedReason: isUserChange ? 'SWITCH_USER' : 'NEW_LOGIN',
+              revokedReason: isUserChange ? 'REPLACED_BY_NEW_LOGIN' : 'NEW_LOGIN',
             },
           });
 
@@ -367,10 +323,10 @@ authRouter.post('/login', validateBody(loginSchema), async (req, res, next) => {
                 actorRole: existingSession.user.role,
                 actorName: existingSession.user.name,
                 module: 'auth',
-                action: 'AUTH_SWITCH_USER',
-                summary: `Switched active browser session from ${existingSession.user.name} to ${user.name}.`,
+                action: 'AUTH_LOGOUT',
+                summary: `Closed ${existingSession.user.name}'s prior session before new password login by ${user.name}.`,
                 oldValue: existingSession.user.name,
-                newValue: user.name,
+                newValue: 'REPLACED_ON_LOGIN',
                 ipAddress: meta.ipAddress,
                 userAgent: meta.userAgent,
                 sessionId: existingSession.id,
@@ -431,13 +387,12 @@ authRouter.post('/login', validateBody(loginSchema), async (req, res, next) => {
     );
 
     setAuthCookies(res, rawSessionToken, rawCsrfToken);
-    const trustedProfiles = await listTrustedDeviceProfiles(deviceHash);
+    const usingDefaultPassword = password === 'Victoria#2026!';
 
     res.json({
-      user: serializeAuthUser(user, { usingDefaultPassword: password === 'Victoria#2026!' }),
+      user: serializeAuthUser(user, { usingDefaultPassword }),
       session: serializeSessionSummary(session),
       trustMeta: buildDeviceTrustMeta(user, trust),
-      trustedProfiles,
       csrfToken: rawCsrfToken,
     });
   } catch (err) {
@@ -489,45 +444,6 @@ authRouter.post('/logout', async (req, res, next) => {
   }
 });
 
-authRouter.post('/switch-user', requireAuthAllowLocked, async (req, res, next) => {
-  try {
-    const actor = req.user!;
-    const activeSession = req.authSession!;
-    const meta = extractRequestMeta(req);
-    const deviceHash = getDeviceHashFromRequest(req) ?? activeSession.deviceHash;
-
-    await prisma.$transaction([
-      prisma.authSession.update({
-        where: { id: activeSession.id },
-        data: { revokedAt: new Date(), revokedReason: 'SWITCH_USER' },
-      }),
-      prisma.auditLog.create({
-        data: {
-          actorId: actor.sub,
-          actorRole: actor.role,
-          actorName: actor.name,
-          module: 'auth',
-          action: 'AUTH_SWITCH_USER',
-          summary: `${actor.name} closed session to switch user.`,
-          oldValue: actor.name,
-          newValue: 'PENDING_SWITCH',
-          ipAddress: meta.ipAddress,
-          userAgent: meta.userAgent,
-          sessionId: activeSession.id,
-        },
-      }),
-    ]);
-
-    clearAuthCookies(res);
-    const csrfToken = ensurePreAuthCsrfCookie(req, res);
-    const profiles = await listTrustedDeviceProfiles(deviceHash);
-
-    res.json({ ok: true, profiles, csrfToken });
-  } catch (err) {
-    next(err);
-  }
-});
-
 authRouter.get('/me', requireAuthAllowLocked, async (req, res, next) => {
   try {
     const authUser = req.user!;
@@ -550,17 +466,16 @@ authRouter.get('/me', requireAuthAllowLocked, async (req, res, next) => {
           })
         : null;
 
-    const trustedProfiles = await listTrustedDeviceProfiles(deviceHash);
     const csrfToken =
       typeof req.cookies?.[CSRF_COOKIE_NAME] === 'string'
         ? req.cookies[CSRF_COOKIE_NAME]
         : ensurePreAuthCsrfCookie(req, res);
+    const usingDefaultPassword = await isDefaultSeedPassword(user.passwordHash);
 
     res.json({
-      user: serializeAuthUser(user),
+      user: serializeAuthUser(user, { usingDefaultPassword }),
       session: serializeSessionSummary(sessionCtx as unknown as AuthSession),
       trustMeta: buildDeviceTrustMeta(user, trust),
-      trustedProfiles,
       csrfToken,
     });
   } catch (err) {
@@ -764,120 +679,6 @@ authRouter.post(
   }
 );
 
-authRouter.post('/pin-switch', validateBody(pinSwitchSchema), async (req, res, next) => {
-  try {
-    const { userId, pin } = req.body as z.infer<typeof pinSwitchSchema>;
-    const meta = extractRequestMeta(req);
-    const deviceHash = getDeviceHashFromRequest(req);
-
-    if (!deviceHash) {
-      await prisma.auditLog.create({
-        data: {
-          actorId: null,
-          actorRole: null,
-          actorName: userId,
-          module: 'auth',
-          action: 'AUTH_PIN_FAILED',
-          summary: 'PIN quick switch rejected: no trusted device cookie on this browser.',
-          newValue: 'UNTRUSTED_DEVICE',
-          ipAddress: meta.ipAddress,
-          userAgent: meta.userAgent,
-        },
-      });
-      throw new AppError(
-        403,
-        'DEVICE_NOT_TRUSTED',
-        'Sign in with your email and password on this device first before using quick PIN switch.'
-      );
-    }
-
-    const user = await prisma.staffUser.findUnique({
-      where: { id: userId },
-      include: { branch: true },
-    });
-
-    if (!user || !user.active) {
-      throw new AppError(401, 'INVALID_CREDENTIALS', 'Account not found or suspended.');
-    }
-
-    const trust = await prisma.deviceUserTrust.findUnique({
-      where: { deviceHash_userId: { deviceHash, userId: user.id } },
-    });
-
-    const verifiedTrust = await verifyDevicePinOrThrow({
-      req,
-      user,
-      trust,
-      pin,
-      contextLabel: 'PIN quick-switch',
-    });
-
-    const existingRawToken = req.cookies?.[env.COOKIE_NAME];
-    const existingSession =
-      typeof existingRawToken === 'string' && existingRawToken.length > 0
-        ? await prisma.authSession.findUnique({
-            where: { tokenHash: sha256Hex(existingRawToken) },
-            include: { user: { select: { id: true, name: true, role: true } } },
-          })
-        : null;
-
-    const now = new Date();
-    const { session, rawSessionToken, rawCsrfToken } = await prisma.$transaction(async (tx) => {
-      if (existingSession && !existingSession.revokedAt) {
-        await tx.authSession.update({
-          where: { id: existingSession.id },
-          data: { revokedAt: now, revokedReason: 'SWITCH_USER' },
-        });
-      }
-
-      await tx.staffUser.update({
-        where: { id: user.id },
-        data: { lastLoginAt: now },
-      });
-
-      const created = await createServerSession(tx, {
-        userId: user.id,
-        deviceHash,
-        ipAddress: meta.ipAddress,
-        userAgent: meta.userAgent,
-      });
-
-      await tx.auditLog.create({
-        data: {
-          actorId: user.id,
-          actorRole: user.role,
-          actorName: user.name,
-          module: 'auth',
-          action: 'AUTH_SWITCH_USER',
-          summary: existingSession
-            ? `PIN quick-switch from ${existingSession.user.name} to ${user.name}.`
-            : `${user.name} signed in via device quick PIN.`,
-          oldValue: existingSession?.user.name ?? 'NONE',
-          newValue: user.name,
-          ipAddress: meta.ipAddress,
-          userAgent: meta.userAgent,
-          sessionId: created.session.id,
-        },
-      });
-
-      return created;
-    });
-
-    setAuthCookies(res, rawSessionToken, rawCsrfToken);
-    const trustedProfiles = await listTrustedDeviceProfiles(deviceHash);
-
-    res.json({
-      user: serializeAuthUser(user),
-      session: serializeSessionSummary(session),
-      trustMeta: buildDeviceTrustMeta(user, verifiedTrust),
-      trustedProfiles,
-      csrfToken: rawCsrfToken,
-    });
-  } catch (err) {
-    next(err);
-  }
-});
-
 authRouter.post('/pin', requireAuth, validateBody(updatePinSchema), async (req, res, next) => {
   try {
     const authUser = req.user!;
@@ -983,6 +784,7 @@ authRouter.patch(
 
       const user = await prisma.staffUser.findUnique({
         where: { id: authUser.sub },
+        include: { branch: true },
       });
       if (!user || !user.active) {
         throw new AppError(401, 'SESSION_INVALID', 'User account is missing or suspended.');
@@ -1055,7 +857,11 @@ authRouter.patch(
         });
       });
 
-      res.json({ ok: true, message: 'Password updated cleanly.' });
+      res.json({
+        ok: true,
+        user: serializeAuthUser({ ...user, passwordHash }, { usingDefaultPassword: false }),
+        message: 'Password updated cleanly.',
+      });
     } catch (err) {
       next(err);
     }

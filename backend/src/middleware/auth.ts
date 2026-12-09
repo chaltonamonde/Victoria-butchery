@@ -93,9 +93,8 @@ export function createCsrfMiddleware(allowedOrigins: Set<string>) {
     const headerCsrf = req.get(CSRF_HEADER_NAME);
 
     // For unauthenticated routes (e.g. POST /api/orders without cookie), let requireAuth return 401.
-    // On login / pin-switch with a pre-auth CSRF cookie, enforce double-submit match.
-    const isPreAuthEndpoint =
-      requestPath === '/api/auth/login' || requestPath === '/api/auth/pin-switch';
+    // On login with a pre-auth CSRF cookie, enforce double-submit match.
+    const isPreAuthEndpoint = requestPath === '/api/auth/login';
 
     if (isPreAuthEndpoint) {
       if (typeof cookieCsrf === 'string' && cookieCsrf.length > 0) {

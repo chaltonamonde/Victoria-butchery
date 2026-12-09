@@ -9,6 +9,7 @@ import type {
 import crypto from 'node:crypto';
 import type { Request, Response } from 'express';
 import { env } from '../config/env.js';
+import { verifyPassword } from './password.js';
 import { ROLE_CAPABILITIES } from './rbac.js';
 
 export const IDLE_LOCK_MS = 5 * 60 * 1000;
@@ -272,5 +273,13 @@ export function serializeSessionSummary(session: AuthSession) {
     lastActivityAt: session.lastActivityAt.toISOString(),
     expiresAt: session.expiresAt.toISOString(),
   };
+}
+
+export async function isDefaultSeedPassword(passwordHash: string): Promise<boolean> {
+  try {
+    return await verifyPassword('Victoria#2026!', passwordHash);
+  } catch {
+    return false;
+  }
 }
 

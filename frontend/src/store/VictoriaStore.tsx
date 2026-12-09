@@ -20,7 +20,6 @@ import {
   type AuthSessionResponse,
   type DeviceTrustMeta,
   type LiveAuthUser,
-  type TrustedDeviceProfile,
 } from '../api/victoriaApi';
 import { broadcastAuthEvent, subscribeAuthEvents } from '../lib/authChannel';
 import {
@@ -111,7 +110,7 @@ import type {
 } from '../types/domain';
 import { formatKes, formatKg } from '../utils/formatters';
 
-const IS_DEMO_MODE_ALLOWED = import.meta.env.VITE_DEMO_MODE !== 'false';
+const IS_DEMO_MODE_ALLOWED = import.meta.env.DEV && import.meta.env.VITE_DEMO_MODE === 'true';
 const IDLE_LOCK_TIMEOUT_MS = 5 * 60 * 1000;
 
 function makeId(prefix: string): string {
@@ -142,8 +141,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
   const [liveUser, setLiveUser] = useState<LiveAuthUser | null>(null);
   const [authSession, setAuthSession] = useState<AuthSessionInfo | null>(null);
   const [deviceTrustMeta, setDeviceTrustMeta] = useState<DeviceTrustMeta | null>(null);
-  const [trustedProfiles, setTrustedProfiles] = useState<TrustedDeviceProfile[]>([]);
-  const [isSwitchModalOpen, setSwitchModalOpen] = useState(false);
+  const [isLoginModalOpen, setLoginModalOpen] = useState(false);
   const [isSyncingApi, setIsSyncingApi] = useState(false);
   const lastActivityMsRef = useRef<number>(0);
   const lastActivityBroadcastMsRef = useRef<number>(0);
@@ -826,7 +824,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
 
   const createPurchaseOrder = useCallback(
     (input: CreatePOInput): ActionResult => {
-      if (!roleMeta.canEditStockAndOrders) {
+      if (!(roleMeta.canEditPurchases ?? roleMeta.canEditStockAndOrders)) {
         return { ok: false, message: 'This role cannot raise purchase orders.' };
       }
       const supplier = suppliers.find((s) => s.id === input.supplierId);
@@ -917,7 +915,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
 
   const recordGoodsReceived = useCallback(
     (input: RecordGRNInput): ActionResult => {
-      if (!roleMeta.canEditStockAndOrders) {
+      if (!(roleMeta.canEditPurchases ?? roleMeta.canEditStockAndOrders)) {
         return { ok: false, message: 'This role cannot record Goods Received Notes.' };
       }
       const po = purchaseOrders.find((p) => p.id === input.poId);
@@ -1644,7 +1642,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
 
   const addSupplier = useCallback(
     (input: AddSupplierInput): ActionResult => {
-      if (!roleMeta.canEditStockAndOrders) {
+      if (!(roleMeta.canEditPurchases ?? roleMeta.canEditStockAndOrders)) {
         return {
           ok: false,
           message: 'Only Admin, Ops, or Procurement can onboard meat suppliers.',
@@ -1689,7 +1687,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       });
       return { ok: true, message: code };
     },
-    [appendAudit, pushToast, roleMeta.canEditStockAndOrders, suppliers.length]
+    [appendAudit, pushToast, roleMeta.canEditPurchases, roleMeta.canEditStockAndOrders, suppliers.length]
   );
 
   const paySupplierBalance = useCallback(
@@ -2034,24 +2032,16 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
     setActiveModuleState('dashboard');
   }, []);
 
-  const refreshDeviceProfiles = useCallback(async () => {
-    try {
-      const res = await victoriaApi.fetchDeviceProfiles();
-      setTrustedProfiles(res.profiles ?? []);
-    } catch {
-      // Ignore profile lookup errors when backend is offline or running demo-only
-    }
-  }, []);
-
   const applyAuthSessionResponse = useCallback(
     async (res: AuthSessionResponse, options?: { resetModule?: boolean; loadBootstrap?: boolean }) => {
       const mappedRole = mapServerRole(res.user.role);
-      const shouldLoadBootstrap = (options?.loadBootstrap ?? true) && !res.session.isLocked;
+      const shouldLoadBootstrap =
+        (options?.loadBootstrap ?? true) && !res.session.isLocked && !res.user.usingDefaultPassword;
       if (shouldLoadBootstrap) {
         const bootstrap = await victoriaApi.fetchBootstrap();
         applyBootstrapState(bootstrap);
-      } else if (res.session.isLocked) {
-        // Never leave cached business records from a different user exposed while locked
+      } else if (res.session.isLocked || res.user.usingDefaultPassword) {
+        // Keep company records cleared while locked or awaiting personal password setup
         setBranches([]);
         setProducts([]);
         setColdRooms([]);
@@ -2077,7 +2067,6 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       setLiveUser(res.user);
       setAuthSession(res.session);
       setDeviceTrustMeta(res.trustMeta);
-      setTrustedProfiles(res.trustedProfiles ?? []);
       setSessionMode('live');
       setRoleState(mappedRole);
       lastActivityMsRef.current = Date.now();
@@ -2094,12 +2083,11 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
     try {
       const me = await victoriaApi.fetchMe();
       await applyAuthSessionResponse(me);
-      setSwitchModalOpen(false);
+      setLoginModalOpen(false);
     } catch {
       clearAllClientData();
-      await refreshDeviceProfiles();
     }
-  }, [applyAuthSessionResponse, clearAllClientData, refreshDeviceProfiles]);
+  }, [applyAuthSessionResponse, clearAllClientData]);
 
   useEffect(() => {
     let cancelled = false;
@@ -2109,9 +2097,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         if (cancelled) return;
         await applyAuthSessionResponse(me, { resetModule: true });
       } catch {
-        if (!cancelled) {
-          await refreshDeviceProfiles();
-        }
+        // Not signed in
       } finally {
         if (!cancelled) {
           setIsAuthChecking(false);
@@ -2121,7 +2107,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [applyAuthSessionResponse, refreshDeviceProfiles]);
+  }, [applyAuthSessionResponse]);
 
   const resetDemoData = useCallback(() => {
     if (!IS_DEMO_MODE_ALLOWED || sessionMode === 'live') return;
@@ -2160,7 +2146,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       try {
         const res = await victoriaApi.login(email, password);
         const mappedRole = await applyAuthSessionResponse(res, { resetModule: true });
-        setSwitchModalOpen(false);
+        setLoginModalOpen(false);
         broadcastAuthEvent({ type: 'LOGIN', userId: res.user.id, userName: res.user.name });
         pushToast({
           tone: 'success',
@@ -2172,29 +2158,6 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       }
     },
     [applyAuthSessionResponse, pushToast]
-  );
-
-  const pinSwitchUser = useCallback(
-    async (userId: string, pin: string) => {
-      setIsSyncingApi(true);
-      try {
-        const res = await victoriaApi.pinSwitch(userId, pin);
-        const mappedRole = await applyAuthSessionResponse(res, { resetModule: true });
-        setSwitchModalOpen(false);
-        broadcastAuthEvent({ type: 'LOGIN', userId: res.user.id, userName: res.user.name });
-        pushToast({
-          tone: 'success',
-          title: `Switched Active Staff: ${res.user.name}`,
-          description: `Quick PIN sign-in verified as ${ROLE_DEFINITIONS[mappedRole].label}.`,
-        });
-      } catch (err) {
-        await refreshDeviceProfiles();
-        throw err;
-      } finally {
-        setIsSyncingApi(false);
-      }
-    },
-    [applyAuthSessionResponse, pushToast, refreshDeviceProfiles]
   );
 
   const lockScreen = useCallback(
@@ -2218,12 +2181,11 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         const me = await victoriaApi.fetchMe().catch(() => null);
         if (me) {
           setDeviceTrustMeta(me.trustMeta);
-          setTrustedProfiles(me.trustedProfiles ?? []);
         }
         pushToast({
           tone: 'warning',
           title: reason === 'idle' ? 'Session Auto-Locked (5 Min Idle)' : 'Session Locked',
-          description: 'Enter your Quick PIN or password to unlock Victoria Butchery.',
+          description: 'Enter your Quick PIN or password to unlock your session.',
         });
       } catch {
         // Lock overlay stays active locally even on transient failure; server will reject calls
@@ -2265,32 +2227,6 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
     [applyBootstrapState, pushToast]
   );
 
-  const initiateSwitchUser = useCallback(async () => {
-    if (sessionMode === 'live') {
-      setIsSyncingApi(true);
-      try {
-        const res = await victoriaApi.switchUser();
-        clearAllClientData();
-        setTrustedProfiles(res.profiles ?? []);
-      } catch {
-        clearAllClientData();
-        await refreshDeviceProfiles();
-      } finally {
-        setIsSyncingApi(false);
-      }
-      broadcastAuthEvent({ type: 'SWITCH_START' });
-      setSwitchModalOpen(true);
-      pushToast({
-        tone: 'info',
-        title: 'Previous Session Ended',
-        description: 'Cached workspace cleared. Select a staff profile or enter credentials.',
-      });
-      return;
-    }
-    await refreshDeviceProfiles();
-    setSwitchModalOpen(true);
-  }, [clearAllClientData, pushToast, refreshDeviceProfiles, sessionMode]);
-
   const logoutToDemo = useCallback(async () => {
     try {
       await victoriaApi.logout();
@@ -2298,8 +2234,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       // ignore network error on logout
     }
     clearAllClientData();
-    setSwitchModalOpen(false);
-    await refreshDeviceProfiles();
+    setLoginModalOpen(false);
     broadcastAuthEvent({ type: 'LOGOUT' });
     pushToast({
       tone: 'info',
@@ -2308,7 +2243,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         ? 'Server session revoked and client preview data restored.'
         : 'Server session destroyed and cached records cleared.',
     });
-  }, [clearAllClientData, pushToast, refreshDeviceProfiles]);
+  }, [clearAllClientData, pushToast]);
 
   const updateOwnPin = useCallback(
     async (currentPassword: string, newPin: string | null) => {
@@ -2328,7 +2263,6 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
               }
             : prev
         );
-        await refreshDeviceProfiles();
         const fresh = await victoriaApi.fetchBootstrap();
         applyBootstrapState(fresh);
         pushToast({
@@ -2340,7 +2274,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         setIsSyncingApi(false);
       }
     },
-    [applyBootstrapState, pushToast, refreshDeviceProfiles, sessionMode]
+    [applyBootstrapState, pushToast, sessionMode]
   );
 
   const changeOwnPassword = useCallback(
@@ -2350,14 +2284,20 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       }
       setIsSyncingApi(true);
       try {
-        await victoriaApi.changeOwnPassword(currentPassword, newPassword);
-        setLiveUser((prev) => (prev ? { ...prev, usingDefaultPassword: false } : prev));
+        const res = await victoriaApi.changeOwnPassword(currentPassword, newPassword);
+        setLiveUser((prev) =>
+          res.user
+            ? { ...res.user, usingDefaultPassword: false }
+            : prev
+              ? { ...prev, usingDefaultPassword: false }
+              : prev
+        );
         const fresh = await victoriaApi.fetchBootstrap();
         applyBootstrapState(fresh);
         pushToast({
           tone: 'success',
           title: 'Password Updated',
-          description: 'Your personal Victoria Butchery login password has been changed.',
+          description: 'Your personal Victoria Butchery login password has been saved.',
         });
       } finally {
         setIsSyncingApi(false);
@@ -2398,7 +2338,6 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         const res = await victoriaApi.adminResetUserPin(userId);
         const fresh = await victoriaApi.fetchBootstrap();
         applyBootstrapState(fresh);
-        await refreshDeviceProfiles();
         pushToast({
           tone: 'success',
           title: 'Staff PIN Cleared',
@@ -2408,7 +2347,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         setIsSyncingApi(false);
       }
     },
-    [applyBootstrapState, pushToast, refreshDeviceProfiles, sessionMode]
+    [applyBootstrapState, pushToast, sessionMode]
   );
 
   useEffect(() => {
@@ -2444,8 +2383,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       onUnauthorized: () => {
         if (sessionMode !== 'live') return;
         clearAllClientData();
-        setSwitchModalOpen(false);
-        void refreshDeviceProfiles();
+        setLoginModalOpen(false);
         broadcastAuthEvent({ type: 'LOGOUT' });
         pushToast({
           tone: 'warning',
@@ -2455,7 +2393,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       },
     });
     return () => setApiAuthHandlers({});
-  }, [clearAllClientData, pushToast, refreshDeviceProfiles, sessionMode]);
+  }, [clearAllClientData, pushToast, sessionMode]);
 
   useEffect(() => {
     return subscribeAuthEvents((event) => {
@@ -2481,19 +2419,13 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         case 'UNLOCKED':
           void syncLiveSessionFromServer();
           break;
-        case 'SWITCH_START':
-          clearAllClientData();
-          void refreshDeviceProfiles();
-          setSwitchModalOpen(true);
-          break;
         case 'LOGOUT':
           clearAllClientData();
-          setSwitchModalOpen(false);
-          void refreshDeviceProfiles();
+          setLoginModalOpen(false);
           break;
       }
     });
-  }, [clearAllClientData, refreshDeviceProfiles, sessionMode, syncLiveSessionFromServer]);
+  }, [clearAllClientData, sessionMode, syncLiveSessionFromServer]);
 
   useEffect(() => {
     if (sessionMode !== 'live' || authSession?.isLocked) return;
@@ -3000,13 +2932,10 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         authSession,
         isSessionLocked: sessionMode === 'live' && Boolean(authSession?.isLocked),
         deviceTrustMeta,
-        trustedProfiles,
-        isSwitchModalOpen,
-        setSwitchModalOpen,
+        isLoginModalOpen,
+        setLoginModalOpen,
         isSyncingApi,
         loginToLiveServer,
-        pinSwitchUser,
-        initiateSwitchUser,
         logoutToDemo,
         lockScreen,
         unlockScreen,
@@ -3014,7 +2943,6 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         updateOwnPin,
         resetUserPassword,
         adminResetUserPin,
-        refreshDeviceProfiles,
         refreshLiveData,
         role,
         roleMeta: effectiveRoleMeta,
@@ -3349,9 +3277,8 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       adminResetUserPin,
       authSession,
       deviceTrustMeta,
-      initiateSwitchUser,
       isAuthChecking,
-      isSwitchModalOpen,
+      isLoginModalOpen,
       isSwitchingRole,
       isSyncingApi,
       liveUser,
@@ -3366,7 +3293,6 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       orders,
       paySupplierBalance,
       payments,
-      pinSwitchUser,
       processingRuns,
       products,
       purchaseOrders,
@@ -3379,7 +3305,6 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       recordProcessingRun,
       recordWastage,
       reconcileStockBatch,
-      refreshDeviceProfiles,
       refreshLiveData,
       resetDemoData,
       resetUserPassword,
@@ -3401,7 +3326,6 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       toasts,
       toggleStaffActive,
       toggleTheme,
-      trustedProfiles,
       unlockScreen,
       updateColdRoomTelemetry,
       updateCustomerCreditLimit,

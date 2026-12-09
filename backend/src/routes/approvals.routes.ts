@@ -25,17 +25,26 @@ const decisionSchema = z.object({
 
 approvalsRouter.get(
   '/',
-  requireRoles(Role.ADMIN, Role.OPS, Role.FINANCE, Role.PROCUREMENT),
-  async (_req, res, next) => {
+  requireRoles(Role.ADMIN, Role.OPS, Role.FINANCE),
+  async (req, res, next) => {
     try {
+      const role = req.user!.role;
+      const where =
+        role === Role.FINANCE
+          ? { requiredRole: Role.FINANCE }
+          : role === Role.OPS
+            ? { requiredRole: Role.OPS }
+            : {};
       const approvals = await prisma.approvalRequest.findMany({
+        where,
         orderBy: { createdAt: 'desc' },
       });
       res.json({ approvals });
     } catch (err) {
       next(err);
     }
-  });
+  }
+);
 
 approvalsRouter.post(
   '/:id/decision',

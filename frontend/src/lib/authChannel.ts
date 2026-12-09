@@ -4,7 +4,6 @@ const AUTH_STORAGE_KEY = 'vb_auth_sync_event';
 export type AuthSyncEvent =
   | { type: 'LOGIN'; userId: string; userName: string; ts: number }
   | { type: 'LOGOUT'; ts: number }
-  | { type: 'SWITCH_START'; ts: number }
   | { type: 'LOCKED'; reason: 'manual' | 'idle'; ts: number }
   | { type: 'UNLOCKED'; userId: string; ts: number }
   | { type: 'ACTIVITY'; ts: number };
@@ -30,7 +29,6 @@ export function broadcastAuthEvent(
   event:
     | { type: 'LOGIN'; userId: string; userName: string }
     | { type: 'LOGOUT' }
-    | { type: 'SWITCH_START' }
     | { type: 'LOCKED'; reason: 'manual' | 'idle' }
     | { type: 'UNLOCKED'; userId: string }
     | { type: 'ACTIVITY' }
@@ -62,7 +60,6 @@ export function subscribeAuthEvents(handler: (event: AuthSyncEvent) => void): ()
     const msg = raw as Partial<WireAuthEvent>;
     if (!msg.type || msg.senderId === TAB_ID) return;
     const ts = typeof msg.ts === 'number' ? msg.ts : Date.now();
-    // Deduplicate when both BroadcastChannel and storage fallback fire for the same broadcast
     if (ts <= lastSeenTs && msg.type !== 'ACTIVITY') return;
     lastSeenTs = ts;
     handler(msg as AuthSyncEvent);
@@ -93,4 +90,3 @@ export function subscribeAuthEvents(handler: (event: AuthSyncEvent) => void): ()
     window.removeEventListener('storage', onStorage);
   };
 }
-

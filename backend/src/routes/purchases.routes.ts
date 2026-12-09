@@ -10,6 +10,7 @@ import { z } from 'zod';
 import { env } from '../config/env.js';
 import { writeAuditLog } from '../lib/audit.js';
 import { prisma } from '../lib/prisma.js';
+import { hasCapability } from '../lib/rbac.js';
 import { requireAuth, requireCapability, requireRoles } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { validateBody } from '../middleware/validate.js';
@@ -62,8 +63,9 @@ const paySupplierSchema = z.object({
 purchasesRouter.get(
   '/overview',
   requireRoles(Role.ADMIN, Role.OPS, Role.FINANCE, Role.PROCUREMENT),
-  async (_req, res, next) => {
+  async (req, res, next) => {
   try {
+    const canSeeFinance = hasCapability(req.user!.role, 'canViewCompanyProfit');
     const [suppliers, purchaseOrders, grns] = await Promise.all([
       prisma.supplier.findMany({ orderBy: { name: 'asc' } }),
       prisma.purchaseOrder.findMany({
@@ -72,7 +74,18 @@ purchasesRouter.get(
       }),
       prisma.goodsReceivedNote.findMany({ orderBy: { receivedAt: 'desc' } }),
     ]);
-    res.json({ suppliers, purchaseOrders, grns });
+
+    const sanitizedSuppliers = suppliers.map((s) => ({
+      ...s,
+      payableBalanceKes: canSeeFinance ? s.payableBalanceKes : 0,
+      kraPin: canSeeFinance ? s.kraPin : undefined,
+    }));
+    const sanitizedGrns = grns.map((g) => ({
+      ...g,
+      totalValueKes: canSeeFinance ? g.totalValueKes : 0,
+    }));
+
+    res.json({ suppliers: sanitizedSuppliers, purchaseOrders, grns: sanitizedGrns });
   } catch (err) {
     next(err);
   }

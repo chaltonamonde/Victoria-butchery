@@ -132,7 +132,8 @@ export function SupplyChainPulse() {
     },
   ];
 
-  const activeStage = stages.find((s) => s.id === selectedStageId) ?? stages[2];
+  const visibleStages = stages.filter((s) => roleMeta.allowedModules.includes(s.targetModule));
+  const activeStage = visibleStages.find((s) => s.id === selectedStageId) ?? visibleStages[0];
 
   return (
     <section className="vb-card rounded-[20px] p-5 relative overflow-hidden">
@@ -153,12 +154,16 @@ export function SupplyChainPulse() {
         <StatusPill label="Nakuru Main Plant · EAT" tone="gold" />
       </div>
 
-      {/* 9-stage responsive pipeline */}
+      {/* Responsive role-scoped supply-chain pipeline */}
       <div className="overflow-x-auto pb-2">
-        <div className="min-w-[780px] lg:min-w-0 flex items-center justify-between gap-1.5 relative py-1">
-          {stages.map((stage, idx) => {
+        <div
+          className={`${
+            visibleStages.length > 5 ? 'min-w-[780px] lg:min-w-0' : 'min-w-0'
+          } flex items-center justify-between gap-1.5 relative py-1`}
+        >
+          {visibleStages.map((stage, idx) => {
             const Icon = stage.icon;
-            const isSelected = stage.id === selectedStageId;
+            const isSelected = activeStage?.id === stage.id;
             return (
               <div key={stage.id} className="flex items-center flex-1 min-w-0">
                 <motion.button
@@ -190,7 +195,7 @@ export function SupplyChainPulse() {
                   <p className="text-xs font-bold tabular-nums mt-0.5 truncate">{stage.metric}</p>
                 </motion.button>
 
-                {idx < stages.length - 1 && (
+                {idx < visibleStages.length - 1 && (
                   <div className="px-0.5 shrink-0 flex items-center">
                     <ArrowRight
                       className="w-3 h-3"
@@ -206,32 +211,34 @@ export function SupplyChainPulse() {
       </div>
 
       {/* Selected stage detail bar */}
-      <div
-        className="mt-3 pt-3 border-t flex flex-wrap items-center justify-between gap-3 text-xs"
-        style={{ borderColor: 'var(--vb-line)' }}
-      >
-        <div className="flex items-center gap-2">
-          <span
-            className="w-2 h-2 rounded-full"
-            style={{ backgroundColor: 'var(--vb-accent-strong)' }}
-          />
-          <span className="font-bold" style={{ color: 'var(--vb-accent-strong)' }}>
-            {activeStage.label}:
-          </span>
-          <span style={{ color: 'var(--vb-text-muted)' }}>{activeStage.detail}</span>
+      {activeStage && (
+        <div
+          className="mt-3 pt-3 border-t flex flex-wrap items-center justify-between gap-3 text-xs"
+          style={{ borderColor: 'var(--vb-line)' }}
+        >
+          <div className="flex items-center gap-2">
+            <span
+              className="w-2 h-2 rounded-full"
+              style={{ backgroundColor: 'var(--vb-accent-strong)' }}
+            />
+            <span className="font-bold" style={{ color: 'var(--vb-accent-strong)' }}>
+              {activeStage.label}:
+            </span>
+            <span style={{ color: 'var(--vb-text-muted)' }}>{activeStage.detail}</span>
+          </div>
+          {roleMeta.allowedModules.includes(activeStage.targetModule) && (
+            <button
+              type="button"
+              onClick={() => setActiveModule(activeStage.targetModule)}
+              className="inline-flex items-center gap-1.5 font-semibold hover:underline cursor-pointer"
+              style={{ color: 'var(--vb-accent-strong)' }}
+            >
+              Open {activeStage.label} Page
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
-        {roleMeta.allowedModules.includes(activeStage.targetModule) && (
-          <button
-            type="button"
-            onClick={() => setActiveModule(activeStage.targetModule)}
-            className="inline-flex items-center gap-1.5 font-semibold hover:underline cursor-pointer"
-            style={{ color: 'var(--vb-accent-strong)' }}
-          >
-            Open {activeStage.label} Page
-            <ArrowRight className="w-3.5 h-3.5" />
-          </button>
-        )}
-      </div>
+      )}
     </section>
   );
 }

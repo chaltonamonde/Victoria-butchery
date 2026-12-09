@@ -446,10 +446,10 @@ export function RoleDashboard() {
         },
         {
           step: 'Step 4',
-          title: 'Check Today’s Orders',
-          hint: 'See what customers need stocked next',
-          target: 'orders',
-          icon: ShoppingBag,
+          title: 'Inspect Fridge Rooms',
+          hint: 'Review free chilled & frozen carcass stock',
+          target: 'stock',
+          icon: Scale,
         },
       ];
     }
@@ -674,137 +674,181 @@ export function RoleDashboard() {
         })}
       </section>
 
-      {/* Row 2: Bento Grid (Package/Account + Yield Gauge | Order Info | Corridor Network Map) */}
+      {/* Row 2: Strictly Role-Scoped Operational Bento Grid */}
       <section className="grid grid-cols-1 xl:grid-cols-12 gap-5">
         {/* Left Stack */}
         <div className="xl:col-span-4 flex flex-col gap-5">
-          {/* Focus Order & Receiver Details Card */}
-          <div className="vb-card rounded-[20px] p-5 space-y-4">
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <h2 className="text-[15px] font-bold tracking-tight">Current Focus Order</h2>
-                <p className="text-xs mt-0.5" style={{ color: 'var(--vb-text-muted)' }}>
-                  {featuredCustomer ? TIER_LABELS[featuredCustomer.tier] : 'Cold Chain'} ·{' '}
-                  {featuredOrder ? ORDER_STATUS_META[featuredOrder.status].label : 'Ready'}
-                </p>
-              </div>
-              {!roleMeta.canViewCompanyProfit && (
-                <StatusPill label="Costs Hidden" tone="neutral" />
-              )}
-            </div>
-
-            <div className="grid grid-cols-3 gap-2.5">
-              <div className="vb-card-solid rounded-2xl p-3">
-                <p className="text-sm font-bold tabular-nums">{formatKg(featuredOrderWeightKg, 0)}</p>
-                <p className="text-[11px] mt-0.5" style={{ color: 'var(--vb-text-soft)' }}>
-                  Order Weight
-                </p>
-              </div>
-              <div className="vb-card-solid rounded-2xl p-3">
-                <p className="text-sm font-bold tabular-nums">
-                  {featuredOrder?.items.length ?? 0} SKUs
-                </p>
-                <p className="text-[11px] mt-0.5" style={{ color: 'var(--vb-text-soft)' }}>
-                  Cut Lines
-                </p>
-              </div>
-              <div className="vb-card-solid rounded-2xl p-3">
-                <p className="text-sm font-bold tabular-nums">
-                  +
-                  {featuredDispatch
-                    ? featuredDispatch.coldBoxTempC
-                    : coldRooms[0]?.currentTempC ?? 1.4}
-                  °C
-                </p>
-                <p className="text-[11px] mt-0.5" style={{ color: 'var(--vb-text-soft)' }}>
-                  Chiller Temp
-                </p>
-              </div>
-            </div>
-
-            <div
-              className="pt-3 border-t flex items-center justify-between gap-3"
-              style={{ borderColor: 'var(--vb-line)' }}
-            >
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div
-                  className="w-10 h-10 rounded-full flex items-center justify-center text-xs font-bold text-white shrink-0"
-                  style={{ backgroundColor: 'var(--vb-charcoal)' }}
-                >
-                  {(featuredCustomer?.name ?? 'VB').slice(0, 2).toUpperCase()}
+          {roleMeta.allowedModules.includes('orders') ? (
+            <div className="vb-card rounded-[20px] p-5 space-y-4">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h2 className="text-[15px] font-bold tracking-tight">Current Focus Order</h2>
+                  <p className="text-xs mt-0.5" style={{ color: 'var(--vb-text-muted)' }}>
+                    {featuredCustomer ? TIER_LABELS[featuredCustomer.tier] : 'Cold Chain'} ·{' '}
+                    {featuredOrder ? ORDER_STATUS_META[featuredOrder.status].label : 'Ready'}
+                  </p>
                 </div>
-                <div className="min-w-0">
-                  <p className="text-[10px] font-semibold uppercase tracking-wider" style={{ color: 'var(--vb-text-soft)' }}>
-                    Customer Account
+                {!roleMeta.canViewCompanyProfit && (
+                  <StatusPill label="Costs Hidden" tone="neutral" />
+                )}
+              </div>
+
+              <div className="grid grid-cols-3 gap-2.5">
+                <div className="vb-card-solid rounded-2xl p-3">
+                  <p className="text-sm font-bold tabular-nums">{formatKg(featuredOrderWeightKg, 0)}</p>
+                  <p className="text-[11px] mt-0.5" style={{ color: 'var(--vb-text-soft)' }}>
+                    Order Weight
                   </p>
-                  <p className="text-xs font-bold truncate">
-                    {featuredCustomer?.name ?? 'Nakuru Counter'}
+                </div>
+                <div className="vb-card-solid rounded-2xl p-3">
+                  <p className="text-sm font-bold tabular-nums">
+                    {featuredOrder?.items.length ?? 0} SKUs
                   </p>
-                  <p className="text-[11px] truncate" style={{ color: 'var(--vb-text-muted)' }}>
-                    {featuredCustomer?.phone ?? '+254 712 340 110'}
+                  <p className="text-[11px] mt-0.5" style={{ color: 'var(--vb-text-soft)' }}>
+                    Cut Lines
+                  </p>
+                </div>
+                <div className="vb-card-solid rounded-2xl p-3">
+                  <p className="text-sm font-bold tabular-nums">
+                    +
+                    {featuredDispatch
+                      ? featuredDispatch.coldBoxTempC
+                      : coldRooms[0]?.currentTempC ?? 1.4}
+                    °C
+                  </p>
+                  <p className="text-[11px] mt-0.5" style={{ color: 'var(--vb-text-soft)' }}>
+                    Chiller Temp
                   </p>
                 </div>
               </div>
 
-              {featuredOrder && (
-                <button
-                  type="button"
-                  onClick={() => openDocument({ kind: 'invoice', orderId: featuredOrder.id })}
-                  title="Preview Branded Tax Invoice"
-                  aria-label="Preview Branded Tax Invoice"
-                  className="w-10 h-10 rounded-full vb-btn-primary inline-flex items-center justify-center shrink-0 cursor-pointer"
-                >
-                  <FileText className="w-4 h-4" strokeWidth={1.75} />
-                </button>
-              )}
-            </div>
-          </div>
+              <div
+                className="pt-3 border-t flex items-center justify-between gap-3"
+                style={{ borderColor: 'var(--vb-line)' }}
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div
+                    className="w-10 h-10 rounded-full flex items-center justify-center text-xs font-bold text-white shrink-0"
+                    style={{ backgroundColor: 'var(--vb-charcoal)' }}
+                  >
+                    {(featuredCustomer?.name ?? 'VB').slice(0, 2).toUpperCase()}
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-[10px] font-semibold uppercase tracking-wider" style={{ color: 'var(--vb-text-soft)' }}>
+                      Customer Account
+                    </p>
+                    <p className="text-xs font-bold truncate">
+                      {featuredCustomer?.name ?? 'Nakuru Counter'}
+                    </p>
+                    <p className="text-[11px] truncate" style={{ color: 'var(--vb-text-muted)' }}>
+                      {featuredCustomer?.phone ?? 'Counter account'}
+                    </p>
+                  </div>
+                </div>
 
-          {/* Segmented Radial Operational Gauge (Real Yield % or Cold Fill %) */}
-          <div className="vb-card rounded-[20px] p-5 flex-1 flex flex-col justify-between gap-3">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-[15px] font-bold tracking-tight">
-                {processingRuns.length > 0 ? 'Carcass Cutting Yield' : 'Fridge Space Used'}
-              </h2>
-              <div className="flex items-center gap-3 text-[11px]" style={{ color: 'var(--vb-text-muted)' }}>
-                <span className="inline-flex items-center gap-1">
-                  <span className="w-2 h-2 rounded-full" style={{ backgroundColor: 'var(--vb-text)' }} />
-                  {processingRuns.length > 0 ? 'Yield' : 'Stocked'}
-                </span>
-                <span className="inline-flex items-center gap-1">
-                  <span className="w-2 h-2 rounded-full" style={{ backgroundColor: 'var(--vb-accent)' }} />
-                  Cold Fill
-                </span>
+                {featuredOrder && (
+                  <button
+                    type="button"
+                    onClick={() => openDocument({ kind: 'invoice', orderId: featuredOrder.id })}
+                    title="Preview Branded Tax Invoice"
+                    aria-label="Preview Branded Tax Invoice"
+                    className="w-10 h-10 rounded-full vb-btn-primary inline-flex items-center justify-center shrink-0 cursor-pointer"
+                  >
+                    <FileText className="w-4 h-4" strokeWidth={1.75} />
+                  </button>
+                )}
               </div>
             </div>
-
-            <SegmentedGauge
-              valuePct={avgYieldPct}
-              centerLabel={`${avgYieldPct.toFixed(1)}%`}
-              subLabel={processingRuns.length > 0 ? 'cut yield avg' : 'cold capacity'}
-            />
-
-            <div className="flex items-center justify-between text-xs pt-1" style={{ color: 'var(--vb-text-muted)' }}>
-              <span>Cold storage occupied: {Math.round(coldFillPct)}%</span>
-              {roleMeta.allowedModules.includes('processing') && (
-                <button
-                  type="button"
-                  onClick={() => setActiveModule('processing')}
-                  className="font-semibold hover:underline cursor-pointer"
-                  style={{ color: 'var(--vb-accent-strong)' }}
-                >
-                  Cutting Runs
-                </button>
-              )}
+          ) : (
+            <div className="vb-card rounded-[20px] p-5 space-y-4">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h2 className="text-[15px] font-bold tracking-tight">Inbound Purchase Orders</h2>
+                  <p className="text-xs mt-0.5" style={{ color: 'var(--vb-text-muted)' }}>
+                    Procurement &amp; Abattoir Sourcing Queue
+                  </p>
+                </div>
+                <StatusPill label={`${purchaseOrders.length} POs`} tone="gold" />
+              </div>
+              <div className="space-y-2">
+                {purchaseOrders.slice(0, 3).map((po) => (
+                  <div
+                    key={po.id}
+                    className="vb-card-solid rounded-2xl p-3 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-bold truncate">{po.poNumber}</p>
+                      <p className="text-[11px] truncate" style={{ color: 'var(--vb-text-muted)' }}>
+                        Expected {po.expectedDate}
+                      </p>
+                    </div>
+                    <StatusPill label={po.status.replace(/_/g, ' ')} tone="neutral" />
+                  </div>
+                ))}
+                {purchaseOrders.length === 0 && (
+                  <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+                    No active supplier purchase orders yet.
+                  </p>
+                )}
+              </div>
             </div>
-          </div>
+          )}
+
+          {(roleMeta.allowedModules.includes('stock') ||
+            roleMeta.allowedModules.includes('processing')) && (
+            <div className="vb-card rounded-[20px] p-5 flex-1 flex flex-col justify-between gap-3">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-[15px] font-bold tracking-tight">
+                  {roleMeta.allowedModules.includes('processing') && processingRuns.length > 0
+                    ? 'Carcass Cutting Yield'
+                    : 'Fridge Space Used'}
+                </h2>
+                <div className="flex items-center gap-3 text-[11px]" style={{ color: 'var(--vb-text-muted)' }}>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="w-2 h-2 rounded-full" style={{ backgroundColor: 'var(--vb-text)' }} />
+                    {roleMeta.allowedModules.includes('processing') && processingRuns.length > 0
+                      ? 'Yield'
+                      : 'Stocked'}
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="w-2 h-2 rounded-full" style={{ backgroundColor: 'var(--vb-accent)' }} />
+                    Cold Fill
+                  </span>
+                </div>
+              </div>
+
+              <SegmentedGauge
+                valuePct={roleMeta.allowedModules.includes('processing') ? avgYieldPct : coldFillPct}
+                centerLabel={`${(roleMeta.allowedModules.includes('processing') ? avgYieldPct : coldFillPct).toFixed(1)}%`}
+                subLabel={
+                  roleMeta.allowedModules.includes('processing') && processingRuns.length > 0
+                    ? 'cut yield avg'
+                    : 'cold capacity'
+                }
+              />
+
+              <div className="flex items-center justify-between text-xs pt-1" style={{ color: 'var(--vb-text-muted)' }}>
+                <span>Cold storage occupied: {Math.round(coldFillPct)}%</span>
+                {roleMeta.allowedModules.includes('processing') && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveModule('processing')}
+                    className="font-semibold hover:underline cursor-pointer"
+                    style={{ color: 'var(--vb-accent-strong)' }}
+                  >
+                    Cutting Runs
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
         </div>
 
-        {/* Center: Fulfillment Info Card */}
-        <div className="xl:col-span-4 vb-card rounded-[20px] p-5 flex flex-col justify-between gap-4">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-[15px] font-bold tracking-tight">Order Progress</h2>
-            {roleMeta.allowedModules.includes('orders') && (
+        {/* Center Column */}
+        {roleMeta.allowedModules.includes('orders') ? (
+          <div className="xl:col-span-4 vb-card rounded-[20px] p-5 flex flex-col justify-between gap-4">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-[15px] font-bold tracking-tight">Order Progress</h2>
               <button
                 type="button"
                 onClick={() => setActiveModule('orders')}
@@ -814,315 +858,425 @@ export function RoleDashboard() {
                 View more
                 <ChevronRight className="w-3.5 h-3.5" />
               </button>
-            )}
-          </div>
+            </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-[0.95fr_1.25fr] gap-3 flex-1">
-            {/* Purple Gradient Highlight Sub-Card */}
-            <div
-              className="rounded-2xl p-4 text-white flex flex-col justify-between gap-4"
-              style={{ background: 'var(--vb-accent-gradient)' }}
-            >
-              <div className="flex items-center justify-between text-base font-bold tracking-tight">
-                <span>
-                  {featuredBranch?.city === featuredCustomer?.city
-                    ? 'NKR'
-                    : getCityShortCode(featuredBranch?.city ?? 'Nakuru')}
-                </span>
-                <span className="text-xs font-normal opacity-80">→</span>
-                <span>{getCityShortCode(featuredCustomer?.city)}</span>
-              </div>
-
-              <div className="flex flex-col items-center justify-center py-2 gap-2">
-                <Truck className="w-9 h-9 text-white/95" strokeWidth={1.5} />
-                <div className="w-full h-1 rounded-full bg-white/30 relative overflow-hidden">
-                  <div
-                    className="h-full rounded-full bg-white transition-all duration-300"
-                    style={{ width: `${featuredOrderCompletion}%` }}
-                  />
+            <div className="grid grid-cols-1 sm:grid-cols-[0.95fr_1.25fr] gap-3 flex-1">
+              {/* Purple Gradient Highlight Sub-Card */}
+              <div
+                className="rounded-2xl p-4 text-white flex flex-col justify-between gap-4"
+                style={{ background: 'var(--vb-accent-gradient)' }}
+              >
+                <div className="flex items-center justify-between text-base font-bold tracking-tight">
+                  <span>
+                    {featuredBranch?.city === featuredCustomer?.city
+                      ? 'NKR'
+                      : getCityShortCode(featuredBranch?.city ?? 'Nakuru')}
+                  </span>
+                  <span className="text-xs font-normal opacity-80">→</span>
+                  <span>{getCityShortCode(featuredCustomer?.city)}</span>
                 </div>
-                <span className="text-[11px] font-medium text-white/90 text-center">
-                  {featuredDispatch ? featuredDispatch.vehicleReg : 'Nakuru Cold Hub'}
-                </span>
-              </div>
 
-              <div className="flex items-center justify-between gap-2 text-[11px] pt-2 border-t border-white/20">
-                <div>
-                  <span className="block text-white/75 text-[10px]">Delivery</span>
-                  <span className="font-semibold whitespace-nowrap">{featuredOrder?.deliveryDate ?? 'Today'}</span>
-                </div>
-                <div className="text-right">
-                  <span className="block text-white/75 text-[10px]">Value</span>
-                  <span className="font-semibold whitespace-nowrap">
-                    {featuredOrder ? formatKes(featuredOrder.totalKes) : '—'}
+                <div className="flex flex-col items-center justify-center py-2 gap-2">
+                  <Truck className="w-9 h-9 text-white/95" strokeWidth={1.5} />
+                  <div className="w-full h-1 rounded-full bg-white/30 relative overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-white transition-all duration-300"
+                      style={{ width: `${featuredOrderCompletion}%` }}
+                    />
+                  </div>
+                  <span className="text-[11px] font-medium text-white/90 text-center">
+                    {featuredDispatch ? featuredDispatch.vehicleReg : 'Nakuru Cold Hub'}
                   </span>
                 </div>
-              </div>
-            </div>
 
-            {/* White Lifecycle Timeline Card */}
-            <div className="vb-card-solid rounded-2xl p-4 flex flex-col justify-between">
-              <p className="text-sm font-bold tracking-tight truncate">
-                {featuredOrder?.orderNumber ?? 'No Orders'}
-              </p>
-
-              <div className="space-y-3 my-3">
-                {orderSteps.map((step) => (
-                  <div key={step.key} className="flex items-center justify-between gap-2 text-xs">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span
-                        className="w-3 h-3 rounded-full shrink-0 border-2 flex items-center justify-center"
-                        style={{
-                          borderColor:
-                            step.done || step.current
-                              ? 'var(--vb-accent-strong)'
-                              : 'var(--vb-line-strong)',
-                          backgroundColor: step.current
-                            ? 'var(--vb-accent-strong)'
-                            : step.done
-                              ? 'var(--vb-accent-soft)'
-                              : 'transparent',
-                        }}
-                      />
-                      <span
-                        className={`truncate ${step.done || step.current ? 'font-semibold' : ''}`}
-                        style={{
-                          color:
-                            step.done || step.current ? 'var(--vb-text)' : 'var(--vb-text-soft)',
-                        }}
-                      >
-                        {step.label}
-                      </span>
-                    </div>
-                    <span className="text-[10px] font-mono shrink-0" style={{ color: 'var(--vb-text-soft)' }}>
-                      {step.meta}
+                <div className="flex items-center justify-between gap-2 text-[11px] pt-2 border-t border-white/20">
+                  <div>
+                    <span className="block text-white/75 text-[10px]">Delivery</span>
+                    <span className="font-semibold whitespace-nowrap">{featuredOrder?.deliveryDate ?? 'Today'}</span>
+                  </div>
+                  <div className="text-right">
+                    <span className="block text-white/75 text-[10px]">Value</span>
+                    <span className="font-semibold whitespace-nowrap">
+                      {featuredOrder ? formatKes(featuredOrder.totalKes) : '—'}
                     </span>
                   </div>
-                ))}
+                </div>
+              </div>
+
+              {/* White Lifecycle Timeline Card */}
+              <div className="vb-card-solid rounded-2xl p-4 flex flex-col justify-between">
+                <p className="text-sm font-bold tracking-tight truncate">
+                  {featuredOrder?.orderNumber ?? 'No Orders'}
+                </p>
+
+                <div className="space-y-3 my-3">
+                  {orderSteps.map((step) => (
+                    <div key={step.key} className="flex items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          className="w-3 h-3 rounded-full shrink-0 border-2 flex items-center justify-center"
+                          style={{
+                            borderColor:
+                              step.done || step.current
+                                ? 'var(--vb-accent-strong)'
+                                : 'var(--vb-line-strong)',
+                            backgroundColor: step.current
+                              ? 'var(--vb-accent-strong)'
+                              : step.done
+                                ? 'var(--vb-accent-soft)'
+                                : 'transparent',
+                          }}
+                        />
+                        <span
+                          className={`truncate ${step.done || step.current ? 'font-semibold' : ''}`}
+                          style={{
+                            color:
+                              step.done || step.current ? 'var(--vb-text)' : 'var(--vb-text-soft)',
+                          }}
+                        >
+                          {step.label}
+                        </span>
+                      </div>
+                      <span className="text-[10px] font-mono shrink-0" style={{ color: 'var(--vb-text-soft)' }}>
+                        {step.meta}
+                      </span>
+                    </div>
+                  ))}
+                </div>
               </div>
             </div>
-          </div>
 
-          {/* Completion Bar & Selector */}
-          <div className="vb-card-solid rounded-2xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-xs font-semibold">
-              <span
-                className="w-4 h-4 rounded-full border-2 inline-block shrink-0"
-                style={{
-                  borderColor: 'var(--vb-accent-strong)',
-                  background: `conic-gradient(var(--vb-accent-strong) ${featuredOrderCompletion}%, var(--vb-line) 0)`,
-                }}
-              />
-              <span>{featuredOrderCompletion}% Completed</span>
+            {/* Completion Bar & Selector */}
+            <div className="vb-card-solid rounded-2xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-semibold">
+                <span
+                  className="w-4 h-4 rounded-full border-2 inline-block shrink-0"
+                  style={{
+                    borderColor: 'var(--vb-accent-strong)',
+                    background: `conic-gradient(var(--vb-accent-strong) ${featuredOrderCompletion}%, var(--vb-line) 0)`,
+                  }}
+                />
+                <span>{featuredOrderCompletion}% Completed</span>
+              </div>
+
+              {orders.length > 0 && (
+                <select
+                  aria-label="Select order to inspect"
+                  value={featuredOrder?.id ?? ''}
+                  onChange={(e) => setSelectedOrderId(e.target.value)}
+                  className="text-xs font-semibold bg-transparent cursor-pointer focus:outline-none"
+                  style={{ color: 'var(--vb-text-muted)' }}
+                >
+                  {orders.slice(0, 8).map((o) => (
+                    <option key={o.id} value={o.id}>
+                      {o.orderNumber}
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
-
-            {orders.length > 0 && (
-              <select
-                aria-label="Select order to inspect"
-                value={featuredOrder?.id ?? ''}
-                onChange={(e) => setSelectedOrderId(e.target.value)}
-                className="text-xs font-semibold bg-transparent cursor-pointer focus:outline-none"
-                style={{ color: 'var(--vb-text-muted)' }}
+          </div>
+        ) : (
+          <div className="xl:col-span-4 vb-card rounded-[20px] p-5 flex flex-col justify-between gap-4">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-[15px] font-bold tracking-tight">Low-Stock Reorder Watch</h2>
+              <button
+                type="button"
+                onClick={() => setActiveModule('purchases')}
+                className="text-xs font-semibold inline-flex items-center gap-0.5 cursor-pointer hover:underline"
+                style={{ color: 'var(--vb-accent-strong)' }}
               >
-                {orders.slice(0, 8).map((o) => (
-                  <option key={o.id} value={o.id}>
-                    {o.orderNumber}
-                  </option>
-                ))}
-              </select>
-            )}
-          </div>
-        </div>
-
-        {/* Right: Kenya Cold-Chain Corridor Schematic (Strictly Data-Backed) */}
-        <div className="xl:col-span-4 vb-card rounded-[20px] p-5 flex flex-col justify-between gap-3">
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <h2 className="text-[15px] font-bold tracking-tight">Kenya Delivery Routes</h2>
-              <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
-                Nakuru Central Plant to {branches.length} Kenyan Hubs
-              </p>
+                Create PO
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => setActiveModule('deliveries')}
-              className="text-xs font-semibold inline-flex items-center gap-0.5 cursor-pointer hover:underline"
-              style={{ color: 'var(--vb-accent-strong)' }}
-            >
-              Dispatch
-              <ArrowUpRight className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          <div
-            className="relative rounded-2xl border overflow-hidden h-56 flex items-center justify-center"
-            style={{
-              backgroundColor: 'var(--vb-panel-solid)',
-              borderColor: 'var(--vb-line)',
-            }}
-          >
-            {/* Subtle Nakuru Plant background photo strip */}
-            <img
-              src="/images/nakuru-plant.jpg"
-              alt="Victoria Butchery Nakuru Central Cold Hub"
-              className="absolute inset-0 w-full h-full object-cover opacity-12 pointer-events-none"
-            />
-
-            <svg
-              viewBox="0 0 320 220"
-              className="w-full h-full transition-transform duration-200 relative z-10"
-              style={{ transform: `scale(${mapZoom})` }}
-              aria-label="Nakuru cold-chain regional hub connections"
-            >
-              <defs>
-                <pattern id="vbGrid" width="24" height="24" patternUnits="userSpaceOnUse">
-                  <path
-                    d="M 24 0 L 0 0 0 24"
-                    fill="none"
-                    stroke="var(--vb-line)"
-                    strokeWidth="0.7"
-                  />
-                </pattern>
-              </defs>
-              <rect width="320" height="220" fill="url(#vbGrid)" opacity="0.65" />
-
-              {/* Real Kenyan Hub Corridors radiating from Nakuru HQ (145, 108) */}
-              {[
-                { city: 'Eldoret', x: 75, y: 58, code: 'ELD' },
-                { city: 'Kisumu', x: 48, y: 120, code: 'KSM' },
-                { city: 'Nairobi', x: 196, y: 136, code: 'NBO' },
-                { city: 'Mombasa', x: 248, y: 168, code: 'MBA' },
-              ].map((hub) => {
-                const isActive = activeDispatchCities.has(hub.city);
+            <div className="space-y-2.5 flex-1">
+              {lowStockProducts.slice(0, 5).map((p) => {
+                const freeKg = stockBatches
+                  .filter((b) => b.productId === p.id)
+                  .reduce((s, b) => s + Math.max(0, b.remainingKg - b.reservedKg), 0);
                 return (
-                  <g key={hub.code}>
-                    <path
-                      d={`M 145 108 Q ${(145 + hub.x) / 2} ${(108 + hub.y) / 2 - 14}, ${hub.x} ${hub.y}`}
-                      fill="none"
-                      stroke={isActive ? 'var(--vb-accent-strong)' : 'var(--vb-line-strong)'}
-                      strokeWidth={isActive ? '2.5' : '1.4'}
-                      strokeDasharray={isActive ? undefined : '4 4'}
-                    />
-                    <circle
-                      cx={hub.x}
-                      cy={hub.y}
-                      r={isActive ? '6' : '4.5'}
-                      fill={isActive ? 'var(--vb-accent-strong)' : 'var(--vb-text-muted)'}
-                    />
-                    <text
-                      x={hub.x + 8}
-                      y={hub.y + 4}
-                      fontSize="10"
-                      fontWeight="700"
-                      fill="var(--vb-text)"
-                    >
-                      {hub.code}
-                    </text>
-                  </g>
+                  <div
+                    key={p.id}
+                    className="vb-card-solid rounded-2xl p-3 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-bold truncate">{p.name}</p>
+                      <p className="text-[11px]" style={{ color: 'var(--vb-text-muted)' }}>
+                        Reorder at {formatKg(p.reorderLevelKg, 0)}
+                      </p>
+                    </div>
+                    <StatusPill label={`${formatKg(freeKg, 0)} free`} tone="warning" />
+                  </div>
                 );
               })}
-
-              {/* Nakuru Central Plant Node */}
-              <circle cx="145" cy="108" r="10" fill="var(--vb-accent-soft)" />
-              <circle cx="145" cy="108" r="6" fill="var(--vb-charcoal)" />
-              <text x="158" y="102" fontSize="10.5" fontWeight="800" fill="var(--vb-text)">
-                NKR HQ
-              </text>
-            </svg>
-
-            {/* Zoom +/- Controls */}
-            <div className="absolute bottom-3 right-3 z-20 flex flex-col gap-1.5">
-              <button
-                type="button"
-                aria-label="Zoom in hub map"
-                onClick={() => setMapZoom(1.15)}
-                className="w-7 h-7 rounded-full border flex items-center justify-center cursor-pointer"
-                style={{
-                  backgroundColor: 'var(--vb-bg)',
-                  borderColor: 'var(--vb-line-strong)',
-                  color: 'var(--vb-text)',
-                }}
-              >
-                <Plus className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                aria-label="Reset hub map zoom"
-                onClick={() => setMapZoom(1)}
-                className="w-7 h-7 rounded-full border flex items-center justify-center cursor-pointer"
-                style={{
-                  backgroundColor: 'var(--vb-bg)',
-                  borderColor: 'var(--vb-line-strong)',
-                  color: 'var(--vb-text)',
-                }}
-              >
-                <Minus className="w-3.5 h-3.5" />
-              </button>
+              {lowStockProducts.length === 0 && (
+                <div className="vb-card-solid rounded-2xl p-6 text-center text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+                  All inventory cuts meet current safety thresholds.
+                </div>
+              )}
             </div>
           </div>
+        )}
 
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="font-bold tabular-nums">
-              {deliveries.length} Dispatch(es) · {corridorCities.length} Hubs
-            </span>
-            <StatusPill
-              label={`Chiller A1: +${coldRooms[0]?.currentTempC ?? 1.4}°C`}
-              tone="success"
-              pulse
-            />
+        {/* Right Column: Deliveries map for Admin/Ops, Supplier directory for Procurement, Collections watch for Finance/Cashier */}
+        {roleMeta.allowedModules.includes('deliveries') ? (
+          <div className="xl:col-span-4 vb-card rounded-[20px] p-5 flex flex-col justify-between gap-3">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-[15px] font-bold tracking-tight">Kenya Delivery Routes</h2>
+                <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+                  Nakuru Central Plant to {branches.length} Kenyan Hubs
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveModule('deliveries')}
+                className="text-xs font-semibold inline-flex items-center gap-0.5 cursor-pointer hover:underline"
+                style={{ color: 'var(--vb-accent-strong)' }}
+              >
+                Dispatch
+                <ArrowUpRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div
+              className="relative rounded-2xl border overflow-hidden h-56 flex items-center justify-center"
+              style={{
+                backgroundColor: 'var(--vb-panel-solid)',
+                borderColor: 'var(--vb-line)',
+              }}
+            >
+              <img
+                src="/images/nakuru-plant.jpg"
+                alt="Victoria Butchery Nakuru Central Cold Hub"
+                className="absolute inset-0 w-full h-full object-cover opacity-12 pointer-events-none"
+              />
+
+              <svg
+                viewBox="0 0 320 220"
+                className="w-full h-full transition-transform duration-200 relative z-10"
+                style={{ transform: `scale(${mapZoom})` }}
+                aria-label="Nakuru cold-chain regional hub connections"
+              >
+                <defs>
+                  <pattern id="vbGrid" width="24" height="24" patternUnits="userSpaceOnUse">
+                    <path
+                      d="M 24 0 L 0 0 0 24"
+                      fill="none"
+                      stroke="var(--vb-line)"
+                      strokeWidth="0.7"
+                    />
+                  </pattern>
+                </defs>
+                <rect width="320" height="220" fill="url(#vbGrid)" opacity="0.65" />
+
+                {[
+                  { city: 'Eldoret', x: 75, y: 58, code: 'ELD' },
+                  { city: 'Kisumu', x: 48, y: 120, code: 'KSM' },
+                  { city: 'Nairobi', x: 196, y: 136, code: 'NBO' },
+                  { city: 'Mombasa', x: 248, y: 168, code: 'MBA' },
+                ].map((hub) => {
+                  const isActive = activeDispatchCities.has(hub.city);
+                  return (
+                    <g key={hub.code}>
+                      <path
+                        d={`M 145 108 Q ${(145 + hub.x) / 2} ${(108 + hub.y) / 2 - 14}, ${hub.x} ${hub.y}`}
+                        fill="none"
+                        stroke={isActive ? 'var(--vb-accent-strong)' : 'var(--vb-line-strong)'}
+                        strokeWidth={isActive ? '2.5' : '1.4'}
+                        strokeDasharray={isActive ? undefined : '4 4'}
+                      />
+                      <circle
+                        cx={hub.x}
+                        cy={hub.y}
+                        r={isActive ? '6' : '4.5'}
+                        fill={isActive ? 'var(--vb-accent-strong)' : 'var(--vb-text-muted)'}
+                      />
+                      <text
+                        x={hub.x + 8}
+                        y={hub.y + 4}
+                        fontSize="10"
+                        fontWeight="700"
+                        fill="var(--vb-text)"
+                      >
+                        {hub.code}
+                      </text>
+                    </g>
+                  );
+                })}
+
+                <circle cx="145" cy="108" r="10" fill="var(--vb-accent-soft)" />
+                <circle cx="145" cy="108" r="6" fill="var(--vb-charcoal)" />
+                <text x="158" y="102" fontSize="10.5" fontWeight="800" fill="var(--vb-text)">
+                  NKR HQ
+                </text>
+              </svg>
+
+              <div className="absolute bottom-3 right-3 z-20 flex flex-col gap-1.5">
+                <button
+                  type="button"
+                  aria-label="Zoom in hub map"
+                  onClick={() => setMapZoom(1.15)}
+                  className="w-7 h-7 rounded-full border flex items-center justify-center cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--vb-bg)',
+                    borderColor: 'var(--vb-line-strong)',
+                    color: 'var(--vb-text)',
+                  }}
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Reset hub map zoom"
+                  onClick={() => setMapZoom(1)}
+                  className="w-7 h-7 rounded-full border flex items-center justify-center cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--vb-bg)',
+                    borderColor: 'var(--vb-line-strong)',
+                    color: 'var(--vb-text)',
+                  }}
+                >
+                  <Minus className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-bold tabular-nums">
+                {deliveries.length} Dispatch(es) · {corridorCities.length} Hubs
+              </span>
+              <StatusPill
+                label={`Chiller A1: +${coldRooms[0]?.currentTempC ?? 1.4}°C`}
+                tone="success"
+                pulse
+              />
+            </div>
           </div>
-        </div>
+        ) : role === 'procurement' ? (
+          <div className="xl:col-span-4 vb-card rounded-[20px] p-5 flex flex-col justify-between gap-4">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-[15px] font-bold tracking-tight">Verified Suppliers</h2>
+                <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+                  Approved Ranch &amp; Abattoir Partners
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveModule('purchases')}
+                className="text-xs font-semibold inline-flex items-center gap-0.5 cursor-pointer hover:underline"
+                style={{ color: 'var(--vb-accent-strong)' }}
+              >
+                Suppliers
+                <ArrowUpRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <div className="space-y-2.5 flex-1">
+              {suppliers.slice(0, 4).map((sp) => (
+                <div
+                  key={sp.id}
+                  className="vb-card-solid rounded-2xl p-3 flex items-center justify-between gap-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <p className="font-bold truncate">{sp.name}</p>
+                    <p className="text-[11px] truncate" style={{ color: 'var(--vb-text-muted)' }}>
+                      {sp.region} · {sp.specialty}
+                    </p>
+                  </div>
+                  <StatusPill label={`${sp.rating} ★`} tone="gold" />
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <div className="xl:col-span-4 vb-card rounded-[20px] p-5 flex flex-col justify-between gap-4">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-[15px] font-bold tracking-tight">Customer Credit Watch</h2>
+                <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+                  Overdue locks &amp; receivable balances
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveModule('payments')}
+                className="text-xs font-semibold inline-flex items-center gap-0.5 cursor-pointer hover:underline"
+                style={{ color: 'var(--vb-accent-strong)' }}
+              >
+                Payments
+                <ArrowUpRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <div className="space-y-2.5 flex-1">
+              {customers.slice(0, 4).map((c) => (
+                <div
+                  key={c.id}
+                  className="vb-card-solid rounded-2xl p-3 flex items-center justify-between gap-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <p className="font-bold truncate">{c.name}</p>
+                    <p className="text-[11px]" style={{ color: 'var(--vb-text-muted)' }}>
+                      Balance {formatKes(c.currentBalance)}
+                    </p>
+                  </div>
+                  <StatusPill
+                    label={c.overdueDays > 30 ? `>30d Lock` : `${c.overdueDays}d`}
+                    tone={c.overdueDays > 30 ? 'danger' : 'success'}
+                  />
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </section>
 
       {/* Row 3: Interactive 9-Stage Supply Chain */}
       <SupplyChainPulse />
 
-      {/* Row 4: Manager Approval Inbox & Telemetry / Queue */}
+      {/* Row 4: Strictly Scoped Manager Approvals & Departmental Panels */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
         {/* Left 7 cols */}
         <div className="xl:col-span-7 space-y-5">
-          {/* Actionable Approval Inbox */}
-          <section id="dashboard-approvals" className="vb-card rounded-[20px] p-5">
-            <div className="flex items-center justify-between gap-3 mb-4">
-              <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-full vb-icon-circle flex items-center justify-center shrink-0">
-                  <ShieldAlert className="w-4 h-4" strokeWidth={1.65} />
+          {(role === 'admin' || role === 'finance' || role === 'ops') && (
+            <section id="dashboard-approvals" className="vb-card rounded-[20px] p-5">
+              <div className="flex items-center justify-between gap-3 mb-4">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-full vb-icon-circle flex items-center justify-center shrink-0">
+                    <ShieldAlert className="w-4 h-4" strokeWidth={1.65} />
+                  </div>
+                  <div>
+                    <h3 className="text-[15px] font-bold tracking-tight">Waiting for Approval</h3>
+                    <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+                      {role === 'finance'
+                        ? 'Supplier orders over KSh 250k & customer credit overrides'
+                        : role === 'ops'
+                          ? 'Cold-room wastage write-offs over 15 kg'
+                          : 'Supplier orders over KSh 250k, customer credit overrides, and wastage over 15 kg'}
+                    </p>
+                  </div>
                 </div>
-                <div>
-                  <h3 className="text-[15px] font-bold tracking-tight">Waiting for Approval</h3>
-                  <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
-                    Supplier orders over KSh 250k, customer credit overrides, and wastage over 15 kg
-                  </p>
+                <StatusPill
+                  label={`${myPendingApprovals.length} For You`}
+                  tone={myPendingApprovals.length > 0 ? 'warning' : 'success'}
+                />
+              </div>
+
+              {myPendingApprovals.length === 0 ? (
+                <div
+                  className="vb-card-solid rounded-2xl p-6 text-center text-sm"
+                  style={{ color: 'var(--vb-text-muted)' }}
+                >
+                  All pending approvals for your role are resolved.
                 </div>
-              </div>
-              <StatusPill
-                label={`${myPendingApprovals.length} For You`}
-                tone={myPendingApprovals.length > 0 ? 'warning' : 'success'}
-              />
-            </div>
-
-            {pendingApprovals.length === 0 ? (
-              <div
-                className="vb-card-solid rounded-2xl p-6 text-center text-sm"
-                style={{ color: 'var(--vb-text-muted)' }}
-              >
-                All pending approvals are resolved. Zero blocked workflows.
-              </div>
-            ) : (
-              <div className="space-y-3">
-                {pendingApprovals.map((req) => {
-                  const canAct =
-                    role === 'admin' ||
-                    (req.requiredRole === 'finance' && role === 'finance') ||
-                    (req.requiredRole === 'ops' && role === 'ops');
-
-                  return (
+              ) : (
+                <div className="space-y-3">
+                  {myPendingApprovals.map((req) => (
                     <div
                       key={req.id}
                       className="vb-card-solid rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                      style={{
-                        borderColor: canAct ? 'var(--vb-line-gold)' : 'var(--vb-line)',
-                      }}
+                      style={{ borderColor: 'var(--vb-line-gold)' }}
                     >
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
@@ -1140,47 +1294,40 @@ export function RoleDashboard() {
                         </p>
                       </div>
 
-                      {canAct ? (
-                        <div className="flex items-center gap-2 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => resolveApproval(req.id, 'approved')}
-                            className="px-3.5 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                            style={{
-                              backgroundColor: 'var(--vb-success-soft)',
-                              color: 'var(--vb-success)',
-                              border: '1px solid rgba(20, 122, 80, 0.28)',
-                            }}
-                          >
-                            <Check className="w-3.5 h-3.5" />
-                            Approve
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => resolveApproval(req.id, 'rejected')}
-                            className="px-3.5 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                            style={{
-                              backgroundColor: 'var(--vb-danger-soft)',
-                              color: 'var(--vb-danger)',
-                              border: '1px solid rgba(185, 43, 59, 0.28)',
-                            }}
-                          >
-                            <X className="w-3.5 h-3.5" />
-                            Reject
-                          </button>
-                        </div>
-                      ) : (
-                        <StatusPill
-                          label={`Awaiting ${req.requiredRole === 'finance' ? 'Finance' : 'Ops'}`}
-                          tone="neutral"
-                        />
-                      )}
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => resolveApproval(req.id, 'approved')}
+                          className="px-3.5 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          style={{
+                            backgroundColor: 'var(--vb-success-soft)',
+                            color: 'var(--vb-success)',
+                            border: '1px solid rgba(20, 122, 80, 0.28)',
+                          }}
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          Approve
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => resolveApproval(req.id, 'rejected')}
+                          className="px-3.5 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          style={{
+                            backgroundColor: 'var(--vb-danger-soft)',
+                            color: 'var(--vb-danger)',
+                            border: '1px solid rgba(185, 43, 59, 0.28)',
+                          }}
+                        >
+                          <X className="w-3.5 h-3.5" />
+                          Reject
+                        </button>
+                      </div>
                     </div>
-                  );
-                })}
-              </div>
-            )}
-          </section>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
 
           {/* Finance/Admin Branch P&L OR Operational Order Queue */}
           {roleMeta.canViewCompanyProfit ? (
@@ -1222,7 +1369,7 @@ export function RoleDashboard() {
                 ))}
               </div>
             </section>
-          ) : (
+          ) : roleMeta.allowedModules.includes('orders') ? (
             <section className="vb-card rounded-[20px] p-5">
               <div className="flex items-center justify-between mb-4">
                 <div>
@@ -1233,16 +1380,14 @@ export function RoleDashboard() {
                     Live orders across Nakuru, Nairobi, Kisumu, Eldoret &amp; Mombasa
                   </p>
                 </div>
-                {roleMeta.allowedModules.includes('orders') && (
-                  <button
-                    type="button"
-                    onClick={() => setActiveModule('orders')}
-                    className="text-xs font-semibold cursor-pointer hover:underline"
-                    style={{ color: 'var(--vb-accent-strong)' }}
-                  >
-                    Manage All
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => setActiveModule('orders')}
+                  className="text-xs font-semibold cursor-pointer hover:underline"
+                  style={{ color: 'var(--vb-accent-strong)' }}
+                >
+                  Manage All
+                </button>
               </div>
               <div className="space-y-2.5">
                 {orders.slice(0, 4).map((ord) => {
@@ -1268,94 +1413,135 @@ export function RoleDashboard() {
                 })}
               </div>
             </section>
+          ) : (
+            <section className="vb-card rounded-[20px] p-5">
+              <div className="flex items-center justify-between mb-4">
+                <div>
+                  <h3 className="text-[15px] font-bold tracking-tight">
+                    Deliveries Received (GRN)
+                  </h3>
+                  <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+                    Physical intake batches logged at cold-room dock
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveModule('purchases')}
+                  className="text-xs font-semibold cursor-pointer hover:underline"
+                  style={{ color: 'var(--vb-accent-strong)' }}
+                >
+                  Open Sourcing
+                </button>
+              </div>
+              <div className="space-y-2.5">
+                {purchaseOrders.slice(0, 4).map((po) => (
+                  <div
+                    key={po.id}
+                    className="vb-card-solid p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                  >
+                    <div>
+                      <p className="font-bold">{po.poNumber}</p>
+                      <p style={{ color: 'var(--vb-text-muted)' }}>
+                        Expected {po.expectedDate} · {po.items.reduce((s, i) => s + i.orderedKg, 0)} kg
+                      </p>
+                    </div>
+                    <StatusPill label={po.status.replace(/_/g, ' ')} tone="gold" />
+                  </div>
+                ))}
+              </div>
+            </section>
           )}
         </div>
 
         {/* Right 5 cols */}
         <div className="xl:col-span-5 space-y-5">
-          <section className="vb-card rounded-[20px] p-5">
-            <div className="flex items-center justify-between mb-4">
-              <div>
-                <h3 className="text-[15px] font-bold tracking-tight">Fridge Temperatures</h3>
-                <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
-                  Latest temperature checks across cold rooms
-                </p>
-              </div>
-              <StatusPill label="Live" tone="success" pulse />
-            </div>
-
-            <div className="space-y-3">
-              {coldRooms.slice(0, 4).map((cr) => {
-                const roomKg = stockBatches
-                  .filter((b) => b.coldRoomId === cr.id)
-                  .reduce((s, b) => s + b.remainingKg, 0);
-                const isOptimal = cr.status === 'optimal';
-                return (
-                  <div
-                    key={cr.id}
-                    className="vb-card-solid p-3.5"
-                    style={{
-                      borderColor: isOptimal ? 'var(--vb-line)' : 'rgba(154, 91, 0, 0.38)',
-                    }}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div>
-                        <p className="text-xs font-bold">{cr.name}</p>
-                        <p className="text-[11px]" style={{ color: 'var(--vb-text-muted)' }}>
-                          {formatKg(roomKg, 0)} / {formatKg(cr.capacityKg, 0)} · {cr.humidityPct}% RH
-                        </p>
-                      </div>
-                      <div className="text-right">
-                        <p
-                          className="text-sm font-bold tabular-nums"
-                          style={{ color: isOptimal ? 'var(--vb-success)' : 'var(--vb-warning)' }}
-                        >
-                          {cr.currentTempC > 0 ? `+${cr.currentTempC}` : cr.currentTempC}°C
-                        </p>
-                        <p className="text-[10px]" style={{ color: 'var(--vb-text-soft)' }}>
-                          Target {cr.targetTempC > 0 ? `+${cr.targetTempC}` : cr.targetTempC}°C
-                        </p>
-                      </div>
-                    </div>
-                    <div className="mt-1">
-                      <ColdRoomSparkline
-                        targetTempC={cr.targetTempC}
-                        currentTempC={cr.currentTempC}
-                        isOptimal={isOptimal}
-                      />
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-
-          <section className="vb-card rounded-[20px] p-5">
-            <div className="flex items-center justify-between mb-3">
-              <h3 className="text-[15px] font-bold tracking-tight">Recent Activity</h3>
-              <span className="text-[11px] font-semibold" style={{ color: 'var(--vb-accent-strong)' }}>
-                {auditLog.length} events
-              </span>
-            </div>
-            <div className="space-y-2.5 max-h-64 overflow-y-auto pr-1">
-              {auditLog.slice(0, 6).map((entry) => (
-                <div key={entry.id} className="vb-card-solid p-3 text-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-bold" style={{ color: 'var(--vb-accent-strong)' }}>
-                      {entry.action}
-                    </span>
-                    <span className="text-[10px]" style={{ color: 'var(--vb-text-soft)' }}>
-                      {formatNairobiTime(entry.timestamp)}
-                    </span>
-                  </div>
-                  <p className="mt-1 leading-relaxed">{entry.summary}</p>
-                  <p className="text-[11px] mt-1" style={{ color: 'var(--vb-text-muted)' }}>
-                    By {entry.actorName} · {entry.oldValue} → {entry.newValue}
+          {roleMeta.allowedModules.includes('stock') && (
+            <section className="vb-card rounded-[20px] p-5">
+              <div className="flex items-center justify-between mb-4">
+                <div>
+                  <h3 className="text-[15px] font-bold tracking-tight">Fridge Temperatures</h3>
+                  <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+                    Latest temperature checks across cold rooms
                   </p>
                 </div>
-              ))}
-            </div>
-          </section>
+                <StatusPill label="Live" tone="success" pulse />
+              </div>
+
+              <div className="space-y-3">
+                {coldRooms.slice(0, 4).map((cr) => {
+                  const roomKg = stockBatches
+                    .filter((b) => b.coldRoomId === cr.id)
+                    .reduce((s, b) => s + b.remainingKg, 0);
+                  const isOptimal = cr.status === 'optimal';
+                  return (
+                    <div
+                      key={cr.id}
+                      className="vb-card-solid p-3.5"
+                      style={{
+                        borderColor: isOptimal ? 'var(--vb-line)' : 'rgba(154, 91, 0, 0.38)',
+                      }}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <p className="text-xs font-bold">{cr.name}</p>
+                          <p className="text-[11px]" style={{ color: 'var(--vb-text-muted)' }}>
+                            {formatKg(roomKg, 0)} / {formatKg(cr.capacityKg, 0)} · {cr.humidityPct}% RH
+                          </p>
+                        </div>
+                        <div className="text-right">
+                          <p
+                            className="text-sm font-bold tabular-nums"
+                            style={{ color: isOptimal ? 'var(--vb-success)' : 'var(--vb-warning)' }}
+                          >
+                            {cr.currentTempC > 0 ? `+${cr.currentTempC}` : cr.currentTempC}°C
+                          </p>
+                          <p className="text-[10px]" style={{ color: 'var(--vb-text-soft)' }}>
+                            Target {cr.targetTempC > 0 ? `+${cr.targetTempC}` : cr.targetTempC}°C
+                          </p>
+                        </div>
+                      </div>
+                      <div className="mt-1">
+                        <ColdRoomSparkline
+                          targetTempC={cr.targetTempC}
+                          currentTempC={cr.currentTempC}
+                          isOptimal={isOptimal}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {roleMeta.allowedModules.includes('audit') && (
+            <section className="vb-card rounded-[20px] p-5">
+              <div className="flex items-center justify-between mb-3">
+                <h3 className="text-[15px] font-bold tracking-tight">Recent Activity (Admin)</h3>
+                <span className="text-[11px] font-semibold" style={{ color: 'var(--vb-accent-strong)' }}>
+                  {auditLog.length} events
+                </span>
+              </div>
+              <div className="space-y-2.5 max-h-64 overflow-y-auto pr-1">
+                {auditLog.slice(0, 6).map((entry) => (
+                  <div key={entry.id} className="vb-card-solid p-3 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold" style={{ color: 'var(--vb-accent-strong)' }}>
+                        {entry.action}
+                      </span>
+                      <span className="text-[10px]" style={{ color: 'var(--vb-text-soft)' }}>
+                        {formatNairobiTime(entry.timestamp)}
+                      </span>
+                    </div>
+                    <p className="mt-1 leading-relaxed">{entry.summary}</p>
+                    <p className="text-[11px] mt-1" style={{ color: 'var(--vb-text-muted)' }}>
+                      By {entry.actorName} · {entry.oldValue} → {entry.newValue}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
         </div>
       </div>
     </div>

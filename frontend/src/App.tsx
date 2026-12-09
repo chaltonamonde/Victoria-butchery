@@ -1,6 +1,7 @@
 import { lazy, Suspense } from 'react';
-import { LockScreenGate } from './components/auth/LockScreenGate';
+import { ForcePasswordGate } from './components/auth/ForcePasswordGate';
 import { StaffLoginGate } from './components/auth/LiveLoginModal';
+import { LockScreenGate } from './components/auth/LockScreenGate';
 import { VictoriaCrest } from './components/brand/VictoriaCrest';
 import { RoleDashboard } from './components/dashboard/RoleDashboard';
 import { AppShell } from './components/layout/AppShell';
@@ -89,8 +90,15 @@ function ActiveModuleView() {
 }
 
 function AppContent() {
-  const { isDemoModeAllowed, isAuthChecking, sessionMode, isSessionLocked, toasts, dismissToast } =
-    useVictoriaStore();
+  const {
+    isDemoModeAllowed,
+    isAuthChecking,
+    sessionMode,
+    liveUser,
+    isSessionLocked,
+    toasts,
+    dismissToast,
+  } = useVictoriaStore();
 
   if (!isDemoModeAllowed && isAuthChecking) {
     return (
@@ -112,6 +120,15 @@ function AppContent() {
     return (
       <>
         <LockScreenGate />
+        <ToastStack toasts={toasts} onDismiss={dismissToast} />
+      </>
+    );
+  }
+
+  if (sessionMode === 'live' && liveUser?.usingDefaultPassword) {
+    return (
+      <>
+        <ForcePasswordGate />
         <ToastStack toasts={toasts} onDismiss={dismissToast} />
       </>
     );

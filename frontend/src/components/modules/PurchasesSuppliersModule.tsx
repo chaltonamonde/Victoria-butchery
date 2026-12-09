@@ -205,9 +205,10 @@ export function PurchasesSuppliersModule() {
           <div key={sup.id} className="vb-card vb-card-interactive rounded-2xl p-5 space-y-3">
             <div className="flex items-start justify-between gap-2">
               <div>
-                <span className="text-[10px] font-mono" style={{ color: 'var(--vb-gold)' }}>
-                  {sup.code} · KRA {sup.kraPin}
-                </span>
+                  <span className="text-[10px] font-mono" style={{ color: 'var(--vb-gold)' }}>
+                    {sup.code}
+                    {roleMeta.canViewCompanyProfit && sup.kraPin ? ` · KRA ${sup.kraPin}` : ''}
+                  </span>
                 <h3 className="font-display text-lg font-semibold leading-snug mt-0.5">
                   {sup.name}
                 </h3>
@@ -233,10 +234,10 @@ export function PurchasesSuppliersModule() {
             >
               <div>
                 <span className="block text-[11px]" style={{ color: 'var(--vb-text-soft)' }}>
-                  Payable Balance
+                  {roleMeta.canViewCompanyProfit ? 'Payable Balance' : 'Settlement Desk'}
                 </span>
                 <span className="font-display text-base font-bold tabular-nums" style={{ color: 'var(--vb-gold)' }}>
-                  {formatKes(sup.payableBalanceKes)}
+                  {roleMeta.canViewCompanyProfit ? formatKes(sup.payableBalanceKes) : 'Finance Dept Only'}
                 </span>
               </div>
               {roleMeta.canEditFinance && (
@@ -272,7 +273,7 @@ export function PurchasesSuppliersModule() {
         <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
-            disabled={!roleMeta.canEditStockAndOrders}
+            disabled={!(roleMeta.canEditPurchases ?? roleMeta.canEditStockAndOrders)}
             onClick={() => {
               setSupError(null);
               setSupplierModalOpen(true);
@@ -290,7 +291,7 @@ export function PurchasesSuppliersModule() {
 
           <button
             type="button"
-            disabled={!roleMeta.canEditStockAndOrders}
+            disabled={!(roleMeta.canEditPurchases ?? roleMeta.canEditStockAndOrders)}
             onClick={() => {
               setPoError(null);
               setPoModalOpen(true);
@@ -393,7 +394,7 @@ export function PurchasesSuppliersModule() {
                     </>
                   )}
 
-                  {po.status === 'approved' && roleMeta.canEditStockAndOrders && (
+                  {po.status === 'approved' && (roleMeta.canEditPurchases ?? roleMeta.canEditStockAndOrders) && (
                     <button
                       type="button"
                       onClick={() => {
@@ -441,9 +442,13 @@ export function PurchasesSuppliersModule() {
                     {sup?.name} → {room?.name} · Intake +{g.tempAtIntakeC}°C · Grade {g.qualityGrade} · Exp {g.expiryDate}
                   </p>
                 </div>
-                <span className="font-bold tabular-nums" style={{ color: 'var(--vb-gold)' }}>
-                  Payable +{formatKes(g.totalValueKes)}
-                </span>
+                {roleMeta.canViewCompanyProfit ? (
+                  <span className="font-bold tabular-nums" style={{ color: 'var(--vb-gold)' }}>
+                    Payable +{formatKes(g.totalValueKes)}
+                  </span>
+                ) : (
+                  <StatusPill label="GRN Stocked" tone="success" />
+                )}
               </div>
             );
           })}

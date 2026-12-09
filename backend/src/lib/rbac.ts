@@ -4,6 +4,7 @@ export interface RoleCapabilities {
   canViewCompanyProfit: boolean;
   canEditFinance: boolean;
   canEditStockAndOrders: boolean;
+  canEditPurchases: boolean;
   canApprovePOOver250k: boolean;
   canApproveCreditOverride: boolean;
   canApproveWastageOver15kg: boolean;
@@ -16,6 +17,7 @@ export const ROLE_CAPABILITIES: Record<Role, RoleCapabilities> = {
     canViewCompanyProfit: true,
     canEditFinance: true,
     canEditStockAndOrders: true,
+    canEditPurchases: true,
     canApprovePOOver250k: true,
     canApproveCreditOverride: true,
     canApproveWastageOver15kg: true,
@@ -26,6 +28,7 @@ export const ROLE_CAPABILITIES: Record<Role, RoleCapabilities> = {
     canViewCompanyProfit: false,
     canEditFinance: false,
     canEditStockAndOrders: true,
+    canEditPurchases: true,
     canApprovePOOver250k: false,
     canApproveCreditOverride: false,
     canApproveWastageOver15kg: true,
@@ -36,6 +39,7 @@ export const ROLE_CAPABILITIES: Record<Role, RoleCapabilities> = {
     canViewCompanyProfit: true,
     canEditFinance: true,
     canEditStockAndOrders: false,
+    canEditPurchases: false,
     canApprovePOOver250k: true,
     canApproveCreditOverride: true,
     canApproveWastageOver15kg: false,
@@ -45,7 +49,8 @@ export const ROLE_CAPABILITIES: Record<Role, RoleCapabilities> = {
   PROCUREMENT: {
     canViewCompanyProfit: false,
     canEditFinance: false,
-    canEditStockAndOrders: true,
+    canEditStockAndOrders: false,
+    canEditPurchases: true,
     canApprovePOOver250k: false,
     canApproveCreditOverride: false,
     canApproveWastageOver15kg: false,
@@ -56,6 +61,7 @@ export const ROLE_CAPABILITIES: Record<Role, RoleCapabilities> = {
     canViewCompanyProfit: false,
     canEditFinance: false,
     canEditStockAndOrders: false,
+    canEditPurchases: false,
     canApprovePOOver250k: false,
     canApproveCreditOverride: false,
     canApproveWastageOver15kg: false,

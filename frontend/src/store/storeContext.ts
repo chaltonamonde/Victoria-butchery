@@ -1,10 +1,5 @@
 import { createContext, useContext } from 'react';
-import type {
-  AuthSessionInfo,
-  DeviceTrustMeta,
-  LiveAuthUser,
-  TrustedDeviceProfile,
-} from '../api/victoriaApi';
+import type { AuthSessionInfo, DeviceTrustMeta, LiveAuthUser } from '../api/victoriaApi';
 import type {
   ApprovalRequest,
   AuditEntry,
@@ -244,13 +239,10 @@ export interface VictoriaStoreContextValue {
   authSession: AuthSessionInfo | null;
   isSessionLocked: boolean;
   deviceTrustMeta: DeviceTrustMeta | null;
-  trustedProfiles: TrustedDeviceProfile[];
-  isSwitchModalOpen: boolean;
-  setSwitchModalOpen: (open: boolean) => void;
+  isLoginModalOpen: boolean;
+  setLoginModalOpen: (open: boolean) => void;
   isSyncingApi: boolean;
   loginToLiveServer: (email: string, password: string) => Promise<void>;
-  pinSwitchUser: (userId: string, pin: string) => Promise<void>;
-  initiateSwitchUser: () => Promise<void>;
   logoutToDemo: () => Promise<void>;
   lockScreen: (reason?: 'manual' | 'idle') => Promise<void>;
   unlockScreen: (method: 'password' | 'pin', credential: string) => Promise<void>;
@@ -258,7 +250,6 @@ export interface VictoriaStoreContextValue {
   updateOwnPin: (currentPassword: string, newPin: string | null) => Promise<void>;
   resetUserPassword: (userId: string, password: string) => Promise<void>;
   adminResetUserPin: (userId: string) => Promise<void>;
-  refreshDeviceProfiles: () => Promise<void>;
   refreshLiveData: () => Promise<void>;
   role: RoleId;
   roleMeta: RoleDefinition;

@@ -117,17 +117,10 @@ export interface DeviceTrustMeta {
   canUsePinNow: boolean;
 }
 
-export interface TrustedDeviceProfile extends DeviceTrustMeta {
-  id: string;
-  name: string;
-  role: string;
-}
-
 export interface AuthSessionResponse {
   user: LiveAuthUser;
   session: AuthSessionInfo;
   trustMeta: DeviceTrustMeta;
-  trustedProfiles: TrustedDeviceProfile[];
   csrfToken: string;
 }
 
@@ -640,17 +633,10 @@ export function mapBootstrapResponse(raw: Record<string, unknown[]>): ApiBootstr
 export const victoriaApi = {
   baseUrl: API_BASE,
   fetchCsrf: () => apiRequest<{ csrfToken: string }>('/auth/csrf'),
-  fetchDeviceProfiles: () =>
-    apiRequest<{ profiles: TrustedDeviceProfile[]; csrfToken: string }>('/auth/device-profiles'),
   login: async (email: string, password: string) =>
     apiRequest<AuthSessionResponse>('/auth/login', {
       method: 'POST',
       body: JSON.stringify({ email, password }),
-    }),
-  pinSwitch: async (userId: string, pin: string) =>
-    apiRequest<AuthSessionResponse>('/auth/pin-switch', {
-      method: 'POST',
-      body: JSON.stringify({ userId, pin }),
     }),
   fetchMe: () => apiRequest<AuthSessionResponse>('/auth/me'),
   sendActivityHeartbeat: () =>
@@ -670,13 +656,8 @@ export const victoriaApi = {
       method: 'POST',
       body: JSON.stringify({ method, credential }),
     }),
-  switchUser: async () =>
-    apiRequest<{ ok: boolean; profiles: TrustedDeviceProfile[]; csrfToken: string }>(
-      '/auth/switch-user',
-      { method: 'POST' }
-    ),
   changeOwnPassword: (currentPassword: string, newPassword: string) =>
-    apiRequest<{ ok: boolean; message: string }>('/auth/password', {
+    apiRequest<{ ok: boolean; user?: LiveAuthUser; message: string }>('/auth/password', {
       method: 'PATCH',
       body: JSON.stringify({ currentPassword, newPassword }),
     }),

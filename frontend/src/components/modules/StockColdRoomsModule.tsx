@@ -557,7 +557,9 @@ export function StockColdRoomsModule() {
                   <th className="py-3.5 px-4 text-right">Remaining</th>
                   <th className="py-3.5 px-4 text-right">Reserved</th>
                   <th className="py-3.5 px-4 text-right">Free Stock</th>
-                  <th className="py-3.5 px-4 text-right">Cost / kg</th>
+                  {roleMeta.canViewCompanyProfit && (
+                    <th className="py-3.5 px-4 text-right">Cost / kg</th>
+                  )}
                   <th className="py-3.5 px-4">Expiry Date</th>
                   {roleMeta.canEditStockAndOrders && (
                     <th className="py-3.5 px-4 text-right">Stock Take</th>
@@ -608,9 +610,11 @@ export function StockColdRoomsModule() {
                       <td className="py-3 px-4 text-right tabular-nums font-bold" style={{ color: 'var(--vb-success)' }}>
                         {formatKg(freeKg)}
                       </td>
-                      <td className="py-3 px-4 text-right tabular-nums">
-                        {formatKes(batch.unitCostPerKg)}
-                      </td>
+                      {roleMeta.canViewCompanyProfit && (
+                        <td className="py-3 px-4 text-right tabular-nums">
+                          {formatKes(batch.unitCostPerKg)}
+                        </td>
+                      )}
                       <td className="py-3 px-4">
                         <StatusPill
                           label={

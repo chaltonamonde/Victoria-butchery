@@ -1,33 +1,66 @@
 import { Role } from '@prisma/client';
 import { Router } from 'express';
+import { env } from '../config/env.js';
 import { prisma } from '../lib/prisma.js';
 import { hasCapability } from '../lib/rbac.js';
+import { isDefaultSeedPassword } from '../lib/sessions.js';
 import { requireAuth } from '../middleware/auth.js';
+import { AppError } from '../middleware/errorHandler.js';
 
 export const bootstrapRouter = Router();
 
 bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
   try {
     const actor = req.user!;
+
+    if (env.NODE_ENV === 'production') {
+      const account = await prisma.staffUser.findUnique({
+        where: { id: actor.sub },
+        select: { passwordHash: true },
+      });
+      if (account && (await isDefaultSeedPassword(account.passwordHash))) {
+        throw new AppError(
+          403,
+          'PASSWORD_ROTATION_REQUIRED',
+          'Set a unique personal password before accessing company data.'
+        );
+      }
+    }
+
     const canSeeProfit = hasCapability(actor.role, 'canViewCompanyProfit');
     const canSeePayments = hasCapability(actor.role, 'canRecordPayments');
     const canSeeOrdersAndCustomers = actor.role !== Role.PROCUREMENT;
+    const canSeeSellingPrices = actor.role !== Role.PROCUREMENT;
     const canSeeStockAndPurchases = actor.role !== Role.CASHIER;
-    const canSeeProcessing =
-      actor.role === Role.ADMIN || actor.role === Role.OPS || actor.role === Role.PROCUREMENT;
+    const canSeeProcessing = actor.role === Role.ADMIN || actor.role === Role.OPS;
     const canSeeDeliveries = actor.role === Role.ADMIN || actor.role === Role.OPS;
-    const canSeeAudit =
+    const canSeeApprovals =
       actor.role === Role.ADMIN || actor.role === Role.FINANCE || actor.role === Role.OPS;
+    const canSeeAudit = actor.role === Role.ADMIN;
     const isAdmin = actor.role === Role.ADMIN;
+
+    const approvalWhere =
+      actor.role === Role.FINANCE
+        ? { requiredRole: Role.FINANCE }
+        : actor.role === Role.OPS
+          ? { requiredRole: Role.OPS }
+          : undefined;
 
     const [branches, coldRooms, products] = await Promise.all([
       prisma.branch.findMany({ orderBy: { isCentralPlant: 'desc' } }),
-      prisma.coldRoom.findMany({ orderBy: { name: 'asc' } }),
-      prisma.product.findMany({ where: { active: true }, include: { tierPrices: true } }),
+      canSeeStockAndPurchases
+        ? prisma.coldRoom.findMany({ orderBy: { name: 'asc' } })
+        : Promise.resolve([]),
+      prisma.product.findMany({
+        where: { active: true },
+        include: { tierPrices: canSeeSellingPrices },
+      }),
     ]);
 
     const [stockBatches, customers, orders] = await Promise.all([
-      prisma.stockBatch.findMany({ orderBy: { expiryDate: 'asc' } }),
+      canSeeStockAndPurchases
+        ? prisma.stockBatch.findMany({ orderBy: { expiryDate: 'asc' } })
+        : Promise.resolve([]),
       canSeeOrdersAndCustomers
         ? prisma.customer.findMany({ where: { active: true }, orderBy: { name: 'asc' } })
         : Promise.resolve([]),
@@ -61,7 +94,7 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
       canSeeStockAndPurchases
         ? prisma.goodsReceivedNote.findMany({ orderBy: { receivedAt: 'desc' } })
         : Promise.resolve([]),
-      canSeeStockAndPurchases
+      actor.role === Role.ADMIN || actor.role === Role.OPS || actor.role === Role.FINANCE
         ? prisma.wastageAdjustment.findMany({ orderBy: { createdAt: 'desc' } })
         : Promise.resolve([]),
       canSeeDeliveries
@@ -79,10 +112,11 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
       canSeePayments
         ? prisma.mpesaStkRequest.findMany({ orderBy: { createdAt: 'desc' }, take: 25 })
         : Promise.resolve([]),
-      canSeeStockAndPurchases || canSeeOrdersAndCustomers
-        ? actor.role === Role.CASHIER
-          ? Promise.resolve([])
-          : prisma.approvalRequest.findMany({ orderBy: { createdAt: 'desc' } })
+      canSeeApprovals
+        ? prisma.approvalRequest.findMany({
+            ...(approvalWhere ? { where: approvalWhere } : {}),
+            orderBy: { createdAt: 'desc' },
+          })
         : Promise.resolve([]),
     ]);
 
@@ -124,11 +158,26 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
     const sanitizedProducts = products.map((p) => ({
       ...p,
       standardCostPerKg: canSeeProfit ? p.standardCostPerKg : undefined,
+      tierPrices:
+        canSeeSellingPrices && 'tierPrices' in p
+          ? (p as { tierPrices?: unknown[] }).tierPrices ?? []
+          : [],
     }));
 
     const sanitizedBatches = stockBatches.map((b) => ({
       ...b,
       unitCostPerKg: canSeeProfit ? b.unitCostPerKg : undefined,
+    }));
+
+    const sanitizedSuppliers = suppliers.map((sp) => ({
+      ...sp,
+      payableBalanceKes: canSeeProfit ? sp.payableBalanceKes : 0,
+      kraPin: canSeeProfit ? sp.kraPin : undefined,
+    }));
+
+    const sanitizedGrns = grns.map((g) => ({
+      ...g,
+      totalValueKes: canSeeProfit ? g.totalValueKes : 0,
     }));
 
     res.json({
@@ -139,9 +188,9 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
       customers,
       orders,
       processingRuns,
-      suppliers,
+      suppliers: sanitizedSuppliers,
       purchaseOrders,
-      grns,
+      grns: sanitizedGrns,
       wastageAdjustments,
       deliveries,
       payments,

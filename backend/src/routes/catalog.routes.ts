@@ -53,22 +53,27 @@ const updatePricesSchema = z.object({
 
 catalogRouter.get('/overview', async (req, res, next) => {
   try {
-    const canSeeCosts = hasCapability(req.user!.role, 'canViewCompanyProfit');
+    const actorRole = req.user!.role;
+    const canSeeCosts = hasCapability(actorRole, 'canViewCompanyProfit');
+    const canSeeCustomersAndSellingPrices = actorRole !== 'PROCUREMENT';
 
     const [branches, coldRooms, products, customers] = await Promise.all([
       prisma.branch.findMany({ orderBy: { isCentralPlant: 'desc' } }),
       prisma.coldRoom.findMany({ orderBy: { name: 'asc' } }),
       prisma.product.findMany({
         where: { active: true },
-        include: { tierPrices: true },
+        include: { tierPrices: canSeeCustomersAndSellingPrices },
         orderBy: { sku: 'asc' },
       }),
-      prisma.customer.findMany({ where: { active: true }, orderBy: { name: 'asc' } }),
+      canSeeCustomersAndSellingPrices
+        ? prisma.customer.findMany({ where: { active: true }, orderBy: { name: 'asc' } })
+        : Promise.resolve([]),
     ]);
 
     const sanitizedProducts = products.map((p) => ({
       ...p,
       standardCostPerKg: canSeeCosts ? p.standardCostPerKg : undefined,
+      tierPrices: canSeeCustomersAndSellingPrices ? p.tierPrices : [],
     }));
 
     res.json({

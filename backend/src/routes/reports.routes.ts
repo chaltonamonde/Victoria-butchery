@@ -121,7 +121,7 @@ reportsRouter.post(
 
 reportsRouter.get(
   '/audit',
-  requireRoles(Role.ADMIN, Role.FINANCE, Role.OPS),
+  requireRoles(Role.ADMIN),
   async (_req, res, next) => {
     try {
       const entries = await prisma.auditLog.findMany({

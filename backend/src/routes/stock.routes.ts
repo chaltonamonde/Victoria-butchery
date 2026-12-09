@@ -40,8 +40,10 @@ const acknowledgeReadingSchema = z.object({
 stockRouter.get(
   '/batches',
   requireRoles(Role.ADMIN, Role.OPS, Role.FINANCE, Role.PROCUREMENT),
-  async (_req, res, next) => {
+  async (req, res, next) => {
   try {
+    const canSeeCosts = hasCapability(req.user!.role, 'canViewCompanyProfit');
+    const canSeeWastage = req.user!.role !== Role.PROCUREMENT;
     const [batches, coldRooms, wastages, coldRoomReadings] = await Promise.all([
       prisma.stockBatch.findMany({
         orderBy: { expiryDate: 'asc' },
@@ -52,11 +54,18 @@ stockRouter.get(
         },
       }),
       prisma.coldRoom.findMany({ orderBy: { name: 'asc' } }),
-      prisma.wastageAdjustment.findMany({ orderBy: { createdAt: 'desc' } }),
+      canSeeWastage
+        ? prisma.wastageAdjustment.findMany({ orderBy: { createdAt: 'desc' } })
+        : Promise.resolve([]),
       prisma.coldRoomReading.findMany({ orderBy: { recordedAt: 'desc' }, take: 150 }),
     ]);
 
-    res.json({ batches, coldRooms, wastages, coldRoomReadings });
+    const sanitizedBatches = batches.map((b) => ({
+      ...b,
+      unitCostPerKg: canSeeCosts ? b.unitCostPerKg : undefined,
+    }));
+
+    res.json({ batches: sanitizedBatches, coldRooms, wastages, coldRoomReadings });
   } catch (err) {
     next(err);
   }

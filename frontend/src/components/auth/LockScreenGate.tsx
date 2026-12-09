@@ -1,4 +1,4 @@
-import { AlertTriangle, KeyRound, Lock, LogOut, ShieldCheck, Unlock, Users } from 'lucide-react';
+import { AlertTriangle, KeyRound, Lock, LogOut, ShieldCheck, Unlock } from 'lucide-react';
 import { useState } from 'react';
 import { ApiError } from '../../api/victoriaApi';
 import { useVictoriaStore } from '../../store/storeContext';
@@ -11,7 +11,6 @@ export function LockScreenGate() {
     authSession,
     deviceTrustMeta,
     unlockScreen,
-    initiateSwitchUser,
     logoutToDemo,
   } = useVictoriaStore();
 
@@ -25,15 +24,15 @@ export function LockScreenGate() {
   const lockBannerReason =
     authSession?.lockedReason === 'idle'
       ? 'Locked automatically after 5 minutes of inactivity.'
-      : 'Manually locked to protect active butchery operations.';
+      : 'Manually locked to protect your account.';
 
   const pinNotice = (() => {
     if (!deviceTrustMeta) return null;
     if (deviceTrustMeta.pinBlockedUntilPassword) {
-      return 'Quick PIN was disabled after 5 failed attempts. Enter your password to unlock and re-enable PIN access.';
+      return 'Quick PIN was disabled after 5 failed attempts. Enter your password to unlock your session and re-enable PIN access.';
     }
     if (deviceTrustMeta.requiresPasswordToday) {
-      return 'First sign-in today: enter your account password to unlock and activate Quick PIN for today.';
+      return 'First sign-in today: enter your account password to unlock and activate your Quick PIN for today.';
     }
     if (!deviceTrustMeta.deviceTrusted) {
       return 'Quick PIN is not yet verified on this browser. Unlock with your password.';
@@ -248,18 +247,13 @@ export function LockScreenGate() {
           className="pt-3 border-t flex items-center justify-between gap-2"
           style={{ borderColor: 'var(--vb-line)' }}
         >
-          <button
-            type="button"
-            onClick={() => void initiateSwitchUser()}
-            className="flex-1 py-2.5 px-3 text-xs vb-btn-secondary inline-flex items-center justify-center gap-1.5 cursor-pointer"
-          >
-            <Users className="w-3.5 h-3.5" strokeWidth={1.75} />
-            Switch user
-          </button>
+          <p className="text-[11px]" style={{ color: 'var(--vb-text-soft)' }}>
+            Different user? Sign out first to log in separately.
+          </p>
           <button
             type="button"
             onClick={() => void logoutToDemo()}
-            className="flex-1 py-2.5 px-3 text-xs vb-btn-secondary inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            className="py-2 px-4 text-xs vb-btn-secondary inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
           >
             <LogOut className="w-3.5 h-3.5" strokeWidth={1.75} />
             Logout

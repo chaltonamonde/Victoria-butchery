@@ -1,6 +1,5 @@
 import { AnimatePresence, motion } from 'framer-motion';
 import {
-  ArrowLeftRight,
   ArrowRight,
   BarChart3,
   Bell,
@@ -29,9 +28,8 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
-import { ROLE_DEFINITIONS } from '../../data/seedData';
 import { useVictoriaStore } from '../../store/storeContext';
-import type { ModuleId, RoleId } from '../../types/domain';
+import type { ModuleId } from '../../types/domain';
 import { ChangePasswordModal } from '../auth/ChangePasswordModal';
 import { LiveLoginModal } from '../auth/LiveLoginModal';
 import { VictoriaCrest } from '../brand/VictoriaCrest';
@@ -145,8 +143,6 @@ const NAV_ITEMS: NavItem[] = [
   },
 ];
 
-const ROLE_ORDER: RoleId[] = ['ops', 'finance', 'procurement', 'cashier', 'admin'];
-
 function getInitials(name: string): string {
   return name
     .split(/\s+/)
@@ -159,17 +155,14 @@ function getInitials(name: string): string {
 export function AppShell({ children }: { children: ReactNode }) {
   const {
     sessionMode,
-    isDemoModeAllowed,
     liveUser,
     isSyncingApi,
-    isSwitchModalOpen,
-    setSwitchModalOpen,
+    isLoginModalOpen,
+    setLoginModalOpen,
     lockScreen,
-    initiateSwitchUser,
     logoutToDemo,
     role,
     roleMeta,
-    setRole,
     isSwitchingRole,
     activeModule,
     setActiveModule,
@@ -346,7 +339,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <button
                   type="button"
                   onClick={() => {
-                    void initiateSwitchUser();
+                    setLoginModalOpen(true);
                     onNavigate?.();
                   }}
                   className="flex-1 py-1.5 px-2.5 rounded-full text-[11px] font-semibold vb-btn-secondary inline-flex items-center justify-center gap-1 cursor-pointer"
@@ -564,17 +557,6 @@ export function AppShell({ children }: { children: ReactNode }) {
 
                 <button
                   type="button"
-                  onClick={() => void initiateSwitchUser()}
-                  aria-label="Switch user"
-                  title="Switch active staff user"
-                  className="h-8 px-2.5 rounded-full text-[11px] font-semibold vb-btn-secondary inline-flex items-center gap-1 cursor-pointer"
-                >
-                  <ArrowLeftRight className="w-3.5 h-3.5" strokeWidth={1.75} />
-                  <span>Switch user</span>
-                </button>
-
-                <button
-                  type="button"
                   onClick={() => void logoutToDemo()}
                   aria-label="Logout"
                   title="Log out"
@@ -590,71 +572,26 @@ export function AppShell({ children }: { children: ReactNode }) {
                 </button>
               </div>
 
-              {sessionMode === 'demo' && isDemoModeAllowed && (
-                <>
-                  <div
-                    className="hidden xl:flex items-center gap-1 p-1 rounded-full border"
-                    style={{
-                      backgroundColor: 'var(--vb-bg-elevated)',
-                      borderColor: 'var(--vb-line)',
-                    }}
-                    aria-label="Demo role switcher"
-                  >
-                    {ROLE_ORDER.map((rId) => {
-                      const def = ROLE_DEFINITIONS[rId];
-                      const active = role === rId;
-                      return (
-                        <button
-                          key={rId}
-                          type="button"
-                          onClick={() => setRole(rId)}
-                          className="px-2.5 py-1 rounded-full text-[11px] font-semibold transition-all duration-150 cursor-pointer"
-                          style={{
-                            backgroundColor: active ? 'var(--vb-charcoal)' : 'transparent',
-                            color: active ? '#ffffff' : 'var(--vb-text-muted)',
-                          }}
-                        >
-                          {def.shortLabel}
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  <div className="xl:hidden">
-                    <select
-                      aria-label="Switch demo role"
-                      value={role}
-                      onChange={(e) => setRole(e.target.value as RoleId)}
-                      className="px-3 py-2 rounded-full text-xs font-semibold vb-input cursor-pointer"
-                    >
-                      {ROLE_ORDER.map((rId) => (
-                        <option key={rId} value={rId}>
-                          {ROLE_DEFINITIONS[rId].shortLabel}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </>
-              )}
-
               {/* Circular Dark Icon Quick Actions */}
-              <button
-                type="button"
-                onClick={() => setActiveModule('dashboard')}
-                aria-label="View approval notifications"
-                title={`${pendingForRole} pending approval(s)`}
-                className="relative w-10 h-10 vb-icon-circle inline-flex items-center justify-center cursor-pointer"
-              >
-                <Bell className="w-4 h-4" strokeWidth={1.65} />
-                {pendingForRole > 0 && (
-                  <span
-                    className="absolute -top-0.5 -right-0.5 w-4 h-4 rounded-full text-[9px] font-bold flex items-center justify-center text-white"
-                    style={{ backgroundColor: 'var(--vb-accent-strong)' }}
-                  >
-                    {pendingForRole}
-                  </span>
-                )}
-              </button>
+              {(role === 'admin' || role === 'finance' || role === 'ops') && (
+                <button
+                  type="button"
+                  onClick={() => setActiveModule('dashboard')}
+                  aria-label="View approval notifications"
+                  title={`${pendingForRole} pending approval(s)`}
+                  className="relative w-10 h-10 vb-icon-circle inline-flex items-center justify-center cursor-pointer"
+                >
+                  <Bell className="w-4 h-4" strokeWidth={1.65} />
+                  {pendingForRole > 0 && (
+                    <span
+                      className="absolute -top-0.5 -right-0.5 w-4 h-4 rounded-full text-[9px] font-bold flex items-center justify-center text-white"
+                      style={{ backgroundColor: 'var(--vb-accent-strong)' }}
+                    >
+                      {pendingForRole}
+                    </span>
+                  )}
+                </button>
+              )}
 
               {roleMeta.allowedModules.includes('audit') && (
                 <button
@@ -671,7 +608,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               <button
                 type="button"
                 onClick={() =>
-                  sessionMode === 'live' ? setChangePwdOpen(true) : void initiateSwitchUser()
+                  sessionMode === 'live' ? setChangePwdOpen(true) : setLoginModalOpen(true)
                 }
                 aria-label={sessionMode === 'live' ? 'Change password' : 'Staff Login'}
                 title={sessionMode === 'live' ? 'Change password' : 'Connect Live PostgreSQL'}
@@ -806,8 +743,8 @@ export function AppShell({ children }: { children: ReactNode }) {
 
       <ToastStack toasts={toasts} onDismiss={dismissToast} />
       <LiveLoginModal
-        open={isSwitchModalOpen}
-        onClose={() => setSwitchModalOpen(false)}
+        open={isLoginModalOpen}
+        onClose={() => setLoginModalOpen(false)}
       />
       <ChangePasswordModal open={changePwdOpen} onClose={() => setChangePwdOpen(false)} />
     </div>

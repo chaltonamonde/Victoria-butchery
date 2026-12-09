@@ -31,7 +31,7 @@ const createRunSchema = z.object({
 
 processingRouter.get(
   '/runs',
-  requireRoles(Role.ADMIN, Role.OPS, Role.PROCUREMENT),
+  requireRoles(Role.ADMIN, Role.OPS),
   async (_req, res, next) => {
   try {
     const runs = await prisma.processingRun.findMany({
@@ -50,7 +50,7 @@ processingRouter.get(
 
 processingRouter.post(
   '/runs',
-  requireRoles(Role.ADMIN, Role.OPS, Role.PROCUREMENT),
+  requireRoles(Role.ADMIN, Role.OPS),
   validateBody(createRunSchema),
   async (req, res, next) => {
     try {

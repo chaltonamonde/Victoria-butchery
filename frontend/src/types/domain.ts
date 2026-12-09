@@ -46,6 +46,7 @@ export interface RoleDefinition {
   canViewCompanyProfit: boolean;
   canEditFinance: boolean;
   canEditStockAndOrders: boolean;
+  canEditPurchases?: boolean;
   canApprovePOOver250k: boolean;
   canApproveCreditOverride: boolean;
   canApproveWastageOver15kg: boolean;

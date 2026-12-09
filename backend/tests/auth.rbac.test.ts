@@ -1,6 +1,6 @@
 import { Role } from '@prisma/client';
 import request from 'supertest';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { env } from '../src/config/env.js';
 import { hashPassword, verifyPassword } from '../src/lib/password.js';
 import { hasCapability } from '../src/lib/rbac.js';
@@ -251,9 +251,45 @@ vi.mock('../src/lib/prisma.js', () => {
       ...models,
       branch: { findMany: vi.fn(async () => []) },
       coldRoom: { findMany: vi.fn(async () => []) },
-      product: { findMany: vi.fn(async () => []) },
+      product: {
+        findMany: vi.fn(async () => [
+          {
+            id: 'prod-1',
+            sku: 'BF-RIB-01',
+            name: 'Prime Ribeye',
+            category: 'BEEF',
+            isRawInput: false,
+            unit: 'KG',
+            unitWeightKg: 1,
+            standardCostPerKg: 580,
+            reorderLevelKg: 50,
+            taxCategory: 'EXEMPT',
+            etimsItemCode: 'KE1',
+            imageUrl: '/images/beef-primal.jpg',
+            active: true,
+            tierPrices: [{ tier: 'KEY_SUPERMARKET', priceKes: 890 }],
+          },
+        ]),
+      },
       stockBatch: { findMany: vi.fn(async () => []) },
-      customer: { findMany: vi.fn(async () => []) },
+      customer: {
+        findMany: vi.fn(async () => [
+          {
+            id: 'cust-1',
+            code: 'CLT-001',
+            name: 'Secret Hotel Client',
+            tier: 'CORPORATE_HOTEL',
+            city: 'Nairobi',
+            route: 'R1',
+            branchId: 'br-nakuru-hq',
+            phone: '+254700000001',
+            creditLimitKes: 200000,
+            currentBalanceKes: 45000,
+            overdueDays: 0,
+            active: true,
+          },
+        ]),
+      },
       order: { findMany: vi.fn(async () => []) },
       processingRun: { findMany: vi.fn(async () => []) },
       supplier: { findMany: vi.fn(async () => []) },
@@ -292,14 +328,17 @@ describe('Victoria Butchery Backend — Auth, Revocable Sessions, CSRF, Lock, PI
   const app = createApp();
   let defaultPwdHash = '';
 
-  beforeEach(async () => {
+  beforeAll(async () => {
+    defaultPwdHash = await hashPassword('Victoria#2026!');
+  });
+
+  beforeEach(() => {
     vi.clearAllMocks();
     resetLoginRateLimit();
     queryRawState.error = null;
     store.sessions = [];
     store.trusts = [];
     store.audits = [];
-    defaultPwdHash = await hashPassword('Victoria#2026!');
 
     const hq = {
       id: 'br-nakuru-hq',
@@ -441,7 +480,7 @@ describe('Victoria Butchery Backend — Auth, Revocable Sessions, CSRF, Lock, PI
       .send({ reason: 'manual' });
     expect(withCsrf.status).toBe(200);
     expect(withCsrf.body.session.isLocked).toBe(true);
-  });
+  }, 15000);
 
   it('enforces 401 unauthenticated and strict 403 role boundaries on protected routes', async () => {
     const protectedEndpoints: Array<['get' | 'post', string]> = [
@@ -469,7 +508,9 @@ describe('Victoria Butchery Backend — Auth, Revocable Sessions, CSRF, Lock, PI
     expect((await cashier.agent.get('/api/stock/batches')).status).toBe(403);
     expect((await cashier.agent.get('/api/deliveries')).status).toBe(403);
     expect((await cashier.agent.get('/api/purchases/overview')).status).toBe(403);
+    expect((await cashier.agent.get('/api/approvals')).status).toBe(403);
     expect((await cashier.agent.get('/api/reports/pnl')).status).toBe(403);
+    expect((await cashier.agent.get('/api/reports/audit')).status).toBe(403);
     expect(
       (
         await cashier.agent
@@ -486,6 +527,12 @@ describe('Victoria Butchery Backend — Auth, Revocable Sessions, CSRF, Lock, PI
       ).status
     ).toBe(403);
 
+    const ops = await signInAgent('samuel.kiprop@victoriabutchery.co.ke');
+    expect((await ops.agent.get('/api/reports/audit')).status).toBe(403);
+
+    const fin = await signInAgent('grace.wanjiku@victoriabutchery.co.ke');
+    expect((await fin.agent.get('/api/reports/audit')).status).toBe(403);
+
     const proc = await signInAgent('brian.ochieng@victoriabutchery.co.ke');
     expect((await proc.agent.get('/api/orders')).status).toBe(403);
     expect(
@@ -498,19 +545,56 @@ describe('Victoria Butchery Backend — Auth, Revocable Sessions, CSRF, Lock, PI
     ).toBe(403);
     expect((await proc.agent.get('/api/customers')).status).toBe(403);
     expect((await proc.agent.get('/api/payments')).status).toBe(403);
+    expect((await proc.agent.get('/api/approvals')).status).toBe(403);
+    expect((await proc.agent.get('/api/processing/runs')).status).toBe(403);
+    expect((await proc.agent.get('/api/reports/audit')).status).toBe(403);
+
+    // Catalog overview & bootstrap must strip customers, selling tier prices & costs from Procurement
+    const procCatalog = await proc.agent.get('/api/catalog/overview');
+    expect(procCatalog.status).toBe(200);
+    expect(procCatalog.body.customers).toEqual([]);
+    expect(procCatalog.body.products[0].standardCostPerKg).toBeUndefined();
+    expect(procCatalog.body.products[0].tierPrices).toEqual([]);
+
+    const procBoot = await proc.agent.get('/api/bootstrap');
+    expect(procBoot.status).toBe(200);
+    expect(procBoot.body.customers).toEqual([]);
+    expect(procBoot.body.orders).toEqual([]);
+    expect(procBoot.body.approvals).toEqual([]);
+    expect(procBoot.body.auditLog).toEqual([]);
+    expect(procBoot.body.staffUsers).toEqual([]);
+    expect(procBoot.body.products[0].tierPrices).toEqual([]);
+    expect(procBoot.body.products[0].standardCostPerKg).toBeUndefined();
 
     const admin = await signInAgent('david.kamau@victoriabutchery.co.ke');
     const adminUsers = await admin.agent.get('/api/users');
     expect(adminUsers.status).toBe(200);
     expect(adminUsers.body.users).toHaveLength(5);
-  });
+    expect((await admin.agent.get('/api/reports/audit')).status).toBe(200);
+  }, 15000);
 
-  it('destroys server session on Logout and Switch User so old cookies cannot be replayed', async () => {
+  it('destroys server session on Logout and removes cross-user switching endpoints', async () => {
     const ops = await signInAgent('samuel.kiprop@victoriabutchery.co.ke');
+    expect(ops.loginRes.body.trustedProfiles).toBeUndefined();
+    expect(ops.loginRes.body.user.usingDefaultPassword).toBe(true);
     const oldSessionCookie = `${env.COOKIE_NAME}=${extractCookieValue(ops.cookies, env.COOKIE_NAME)}`;
 
     const beforeLogout = await request(app).get('/api/auth/me').set('Cookie', oldSessionCookie);
     expect(beforeLogout.status).toBe(200);
+    expect(beforeLogout.body.trustedProfiles).toBeUndefined();
+    expect(beforeLogout.body.user.usingDefaultPassword).toBe(true);
+
+    // Cross-user discovery/switch endpoints are completely disabled
+    expect((await request(app).get('/api/auth/device-profiles')).status).toBe(404);
+    const switchRemoved = await ops.agent
+      .post('/api/auth/switch-user')
+      .set('X-CSRF-Token', ops.csrfToken);
+    expect(switchRemoved.status).toBe(404);
+    const pinSwitchRemoved = await ops.agent
+      .post('/api/auth/pin-switch')
+      .set('X-CSRF-Token', ops.csrfToken)
+      .send({ userId: 'usr-admin', pin: '1234' });
+    expect(pinSwitchRemoved.status).toBe(404);
 
     const logoutRes = await ops.agent
       .post('/api/auth/logout')
@@ -521,18 +605,6 @@ describe('Victoria Butchery Backend — Auth, Revocable Sessions, CSRF, Lock, PI
     // Replaying revoked cookie must return 401
     const replayAfterLogout = await request(app).get('/api/auth/me').set('Cookie', oldSessionCookie);
     expect(replayAfterLogout.status).toBe(401);
-
-    // Log in again and trigger Switch User
-    const fin = await signInAgent('grace.wanjiku@victoriabutchery.co.ke');
-    const oldFinCookie = `${env.COOKIE_NAME}=${extractCookieValue(fin.cookies, env.COOKIE_NAME)}`;
-    const switchRes = await fin.agent
-      .post('/api/auth/switch-user')
-      .set('X-CSRF-Token', fin.csrfToken);
-    expect(switchRes.status).toBe(200);
-    expect(switchRes.body.profiles.length).toBeGreaterThan(0);
-
-    const replayAfterSwitch = await request(app).get('/api/auth/me').set('Cookie', oldFinCookie);
-    expect(replayAfterSwitch.status).toBe(401);
   });
 
   it('rejects protected API calls with 423 while manually locked or after 5 idle minutes', async () => {
@@ -575,99 +647,83 @@ describe('Victoria Butchery Backend — Auth, Revocable Sessions, CSRF, Lock, PI
     expect(store.sessions[0].lockedReason).toBe('IDLE_TIMEOUT');
   });
 
-  it('enforces trusted-device PIN setup, quick-switching, 5-failure lockout & daily password rule, and full audit logging', async () => {
-    // 1. Fresh untrusted device cannot PIN switch
-    const untrustedAttempt = await request(app).post('/api/auth/pin-switch').send({
-      userId: 'usr-ops',
-      pin: '1234',
-    });
-    expect(untrustedAttempt.status).toBe(403);
-    expect(untrustedAttempt.body.error.code).toBe('DEVICE_NOT_TRUSTED');
-
-    // 2. Samuel signs in with password on this browser agent -> sets vb_device trust
-    const sharedAgent = request.agent(app);
-    const loginSam = await sharedAgent.post('/api/auth/login').send({
+  it('enforces self-only PIN unlock, 5-failure lockout, start-of-day password rule, and full audit logging', async () => {
+    // 1. Samuel signs in with password -> sets vb_device trust strictly for Samuel's own session
+    const samAgent = request.agent(app);
+    const loginSam = await samAgent.post('/api/auth/login').send({
       email: 'samuel.kiprop@victoriabutchery.co.ke',
       password: 'Victoria#2026!',
     });
     expect(loginSam.status).toBe(200);
-    let samCsrf = loginSam.body.csrfToken as string;
+    const samCsrf = loginSam.body.csrfToken as string;
 
     // Wrong password when setting PIN fails 401
-    const badPinSetup = await sharedAgent
+    const badPinSetup = await samAgent
       .post('/api/auth/pin')
       .set('X-CSRF-Token', samCsrf)
       .send({ currentPassword: 'WrongPassword', newPin: '4829' });
     expect(badPinSetup.status).toBe(401);
 
-    // Correct password hashes & saves PIN
-    const okPinSetup = await sharedAgent
+    // Correct password hashes & saves Samuel's own PIN
+    const okPinSetup = await samAgent
       .post('/api/auth/pin')
       .set('X-CSRF-Token', samCsrf)
       .send({ currentPassword: 'Victoria#2026!', newPin: '4829' });
     expect(okPinSetup.status).toBe(200);
     expect(store.users.find((u) => u.id === 'usr-ops')?.pinHash).not.toBe('4829');
 
-    // 3. Mercy also signs in with password on same shared browser (sending active CSRF token) and sets her PIN
-    const loginMercy = await sharedAgent
-      .post('/api/auth/login')
+    // 2. Lock Samuel's session -> valid PIN unlocks ONLY Samuel's session
+    await samAgent.post('/api/auth/lock').set('X-CSRF-Token', samCsrf).send({ reason: 'manual' });
+    const pinUnlockOk = await samAgent
+      .post('/api/auth/unlock')
       .set('X-CSRF-Token', samCsrf)
-      .send({
-        email: 'mercy.chebet@victoriabutchery.co.ke',
-        password: 'Victoria#2026!',
-      });
-    expect(loginMercy.status).toBe(200);
-    const mercyCsrf = loginMercy.body.csrfToken as string;
-    await sharedAgent
-      .post('/api/auth/pin')
-      .set('X-CSRF-Token', mercyCsrf)
-      .send({ currentPassword: 'Victoria#2026!', newPin: '7741' });
+      .send({ method: 'pin', credential: '4829' });
+    expect(pinUnlockOk.status).toBe(200);
+    expect(pinUnlockOk.body.user.id).toBe('usr-ops');
 
-    // 4. Switch user using Samuel's PIN on the trusted device
-    const switchToSam = await sharedAgent
-      .post('/api/auth/pin-switch')
-      .set('X-CSRF-Token', mercyCsrf)
-      .send({ userId: 'usr-ops', pin: '4829' });
-    expect(switchToSam.status).toBe(200);
-    expect(switchToSam.body.user.id).toBe('usr-ops');
-    samCsrf = switchToSam.body.csrfToken as string;
-
-    // 5. Wrong PIN 5 times locks PIN until password login
+    // 3. Re-lock and enter wrong PIN 5 times -> locks PIN until password verification
+    await samAgent.post('/api/auth/lock').set('X-CSRF-Token', samCsrf).send({ reason: 'manual' });
     for (let i = 1; i <= 4; i += 1) {
-      const failPin = await sharedAgent
-        .post('/api/auth/pin-switch')
+      const failPin = await samAgent
+        .post('/api/auth/unlock')
         .set('X-CSRF-Token', samCsrf)
-        .send({ userId: 'usr-cashier', pin: '0000' });
+        .send({ method: 'pin', credential: '0000' });
       expect(failPin.status).toBe(401);
     }
-    const fifthFail = await sharedAgent
-      .post('/api/auth/pin-switch')
+    const fifthFail = await samAgent
+      .post('/api/auth/unlock')
       .set('X-CSRF-Token', samCsrf)
-      .send({ userId: 'usr-cashier', pin: '0000' });
+      .send({ method: 'pin', credential: '0000' });
     expect(fifthFail.status).toBe(403);
     expect(fifthFail.body.error.code).toBe('PIN_LOCKED_REQUIRE_PASSWORD');
 
-    // Even the real PIN is blocked after 5 failures until password sign-in
-    const blockedValidPin = await sharedAgent
-      .post('/api/auth/pin-switch')
+    // Even the real PIN is blocked after 5 failures until password unlock
+    const blockedValidPin = await samAgent
+      .post('/api/auth/unlock')
       .set('X-CSRF-Token', samCsrf)
-      .send({ userId: 'usr-cashier', pin: '7741' });
+      .send({ method: 'pin', credential: '4829' });
     expect(blockedValidPin.status).toBe(403);
     expect(blockedValidPin.body.error.code).toBe('PIN_LOCKED_REQUIRE_PASSWORD');
 
-    // 6. Start-of-day requirement: yesterday's Nairobi auth requires password for Samuel
+    // Unlocking with password restores both session and trust for today
+    const pwdRestore = await samAgent
+      .post('/api/auth/unlock')
+      .set('X-CSRF-Token', samCsrf)
+      .send({ method: 'password', credential: 'Victoria#2026!' });
+    expect(pwdRestore.status).toBe(200);
+
+    // 4. Start-of-day requirement: yesterday's Nairobi auth requires password for Samuel
     const samTrust = store.trusts.find((t) => t.userId === 'usr-ops')!;
     samTrust.lastPasswordAuthAt = new Date(Date.now() - 25 * 60 * 60 * 1000);
-    await sharedAgent.post('/api/auth/lock').set('X-CSRF-Token', samCsrf).send({ reason: 'manual' });
-    const newDayUnlock = await sharedAgent
+    await samAgent.post('/api/auth/lock').set('X-CSRF-Token', samCsrf).send({ reason: 'manual' });
+    const newDayUnlock = await samAgent
       .post('/api/auth/unlock')
       .set('X-CSRF-Token', samCsrf)
       .send({ method: 'pin', credential: '4829' });
     expect(newDayUnlock.status).toBe(403);
     expect(newDayUnlock.body.error.code).toBe('DAILY_PASSWORD_REQUIRED');
 
-    // Password unlock succeeds and refreshes trust for today
-    const pwdUnlock = await sharedAgent
+    const pwdUnlock = await samAgent
       .post('/api/auth/unlock')
       .set('X-CSRF-Token', samCsrf)
       .send({ method: 'password', credential: 'Victoria#2026!' });
@@ -679,7 +735,7 @@ describe('Victoria Butchery Backend — Auth, Revocable Sessions, CSRF, Lock, PI
       .send({ email: 'nobody@victoriabutchery.co.ke', password: 'WrongPassword1!' });
     expect(unknownLogin.status).toBe(401);
 
-    await sharedAgent.post('/api/auth/logout').set('X-CSRF-Token', samCsrf);
+    await samAgent.post('/api/auth/logout').set('X-CSRF-Token', samCsrf);
 
     const recordedActions = new Set(store.audits.map((a) => String(a.action)));
     expect(recordedActions.has('AUTH_LOGIN')).toBe(true);
@@ -688,9 +744,8 @@ describe('Victoria Butchery Backend — Auth, Revocable Sessions, CSRF, Lock, PI
     expect(recordedActions.has('AUTH_PIN_FAILED')).toBe(true);
     expect(recordedActions.has('AUTH_LOCK')).toBe(true);
     expect(recordedActions.has('AUTH_UNLOCK')).toBe(true);
-    expect(recordedActions.has('AUTH_SWITCH_USER')).toBe(true);
     expect(recordedActions.has('AUTH_LOGOUT')).toBe(true);
-  });
+  }, 15000);
 
   it('rate-limits repeated failed logins, sets no-store headers, blocks default password reuse & returns health', async () => {
     for (let i = 0; i < 8; i += 1) {
@@ -715,9 +770,31 @@ describe('Victoria Butchery Backend — Auth, Revocable Sessions, CSRF, Lock, PI
     expect(reuseRes.status).toBe(400);
     expect(reuseRes.body.error.code).toBe('WEAK_OR_REUSED_PASSWORD');
 
+    // In production mode, default password accounts are blocked from /bootstrap until rotated
+    const mutableEnv = env as { NODE_ENV: 'development' | 'test' | 'production' };
+    const prevEnv = mutableEnv.NODE_ENV;
+    mutableEnv.NODE_ENV = 'production';
+    try {
+      const blockedBoot = await sam.agent.get('/api/bootstrap');
+      expect(blockedBoot.status).toBe(403);
+      expect(blockedBoot.body.error.code).toBe('PASSWORD_ROTATION_REQUIRED');
+
+      const rotated = await sam.agent
+        .patch('/api/auth/password')
+        .set('X-CSRF-Token', sam.csrfToken)
+        .send({ currentPassword: 'Victoria#2026!', newPassword: 'UniquePersonal#2026!' });
+      expect(rotated.status).toBe(200);
+      expect(rotated.body.user.usingDefaultPassword).toBe(false);
+
+      const allowedBoot = await sam.agent.get('/api/bootstrap');
+      expect(allowedBoot.status).toBe(200);
+    } finally {
+      mutableEnv.NODE_ENV = prevEnv;
+    }
+
     queryRawState.error = new Error('DB offline');
     const health = await request(app).get('/api/health');
     expect(health.status).toBe(200);
     expect(health.body.db).toBe('unreachable');
-  });
+  }, 15000);
 });

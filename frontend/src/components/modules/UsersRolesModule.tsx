@@ -230,6 +230,7 @@ export function UsersRolesModule() {
                 <th className="py-3 px-4">Role</th>
                 <th className="py-3 px-4 text-center">View Profit</th>
                 <th className="py-3 px-4 text-center">Edit Stock/Orders</th>
+                <th className="py-3 px-4 text-center">Suppliers/PO/GRN</th>
                 <th className="py-3 px-4 text-center">Approve PO &gt;250k</th>
                 <th className="py-3 px-4 text-center">Credit Overrides</th>
                 <th className="py-3 px-4 text-center">Wastage &gt;15 kg</th>
@@ -242,6 +243,7 @@ export function UsersRolesModule() {
                   {[
                     r.canViewCompanyProfit,
                     r.canEditStockAndOrders,
+                    Boolean(r.canEditPurchases),
                     r.canApprovePOOver250k,
                     r.canApproveCreditOverride,
                     r.canApproveWastageOver15kg,

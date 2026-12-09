@@ -628,22 +628,36 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
     expect(dbState.supplier.payableBalanceKes).toBe(149500);
   });
 
-  it('routes wastage > 15 kg for Ops approval when logged by Procurement and blocks Cashier from credit edits', async () => {
+  it('blocks Procurement from wastage/processing mutations, routes Ops wastage checks, and blocks Cashier from credit edits', async () => {
+    const opsAuth = authHeadersFor(Role.OPS);
     const procAuth = authHeadersFor(Role.PROCUREMENT);
     const cashierAuth = authHeadersFor(Role.CASHIER);
 
-    const wstRes = await request(app)
+    const procWstBlocked = await request(app)
       .post('/api/stock/wastage')
       .set(procAuth)
       .send({
         batchId: 'bat-1',
         quantityKg: 20,
-        reason: 'Door frost spoilage > 15 kg',
+        reason: 'Procurement should not write off cold room stock',
+      });
+    expect(procWstBlocked.status).toBe(403);
+
+    const procProcessingBlocked = await request(app).get('/api/processing/runs').set(procAuth);
+    expect(procProcessingBlocked.status).toBe(403);
+
+    const wstRes = await request(app)
+      .post('/api/stock/wastage')
+      .set(opsAuth)
+      .send({
+        batchId: 'bat-1',
+        quantityKg: 12,
+        reason: 'Trimming spoilage logged by Ops',
       });
 
     expect(wstRes.status).toBe(201);
-    expect(wstRes.body.wastage.status).toBe('PENDING_OPS_APPROVAL');
-    expect(dbState.batch.remainingKg).toBe(200); // not deducted until Ops approves
+    expect(wstRes.body.wastage.status).toBe('APPLIED');
+    expect(dbState.batch.remainingKg).toBe(188);
 
     const cashierLimitTry = await request(app)
       .patch('/api/customers/cust-1/credit-limit')
