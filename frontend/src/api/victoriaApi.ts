@@ -19,6 +19,7 @@ import type {
   OrderStatus,
   PaymentMode,
   PaymentRecord,
+  PnlSummaryReport,
   ProcessingRun,
   Product,
   ProductCategory,
@@ -101,7 +102,7 @@ export interface AuthSessionInfo {
   id: string;
   isLocked: boolean;
   lockedAt: string | null;
-  lockedReason: 'manual' | 'idle' | null;
+  lockedReason: 'MANUAL' | 'IDLE_TIMEOUT' | 'manual' | 'idle' | null;
   lastActivityAt: string;
   expiresAt: string;
 }
@@ -215,6 +216,8 @@ export async function apiRequest<T>(
     } else if (
       res.status === 401 &&
       (code === 'AUTH_REQUIRED' ||
+        code === 'UNAUTHORIZED' ||
+        code === 'SESSION_INVALID' ||
         code === 'SESSION_EXPIRED' ||
         code === 'SESSION_REVOKED' ||
         (!code && !path.startsWith('/auth/')))
@@ -371,6 +374,10 @@ export function mapBootstrapResponse(raw: Record<string, unknown[]>): ApiBootstr
     subtotalKes: Number(o.subtotalKes),
     vatKes: Number(o.vatKes),
     totalKes: Number(o.totalKes),
+    actualCogsKes:
+      o.actualCogsKes !== null && o.actualCogsKes !== undefined
+        ? Number(o.actualCogsKes)
+        : undefined,
     creditFlagReason: o.creditFlagReason ?? undefined,
     overrideApprovedBy: o.overrideApprovedBy ?? undefined,
     etimsControlCode: o.etimsControlCode ?? undefined,
@@ -424,8 +431,11 @@ export function mapBootstrapResponse(raw: Record<string, unknown[]>): ApiBootstr
     createdBy: po.createdByName,
     status: String(po.status).toLowerCase() as PurchaseOrderStatus,
     items: (po.items ?? []).map((i: any) => ({
+      id: i.id,
       productId: i.productId,
       orderedKg: Number(i.orderedKg),
+      receivedKg:
+        i.receivedKg !== null && i.receivedKg !== undefined ? Number(i.receivedKg) : undefined,
       unitCostPerKg: Number(i.unitCostPerKg),
       lineTotalKes: Number(i.lineTotalKes),
     })),
@@ -438,6 +448,7 @@ export function mapBootstrapResponse(raw: Record<string, unknown[]>): ApiBootstr
     id: g.id,
     grnNumber: g.grnNumber,
     poId: g.poId,
+    poItemId: g.poItemId ?? undefined,
     supplierId: g.supplierId,
     coldRoomId: g.coldRoomId,
     receivedAt: g.receivedAt,
@@ -673,6 +684,7 @@ export const victoriaApi = {
     const raw = await apiRequest<Record<string, unknown[]>>('/bootstrap');
     return mapBootstrapResponse(raw);
   },
+  fetchPnlSummary: () => apiRequest<PnlSummaryReport>('/reports/pnl'),
   initiateMpesaStk: (body: {
     customerId: string;
     orderId?: string;
@@ -705,10 +717,13 @@ export const victoriaApi = {
     orderId: string,
     body: { lines: { orderItemId: string; actualWeightKg: number }[]; notes?: string }
   ) =>
-    apiRequest(`/orders/${orderId}/catch-weight`, {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
+    apiRequest<{ order?: unknown; creditOverrideRequired?: boolean }>(
+      `/orders/${orderId}/catch-weight`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }
+    ),
   queryMpesaStkStatus: (stkId: string) =>
     apiRequest(`/payments/mpesa/stk-push/${stkId}/query`, { method: 'POST' }),
   matchMpesaC2b: (
@@ -754,7 +769,12 @@ export const victoriaApi = {
   createPurchaseOrder: (body: unknown) =>
     apiRequest('/purchases/orders', { method: 'POST', body: JSON.stringify(body) }),
   recordGrn: (body: unknown) =>
-    apiRequest('/purchases/grn', { method: 'POST', body: JSON.stringify(body) }),
+    apiRequest<{
+      grn?: unknown;
+      purchaseOrderStatus?: string;
+      approvalRequired?: boolean;
+      message?: string;
+    }>('/purchases/grn', { method: 'POST', body: JSON.stringify(body) }),
   assignDispatch: (body: unknown) =>
     apiRequest('/deliveries', { method: 'POST', body: JSON.stringify(body) }),
   updateDeliveryStatus: (dispatchId: string, status: DeliveryStatus, receiverName?: string) =>
@@ -766,10 +786,13 @@ export const victoriaApi = {
     apiRequest('/payments', { method: 'POST', body: JSON.stringify(body) }),
   createQuickSale: (body: unknown) =>
     apiRequest('/payments/quick-sale', { method: 'POST', body: JSON.stringify(body) }),
-  updateCustomerCreditLimit: (customerId: string, creditLimitKes: number) =>
+  updateCustomerCreditLimit: (customerId: string, creditLimitKes: number, clearOverdue?: boolean) =>
     apiRequest(`/customers/${customerId}/credit-limit`, {
       method: 'PATCH',
-      body: JSON.stringify({ creditLimitKes }),
+      body: JSON.stringify({
+        creditLimitKes,
+        ...(clearOverdue !== undefined ? { clearOverdue } : {}),
+      }),
     }),
   addCustomer: (body: unknown) =>
     apiRequest('/customers', { method: 'POST', body: JSON.stringify(body) }),
@@ -793,10 +816,13 @@ export const victoriaApi = {
       body: JSON.stringify(body),
     }),
   reconcileStockBatch: (batchId: string, body: unknown) =>
-    apiRequest(`/stock/batches/${batchId}/reconcile`, {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
+    apiRequest<{ batch?: unknown; approvalRequired?: boolean; message?: string }>(
+      `/stock/batches/${batchId}/reconcile`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }
+    ),
   recordExpense: (body: unknown) =>
     apiRequest('/reports/expenses', { method: 'POST', body: JSON.stringify(body) }),
   addStaffUser: (body: unknown) =>

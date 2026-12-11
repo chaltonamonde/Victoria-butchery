@@ -149,22 +149,66 @@ export function buildKraEtimsPayload(order: EtimsOrderInput): KraEtimsInvoicePay
 }
 
 export async function submitToEtimsAdapter(payload: KraEtimsInvoicePayload) {
+  const endpoint = `${env.KRA_ETIMS_API_URL.replace(/\/+$/, '')}/saveTrnsSalesOsdc`;
   if (!env.KRA_ETIMS_ENABLED) {
     return {
       submitted: false,
       mode: 'READY_FOR_ACTIVATION' as const,
-      endpoint: `${env.KRA_ETIMS_API_URL}/saveTrnsSalesOsdc`,
+      endpoint,
       controlRef: `ETIMS-READY-${payload.invcNo.slice(-4)}`,
       payload,
     };
   }
 
-  return {
-    submitted: true,
-    mode: 'OSCU_LIVE_HOOK' as const,
-    endpoint: `${env.KRA_ETIMS_API_URL}/saveTrnsSalesOsdc`,
-    controlRef: `KRA-${payload.bhfId}-${payload.invcNo.slice(-4)}`,
-    payload,
-  };
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        tin: env.KRA_ETIMS_TIN,
+        bhfId: env.KRA_ETIMS_BHF_ID,
+      },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+
+    const body = (await res.json().catch(() => ({}))) as {
+      resultCd?: string;
+      resultMsg?: string;
+      data?: { rcptNo?: string | number; intrlData?: string; rcptSign?: string };
+    };
+
+    if (res.ok && (body.resultCd === '000' || body.data?.rcptNo)) {
+      return {
+        submitted: true,
+        mode: 'OSCU_LIVE_TRANSMITTED' as const,
+        endpoint,
+        controlRef: String(body.data?.rcptNo ?? `KRA-${payload.bhfId}-${payload.invcNo.slice(-4)}`),
+        etimsResponse: body,
+        payload,
+      };
+    }
+
+    return {
+      submitted: false,
+      mode: 'OSCU_SUBMISSION_FAILED' as const,
+      endpoint,
+      controlRef: `ETIMS-RETRY-${payload.invcNo.slice(-4)}`,
+      error: body.resultMsg || `eTIMS HTTP ${res.status}`,
+      payload,
+    };
+  } catch (err) {
+    return {
+      submitted: false,
+      mode: 'OSCU_UNREACHABLE' as const,
+      endpoint,
+      controlRef: `ETIMS-OFFLINE-${payload.invcNo.slice(-4)}`,
+      error: err instanceof Error ? err.message : 'Unable to reach KRA eTIMS endpoint',
+      payload,
+    };
+  }
 }
 

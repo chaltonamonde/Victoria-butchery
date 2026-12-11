@@ -39,8 +39,8 @@ export function formatNairobiTime(iso: string): string {
 
 export function daysUntil(dateStr: string): number {
   const target = new Date(`${dateStr}T23:59:59+03:00`).getTime();
-  const now = new Date('2026-12-07T13:30:00+03:00').getTime();
-  return Math.ceil((target - now) / (1000 * 60 * 60 * 24));
+  if (Number.isNaN(target)) return 0;
+  return Math.ceil((target - Date.now()) / (1000 * 60 * 60 * 24));
 }
 
 export const TIER_LABELS: Record<CustomerTier, string> = {
@@ -70,10 +70,11 @@ export const ORDER_STATUS_META: Record<
 
 export const PO_STATUS_META: Record<
   PurchaseOrderStatus,
-  { label: string; tone: 'success' | 'warning' | 'danger' | 'gold' }
+  { label: string; tone: 'success' | 'warning' | 'danger' | 'info' | 'gold' }
 > = {
   pending_finance_approval: { label: 'Pending Finance (>KSh 250k)', tone: 'warning' },
   approved: { label: 'Approved for Delivery', tone: 'gold' },
+  partially_received: { label: 'Partially Received', tone: 'info' },
   received: { label: 'Received (GRN Logged)', tone: 'success' },
   rejected: { label: 'Rejected', tone: 'danger' },
 };

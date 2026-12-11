@@ -47,14 +47,32 @@ export function errorHandler(
     return;
   }
 
-  // Handle Prisma unique / not-found error codes cleanly without hard crash
+  // Handle Prisma unique / FK / length / not-found error codes cleanly without hard crash
   if (typeof err === 'object' && err !== null && 'code' in err) {
     const code = String((err as { code: unknown }).code);
     if (code === 'P2002') {
       res.status(409).json({
         error: {
           code: 'DUPLICATE_RECORD',
-          message: 'A record with that unique value already exists.',
+          message: 'A record with that unique value or reference code already exists.',
+        },
+      });
+      return;
+    }
+    if (code === 'P2003') {
+      res.status(400).json({
+        error: {
+          code: 'INVALID_REFERENCE',
+          message: 'Referenced branch, customer, product, supplier, or cold room does not exist.',
+        },
+      });
+      return;
+    }
+    if (code === 'P2000') {
+      res.status(400).json({
+        error: {
+          code: 'VALUE_TOO_LONG',
+          message: 'One or more input fields exceed the allowed database column length.',
         },
       });
       return;

@@ -29,6 +29,7 @@ export function UsersRolesModule() {
   const [branchId, setBranchId] = useState('');
   const effectiveBranchId = resolveOptionId(branchId, branches);
   const [formError, setFormError] = useState<string | null>(null);
+  const [addBusy, setAddBusy] = useState(false);
 
   const [resetTarget, setResetTarget] = useState<StaffUser | null>(null);
   const [resetPwd, setResetPwd] = useState('');
@@ -55,18 +56,24 @@ export function UsersRolesModule() {
     }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (addBusy) return;
     setFormError(null);
-    const res = addStaffUser({ name, email, phone, password: password || undefined, role: userRole, branchId: effectiveBranchId });
-    if (!res.ok) {
-      setFormError(res.message);
-      return;
+    setAddBusy(true);
+    try {
+      const res = await addStaffUser({ name, email, phone, password: password || undefined, role: userRole, branchId: effectiveBranchId });
+      if (!res.ok) {
+        setFormError(res.message);
+        return;
+      }
+      setAddOpen(false);
+      setName('');
+      setEmail('');
+      setPassword('');
+    } finally {
+      setAddBusy(false);
     }
-    setAddOpen(false);
-    setName('');
-    setEmail('');
-    setPassword('');
   };
 
   const rolesList = Object.values(ROLE_DEFINITIONS);
@@ -91,7 +98,7 @@ export function UsersRolesModule() {
               Staff Logins, Passwords &amp; Permissions
             </h2>
             <p className="text-xs mt-0.5" style={{ color: 'var(--vb-text-muted)' }}>
-              Purchases over KSh 250,000 need Finance approval, wastage over 15 kg needs Ops approval, and accounts over 30 days overdue are blocked automatically.
+              Purchases over KSh 250,000, wastage over 15 kg, and upward stock gains need Finance/Admin approval, while accounts over 30 days overdue with unpaid balances are blocked automatically.
             </p>
           </div>
         </div>
@@ -113,7 +120,7 @@ export function UsersRolesModule() {
       {/* Active Staff Roster */}
       <section className="vb-card rounded-2xl overflow-hidden">
         <div className="px-5 py-4 border-b flex items-center justify-between" style={{ borderColor: 'var(--vb-line)' }}>
-          <h3 className="font-display text-lg font-semibold">Victoria Butchery Staff Directory</h3>
+          <h3 className="font-display text-lg font-semibold">Victoria Butcheries Limited Staff Directory</h3>
           <StatusPill label={`${staffUsers.filter((u) => u.active).length} Active`} tone="success" />
         </div>
         <div className="overflow-x-auto">
@@ -195,7 +202,7 @@ export function UsersRolesModule() {
                       <button
                         type="button"
                         disabled={role !== 'admin'}
-                        onClick={() => toggleStaffActive(u.id)}
+                        onClick={() => void toggleStaffActive(u.id)}
                         className="px-3 py-1 rounded-lg border text-xs font-semibold cursor-pointer disabled:opacity-40"
                         style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-text-muted)' }}
                       >
@@ -402,10 +409,11 @@ export function UsersRolesModule() {
             </button>
             <button
               type="submit"
-              className="px-5 py-2 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
+              disabled={addBusy}
+              className="px-5 py-2 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
               <UserCheck className="w-3.5 h-3.5" />
-              Create Staff User
+              {addBusy ? 'Creating...' : 'Create Staff User'}
             </button>
           </div>
         </form>

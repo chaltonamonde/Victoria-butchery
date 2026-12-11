@@ -8,6 +8,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { writeAuditLog } from '../lib/audit.js';
 import { prisma } from '../lib/prisma.js';
+import { lockBatchesForUpdate, nextOrderNumber, nextReceiptNumber } from '../lib/sequences.js';
 import { requireAuth, requireCapability } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { validateBody } from '../middleware/validate.js';
@@ -67,15 +68,39 @@ paymentsRouter.post(
       const input = req.body as z.infer<typeof recordPaymentSchema>;
 
       const result = await prisma.$transaction(async (tx) => {
+        const methodEnum = input.method as PaymentMode;
+        const normalizedRef = input.referenceCode.trim().toUpperCase();
+
+        if (typeof tx.paymentRecord?.findFirst === 'function') {
+          const existingRef = await tx.paymentRecord.findFirst({
+            where: { method: methodEnum, referenceCode: normalizedRef },
+          });
+          if (existingRef) {
+            throw new AppError(
+              409,
+              'DUPLICATE_PAYMENT_REFERENCE',
+              `Payment reference ${normalizedRef} already exists for ${input.method} (${existingRef.receiptNumber}).`
+            );
+          }
+        }
+
         const customer = await tx.customer.findUniqueOrThrow({
           where: { id: input.customerId },
         });
-        const oldBal = Number(customer.currentBalanceKes);
-        const newBal = Math.max(0, Number((oldBal - input.amountKes).toFixed(2)));
-        const clearedArrears = newBal <= 0 || input.amountKes >= oldBal * 0.5;
+        if (input.orderId && typeof tx.order?.findUnique === 'function') {
+          const linkedOrder = await tx.order.findUnique({ where: { id: input.orderId } });
+          if (!linkedOrder || linkedOrder.customerId !== customer.id) {
+            throw new AppError(400, 'ORDER_CUSTOMER_MISMATCH', 'Selected order does not belong to this customer.');
+          }
+        }
 
-        const count = await tx.paymentRecord.count();
-        const receiptNumber = `VB-RCP-2026-${String(1107 + count).padStart(4, '0')}`;
+        const oldBal = Number(customer.currentBalanceKes);
+        // Q1 policy: overpayments persist as prepaid credit (negative currentBalanceKes);
+        // overdue lock clears only when debt reaches KSh 0 or below.
+        const newBal = Number((oldBal - input.amountKes).toFixed(2));
+        const clearedArrears = newBal <= 0;
+
+        const receiptNumber = await nextReceiptNumber(tx);
 
         const payment = await tx.paymentRecord.create({
           data: {
@@ -83,8 +108,8 @@ paymentsRouter.post(
             customerId: customer.id,
             orderId: input.orderId || undefined,
             amountKes: input.amountKes,
-            method: input.method as PaymentMode,
-            referenceCode: input.referenceCode.trim().toUpperCase(),
+            method: methodEnum,
+            referenceCode: normalizedRef,
             paymentType: 'account_settlement',
             recordedById: actor.sub,
             note: input.note?.trim(),
@@ -141,6 +166,22 @@ paymentsRouter.post(
       const input = req.body as z.infer<typeof quickSaleSchema>;
 
       const result = await prisma.$transaction(async (tx) => {
+        const methodEnum = input.method as PaymentMode;
+        const normalizedRef = input.referenceCode.trim().toUpperCase();
+
+        if (typeof tx.paymentRecord?.findFirst === 'function') {
+          const existingRef = await tx.paymentRecord.findFirst({
+            where: { method: methodEnum, referenceCode: normalizedRef },
+          });
+          if (existingRef) {
+            throw new AppError(
+              409,
+              'DUPLICATE_PAYMENT_REFERENCE',
+              `Payment reference ${normalizedRef} was already used on ${existingRef.receiptNumber}.`
+            );
+          }
+        }
+
         const customer = await tx.customer.findUniqueOrThrow({
           where: { id: input.customerId },
         });
@@ -156,6 +197,7 @@ paymentsRouter.post(
         }[] = [];
 
         const summaryParts: string[] = [];
+        let actualCogsKes = 0;
 
         for (const line of input.lines) {
           const product = await tx.product.findUniqueOrThrow({
@@ -168,6 +210,7 @@ paymentsRouter.post(
           }
 
           const neededKg = Number((line.quantityUnits * Number(product.unitWeightKg)).toFixed(3));
+          await lockBatchesForUpdate(tx, { productId: product.id });
           const batches = await tx.stockBatch.findMany({
             where: { productId: product.id, remainingKg: { gt: 0 } },
             orderBy: { expiryDate: 'asc' },
@@ -190,6 +233,7 @@ paymentsRouter.post(
             const avail = Number(batch.remainingKg) - Number(batch.reservedKg);
             if (avail <= 0) continue;
             const take = Math.min(avail, toDeduct);
+            actualCogsKes += take * Number(batch.unitCostPerKg ?? product.standardCostPerKg ?? 0);
             await tx.stockBatch.update({
               where: { id: batch.id },
               data: { remainingKg: Number((Number(batch.remainingKg) - take).toFixed(3)) },
@@ -220,10 +264,8 @@ paymentsRouter.post(
         const vatKes = Number(orderItemsData.reduce((s, i) => s + i.vatKes, 0).toFixed(2));
         const totalKes = Number((subtotalKes + vatKes).toFixed(2));
 
-        const ordCount = await tx.order.count();
-        const payCount = await tx.paymentRecord.count();
-        const orderNumber = `VB-POS-2026-${String(421 + ordCount).padStart(4, '0')}`;
-        const receiptNumber = `VB-RCP-2026-${String(1107 + payCount).padStart(4, '0')}`;
+        const orderNumber = await nextOrderNumber(tx, 'VB-POS-2026');
+        const receiptNumber = await nextReceiptNumber(tx);
 
         const order = await tx.order.create({
           data: {
@@ -232,11 +274,12 @@ paymentsRouter.post(
             branchId: input.branchId,
             createdById: actor.sub,
             status: OrderStatus.DELIVERED,
-            paymentMode: input.method as PaymentMode,
+            paymentMode: methodEnum,
             deliveryDate: new Date(),
             subtotalKes,
             vatKes,
             totalKes,
+            actualCogsKes: Number(actualCogsKes.toFixed(2)),
             etimsControlCode: `ETIMS-PENDING-${orderNumber.slice(-4)}`,
             notes: `Quick counter sale paid via ${input.method} (${receiptNumber}).`,
             items: { create: orderItemsData },
@@ -249,8 +292,8 @@ paymentsRouter.post(
             customerId: customer.id,
             orderId: order.id,
             amountKes: totalKes,
-            method: input.method as PaymentMode,
-            referenceCode: input.referenceCode.trim().toUpperCase(),
+            method: methodEnum,
+            referenceCode: normalizedRef,
             paymentType: 'quick_sale',
             recordedById: actor.sub,
             note: `Quick counter sale ${orderNumber}`,

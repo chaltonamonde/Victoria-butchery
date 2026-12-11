@@ -48,9 +48,11 @@ export function CatalogProductModal({ product, onClose }: CatalogProductModalPro
     product?.tierPrices.small_butchery || 720
   );
   const [formError, setFormError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
-  const handleSubmit = (e: FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (busy) return;
     setFormError(null);
 
     if (!roleMeta.canEditFinance) {
@@ -78,17 +80,22 @@ export function CatalogProductModal({ product, onClose }: CatalogProductModalPro
     };
 
     if (isEdit && product) {
-      const res = updateProductPrices({
-        productId: product.id,
-        standardCostPerKg,
-        reorderLevelKg,
-        tierPrices,
-      });
-      if (!res.ok) {
-        setFormError(res.message);
-        return;
+      setBusy(true);
+      try {
+        const res = await updateProductPrices({
+          productId: product.id,
+          standardCostPerKg,
+          reorderLevelKg,
+          tierPrices,
+        });
+        if (!res.ok) {
+          setFormError(res.message);
+          return;
+        }
+        onClose();
+      } finally {
+        setBusy(false);
       }
-      onClose();
       return;
     }
 
@@ -101,24 +108,29 @@ export function CatalogProductModal({ product, onClose }: CatalogProductModalPro
       return;
     }
 
-    const res = addProduct({
-      sku,
-      name,
-      category,
-      isRawInput,
-      unit,
-      unitWeightKg,
-      standardCostPerKg,
-      reorderLevelKg,
-      taxCategory,
-      etimsItemCode,
-      tierPrices,
-    });
-    if (!res.ok) {
-      setFormError(res.message);
-      return;
+    setBusy(true);
+    try {
+      const res = await addProduct({
+        sku,
+        name,
+        category,
+        isRawInput,
+        unit,
+        unitWeightKg,
+        standardCostPerKg,
+        reorderLevelKg,
+        taxCategory,
+        etimsItemCode,
+        tierPrices,
+      });
+      if (!res.ok) {
+        setFormError(res.message);
+        return;
+      }
+      onClose();
+    } finally {
+      setBusy(false);
     }
-    onClose();
   };
 
   return (
@@ -364,9 +376,10 @@ export function CatalogProductModal({ product, onClose }: CatalogProductModalPro
           </button>
           <button
             type="submit"
-            className="px-5 py-2 text-xs vb-btn-primary cursor-pointer"
+            disabled={busy}
+            className="px-5 py-2 text-xs vb-btn-primary cursor-pointer disabled:opacity-50"
           >
-            {isEdit ? 'Save Tier Prices' : 'Create Meat Cut'}
+            {busy ? 'Saving...' : isEdit ? 'Save Tier Prices' : 'Create Meat Cut'}
           </button>
         </div>
       </form>

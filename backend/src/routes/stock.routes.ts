@@ -1,4 +1,4 @@
-import { ApprovalStatus, ApprovalType, Role, WastageStatus } from '@prisma/client';
+import { ApprovalStatus, ApprovalType, LedgerEntryType, Role, WastageStatus } from '@prisma/client';
 import { Router } from 'express';
 import { z } from 'zod';
 import { env } from '../config/env.js';
@@ -6,6 +6,7 @@ import { writeAuditLog } from '../lib/audit.js';
 import { isColdRoomExcursion } from '../lib/domainRules.js';
 import { prisma } from '../lib/prisma.js';
 import { hasCapability } from '../lib/rbac.js';
+import { lockBatchesForUpdate, nextWastageCode } from '../lib/sequences.js';
 import { requireAuth, requireCapability, requireRoles } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { validateBody } from '../middleware/validate.js';
@@ -81,6 +82,7 @@ stockRouter.post(
       const { batchId, quantityKg, reason } = req.body as z.infer<typeof wastageSchema>;
 
       const result = await prisma.$transaction(async (tx) => {
+        await lockBatchesForUpdate(tx, { batchId });
         const batch = await tx.stockBatch.findUniqueOrThrow({
           where: { id: batchId },
           include: { product: true },
@@ -94,20 +96,31 @@ stockRouter.post(
           );
         }
 
-        const needsOpsApproval =
+        const needsFinanceApproval =
           quantityKg > env.APPROVAL_WASTAGE_THRESHOLD_KG &&
           !hasCapability(actor.role, 'canApproveWastageOver15kg');
 
-        const existingCount = await tx.wastageAdjustment.count();
-        const code = `WST-2026-${String(45 + existingCount).padStart(3, '0')}`;
+        const code = await nextWastageCode(tx);
 
-        if (!needsOpsApproval) {
+        if (!needsFinanceApproval) {
           await tx.stockBatch.update({
             where: { id: batch.id },
             data: {
               remainingKg: Number((Number(batch.remainingKg) - quantityKg).toFixed(3)),
             },
           });
+
+          if (typeof tx.financialLedgerEntry?.create === 'function') {
+            await tx.financialLedgerEntry.create({
+              data: {
+                entryType: LedgerEntryType.WASTAGE_WRITE_OFF,
+                referenceCode: code,
+                amountKes: Math.round(quantityKg * Number(batch.unitCostPerKg ?? 0)),
+                branchId: batch.branchId,
+                note: `Wastage write-off ${code} (${quantityKg} kg): ${reason.trim()}`,
+              },
+            });
+          }
         }
 
         const wastage = await tx.wastageAdjustment.create({
@@ -119,26 +132,26 @@ stockRouter.post(
             quantityKg,
             reason: reason.trim(),
             reportedByName: actor.name,
-            status: needsOpsApproval
+            status: needsFinanceApproval
               ? WastageStatus.PENDING_OPS_APPROVAL
               : WastageStatus.APPLIED,
-            approvedByName: needsOpsApproval
+            approvedByName: needsFinanceApproval
               ? undefined
               : quantityKg > env.APPROVAL_WASTAGE_THRESHOLD_KG
-                ? `${actor.name} (Ops/Admin)`
+                ? `${actor.name} (Finance/Admin)`
                 : `Auto-applied (<=${env.APPROVAL_WASTAGE_THRESHOLD_KG} kg)`,
           },
         });
 
-        if (needsOpsApproval) {
+        if (needsFinanceApproval) {
           await tx.approvalRequest.create({
             data: {
               type: ApprovalType.WASTAGE_OVER_15KG,
               title: `Wastage Write-off — ${batch.product.name}`,
-              subtitle: `${reason.trim()} (>${env.APPROVAL_WASTAGE_THRESHOLD_KG} kg requires Ops Manager)`,
+              subtitle: `${reason.trim()} (>${env.APPROVAL_WASTAGE_THRESHOLD_KG} kg requires Finance/Admin dual-control)`,
               metricBadge: `${quantityKg} kg`,
               requestedByName: actor.name,
-              requiredRole: Role.OPS,
+              requiredRole: Role.FINANCE,
               status: ApprovalStatus.PENDING,
               referenceId: wastage.id,
               proposedAmount: quantityKg,
@@ -151,11 +164,11 @@ stockRouter.post(
           actorRole: actor.role,
           actorName: actor.name,
           module: 'stock',
-          action: needsOpsApproval ? 'WASTAGE_APPROVAL_REQUESTED' : 'WASTAGE_APPLIED',
+          action: needsFinanceApproval ? 'WASTAGE_APPROVAL_REQUESTED' : 'WASTAGE_APPLIED',
           summary: `${code}: ${quantityKg} kg on ${batch.batchCode} (${reason.trim()}).`,
           oldValue: `Remaining ${Number(batch.remainingKg)} kg`,
-          newValue: needsOpsApproval
-            ? `Pending Ops (${quantityKg} kg)`
+          newValue: needsFinanceApproval
+            ? `Pending Finance/Admin (${quantityKg} kg)`
             : `Remaining ${(Number(batch.remainingKg) - quantityKg).toFixed(1)} kg`,
         });
 
@@ -292,7 +305,8 @@ stockRouter.post(
         );
       }
 
-      const batch = await prisma.$transaction(async (tx) => {
+      const reconcileOutcome = await prisma.$transaction(async (tx) => {
+        await lockBatchesForUpdate(tx, { batchId: id });
         const existing = await tx.stockBatch.findUniqueOrThrow({
           where: { id },
           include: { product: true, coldRoom: true },
@@ -308,6 +322,7 @@ stockRouter.post(
         const oldKg = Number(existing.remainingKg);
         const reservedKg = Number(existing.reservedKg);
         let nextRemainingKg = oldKg;
+        let deltaKg = 0;
 
         if (input.countedRemainingKg !== undefined) {
           if (input.countedRemainingKg < reservedKg) {
@@ -317,7 +332,7 @@ stockRouter.post(
               `Counted stock (${input.countedRemainingKg.toFixed(1)} kg) cannot be below reserved allocation (${reservedKg.toFixed(1)} kg).`
             );
           }
-          const deltaKg = Number((input.countedRemainingKg - oldKg).toFixed(3));
+          deltaKg = Number((input.countedRemainingKg - oldKg).toFixed(3));
           if (
             deltaKg < -env.APPROVAL_WASTAGE_THRESHOLD_KG &&
             !hasCapability(actor.role, 'canApproveWastageOver15kg')
@@ -325,9 +340,47 @@ stockRouter.post(
             throw new AppError(
               403,
               'WASTAGE_APPROVAL_REQUIRED',
-              `Negative variance (${Math.abs(deltaKg).toFixed(1)} kg) exceeds ${env.APPROVAL_WASTAGE_THRESHOLD_KG} kg limit; submit via Record Wastage for Ops approval.`
+              `Negative variance (${Math.abs(deltaKg).toFixed(1)} kg) exceeds ${env.APPROVAL_WASTAGE_THRESHOLD_KG} kg limit; submit via Record Wastage for Finance/Admin dual-control.`
             );
           }
+
+          if (deltaKg > 0.001 && !hasCapability(actor.role, 'canEditFinance')) {
+            await tx.approvalRequest.create({
+              data: {
+                type: ApprovalType.STOCK_RECONCILE_GAIN,
+                title: `Stock Gain Verification (+${deltaKg.toFixed(1)} kg) — ${existing.batchCode}`,
+                subtitle: `${existing.product.name}: ${oldKg.toFixed(1)} -> ${input.countedRemainingKg.toFixed(1)} kg (${input.reason.trim()})`,
+                metricBadge: `+${deltaKg.toFixed(1)} kg`,
+                requestedByName: actor.name,
+                requiredRole: Role.FINANCE,
+                status: ApprovalStatus.PENDING,
+                referenceId: existing.id,
+                proposedAmount: deltaKg,
+                metadata: {
+                  batchId: existing.id,
+                  targetColdRoomId: targetColdRoom.id,
+                  countedRemainingKg: Number(input.countedRemainingKg.toFixed(3)),
+                  oldKg,
+                  deltaKg,
+                  reason: input.reason.trim(),
+                },
+              },
+            });
+
+            await writeAuditLog(tx, {
+              actorId: actor.sub,
+              actorRole: actor.role,
+              actorName: actor.name,
+              module: 'stock',
+              action: 'STOCK_RECONCILE_GAIN_REQUESTED',
+              summary: `Requested Finance/Admin sign-off to add +${deltaKg.toFixed(1)} kg to ${existing.batchCode} (${input.reason.trim()}).`,
+              oldValue: `${oldKg.toFixed(1)} kg`,
+              newValue: `Pending +${deltaKg.toFixed(1)} kg -> ${input.countedRemainingKg.toFixed(1)} kg`,
+            });
+
+            return { approvalRequired: true as const, batch: existing };
+          }
+
           nextRemainingKg = Number(input.countedRemainingKg.toFixed(3));
         }
 
@@ -340,6 +393,22 @@ stockRouter.post(
           },
         });
 
+        if (Math.abs(deltaKg) > 0.001 && typeof tx.financialLedgerEntry?.create === 'function') {
+          const amountKes = Math.round(Math.abs(deltaKg) * Number(existing.unitCostPerKg ?? 0));
+          await tx.financialLedgerEntry.create({
+            data: {
+              entryType:
+                deltaKg > 0
+                  ? LedgerEntryType.STOCK_RECONCILIATION_GAIN
+                  : LedgerEntryType.STOCK_RECONCILIATION_LOSS,
+              referenceCode: existing.batchCode,
+              amountKes,
+              branchId: targetColdRoom.branchId,
+              note: `Physical reconcile ${existing.batchCode} (${deltaKg > 0 ? '+' : ''}${deltaKg.toFixed(2)} kg): ${input.reason.trim()}`,
+            },
+          });
+        }
+
         await writeAuditLog(tx, {
           actorId: actor.sub,
           actorRole: actor.role,
@@ -351,10 +420,19 @@ stockRouter.post(
           newValue: `${targetColdRoom.name} · ${nextRemainingKg.toFixed(1)} kg`,
         });
 
-        return updated;
+        return { approvalRequired: false as const, batch: updated };
       });
 
-      res.json({ batch });
+      if (reconcileOutcome.approvalRequired) {
+        res.status(202).json({
+          approvalRequired: true,
+          batch: reconcileOutcome.batch,
+          message: 'Upward stock adjustment queued for Finance/Admin approval.',
+        });
+        return;
+      }
+
+      res.json({ batch: reconcileOutcome.batch });
     } catch (err) {
       next(err);
     }

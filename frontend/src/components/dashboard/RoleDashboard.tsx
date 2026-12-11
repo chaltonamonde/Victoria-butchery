@@ -89,6 +89,8 @@ export function RoleDashboard() {
     purchaseOrders,
     approvals,
     auditLog,
+    wastageAdjustments,
+    pnlSummary,
     resolveApproval,
     setActiveModule,
     openDocument,
@@ -118,17 +120,59 @@ export function RoleDashboard() {
       ? processingRuns.reduce((s, r) => s + r.yieldPercent, 0) / processingRuns.length
       : coldFillPct;
 
-  // Simulated branch P&L breakdown (strictly visible only to Finance & Admin)
-  const branchPnl = useMemo(
-    () => [
-      { name: 'Nakuru Plant & Flagship', revKes: 1985000, marginPct: 24.8 },
-      { name: 'Nairobi CBD & Kilimani', revKes: 2420000, marginPct: 22.1 },
-      { name: 'Mombasa Coastal Hub', revKes: 1180000, marginPct: 20.4 },
-      { name: 'Kisumu & Eldoret Depots', revKes: 940000, marginPct: 19.6 },
-    ],
-    []
-  );
-  const companyGrossProfitKes = 1482400;
+  // Live branch P&L breakdown & gross profit (strictly visible only to Finance & Admin)
+  const { branchPnl, companyGrossProfitKes, companyGrossMarginPct } = useMemo(() => {
+    if (pnlSummary) {
+      const sorted = [...pnlSummary.branchBreakdown].sort((a, b) => b.revKes - a.revKes);
+      const rev = pnlSummary.totalRevenueKes;
+      const gp = pnlSummary.grossProfitKes;
+      const pct = rev > 0 ? Number(((gp / rev) * 100).toFixed(1)) : 0;
+      return {
+        branchPnl: sorted,
+        companyGrossProfitKes: gp,
+        companyGrossMarginPct: pct,
+      };
+    }
+
+    const activeOrders = orders.filter((o) => o.status !== 'cancelled');
+    let totalRev = 0;
+    let totalCogs = 0;
+    const perBranch = branches.map((b) => {
+      const brOrders = activeOrders.filter((o) => o.branchId === b.id);
+      const revKes = brOrders.reduce((s, o) => s + o.subtotalKes, 0);
+      const cogsKes = brOrders.reduce(
+        (s, o) =>
+          s +
+          (o.actualCogsKes !== undefined && o.actualCogsKes > 0
+            ? o.actualCogsKes
+            : o.items.reduce(
+                (x, i) => x + i.weightKg * (getProduct(i.productId)?.standardCostPerKg ?? 600),
+                0
+              )),
+        0
+      );
+      totalRev += revKes;
+      totalCogs += cogsKes;
+      const marginPct = revKes > 0 ? Number((((revKes - cogsKes) / revKes) * 100).toFixed(1)) : 0;
+      return { id: b.id, name: b.name, revKes: Math.round(revKes), marginPct };
+    });
+
+    const wastageLoss = wastageAdjustments
+      .filter((w) => w.status === 'applied')
+      .reduce((sum, w) => {
+        const batch = stockBatches.find((b) => b.id === w.batchId);
+        const unitCost = batch?.unitCostPerKg ?? getProduct(w.productId)?.standardCostPerKg ?? 0;
+        return sum + Math.round(w.quantityKg * unitCost);
+      }, 0);
+
+    const gp = Math.round(totalRev - totalCogs - wastageLoss);
+    const pct = totalRev > 0 ? Number(((gp / totalRev) * 100).toFixed(1)) : 0;
+    return {
+      branchPnl: perBranch.sort((a, b) => b.revKes - a.revKes),
+      companyGrossProfitKes: gp,
+      companyGrossMarginPct: pct,
+    };
+  }, [branches, getProduct, orders, pnlSummary, stockBatches, wastageAdjustments]);
 
   const expiringBatches = stockBatches.filter(
     (b) => daysUntil(b.expiryDate) <= 4 && b.remainingKg > 0
@@ -199,7 +243,7 @@ export function RoleDashboard() {
           label: role === 'admin' ? 'Company Gross Profit (MTD)' : 'Net Gross Margin (MTD)',
           value: companyGrossProfitKes,
           format: (v: number) => formatKes(v),
-          sub: '22.7% avg across Nakuru & 4 hubs',
+          sub: `${companyGrossMarginPct}% avg across Nakuru & ${Math.max(1, branches.length - 1)} hubs`,
           icon: TrendingUp,
           chart: 'bar' as const,
         },
@@ -207,7 +251,7 @@ export function RoleDashboard() {
           label: 'Customer Receivables',
           value: totalReceivablesKes,
           format: (v: number) => formatKes(v),
-          sub: `${customers.filter((c) => c.overdueDays > 30).length} account >30d locked`,
+          sub: `${customers.filter((c) => c.overdueDays > 30 && c.currentBalance > 0).length} account >30d locked`,
           icon: Wallet,
           chart: 'dot' as const,
         },
@@ -319,7 +363,7 @@ export function RoleDashboard() {
       },
       {
         label: 'Overdue Locked Accounts',
-        value: customers.filter((c) => c.overdueDays > 30).length,
+        value: customers.filter((c) => c.overdueDays > 30 && c.currentBalance > 0).length,
         format: (v: number) => `${Math.round(v)} Locked`,
         sub: '>30d overdue — M-Pesa/Cash only',
         icon: Lock,
@@ -1049,7 +1093,7 @@ export function RoleDashboard() {
             >
               <img
                 src="/images/nakuru-plant.jpg"
-                alt="Victoria Butchery Nakuru Central Cold Hub"
+                alt="Victoria Butcheries Limited Nakuru Central Cold Hub"
                 className="absolute inset-0 w-full h-full object-cover opacity-12 pointer-events-none"
               />
 
@@ -1239,7 +1283,7 @@ export function RoleDashboard() {
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
         {/* Left 7 cols */}
         <div className="xl:col-span-7 space-y-5">
-          {(role === 'admin' || role === 'finance' || role === 'ops') && (
+          {(role === 'admin' || role === 'finance' || myPendingApprovals.length > 0) && (
             <section id="dashboard-approvals" className="vb-card rounded-[20px] p-5">
               <div className="flex items-center justify-between gap-3 mb-4">
                 <div className="flex items-center gap-2.5">
@@ -1250,10 +1294,10 @@ export function RoleDashboard() {
                     <h3 className="text-[15px] font-bold tracking-tight">Waiting for Approval</h3>
                     <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
                       {role === 'finance'
-                        ? 'Supplier orders over KSh 250k & customer credit overrides'
+                        ? 'Supplier orders > KSh 250k, credit overrides, wastage > 15 kg & stock gains'
                         : role === 'ops'
-                          ? 'Cold-room wastage write-offs over 15 kg'
-                          : 'Supplier orders over KSh 250k, customer credit overrides, and wastage over 15 kg'}
+                          ? 'Operations items routed for review'
+                          : 'Supplier orders > KSh 250k, credit overrides, wastage > 15 kg & stock gains'}
                     </p>
                   </div>
                 </div>
@@ -1297,7 +1341,7 @@ export function RoleDashboard() {
                       <div className="flex items-center gap-2 shrink-0">
                         <button
                           type="button"
-                          onClick={() => resolveApproval(req.id, 'approved')}
+                          onClick={() => void resolveApproval(req.id, 'approved')}
                           className="px-3.5 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
                           style={{
                             backgroundColor: 'var(--vb-success-soft)',
@@ -1310,7 +1354,7 @@ export function RoleDashboard() {
                         </button>
                         <button
                           type="button"
-                          onClick={() => resolveApproval(req.id, 'rejected')}
+                          onClick={() => void resolveApproval(req.id, 'rejected')}
                           className="px-3.5 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
                           style={{
                             backgroundColor: 'var(--vb-danger-soft)',
@@ -1344,29 +1388,32 @@ export function RoleDashboard() {
                 <StatusPill label="Margin Watch" tone="gold" />
               </div>
               <div className="space-y-3">
-                {branchPnl.map((row) => (
-                  <div key={row.name} className="space-y-1.5">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-semibold">{row.name}</span>
-                      <span className="tabular-nums font-bold">
-                        {formatKes(row.revKes)}{' '}
-                        <span style={{ color: 'var(--vb-success)' }}>({row.marginPct}% GP)</span>
-                      </span>
+                {(() => {
+                  const maxBranchRev = Math.max(1, ...branchPnl.map((b) => b.revKes));
+                  return branchPnl.slice(0, 6).map((row) => (
+                    <div key={row.name} className="space-y-1.5">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-semibold">{row.name}</span>
+                        <span className="tabular-nums font-bold">
+                          {formatKes(row.revKes)}{' '}
+                          <span style={{ color: 'var(--vb-success)' }}>({row.marginPct}% GP)</span>
+                        </span>
+                      </div>
+                      <div
+                        className="h-2.5 rounded-full overflow-hidden"
+                        style={{ backgroundColor: 'var(--vb-panel-solid)' }}
+                      >
+                        <motion.div
+                          initial={{ width: 0 }}
+                          animate={{ width: `${Math.min(100, (row.revKes / maxBranchRev) * 100)}%` }}
+                          transition={{ duration: 0.65 }}
+                          className="h-full rounded-full"
+                          style={{ background: 'var(--vb-accent-gradient)' }}
+                        />
+                      </div>
                     </div>
-                    <div
-                      className="h-2.5 rounded-full overflow-hidden"
-                      style={{ backgroundColor: 'var(--vb-panel-solid)' }}
-                    >
-                      <motion.div
-                        initial={{ width: 0 }}
-                        animate={{ width: `${Math.min(100, (row.revKes / 2500000) * 100)}%` }}
-                        transition={{ duration: 0.65 }}
-                        className="h-full rounded-full"
-                        style={{ background: 'var(--vb-accent-gradient)' }}
-                      />
-                    </div>
-                  </div>
-                ))}
+                  ));
+                })()}
               </div>
             </section>
           ) : roleMeta.allowedModules.includes('orders') ? (

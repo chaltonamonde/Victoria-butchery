@@ -50,26 +50,84 @@ function getBucketKey(req: Request, identifier: string): string {
   return `${ipAddress || 'unknown'}:${identifier.trim().toLowerCase()}`;
 }
 
-function recordBucketFailure(
+async function recordBucketFailure(
   buckets: Map<string, { count: number; resetAt: number }>,
+  bucketPrefix: string,
   key: string,
   windowMs: number
-): number {
+): Promise<number> {
+  const fullKey = `${bucketPrefix}:${key}`;
   const now = Date.now();
   const prev = buckets.get(key);
   const count = prev && prev.resetAt > now ? prev.count + 1 : 1;
   const resetAt = prev && prev.resetAt > now ? prev.resetAt : now + windowMs;
   buckets.set(key, { count, resetAt });
+
+  if (
+    typeof prisma.$queryRaw === 'function' &&
+    typeof prisma.rateLimitBucket?.findUnique === 'function'
+  ) {
+    try {
+      const nextReset = new Date(now + windowMs);
+      const rows = await prisma.$queryRaw<Array<{ count: number }>>`
+        INSERT INTO "RateLimitBucket" ("key", "count", "resetAt", "updatedAt")
+        VALUES (${fullKey}, 1, ${nextReset}, NOW())
+        ON CONFLICT ("key") DO UPDATE SET
+          "count" = CASE WHEN "RateLimitBucket"."resetAt" <= NOW() THEN 1 ELSE "RateLimitBucket"."count" + 1 END,
+          "resetAt" = CASE WHEN "RateLimitBucket"."resetAt" <= NOW() THEN ${nextReset} ELSE "RateLimitBucket"."resetAt" END,
+          "updatedAt" = NOW()
+        RETURNING "count"
+      `;
+      if (rows?.[0]?.count) {
+        return Number(rows[0].count);
+      }
+    } catch {
+      // Fall back to process-local counter if DB bucket table is unavailable
+    }
+  }
   return count;
 }
 
-function isBucketLimited(
+async function isBucketLimited(
   buckets: Map<string, { count: number; resetAt: number }>,
+  bucketPrefix: string,
   key: string,
   maxAttempts: number
-): boolean {
+): Promise<boolean> {
   const entry = buckets.get(key);
-  return Boolean(entry && entry.resetAt > Date.now() && entry.count >= maxAttempts);
+  if (entry && entry.resetAt > Date.now() && entry.count >= maxAttempts) {
+    return true;
+  }
+  if (typeof prisma.rateLimitBucket?.findUnique === 'function') {
+    try {
+      const row = await prisma.rateLimitBucket.findUnique({
+        where: { key: `${bucketPrefix}:${key}` },
+      });
+      if (row && row.resetAt.getTime() > Date.now() && row.count >= maxAttempts) {
+        return true;
+      }
+    } catch {
+      // Ignore DB read failure and fall back to memory bucket
+    }
+  }
+  return false;
+}
+
+async function clearBucket(
+  buckets: Map<string, { count: number; resetAt: number }>,
+  bucketPrefix: string,
+  key: string
+): Promise<void> {
+  buckets.delete(key);
+  if (typeof prisma.rateLimitBucket?.deleteMany === 'function') {
+    try {
+      await prisma.rateLimitBucket.deleteMany({
+        where: { key: `${bucketPrefix}:${key}` },
+      });
+    } catch {
+      // Ignore cleanup error
+    }
+  }
 }
 
 async function verifyDevicePinOrThrow(params: {
@@ -121,7 +179,7 @@ async function verifyDevicePinOrThrow(params: {
       'Start-of-day password verification required before using your PIN today.'
     );
   }
-  if (isBucketLimited(failedPinBuckets, pinBucketKey, MAX_PIN_RATE_LIMIT)) {
+  if (await isBucketLimited(failedPinBuckets, 'pin', pinBucketKey, MAX_PIN_RATE_LIMIT)) {
     throw new AppError(
       429,
       'TOO_MANY_PIN_ATTEMPTS',
@@ -131,7 +189,7 @@ async function verifyDevicePinOrThrow(params: {
 
   const valid = await verifyPassword(pin, user.pinHash);
   if (!valid) {
-    recordBucketFailure(failedPinBuckets, pinBucketKey, PIN_WINDOW_MS);
+    await recordBucketFailure(failedPinBuckets, 'pin', pinBucketKey, PIN_WINDOW_MS);
     const nextFailures = trust.pinFailedAttempts + 1;
     const blocked = nextFailures >= MAX_PIN_FAILURES;
 
@@ -178,7 +236,7 @@ async function verifyDevicePinOrThrow(params: {
     );
   }
 
-  failedPinBuckets.delete(pinBucketKey);
+  await clearBucket(failedPinBuckets, 'pin', pinBucketKey);
   if (trust.pinFailedAttempts > 0) {
     return prisma.deviceUserTrust.update({
       where: { id: trust.id },
@@ -227,7 +285,7 @@ authRouter.post('/login', validateBody(loginSchema), async (req, res, next) => {
     const bucketKey = getBucketKey(req, normalizedEmail);
     const meta = extractRequestMeta(req);
 
-    if (isBucketLimited(failedLoginBuckets, bucketKey, MAX_LOGIN_ATTEMPTS)) {
+    if (await isBucketLimited(failedLoginBuckets, 'login', bucketKey, MAX_LOGIN_ATTEMPTS)) {
       await prisma.auditLog.create({
         data: {
           actorId: null,
@@ -254,7 +312,7 @@ authRouter.post('/login', validateBody(loginSchema), async (req, res, next) => {
     });
 
     if (!user || !user.active) {
-      recordBucketFailure(failedLoginBuckets, bucketKey, LOGIN_WINDOW_MS);
+      await recordBucketFailure(failedLoginBuckets, 'login', bucketKey, LOGIN_WINDOW_MS);
       await prisma.auditLog.create({
         data: {
           actorId: user?.id ?? null,
@@ -273,7 +331,7 @@ authRouter.post('/login', validateBody(loginSchema), async (req, res, next) => {
 
     const matches = await verifyPassword(password, user.passwordHash);
     if (!matches) {
-      recordBucketFailure(failedLoginBuckets, bucketKey, LOGIN_WINDOW_MS);
+      await recordBucketFailure(failedLoginBuckets, 'login', bucketKey, LOGIN_WINDOW_MS);
       await prisma.auditLog.create({
         data: {
           actorId: user.id,
@@ -290,7 +348,8 @@ authRouter.post('/login', validateBody(loginSchema), async (req, res, next) => {
       throw new AppError(401, 'INVALID_CREDENTIALS', 'Invalid email, password, or inactive account.');
     }
 
-    failedLoginBuckets.delete(bucketKey);
+    await clearBucket(failedLoginBuckets, 'login', bucketKey);
+    await clearBucket(failedPinBuckets, 'pin', getBucketKey(req, `pin:${user.id}`));
 
     const existingRawToken = req.cookies?.[env.COOKIE_NAME];
     const existingSession =
@@ -303,6 +362,7 @@ authRouter.post('/login', validateBody(loginSchema), async (req, res, next) => {
 
     const { deviceHash } = ensureDeviceCookie(req, res);
     const now = new Date();
+    await clearBucket(failedPinBuckets, 'pin', getBucketKey(req, `pin:${user.id}`));
 
     const { session, rawSessionToken, rawCsrfToken, trust } = await prisma.$transaction(
       async (tx) => {
@@ -577,7 +637,7 @@ authRouter.post(
 
       if (method === 'password') {
         const bucketKey = getBucketKey(req, `unlock-pwd:${user.id}`);
-        if (isBucketLimited(failedLoginBuckets, bucketKey, MAX_LOGIN_ATTEMPTS)) {
+        if (await isBucketLimited(failedLoginBuckets, 'unlock-pwd', bucketKey, MAX_LOGIN_ATTEMPTS)) {
           throw new AppError(
             429,
             'TOO_MANY_ATTEMPTS',
@@ -587,7 +647,7 @@ authRouter.post(
 
         const matches = await verifyPassword(credential, user.passwordHash);
         if (!matches) {
-          recordBucketFailure(failedLoginBuckets, bucketKey, LOGIN_WINDOW_MS);
+          await recordBucketFailure(failedLoginBuckets, 'unlock-pwd', bucketKey, LOGIN_WINDOW_MS);
           await prisma.auditLog.create({
             data: {
               actorId: user.id,
@@ -606,7 +666,8 @@ authRouter.post(
           throw new AppError(401, 'INVALID_CREDENTIALS', 'Incorrect password.');
         }
 
-        failedLoginBuckets.delete(bucketKey);
+        await clearBucket(failedLoginBuckets, 'unlock-pwd', bucketKey);
+        await clearBucket(failedPinBuckets, 'pin', getBucketKey(req, `pin:${user.id}`));
         const ensured = ensureDeviceCookie(req, res);
         updatedTrust = await prisma.deviceUserTrust.upsert({
           where: { deviceHash_userId: { deviceHash: ensured.deviceHash, userId: user.id } },
@@ -713,6 +774,7 @@ authRouter.post('/pin', requireAuth, validateBody(updatePinSchema), async (req, 
     const nextPinHash = newPin ? await hashPassword(newPin) : null;
     const { deviceHash } = ensureDeviceCookie(req, res);
     const now = new Date();
+    await clearBucket(failedPinBuckets, 'pin', getBucketKey(req, `pin:${user.id}`));
 
     const { updatedUser, updatedTrust } = await prisma.$transaction(async (tx) => {
       const savedUser = await tx.staffUser.update({
@@ -806,6 +868,8 @@ authRouter.patch(
       const passwordHash = await hashPassword(newPassword);
       const now = new Date();
       const deviceHash = getDeviceHashFromRequest(req);
+      await clearBucket(failedPinBuckets, 'pin', getBucketKey(req, `pin:${user.id}`));
+      await clearBucket(failedLoginBuckets, 'unlock-pwd', getBucketKey(req, `unlock-pwd:${user.id}`));
 
       await prisma.$transaction(async (tx) => {
         await tx.staffUser.update({

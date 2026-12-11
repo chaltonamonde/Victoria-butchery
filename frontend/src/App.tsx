@@ -2,7 +2,8 @@ import { lazy, Suspense } from 'react';
 import { ForcePasswordGate } from './components/auth/ForcePasswordGate';
 import { StaffLoginGate } from './components/auth/LiveLoginModal';
 import { LockScreenGate } from './components/auth/LockScreenGate';
-import { VictoriaCrest } from './components/brand/VictoriaCrest';
+import { VICTORIA_BRAND } from './components/brand/brandConstants';
+import { BrandedAuthBackdrop, VictoriaCrest } from './components/brand/VictoriaCrest';
 import { RoleDashboard } from './components/dashboard/RoleDashboard';
 import { AppShell } from './components/layout/AppShell';
 import { SkeletonDashboard, ToastStack } from './components/ui/MotionPrimitives';
@@ -102,17 +103,17 @@ function AppContent() {
 
   if (!isDemoModeAllowed && isAuthChecking) {
     return (
-      <div
-        className="min-h-screen flex flex-col items-center justify-center gap-4 px-4"
-        style={{ backgroundColor: 'var(--vb-backdrop)', color: 'var(--vb-text)' }}
-      >
-        <div className="vb-shell-frame rounded-3xl px-8 py-7 flex flex-col items-center gap-3">
-          <VictoriaCrest size={52} />
-          <p className="text-xs font-semibold uppercase tracking-[0.18em]" style={{ color: 'var(--vb-accent-strong)' }}>
-            Verifying Victoria Butchery Session...
+      <BrandedAuthBackdrop>
+        <div className="vb-shell-frame rounded-3xl px-8 py-7 flex flex-col items-center gap-3 max-w-sm text-center">
+          <VictoriaCrest size={54} />
+          <p className="text-xs font-bold uppercase tracking-[0.16em]" style={{ color: 'var(--vb-accent-strong)' }}>
+            {VICTORIA_BRAND.legalName}
+          </p>
+          <p className="text-[11px] font-medium" style={{ color: 'var(--vb-text-muted)' }}>
+            Verifying staff session...
           </p>
         </div>
-      </div>
+      </BrandedAuthBackdrop>
     );
   }
 

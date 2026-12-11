@@ -161,14 +161,16 @@ const dbState = {
     supplierId: 'sup-1',
     destinationBranchId: 'br-1',
     status: PurchaseOrderStatus.APPROVED as PurchaseOrderStatus,
-    items: [{ productId: 'prd-ribeye', orderedKg: 100, unitCostPerKg: 495 }],
+    items: [
+      { id: 'poi-1', productId: 'prd-ribeye', orderedKg: 100, receivedKg: 0, unitCostPerKg: 495 },
+    ],
   },
   approval: {
     id: 'apr-po-1',
-    type: ApprovalType.PO_OVER_250K,
+    type: ApprovalType.PO_OVER_250K as ApprovalType,
     title: 'Approve PO > 250k',
-    requiredRole: Role.FINANCE,
-    status: ApprovalStatus.PENDING,
+    requiredRole: Role.FINANCE as Role,
+    status: ApprovalStatus.PENDING as ApprovalStatus,
     referenceId: 'po-1',
   },
   createdOrders: [] as unknown[],
@@ -273,7 +275,7 @@ const txMock = {
   },
   order: {
     count: vi.fn(async () => 0),
-    findUniqueOrThrow: vi.fn(async () => dbState.order),
+    findUniqueOrThrow: vi.fn(async () => ({ ...dbState.order, customer: dbState.customer })),
     create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
       const created = { id: 'ord-new', ...data };
       dbState.createdOrders.push(created);
@@ -327,12 +329,20 @@ const txMock = {
       return dbState.po;
     }),
   },
+  purchaseOrderItem: {
+    update: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+      const row = dbState.po.items.find((i) => i.id === where.id);
+      if (row) Object.assign(row, data);
+      return row;
+    }),
+  },
   goodsReceivedNote: {
     count: vi.fn(async () => 0),
     create: vi.fn(async ({ data }: { data: unknown }) => ({ id: 'grn-new', ...(data as object) })),
   },
   paymentRecord: {
     count: vi.fn(async () => 0),
+    findFirst: vi.fn(async () => null),
     create: vi.fn(async ({ data }: { data: unknown }) => {
       const rec = { id: 'pay-new', ...(data as object) };
       dbState.createdPayments.push(rec);
@@ -557,9 +567,24 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
       });
 
     expect(payRes.status).toBe(201);
+    // Partial settlement reduces balance but keeps overdueDays until balance reaches <= 0 (Q1)
     expect(dbState.customer.currentBalanceKes).toBe(50000);
-    expect(dbState.customer.overdueDays).toBe(0);
+    expect(dbState.customer.overdueDays).toBe(35);
     expect(dbState.createdPayments).toHaveLength(1);
+
+    // Finalizing remaining arrears + overpayment leaves prepaid credit & clears overdueDays
+    const fullSettle = await request(app)
+      .post('/api/payments')
+      .set(cashierAuth)
+      .send({
+        customerId: 'cust-1',
+        amountKes: 60000,
+        method: 'MPESA',
+        referenceCode: 'UBK7H92KLN',
+      });
+    expect(fullSettle.status).toBe(201);
+    expect(dbState.customer.currentBalanceKes).toBe(-10000);
+    expect(dbState.customer.overdueDays).toBe(0);
 
     const posRes = await request(app)
       .post('/api/payments/quick-sale')
@@ -664,6 +689,42 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
       .set(cashierAuth)
       .send({ creditLimitKes: 999999 });
     expect(cashierLimitTry.status).toBe(403);
+
+    // >15 kg wastage by Ops is queued to Finance/Admin dual-control; Ops cannot self-approve
+    const bigWstRes = await request(app)
+      .post('/api/stock/wastage')
+      .set(opsAuth)
+      .send({
+        batchId: 'bat-1',
+        quantityKg: 20,
+        reason: 'Chiller compressor malfunction spoilage',
+      });
+    expect(bigWstRes.status).toBe(201);
+    expect(bigWstRes.body.wastage.status).toBe('PENDING_OPS_APPROVAL');
+    const createdWstReq = dbState.createdApprovals[0] as { requiredRole: string; type: string };
+    expect(createdWstReq.requiredRole).toBe(Role.FINANCE);
+    expect(createdWstReq.type).toBe(ApprovalType.WASTAGE_OVER_15KG);
+
+    dbState.approval = {
+      id: 'apr-wst-1',
+      type: ApprovalType.WASTAGE_OVER_15KG,
+      title: 'Approve Wastage > 15 kg',
+      requiredRole: Role.FINANCE,
+      status: ApprovalStatus.PENDING,
+      referenceId: 'wst-new',
+    };
+    const opsSelfApprove = await request(app)
+      .post('/api/approvals/apr-wst-1/decision')
+      .set(opsAuth)
+      .send({ decision: 'APPROVED' });
+    expect(opsSelfApprove.status).toBe(403);
+
+    const finApproveWst = await request(app)
+      .post('/api/approvals/apr-wst-1/decision')
+      .set(authHeadersFor(Role.FINANCE))
+      .send({ decision: 'APPROVED' });
+    expect(finApproveWst.status).toBe(200);
+    expect(dbState.batch.remainingKg).toBe(168);
   });
 
   it('calculates processing yields and preserves 100% of raw input cost across output cuts', () => {
@@ -686,12 +747,22 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
     const creditCheck = evaluateOrderCreditGuard({
       paymentMode: PaymentMode.CREDIT,
       overdueDays: 31,
-      currentBalanceKes: 0,
+      currentBalanceKes: 25000,
       creditLimitKes: 500000,
       orderTotalKes: 1000,
       hardLockOverdueDays: 30,
     });
     expect(creditCheck.status).toBe('HARD_BLOCK_OVERDUE');
+
+    const clearedAccountCheck = evaluateOrderCreditGuard({
+      paymentMode: PaymentMode.CREDIT,
+      overdueDays: 31,
+      currentBalanceKes: 0,
+      creditLimitKes: 500000,
+      orderTotalKes: 1000,
+      hardLockOverdueDays: 30,
+    });
+    expect(clearedAccountCheck.status).toBe('OK');
   });
 
   it('allows Finance/Admin to create products & update 4-tier prices while blocking Ops/Cashier', async () => {
@@ -827,6 +898,15 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
     expect(dbState.batch.branchId).toBe('br-2');
     expect(dbState.batch.remainingKg).toBe(192);
 
+    // Upward stock gain by Ops requires Finance/Admin dual-control approval (202 Pending)
+    const opsGainQueued = await request(app)
+      .post('/api/stock/batches/bat-1/reconcile')
+      .set(opsAuth)
+      .send({ countedRemainingKg: 205, reason: 'Extra carton found during shift check' });
+    expect(opsGainQueued.status).toBe(202);
+    expect(opsGainQueued.body.approvalRequired).toBe(true);
+    expect(dbState.batch.remainingKg).toBe(192);
+
     // 3. Supplier payable settlement strictly requires Finance/Admin & rejects overpayment
     const procPayBlocked = await request(app)
       .post('/api/purchases/suppliers/sup-1/pay')
@@ -846,7 +926,8 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
       .send({ amountKes: 40000, method: 'BANK', referenceCode: 'EFT-901' });
     expect(paid.status).toBe(201);
     expect(paid.body.supplier.payableBalanceKes).toBe(60000);
-    expect(dbState.createdLedger.length).toBe(1);
+    // 1 ledger entry for STOCK_RECONCILIATION_LOSS (-8 kg) + 1 for SUPPLIER_PAYMENT
+    expect(dbState.createdLedger.length).toBe(2);
   });
 
   it('reconciles packhouse catch-weight on orders, updates FEFO reservedKg & recalculates totals', async () => {
@@ -888,6 +969,20 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
     expect(dbState.batch.reservedKg).toBe(54.2);
     expect(dbState.order.items[0].orderedWeightKg).toBe(50);
     expect(dbState.order.items[0].actualWeightKg).toBe(54.2);
+
+    // >5% weight gain that pushes credit customer past limit re-queues order for Finance override
+    dbState.customer.currentBalanceKes = 460000;
+    dbState.customer.creditLimitKes = 500000;
+    dbState.order.status = OrderStatus.PACKING;
+    const overWeighed = await request(app)
+      .post('/api/orders/ord-1/catch-weight')
+      .set(opsAuth)
+      .send({ lines: [{ orderItemId: 'oi-1', actualWeightKg: 60 }] });
+
+    expect(overWeighed.status).toBe(200);
+    expect(overWeighed.body.creditOverrideRequired).toBe(true);
+    expect(overWeighed.body.order.status).toBe('PENDING_CREDIT_OVERRIDE');
+    expect(dbState.createdApprovals).toHaveLength(1);
   });
 
   it('saves customer PAR order guides for Ops/Finance while blocking Cashier edits', async () => {

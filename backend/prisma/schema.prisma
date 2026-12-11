@@ -65,6 +65,7 @@ enum PaymentMode {
 enum PurchaseOrderStatus {
   PENDING_FINANCE_APPROVAL
   APPROVED
+  PARTIALLY_RECEIVED
   RECEIVED
   REJECTED
 }
@@ -87,6 +88,7 @@ enum ApprovalType {
   WASTAGE_OVER_15KG
   CREDIT_OVERRIDE
   CREDIT_LIMIT_CHANGE
+  STOCK_RECONCILE_GAIN
 }
 
 enum ApprovalStatus {
@@ -102,6 +104,9 @@ enum LedgerEntryType {
   SUPPLIER_GRN
   SUPPLIER_PAYMENT
   EXPENSE
+  WASTAGE_WRITE_OFF
+  STOCK_RECONCILIATION_GAIN
+  STOCK_RECONCILIATION_LOSS
 }
 
 model Branch {
@@ -272,6 +277,7 @@ model Order {
   subtotalKes        Decimal     @db.Decimal(14, 2)
   vatKes             Decimal     @db.Decimal(14, 2)
   totalKes           Decimal     @db.Decimal(14, 2)
+  actualCogsKes      Decimal?    @db.Decimal(14, 2)
   creditFlagReason   String?
   overrideApprovedBy String?
   etimsControlCode      String?
@@ -387,13 +393,15 @@ model PurchaseOrder {
 model PurchaseOrderItem {
   id            String  @id @default(cuid())
   orderedKg     Decimal @db.Decimal(12, 3)
+  receivedKg    Decimal @db.Decimal(12, 3) @default(0)
   unitCostPerKg Decimal @db.Decimal(14, 2)
   lineTotalKes  Decimal @db.Decimal(14, 2)
 
   poId          String
-  po            PurchaseOrder @relation(fields: [poId], references: [id], onDelete: Cascade)
+  po            PurchaseOrder       @relation(fields: [poId], references: [id], onDelete: Cascade)
   productId     String
-  product       Product       @relation(fields: [productId], references: [id])
+  product       Product             @relation(fields: [productId], references: [id])
+  grns          GoodsReceivedNote[]
 }
 
 model GoodsReceivedNote {
@@ -410,11 +418,13 @@ model GoodsReceivedNote {
   receivedAt     DateTime @default(now())
 
   poId           String
-  po             PurchaseOrder @relation(fields: [poId], references: [id])
+  po             PurchaseOrder      @relation(fields: [poId], references: [id])
+  poItemId       String?
+  poItem         PurchaseOrderItem? @relation(fields: [poItemId], references: [id])
   supplierId     String
-  supplier       Supplier      @relation(fields: [supplierId], references: [id])
+  supplier       Supplier           @relation(fields: [supplierId], references: [id])
   coldRoomId     String
-  coldRoom       ColdRoom      @relation(fields: [coldRoomId], references: [id])
+  coldRoom       ColdRoom           @relation(fields: [coldRoomId], references: [id])
 }
 
 model WastageAdjustment {
@@ -452,7 +462,7 @@ model DeliveryDispatch {
   notes           String?
   gpsPluginSlot   Json?
 
-  orderId         String
+  orderId         String         @unique
   order           Order          @relation(fields: [orderId], references: [id])
   customerId      String
   customer        Customer       @relation(fields: [customerId], references: [id])
@@ -478,6 +488,8 @@ model PaymentRecord {
   order         Order?      @relation(fields: [orderId], references: [id])
   recordedById  String
   recordedBy    StaffUser   @relation(fields: [recordedById], references: [id])
+
+  @@unique([method, referenceCode])
 }
 
 model FinancialLedgerEntry {
@@ -518,6 +530,7 @@ model ApprovalRequest {
   status          ApprovalStatus @default(PENDING)
   referenceId     String
   proposedAmount  Decimal?       @db.Decimal(14, 2)
+  metadata        Json?
   decidedByName   String?
   decidedAt       DateTime?
   createdAt       DateTime       @default(now())
@@ -657,6 +670,13 @@ model DeviceUserTrust {
 
   @@unique([deviceHash, userId])
   @@index([deviceHash, updatedAt])
+}
+
+model RateLimitBucket {
+  key       String   @id
+  count     Int      @default(0)
+  resetAt   DateTime
+  updatedAt DateTime @updatedAt
 }
 
 

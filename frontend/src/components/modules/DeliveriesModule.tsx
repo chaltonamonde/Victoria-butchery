@@ -54,9 +54,11 @@ export function DeliveriesModule() {
   const [etaText, setEtaText] = useState('14:30 EAT Today');
   const [notes, setNotes] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
+  const [assignBusy, setAssignBusy] = useState(false);
 
   // Receiver confirmation state
   const [receiverName, setReceiverName] = useState('');
+  const [deliverBusy, setDeliverBusy] = useState(false);
 
   const filtered = useMemo(
     () =>
@@ -64,37 +66,54 @@ export function DeliveriesModule() {
     [deliveries, statusFilter]
   );
 
-  const handleAssign = (e: React.FormEvent) => {
+  const handleAssign = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (assignBusy) return;
     setFormError(null);
     const chosenId = orderId || readyOrders[0]?.id;
     if (!chosenId) {
       setFormError('No unassigned approved orders ready for dispatch.');
       return;
     }
-    const res = assignDispatch({
-      orderId: chosenId,
-      vehicleReg,
-      driverName,
-      driverPhone,
-      coldBoxTempC,
-      etaText,
-      notes,
-    });
-    if (!res.ok) {
-      setFormError(res.message);
-      return;
+    setAssignBusy(true);
+    try {
+      const res = await assignDispatch({
+        orderId: chosenId,
+        vehicleReg,
+        driverName,
+        driverPhone,
+        coldBoxTempC,
+        etaText,
+        notes,
+      });
+      if (!res.ok) {
+        setFormError(res.message);
+        return;
+      }
+      setAssignOpen(false);
+      setNotes('');
+    } finally {
+      setAssignBusy(false);
     }
-    setAssignOpen(false);
-    setNotes('');
   };
 
-  const handleConfirmDeliver = (e: React.FormEvent) => {
+  const handleConfirmDeliver = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!confirmDeliverTarget) return;
-    updateDeliveryStatus(confirmDeliverTarget.id, 'delivered', receiverName || 'Client Receiver');
-    setConfirmDeliverTarget(null);
-    setReceiverName('');
+    if (!confirmDeliverTarget || deliverBusy) return;
+    setDeliverBusy(true);
+    try {
+      const res = await updateDeliveryStatus(
+        confirmDeliverTarget.id,
+        'delivered',
+        receiverName || 'Client Receiver'
+      );
+      if (res.ok) {
+        setConfirmDeliverTarget(null);
+        setReceiverName('');
+      }
+    } finally {
+      setDeliverBusy(false);
+    }
   };
 
   return (
@@ -271,7 +290,7 @@ export function DeliveriesModule() {
                     {roleMeta.canEditStockAndOrders && dsp.status === 'staged' && (
                       <button
                         type="button"
-                        onClick={() => updateDeliveryStatus(dsp.id, 'in_transit')}
+                        onClick={() => void updateDeliveryStatus(dsp.id, 'in_transit')}
                         className="px-3.5 py-1.5 text-xs vb-btn-primary cursor-pointer"
                       >
                         Mark Departed

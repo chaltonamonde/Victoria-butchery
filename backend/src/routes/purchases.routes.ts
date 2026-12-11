@@ -9,8 +9,15 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { env } from '../config/env.js';
 import { writeAuditLog } from '../lib/audit.js';
+import { strictIsoDateSchema } from '../lib/domainRules.js';
 import { prisma } from '../lib/prisma.js';
 import { hasCapability } from '../lib/rbac.js';
+import {
+  nextGrnBatchCode,
+  nextGrnNumber,
+  nextPoNumber,
+  nextSupplierCode,
+} from '../lib/sequences.js';
 import { requireAuth, requireCapability, requireRoles } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { validateBody } from '../middleware/validate.js';
@@ -22,7 +29,7 @@ purchasesRouter.use(requireAuth);
 const createPoSchema = z.object({
   supplierId: z.string().min(1),
   destinationBranchId: z.string().min(1),
-  expectedDate: z.string().min(1),
+  expectedDate: strictIsoDateSchema,
   notes: z.string().max(400).optional(),
   items: z
     .array(
@@ -37,12 +44,13 @@ const createPoSchema = z.object({
 
 const grnSchema = z.object({
   poId: z.string().min(1),
+  poItemId: z.string().min(1).optional(),
   coldRoomId: z.string().min(1),
   receivedWeightKg: z.number().positive(),
   tempAtIntakeC: z.number().min(-25).max(15),
   qualityGrade: z.enum(['Prime A', 'Choice B', 'Standard']),
   qualityPassed: z.boolean(),
-  expiryDate: z.string().min(1),
+  expiryDate: strictIsoDateSchema,
 });
 
 const createSupplierSchema = z.object({
@@ -113,8 +121,7 @@ purchasesRouter.post(
 
         const totalKes = itemsData.reduce((s, i) => s + i.lineTotalKes, 0);
         const needsFinance = totalKes > env.APPROVAL_PO_THRESHOLD_KES;
-        const count = await tx.purchaseOrder.count();
-        const poNumber = `VB-PO-2026-${String(195 + count).padStart(4, '0')}`;
+        const poNumber = await nextPoNumber(tx);
 
         const created = await tx.purchaseOrder.create({
           data: {
@@ -190,30 +197,99 @@ purchasesRouter.post(
         );
       }
 
-      const grn = await prisma.$transaction(async (tx) => {
+      const grnOutcome = await prisma.$transaction(async (tx) => {
+        if (typeof (tx as { $queryRawUnsafe?: unknown }).$queryRawUnsafe === 'function') {
+          await tx.$queryRawUnsafe('SELECT "id" FROM "PurchaseOrder" WHERE "id" = $1 FOR UPDATE', input.poId);
+        }
         const po = await tx.purchaseOrder.findUniqueOrThrow({
           where: { id: input.poId },
           include: { items: true, supplier: true },
         });
-        if (po.status !== PurchaseOrderStatus.APPROVED) {
+        if (
+          po.status !== PurchaseOrderStatus.APPROVED &&
+          po.status !== PurchaseOrderStatus.PARTIALLY_RECEIVED
+        ) {
           throw new AppError(
             409,
             'PO_NOT_APPROVED',
-            'Only Finance-approved Purchase Orders can be received.'
+            'Only Finance-approved or partially received Purchase Orders can accept deliveries.'
           );
         }
 
-        const primaryItem = po.items[0];
-        const unitCost = Number(primaryItem.unitCostPerKg);
+        const targetItem = input.poItemId
+          ? po.items.find((i) => i.id === input.poItemId)
+          : po.items.find((i) => Number(i.receivedKg ?? 0) < Number(i.orderedKg)) ?? po.items[0];
+        if (!targetItem) {
+          throw new AppError(404, 'PO_ITEM_NOT_FOUND', 'Target PO line item not found on this Purchase Order.');
+        }
+
+        const alreadyReceivedKg = Number(targetItem.receivedKg ?? 0);
+        const orderedKg = Number(targetItem.orderedKg);
+        const nextReceivedKg = Number((alreadyReceivedKg + input.receivedWeightKg).toFixed(3));
+        const maxAllowedKg = Number((orderedKg * 1.1).toFixed(3));
+        if (nextReceivedKg > maxAllowedKg + 0.001) {
+          throw new AppError(
+            422,
+            'GRN_VARIANCE_EXCEEDED',
+            `Cumulative received weight (${nextReceivedKg} kg) exceeds ordered ${orderedKg} kg by more than +10% dock tolerance (max ${maxAllowedKg} kg).`
+          );
+        }
+
+        const unitCost = Number(targetItem.unitCostPerKg);
+        const otherCommittedKes = po.items
+          .filter((i) => i.id !== targetItem.id)
+          .reduce(
+            (s, i) =>
+              s + Math.max(Number(i.receivedKg ?? 0), Number(i.orderedKg)) * Number(i.unitCostPerKg),
+            0
+          );
+        const projectedPoTotal = Math.round(
+          Math.max(nextReceivedKg, orderedKg) * unitCost + otherCommittedKes
+        );
+        const wasAutoApproved = !po.approvedByName || po.approvedByName.startsWith('Auto-approved');
+        if (wasAutoApproved && projectedPoTotal > env.APPROVAL_PO_THRESHOLD_KES) {
+          const escalatedPo = await tx.purchaseOrder.update({
+            where: { id: po.id },
+            data: {
+              status: PurchaseOrderStatus.PENDING_FINANCE_APPROVAL,
+              approvedByName: null,
+            },
+            include: { items: true },
+          });
+          await tx.approvalRequest.create({
+            data: {
+              type: ApprovalType.PO_OVER_250K,
+              title: `Approve GRN Overrun on ${po.poNumber} — ${po.supplier.name}`,
+              subtitle: `Receiving ${input.receivedWeightKg} kg raises committed PO value to KSh ${projectedPoTotal.toLocaleString()} (> KSh ${env.APPROVAL_PO_THRESHOLD_KES.toLocaleString()})`,
+              metricBadge: `KSh ${projectedPoTotal.toLocaleString()}`,
+              requestedByName: actor.name,
+              requiredRole: Role.FINANCE,
+              status: ApprovalStatus.PENDING,
+              referenceId: po.id,
+              proposedAmount: projectedPoTotal,
+            },
+          });
+          await writeAuditLog(tx, {
+            actorId: actor.sub,
+            actorRole: actor.role,
+            actorName: actor.name,
+            module: 'purchases',
+            action: 'GRN_ESCALATED_TO_FINANCE',
+            summary: `Held GRN on ${po.poNumber}: projected total KSh ${projectedPoTotal.toLocaleString()} exceeds Finance cap.`,
+            oldValue: po.status,
+            newValue: PurchaseOrderStatus.PENDING_FINANCE_APPROVAL,
+          });
+          return { approvalRequired: true as const, escalatedPo };
+        }
+
         const totalValueKes = Math.round(input.receivedWeightKg * unitCost);
-        const grnCount = await tx.goodsReceivedNote.count();
-        const batchCode = `NKR-GRN-${String(12 + grnCount).padStart(2, '0')}`;
-        const grnNumber = `VB-GRN-2026-${String(813 + grnCount).padStart(4, '0')}`;
+        const batchCode = await nextGrnBatchCode(tx);
+        const grnNumber = await nextGrnNumber(tx);
 
         await tx.stockBatch.create({
           data: {
             batchCode,
-            productId: primaryItem.productId,
+            productId: targetItem.productId,
             branchId: po.destinationBranchId,
             coldRoomId: input.coldRoomId,
             initialKg: input.receivedWeightKg,
@@ -236,15 +312,31 @@ purchasesRouter.post(
           },
         });
 
+        if (typeof tx.purchaseOrderItem?.update === 'function') {
+          await tx.purchaseOrderItem.update({
+            where: { id: targetItem.id },
+            data: { receivedKg: nextReceivedKg },
+          });
+        }
+
+        const allLinesComplete = po.items.every((item) => {
+          const itemReceived = item.id === targetItem.id ? nextReceivedKg : Number(item.receivedKg ?? 0);
+          return itemReceived >= Number(item.orderedKg) * 0.9;
+        });
+        const nextPoStatus = allLinesComplete
+          ? PurchaseOrderStatus.RECEIVED
+          : PurchaseOrderStatus.PARTIALLY_RECEIVED;
+
         await tx.purchaseOrder.update({
           where: { id: po.id },
-          data: { status: PurchaseOrderStatus.RECEIVED },
+          data: { status: nextPoStatus },
         });
 
         const createdGrn = await tx.goodsReceivedNote.create({
           data: {
             grnNumber,
             poId: po.id,
+            poItemId: targetItem.id,
             supplierId: po.supplierId,
             coldRoomId: input.coldRoomId,
             receivedByName: actor.name,
@@ -276,14 +368,27 @@ purchasesRouter.post(
           module: 'purchases',
           action: 'GRN_RECEIVED_STOCKED',
           summary: `${grnNumber} stocked ${input.receivedWeightKg} kg (${batchCode}) & posted payable KSh ${totalValueKes.toLocaleString()}.`,
-          oldValue: `PO ${po.poNumber} APPROVED`,
-          newValue: `Batch ${batchCode} stocked`,
+          oldValue: `PO ${po.poNumber} ${po.status}`,
+          newValue: `${nextPoStatus} · Batch ${batchCode} stocked`,
         });
 
-        return createdGrn;
+        return { approvalRequired: false as const, grn: createdGrn, nextPoStatus };
       });
 
-      res.status(201).json({ grn });
+      if (grnOutcome.approvalRequired) {
+        res.status(202).json({
+          approvalRequired: true,
+          purchaseOrder: grnOutcome.escalatedPo,
+          message:
+            'PO value with dock weight variance exceeds KSh 250,000. Re-routed for Finance approval before receiving.',
+        });
+        return;
+      }
+
+      res.status(201).json({
+        grn: grnOutcome.grn,
+        purchaseOrderStatus: grnOutcome.nextPoStatus,
+      });
     } catch (err) {
       next(err);
     }
@@ -300,8 +405,7 @@ purchasesRouter.post(
       const input = req.body as z.infer<typeof createSupplierSchema>;
 
       const supplier = await prisma.$transaction(async (tx) => {
-        const count = await tx.supplier.count();
-        const code = `SUP-${String(101 + count).padStart(3, '0')}`;
+        const code = await nextSupplierCode(tx);
 
         const created = await tx.supplier.create({
           data: {

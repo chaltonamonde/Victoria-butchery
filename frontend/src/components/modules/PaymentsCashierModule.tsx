@@ -74,6 +74,7 @@ export function PaymentsCashierModule() {
   const [payRef, setPayRef] = useState('UBL8K41MNP');
   const [payNote, setPayNote] = useState('');
   const [payError, setPayError] = useState<string | null>(null);
+  const [payBusy, setPayBusy] = useState(false);
 
   // Quick Sale POS modal state
   const [posOpen, setPosOpen] = useState(false);
@@ -85,6 +86,7 @@ export function PaymentsCashierModule() {
     { productId: '', quantityUnits: 12 },
   ]);
   const [posError, setPosError] = useState<string | null>(null);
+  const [posBusy, setPosBusy] = useState(false);
 
   // M-Pesa Daraja STK Push modal state
   const [stkOpen, setStkOpen] = useState(false);
@@ -92,6 +94,7 @@ export function PaymentsCashierModule() {
   const [stkPhone, setStkPhone] = useState('0714553901');
   const [stkAmount, setStkAmount] = useState(146500);
   const [stkError, setStkError] = useState<string | null>(null);
+  const [stkBusy, setStkBusy] = useState(false);
 
   // C2B Paybill Matcher modal state
   const [matchTarget, setMatchTarget] = useState<MpesaC2bTransactionItem | null>(null);
@@ -99,6 +102,7 @@ export function PaymentsCashierModule() {
   const [matchOrderId, setMatchOrderId] = useState('');
   const [matchNote, setMatchNote] = useState('');
   const [matchError, setMatchError] = useState<string | null>(null);
+  const [matchBusy, setMatchBusy] = useState(false);
 
   const canTransact = role === 'cashier' || role === 'finance' || role === 'admin';
   const sellableProducts = useMemo(() => products.filter((p) => !p.isRawInput), [products]);
@@ -125,21 +129,26 @@ export function PaymentsCashierModule() {
     setMatchTarget(slip);
   };
 
-  const handleConfirmMatch = (e: React.FormEvent) => {
+  const handleConfirmMatch = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!matchTarget) return;
+    if (!matchTarget || matchBusy) return;
     setMatchError(null);
-    const res = matchMpesaC2bTransaction({
-      c2bId: matchTarget.id,
-      customerId: effectiveMatchCustomerId,
-      orderId: matchOrderId || undefined,
-      note: matchNote,
-    });
-    if (!res.ok) {
-      setMatchError(res.message);
-      return;
+    setMatchBusy(true);
+    try {
+      const res = await matchMpesaC2bTransaction({
+        c2bId: matchTarget.id,
+        customerId: effectiveMatchCustomerId,
+        orderId: matchOrderId || undefined,
+        note: matchNote,
+      });
+      if (!res.ok) {
+        setMatchError(res.message);
+        return;
+      }
+      setMatchTarget(null);
+    } finally {
+      setMatchBusy(false);
     }
-    setMatchTarget(null);
   };
   const resolvedPosLines = useMemo(
     () =>
@@ -191,56 +200,74 @@ export function PaymentsCashierModule() {
     .filter((p) => p.method === 'bank')
     .reduce((s, p) => s + p.amountKes, 0);
 
-  const handleRecordPayment = (e: React.FormEvent) => {
+  const handleRecordPayment = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (payBusy) return;
     setPayError(null);
-    const res = recordPayment({
-      customerId: effectivePayCustomerId,
-      orderId: payOrderId || undefined,
-      amountKes: payAmount,
-      method: payMethod,
-      referenceCode: payRef,
-      note: payNote,
-    });
-    if (!res.ok) {
-      setPayError(res.message);
-      return;
+    setPayBusy(true);
+    try {
+      const res = await recordPayment({
+        customerId: effectivePayCustomerId,
+        orderId: payOrderId || undefined,
+        amountKes: payAmount,
+        method: payMethod,
+        referenceCode: payRef,
+        note: payNote,
+      });
+      if (!res.ok) {
+        setPayError(res.message);
+        return;
+      }
+      setPayOpen(false);
+      setPayNote('');
+    } finally {
+      setPayBusy(false);
     }
-    setPayOpen(false);
-    setPayNote('');
   };
 
-  const handleQuickSale = (e: React.FormEvent) => {
+  const handleQuickSale = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (posBusy) return;
     setPosError(null);
-    const res = createQuickSale({
-      customerId: effectivePosCustomerId,
-      branchId: effectivePosBranchId,
-      method: posMethod,
-      referenceCode: posRef,
-      lines: resolvedPosLines,
-    });
-    if (!res.ok) {
-      setPosError(res.message);
-      return;
+    setPosBusy(true);
+    try {
+      const res = await createQuickSale({
+        customerId: effectivePosCustomerId,
+        branchId: effectivePosBranchId,
+        method: posMethod,
+        referenceCode: posRef,
+        lines: resolvedPosLines,
+      });
+      if (!res.ok) {
+        setPosError(res.message);
+        return;
+      }
+      setPosOpen(false);
+      setPosLines([{ productId: sellableProducts[0]?.id ?? '', quantityUnits: 12 }]);
+    } finally {
+      setPosBusy(false);
     }
-    setPosOpen(false);
-    setPosLines([{ productId: sellableProducts[0]?.id ?? '', quantityUnits: 12 }]);
   };
 
-  const handleStkSubmit = (e: React.FormEvent) => {
+  const handleStkSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (stkBusy) return;
     setStkError(null);
-    const res = sendMpesaStkPush({
-      customerId: effectiveStkCustomerId,
-      phoneNumber: stkPhone,
-      amountKes: stkAmount,
-    });
-    if (!res.ok) {
-      setStkError(res.message);
-      return;
+    setStkBusy(true);
+    try {
+      const res = await sendMpesaStkPush({
+        customerId: effectiveStkCustomerId,
+        phoneNumber: stkPhone,
+        amountKes: stkAmount,
+      });
+      if (!res.ok) {
+        setStkError(res.message);
+        return;
+      }
+      setStkOpen(false);
+    } finally {
+      setStkBusy(false);
     }
-    setStkOpen(false);
   };
 
   return (
@@ -350,7 +377,7 @@ export function PaymentsCashierModule() {
             style={{
               backgroundColor: 'var(--vb-bg-elevated)',
               borderColor:
-                checkedCustomer.overdueDays > 30
+                checkedCustomer.overdueDays > 30 && checkedCustomer.currentBalance > 0
                   ? 'var(--vb-danger)'
                   : checkedCustomer.currentBalance > checkedCustomer.creditLimit
                     ? 'var(--vb-warning)'
@@ -393,7 +420,7 @@ export function PaymentsCashierModule() {
             </div>
 
             <div className="lg:col-span-3 flex lg:justify-end">
-              {checkedCustomer.overdueDays > 30 ? (
+              {checkedCustomer.overdueDays > 30 && checkedCustomer.currentBalance > 0 ? (
                 <StatusPill label="DO NOT RELEASE (>30d LOCK)" tone="danger" pulse />
               ) : checkedCustomer.currentBalance >= checkedCustomer.creditLimit ? (
                 <StatusPill label="HOLD FOR FINANCE OVERRIDE" tone="warning" />
@@ -482,7 +509,7 @@ export function PaymentsCashierModule() {
                     <div className="flex flex-wrap gap-2">
                       <button
                         type="button"
-                        onClick={() => queryMpesaStkStatus(req.id)}
+                        onClick={() => void queryMpesaStkStatus(req.id)}
                         className="px-3 py-1.5 rounded-full vb-btn-secondary text-[11px] inline-flex items-center gap-1 cursor-pointer"
                       >
                         <RefreshCw className="w-3 h-3" />
@@ -490,7 +517,7 @@ export function PaymentsCashierModule() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => simulateMpesaCallback(req.checkoutRequestId, true)}
+                        onClick={() => void simulateMpesaCallback(req.checkoutRequestId, true)}
                         className="px-3 py-1.5 rounded-lg font-semibold cursor-pointer"
                         style={{
                           backgroundColor: 'var(--vb-success-soft)',
@@ -502,7 +529,7 @@ export function PaymentsCashierModule() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => simulateMpesaCallback(req.checkoutRequestId, false)}
+                        onClick={() => void simulateMpesaCallback(req.checkoutRequestId, false)}
                         className="px-3 py-1.5 rounded-lg font-semibold cursor-pointer"
                         style={{
                           backgroundColor: 'var(--vb-danger-soft)',
@@ -544,7 +571,7 @@ export function PaymentsCashierModule() {
             <button
               type="button"
               onClick={() =>
-                simulateIncomingMpesaC2b({
+                void simulateIncomingMpesaC2b({
                   billRefNumber: 'NAIVAS-COUNTER',
                   payerName: 'Naivas Nairobi Finance',
                   msisdn: '0722891004',
@@ -769,7 +796,7 @@ export function PaymentsCashierModule() {
                 {customers.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.name} — Owed: {formatKes(c.currentBalance)}
-                    {c.overdueDays > 30 ? ' (>30d LOCKED)' : ''}
+                    {c.overdueDays > 30 && c.currentBalance > 0 ? ' (>30d LOCKED)' : ''}
                   </option>
                 ))}
               </select>
@@ -893,9 +920,10 @@ export function PaymentsCashierModule() {
             </button>
             <button
               type="submit"
-              className="px-5 py-2 text-xs vb-btn-primary cursor-pointer"
+              disabled={payBusy}
+              className="px-5 py-2 text-xs vb-btn-primary cursor-pointer disabled:opacity-50"
             >
-              Confirm &amp; Issue Receipt
+              {payBusy ? 'Recording...' : 'Confirm & Issue Receipt'}
             </button>
           </div>
         </form>
@@ -1120,10 +1148,11 @@ export function PaymentsCashierModule() {
               </button>
               <button
                 type="submit"
-                className="px-5 py-2 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
+                disabled={posBusy}
+                className="px-5 py-2 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
               >
                 <ShieldAlert className="w-3.5 h-3.5" />
-                Complete Sale &amp; Print Receipt
+                {posBusy ? 'Processing...' : 'Complete Sale & Print Receipt'}
               </button>
             </div>
           </div>
@@ -1236,10 +1265,11 @@ export function PaymentsCashierModule() {
             </button>
             <button
               type="submit"
-              className="px-5 py-2 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
+              disabled={stkBusy}
+              className="px-5 py-2 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
               <Smartphone className="w-3.5 h-3.5" />
-              Send STK Prompt
+              {stkBusy ? 'Sending...' : 'Send STK Prompt'}
             </button>
           </div>
         </form>
@@ -1334,8 +1364,12 @@ export function PaymentsCashierModule() {
               >
                 Cancel
               </button>
-              <button type="submit" className="px-5 py-2 text-xs vb-btn-primary cursor-pointer">
-                Match &amp; Issue Receipt
+              <button
+                type="submit"
+                disabled={matchBusy}
+                className="px-5 py-2 text-xs vb-btn-primary cursor-pointer disabled:opacity-50"
+              >
+                {matchBusy ? 'Matching...' : 'Match & Issue Receipt'}
               </button>
             </div>
           </form>

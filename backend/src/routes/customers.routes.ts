@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { writeAuditLog } from '../lib/audit.js';
 import { prisma } from '../lib/prisma.js';
 import { hasCapability } from '../lib/rbac.js';
+import { nextCustomerCode } from '../lib/sequences.js';
 import { requireAuth, requireCapability, requireRoles } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { validateBody } from '../middleware/validate.js';
@@ -25,6 +26,7 @@ const createCustomerSchema = z.object({
 
 const updateLimitSchema = z.object({
   creditLimitKes: z.number().min(0),
+  clearOverdue: z.boolean().optional(),
 });
 
 const orderGuideSchema = z.object({
@@ -67,8 +69,7 @@ customersRouter.post(
     const allowedLimit = hasCapability(actor.role, 'canEditFinance') ? input.creditLimitKes : 0;
 
     const customer = await prisma.$transaction(async (tx) => {
-      const count = await tx.customer.count();
-      const code = `CLT-${String(101 + count).padStart(3, '0')}`;
+      const code = await nextCustomerCode(tx);
       const created = await tx.customer.create({
         data: {
           code,
@@ -112,14 +113,17 @@ customersRouter.patch(
   async (req, res, next) => {
     try {
       const { id } = req.params;
-      const { creditLimitKes } = req.body as z.infer<typeof updateLimitSchema>;
+      const { creditLimitKes, clearOverdue } = req.body as z.infer<typeof updateLimitSchema>;
       const actor = req.user!;
 
       const updated = await prisma.$transaction(async (tx) => {
         const prev = await tx.customer.findUniqueOrThrow({ where: { id } });
         const saved = await tx.customer.update({
           where: { id },
-          data: { creditLimitKes },
+          data: {
+            creditLimitKes,
+            ...(clearOverdue ? { overdueDays: 0 } : {}),
+          },
         });
 
         await writeAuditLog(tx, {
@@ -127,10 +131,12 @@ customersRouter.patch(
           actorRole: actor.role,
           actorName: actor.name,
           module: 'customers',
-          action: 'CREDIT_LIMIT_UPDATED',
-          summary: `Updated credit limit for ${prev.name}.`,
-          oldValue: `KSh ${Number(prev.creditLimitKes).toLocaleString()}`,
-          newValue: `KSh ${creditLimitKes.toLocaleString()}`,
+          action: clearOverdue ? 'OVERDUE_ARREARS_OVERRIDDEN' : 'CREDIT_LIMIT_UPDATED',
+          summary: clearOverdue
+            ? `Updated credit limit and cleared overdue lock for ${prev.name}.`
+            : `Updated credit limit for ${prev.name}.`,
+          oldValue: `Limit KSh ${Number(prev.creditLimitKes).toLocaleString()} (${prev.overdueDays}d overdue)`,
+          newValue: `Limit KSh ${creditLimitKes.toLocaleString()} (${saved.overdueDays}d overdue)`,
         });
 
         return saved;

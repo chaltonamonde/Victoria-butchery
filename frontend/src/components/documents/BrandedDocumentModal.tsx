@@ -8,6 +8,7 @@ import {
   formatNairobiTime,
   TIER_LABELS,
 } from '../../utils/formatters';
+import { VICTORIA_BRAND } from '../brand/brandConstants';
 import { VictoriaCrest } from '../brand/VictoriaCrest';
 
 export function BrandedDocumentModal() {
@@ -56,19 +57,19 @@ export function BrandedDocumentModal() {
           exit={{ opacity: 0, y: 12, scale: 0.98 }}
           className="relative z-10 w-full max-w-3xl my-auto rounded-2xl overflow-hidden shadow-2xl vb-print-sheet"
           style={{
-            backgroundColor: '#fcf8f2',
-            color: '#251015',
-            border: '1px solid #d4a95a',
+            backgroundColor: '#ffffff',
+            color: '#141214',
+            border: '1px solid #d9b8bb',
           }}
         >
           {/* Floating Action Bar (hidden when printing) */}
           <div
             className="flex items-center justify-between gap-3 px-6 py-3.5 border-b vb-no-print"
-            style={{ backgroundColor: '#1c1b26', color: '#f3f2f8', borderColor: '#343247' }}
+            style={{ backgroundColor: '#111114', color: '#faf7f7', borderColor: '#2e2629' }}
           >
             <div className="flex items-center gap-2 text-xs">
-              <ShieldCheck className="w-4 h-4" style={{ color: '#9487e0' }} />
-              <span className="font-semibold">Victoria Butchery Official Document Preview</span>
+              <ShieldCheck className="w-4 h-4" style={{ color: '#e62830' }} />
+              <span className="font-semibold">{VICTORIA_BRAND.legalName} Official Document Preview</span>
             </div>
             <div className="flex items-center gap-2">
               <button
@@ -83,7 +84,7 @@ export function BrandedDocumentModal() {
                 type="button"
                 onClick={closeDocument}
                 className="p-1.5 rounded-full border cursor-pointer hover:opacity-80"
-                style={{ borderColor: '#46445f', color: '#b0adc4' }}
+                style={{ borderColor: '#46363b', color: '#c2b5b8' }}
                 aria-label="Close document preview"
               >
                 <X className="w-4 h-4" />
@@ -91,36 +92,48 @@ export function BrandedDocumentModal() {
             </div>
           </div>
 
+          {/* Official Crimson & Black Top Accent Strip */}
+          <div
+            className="h-1.5 w-full"
+            style={{
+              background: 'linear-gradient(90deg, #0f0f12 0%, #c81018 55%, #0f0f12 100%)',
+            }}
+          />
+
           {/* Printable Paper Canvas */}
           <div className="p-6 sm:p-8 space-y-6 text-xs">
             {/* Shared Brand Letterhead */}
             <header
               className="pb-5 border-b-2 flex flex-col sm:flex-row sm:items-start justify-between gap-4"
-              style={{ borderColor: '#8b1e2d' }}
+              style={{ borderColor: '#b30d15' }}
             >
               <div className="flex items-start gap-3.5">
-                <VictoriaCrest size={54} />
+                <VictoriaCrest size={60} />
                 <div>
-                  <h1 className="font-display text-2xl font-bold tracking-wide text-[#251015]">
-                    VICTORIA BUTCHERY LTD
+                  <h1 className="text-2xl font-extrabold tracking-tight text-[#141214]">
+                    {VICTORIA_BRAND.legalName}
                   </h1>
-                  <p className="text-[11px] font-semibold uppercase tracking-widest text-[#8b1e2d]">
-                    Premium Kenyan Meats · Nakuru Cold-Chain &amp; Processing Plant
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-[#b30d15]">
+                    {VICTORIA_BRAND.slogan}
                   </p>
-                  <p className="text-[11px] text-[#5e4046] mt-1">
-                    Plot 14, Geoffrey Kamau Industrial Zone, P.O. Box 2418-20100, Nakuru, Kenya
+                  <p className="text-[11px] text-[#5c4d4f] mt-1">
+                    {VICTORIA_BRAND.address}
                   </p>
-                  <p className="text-[11px] text-[#5e4046]">
-                    Tel: +254 712 340 110 · KRA PIN: <strong>P051880214Q</strong> · M-Pesa Paybill:{' '}
-                    <strong>522533</strong>
+                  <p className="text-[11px] text-[#5c4d4f]">
+                    Email: <strong>{VICTORIA_BRAND.email}</strong> · Tel:{' '}
+                    <strong>{VICTORIA_BRAND.phones}</strong>
+                  </p>
+                  <p className="text-[11px] text-[#5c4d4f]">
+                    KRA PIN: <strong>{VICTORIA_BRAND.kraPin}</strong> · M-Pesa Paybill:{' '}
+                    <strong>{VICTORIA_BRAND.mpesaPaybill}</strong>
                   </p>
                 </div>
               </div>
 
               <div className="sm:text-right shrink-0">
                 <span
-                  className="inline-block px-3 py-1 rounded-full text-[11px] font-bold uppercase tracking-wider"
-                  style={{ backgroundColor: '#8b1e2d', color: '#fcf8f2' }}
+                  className="inline-block px-3.5 py-1 rounded-full text-[11px] font-bold uppercase tracking-wider"
+                  style={{ backgroundColor: '#b30d15', color: '#ffffff' }}
                 >
                   {activeDocument.kind === 'invoice' && 'Tax Invoice'}
                   {activeDocument.kind === 'receipt' && 'Official Payment Receipt'}
@@ -129,7 +142,7 @@ export function BrandedDocumentModal() {
                   {activeDocument.kind === 'daily_summary' && 'Daily Executive Summary'}
                   {activeDocument.kind === 'haccp_cold_chain' && 'HACCP Cold-Chain Log'}
                 </span>
-                <p className="text-[11px] text-[#5e4046] mt-1.5">
+                <p className="text-[11px] text-[#5c4d4f] mt-1.5">
                   Printed: {printedAtLabel} EAT
                 </p>
               </div>
@@ -143,49 +156,49 @@ export function BrandedDocumentModal() {
               const branch = getBranch(ord.branchId);
               return (
                 <>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-4 rounded-xl border border-[#e3d0c4] bg-white">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-4 rounded-xl border border-[#e6d6d7] bg-white">
                     <div>
-                      <p className="text-[10px] uppercase tracking-wider text-[#8b1e2d] font-bold">
+                      <p className="text-[10px] uppercase tracking-wider text-[#b30d15] font-bold">
                         Bill To
                       </p>
                       <p className="text-sm font-bold mt-0.5">{cust?.name}</p>
-                      <p className="text-[#5e4046]">
+                      <p className="text-[#5c4d4f]">
                         {cust ? TIER_LABELS[cust.tier] : ''} · {cust?.city} ({cust?.route})
                       </p>
-                      <p className="text-[#5e4046]">
+                      <p className="text-[#5c4d4f]">
                         Customer KRA PIN: <strong>{cust?.kraPin}</strong> · {cust?.phone}
                       </p>
                     </div>
                     <div className="sm:text-right">
-                      <p className="text-[10px] uppercase tracking-wider text-[#8b1e2d] font-bold">
+                      <p className="text-[10px] uppercase tracking-wider text-[#b30d15] font-bold">
                         Invoice Reference
                       </p>
                       <p className="text-sm font-bold font-mono mt-0.5">{ord.orderNumber}</p>
-                      <p className="text-[#5e4046]">Dispatch Hub: {branch?.name}</p>
-                      <p className="text-[#5e4046]">
+                      <p className="text-[#5c4d4f]">Dispatch Hub: {branch?.name}</p>
+                      <p className="text-[#5c4d4f]">
                         Terms: {ord.paymentMode.toUpperCase()} · Delivery: {ord.deliveryDate}
                       </p>
                     </div>
                   </div>
 
-                  <table className="w-full border-collapse border border-[#e3d0c4] bg-white">
+                  <table className="w-full border-collapse border border-[#e6d6d7] bg-white">
                     <thead>
-                      <tr className="bg-[#f5ebe0] text-[#251015] text-[10px] uppercase tracking-wider">
-                        <th className="py-2.5 px-3 text-left border-b border-[#e3d0c4]">eTIMS Code / Cut</th>
-                        <th className="py-2.5 px-3 text-right border-b border-[#e3d0c4]">Qty / Weight</th>
-                        <th className="py-2.5 px-3 text-right border-b border-[#e3d0c4]">Rate (KSh)</th>
-                        <th className="py-2.5 px-3 text-center border-b border-[#e3d0c4]">Tax Class</th>
-                        <th className="py-2.5 px-3 text-right border-b border-[#e3d0c4]">Line Total</th>
+                      <tr className="bg-[#f9efef] text-[#141214] text-[10px] uppercase tracking-wider">
+                        <th className="py-2.5 px-3 text-left border-b border-[#e6d6d7]">eTIMS Code / Cut</th>
+                        <th className="py-2.5 px-3 text-right border-b border-[#e6d6d7]">Qty / Weight</th>
+                        <th className="py-2.5 px-3 text-right border-b border-[#e6d6d7]">Rate (KSh)</th>
+                        <th className="py-2.5 px-3 text-center border-b border-[#e6d6d7]">Tax Class</th>
+                        <th className="py-2.5 px-3 text-right border-b border-[#e6d6d7]">Line Total</th>
                       </tr>
                     </thead>
                     <tbody>
                       {ord.items.map((item) => {
                         const prod = getProduct(item.productId);
                         return (
-                          <tr key={item.productId} className="border-b border-[#efe2d8]">
+                          <tr key={item.productId} className="border-b border-[#f1e4e5]">
                             <td className="py-2.5 px-3">
                               <p className="font-semibold">{prod?.name}</p>
-                              <p className="text-[10px] font-mono text-[#7c5c62]">
+                              <p className="text-[10px] font-mono text-[#6d5c5e]">
                                 {prod?.sku} · eTIMS {prod?.etimsItemCode}
                               </p>
                             </td>
@@ -193,7 +206,7 @@ export function BrandedDocumentModal() {
                               {item.quantityUnits} {prod?.unit} ({formatKg(item.weightKg)})
                               {item.orderedWeightKg !== undefined &&
                                 Math.abs(item.weightKg - item.orderedWeightKg) > 0.05 && (
-                                  <span className="block text-[9px] text-[#7c5c62]">
+                                  <span className="block text-[9px] text-[#6d5c5e]">
                                     Ord {formatKg(item.orderedWeightKg)} → Scale{' '}
                                     {item.weightKg - item.orderedWeightKg > 0 ? '+' : ''}
                                     {(item.weightKg - item.orderedWeightKg).toFixed(1)} kg
@@ -218,19 +231,19 @@ export function BrandedDocumentModal() {
                   <div className="flex flex-col sm:flex-row justify-between gap-4">
                     {/* KRA eTIMS Compliance Block */}
                     <div className="flex-1 space-y-2">
-                      <div className="p-3.5 rounded-xl border border-dashed border-[#b3822e] bg-[#fffaf0] flex items-center gap-3">
-                        <div className="w-14 h-14 rounded-lg border border-[#d4a95a] flex items-center justify-center bg-white shrink-0">
-                          <QrCode className="w-9 h-9 text-[#8b1e2d]" />
+                      <div className="p-3.5 rounded-xl border border-dashed border-[#b30d15] bg-[#fdf7f7] flex items-center gap-3">
+                        <div className="w-14 h-14 rounded-lg border border-[#b30d15] flex items-center justify-center bg-white shrink-0">
+                          <QrCode className="w-9 h-9 text-[#b30d15]" />
                         </div>
                         <div className="flex-1 min-w-0">
                           <div className="flex flex-wrap items-center justify-between gap-2">
-                            <p className="font-bold text-[#8b1e2d] uppercase text-[10px] tracking-wider">
+                            <p className="font-bold text-[#b30d15] uppercase text-[10px] tracking-wider">
                               KRA eTIMS OSCU/VSCU Ready
                             </p>
                             <button
                               type="button"
                               onClick={() => setShowEtimsPayload((prev) => !prev)}
-                              className="text-[10px] font-semibold underline text-[#8b1e2d] cursor-pointer vb-no-print"
+                              className="text-[10px] font-semibold underline text-[#b30d15] cursor-pointer vb-no-print"
                             >
                               {showEtimsPayload ? 'Hide Tax Payload' : 'Inspect eTIMS Payload'}
                             </button>
@@ -238,7 +251,7 @@ export function BrandedDocumentModal() {
                           <p className="font-mono text-[11px] font-semibold mt-0.5">
                             Control Ref: {ord.etimsControlCode ?? 'ETIMS-PENDING'}
                           </p>
-                          <p className="text-[10px] text-[#6c4b52]">
+                          <p className="text-[10px] text-[#5c4d4f]">
                             Tax Type D (Exempt Raw Meat):{' '}
                             <strong>
                               {formatKes(
@@ -260,7 +273,7 @@ export function BrandedDocumentModal() {
                       </div>
 
                       {showEtimsPayload && (
-                        <pre className="p-3 rounded-xl bg-[#1a0d12] text-[#f4e8dc] text-[10px] font-mono overflow-x-auto vb-no-print">
+                        <pre className="p-3 rounded-xl bg-[#111114] text-[#f4e8dc] text-[10px] font-mono overflow-x-auto vb-no-print">
                           {JSON.stringify(
                             {
                               tin: 'P051880214Q',
@@ -284,18 +297,18 @@ export function BrandedDocumentModal() {
                     </div>
 
                     {/* Totals */}
-                    <div className="w-full sm:w-64 p-4 rounded-xl border border-[#e3d0c4] bg-white space-y-1.5">
+                    <div className="w-full sm:w-64 p-4 rounded-xl border border-[#e6d6d7] bg-white space-y-1.5">
                       <div className="flex justify-between">
-                        <span className="text-[#5e4046]">Subtotal (Excl. VAT)</span>
+                        <span className="text-[#5c4d4f]">Subtotal (Excl. VAT)</span>
                         <span className="tabular-nums font-medium">{formatKes(ord.subtotalKes)}</span>
                       </div>
                       <div className="flex justify-between">
-                        <span className="text-[#5e4046]">VAT (16% Processed)</span>
+                        <span className="text-[#5c4d4f]">VAT (16% Processed)</span>
                         <span className="tabular-nums font-medium">{formatKes(ord.vatKes)}</span>
                       </div>
-                      <div className="pt-2 border-t border-[#e3d0c4] flex justify-between items-baseline">
+                      <div className="pt-2 border-t border-[#e6d6d7] flex justify-between items-baseline">
                         <span className="font-bold text-sm">Grand Total</span>
-                        <span className="font-display text-xl font-bold text-[#8b1e2d] tabular-nums">
+                        <span className="font-display text-xl font-bold text-[#b30d15] tabular-nums">
                           {formatKes(ord.totalKes)}
                         </span>
                       </div>
@@ -312,51 +325,51 @@ export function BrandedDocumentModal() {
               const cust = getCustomer(pay.customerId);
               return (
                 <div className="space-y-4">
-                  <div className="p-5 rounded-xl border border-[#d4a95a] bg-white grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="p-5 rounded-xl border border-[#b30d15] bg-white grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
-                      <p className="text-[10px] uppercase tracking-wider text-[#8b1e2d] font-bold">
+                      <p className="text-[10px] uppercase tracking-wider text-[#b30d15] font-bold">
                         Received With Thanks From
                       </p>
                       <p className="text-base font-bold mt-1">{cust?.name}</p>
-                      <p className="text-[#5e4046]">
+                      <p className="text-[#5c4d4f]">
                         {cust?.city} · KRA PIN: {cust?.kraPin}
                       </p>
-                      <p className="text-[#5e4046]">Receipt Type: {pay.type.replace('_', ' ').toUpperCase()}</p>
+                      <p className="text-[#5c4d4f]">Receipt Type: {pay.type.replace('_', ' ').toUpperCase()}</p>
                     </div>
                     <div className="sm:text-right">
-                      <p className="text-[10px] uppercase tracking-wider text-[#8b1e2d] font-bold">
+                      <p className="text-[10px] uppercase tracking-wider text-[#b30d15] font-bold">
                         Receipt Number
                       </p>
                       <p className="font-mono text-base font-bold mt-1">{pay.receiptNumber}</p>
-                      <p className="text-[#5e4046]">
+                      <p className="text-[#5c4d4f]">
                         Method: <strong>{pay.method.toUpperCase()}</strong> · Ref:{' '}
                         <strong>{pay.referenceCode}</strong>
                       </p>
-                      <p className="text-[#5e4046]">Date: {formatNairobiTime(pay.recordedAt)} EAT</p>
+                      <p className="text-[#5c4d4f]">Date: {formatNairobiTime(pay.recordedAt)} EAT</p>
                     </div>
                   </div>
 
-                  <div className="p-5 rounded-xl border border-[#e3d0c4] bg-[#fffaf0] flex flex-wrap items-center justify-between gap-4">
+                  <div className="p-5 rounded-xl border border-[#e6d6d7] bg-[#fdf7f7] flex flex-wrap items-center justify-between gap-4">
                     <div>
-                      <p className="text-[10px] uppercase tracking-wider text-[#6c4b52] font-bold">
+                      <p className="text-[10px] uppercase tracking-wider text-[#5c4d4f] font-bold">
                         Amount Paid
                       </p>
-                      <p className="font-display text-3xl font-bold text-[#8b1e2d] tabular-nums">
+                      <p className="font-display text-3xl font-bold text-[#b30d15] tabular-nums">
                         {formatKes(pay.amountKes)}
                       </p>
                       {pay.itemsSummary && (
-                        <p className="text-xs text-[#5e4046] mt-1">Items: {pay.itemsSummary}</p>
+                        <p className="text-xs text-[#5c4d4f] mt-1">Items: {pay.itemsSummary}</p>
                       )}
-                      {pay.note && <p className="text-xs text-[#5e4046] mt-0.5">Note: {pay.note}</p>}
+                      {pay.note && <p className="text-xs text-[#5c4d4f] mt-0.5">Note: {pay.note}</p>}
                     </div>
                     <div className="sm:text-right">
-                      <p className="text-[10px] uppercase tracking-wider text-[#6c4b52] font-bold">
+                      <p className="text-[10px] uppercase tracking-wider text-[#5c4d4f] font-bold">
                         Remaining Account Balance
                       </p>
                       <p className="font-display text-xl font-bold tabular-nums">
                         {formatKes(cust?.currentBalance ?? 0)}
                       </p>
-                      <p className="text-[11px] text-[#5e4046]">Issued by: {pay.recordedBy}</p>
+                      <p className="text-[11px] text-[#5c4d4f]">Issued by: {pay.recordedBy}</p>
                     </div>
                   </div>
                 </div>
@@ -371,39 +384,39 @@ export function BrandedDocumentModal() {
               const branch = getBranch(po.destinationBranchId);
               return (
                 <div className="space-y-4">
-                  <div className="p-4 rounded-xl border border-[#e3d0c4] bg-white grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="p-4 rounded-xl border border-[#e6d6d7] bg-white grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
-                      <p className="text-[10px] uppercase tracking-wider text-[#8b1e2d] font-bold">
+                      <p className="text-[10px] uppercase tracking-wider text-[#b30d15] font-bold">
                         Supplier / Abattoir
                       </p>
                       <p className="text-sm font-bold mt-0.5">{sup?.name}</p>
-                      <p className="text-[#5e4046]">
+                      <p className="text-[#5c4d4f]">
                         {sup?.region} · KRA PIN: {sup?.kraPin}
                       </p>
-                      <p className="text-[#5e4046]">{sup?.phone}</p>
+                      <p className="text-[#5c4d4f]">{sup?.phone}</p>
                     </div>
                     <div className="sm:text-right">
-                      <p className="text-[10px] uppercase tracking-wider text-[#8b1e2d] font-bold">
+                      <p className="text-[10px] uppercase tracking-wider text-[#b30d15] font-bold">
                         Purchase Order #
                       </p>
                       <p className="font-mono text-sm font-bold mt-0.5">{po.poNumber}</p>
-                      <p className="text-[#5e4046]">Deliver To: {branch?.name}</p>
-                      <p className="text-[#5e4046]">Expected: {po.expectedDate}</p>
+                      <p className="text-[#5c4d4f]">Deliver To: {branch?.name}</p>
+                      <p className="text-[#5c4d4f]">Expected: {po.expectedDate}</p>
                     </div>
                   </div>
 
-                  <table className="w-full border-collapse border border-[#e3d0c4] bg-white">
+                  <table className="w-full border-collapse border border-[#e6d6d7] bg-white">
                     <thead>
-                      <tr className="bg-[#f5ebe0] text-[10px] uppercase tracking-wider">
-                        <th className="py-2.5 px-3 text-left border-b border-[#e3d0c4]">Carcass / Primal Line</th>
-                        <th className="py-2.5 px-3 text-right border-b border-[#e3d0c4]">Ordered Weight</th>
-                        <th className="py-2.5 px-3 text-right border-b border-[#e3d0c4]">Rate / kg</th>
-                        <th className="py-2.5 px-3 text-right border-b border-[#e3d0c4]">Total (KSh)</th>
+                      <tr className="bg-[#f9efef] text-[10px] uppercase tracking-wider">
+                        <th className="py-2.5 px-3 text-left border-b border-[#e6d6d7]">Carcass / Primal Line</th>
+                        <th className="py-2.5 px-3 text-right border-b border-[#e6d6d7]">Ordered Weight</th>
+                        <th className="py-2.5 px-3 text-right border-b border-[#e6d6d7]">Rate / kg</th>
+                        <th className="py-2.5 px-3 text-right border-b border-[#e6d6d7]">Total (KSh)</th>
                       </tr>
                     </thead>
                     <tbody>
                       {po.items.map((item) => (
-                        <tr key={item.productId} className="border-b border-[#efe2d8]">
+                        <tr key={item.productId} className="border-b border-[#f1e4e5]">
                           <td className="py-2.5 px-3 font-semibold">{getProduct(item.productId)?.name}</td>
                           <td className="py-2.5 px-3 text-right tabular-nums">{formatKg(item.orderedKg)}</td>
                           <td className="py-2.5 px-3 text-right tabular-nums">
@@ -417,18 +430,18 @@ export function BrandedDocumentModal() {
                     </tbody>
                   </table>
 
-                  <div className="flex justify-between items-center p-4 rounded-xl border border-[#e3d0c4] bg-white">
+                  <div className="flex justify-between items-center p-4 rounded-xl border border-[#e6d6d7] bg-white">
                     <div>
-                      <p className="text-[#5e4046]">
+                      <p className="text-[#5c4d4f]">
                         Raised By: <strong>{po.createdBy}</strong>
                       </p>
-                      <p className="text-[#5e4046]">
+                      <p className="text-[#5c4d4f]">
                         Authorization: <strong>{po.approvedBy ?? 'Pending Finance Sign-off'}</strong>
                       </p>
                     </div>
                     <div className="text-right">
-                      <p className="text-[10px] uppercase tracking-wider text-[#6c4b52]">PO Value</p>
-                      <p className="font-display text-2xl font-bold text-[#8b1e2d] tabular-nums">
+                      <p className="text-[10px] uppercase tracking-wider text-[#5c4d4f]">PO Value</p>
+                      <p className="font-display text-2xl font-bold text-[#b30d15] tabular-nums">
                         {formatKes(po.totalKes)}
                       </p>
                     </div>
@@ -445,44 +458,44 @@ export function BrandedDocumentModal() {
               const cust = getCustomer(dsp.customerId);
               return (
                 <div className="space-y-4">
-                  <div className="p-4 rounded-xl border border-[#e3d0c4] bg-white grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="p-4 rounded-xl border border-[#e6d6d7] bg-white grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
-                      <p className="text-[10px] uppercase tracking-wider text-[#8b1e2d] font-bold">
+                      <p className="text-[10px] uppercase tracking-wider text-[#b30d15] font-bold">
                         Deliver To
                       </p>
                       <p className="text-sm font-bold mt-0.5">{cust?.name}</p>
-                      <p className="text-[#5e4046]">Route: {dsp.route}</p>
-                      <p className="text-[#5e4046]">Order Ref: {ord?.orderNumber}</p>
+                      <p className="text-[#5c4d4f]">Route: {dsp.route}</p>
+                      <p className="text-[#5c4d4f]">Order Ref: {ord?.orderNumber}</p>
                     </div>
                     <div className="sm:text-right">
-                      <p className="text-[10px] uppercase tracking-wider text-[#8b1e2d] font-bold">
+                      <p className="text-[10px] uppercase tracking-wider text-[#b30d15] font-bold">
                         Dispatch Note #
                       </p>
                       <p className="font-mono text-sm font-bold mt-0.5">{dsp.dispatchNumber}</p>
-                      <p className="text-[#5e4046]">
+                      <p className="text-[#5c4d4f]">
                         Vehicle: <strong>{dsp.vehicleReg}</strong> · Box Temp:{' '}
                         <strong>+{dsp.coldBoxTempC}°C</strong>
                       </p>
-                      <p className="text-[#5e4046]">
+                      <p className="text-[#5c4d4f]">
                         Driver: {dsp.driverName} ({dsp.driverPhone})
                       </p>
                     </div>
                   </div>
 
                   {ord && (
-                    <table className="w-full border-collapse border border-[#e3d0c4] bg-white">
+                    <table className="w-full border-collapse border border-[#e6d6d7] bg-white">
                       <thead>
-                        <tr className="bg-[#f5ebe0] text-[10px] uppercase tracking-wider">
-                          <th className="py-2.5 px-3 text-left border-b border-[#e3d0c4]">Cut / Pack Description</th>
-                          <th className="py-2.5 px-3 text-right border-b border-[#e3d0c4]">Units</th>
-                          <th className="py-2.5 px-3 text-right border-b border-[#e3d0c4]">Net Weight</th>
+                        <tr className="bg-[#f9efef] text-[10px] uppercase tracking-wider">
+                          <th className="py-2.5 px-3 text-left border-b border-[#e6d6d7]">Cut / Pack Description</th>
+                          <th className="py-2.5 px-3 text-right border-b border-[#e6d6d7]">Units</th>
+                          <th className="py-2.5 px-3 text-right border-b border-[#e6d6d7]">Net Weight</th>
                         </tr>
                       </thead>
                       <tbody>
                         {ord.items.map((item) => {
                           const prod = getProduct(item.productId);
                           return (
-                            <tr key={item.productId} className="border-b border-[#efe2d8]">
+                            <tr key={item.productId} className="border-b border-[#f1e4e5]">
                               <td className="py-2.5 px-3 font-semibold">{prod?.name}</td>
                               <td className="py-2.5 px-3 text-right tabular-nums">
                                 {item.quantityUnits} {prod?.unit}
@@ -498,23 +511,23 @@ export function BrandedDocumentModal() {
                   )}
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
-                    <div className="p-4 rounded-xl border border-[#e3d0c4] bg-white">
-                      <p className="text-[10px] uppercase tracking-wider text-[#6c4b52] font-bold">
+                    <div className="p-4 rounded-xl border border-[#e6d6d7] bg-white">
+                      <p className="text-[10px] uppercase tracking-wider text-[#5c4d4f] font-bold">
                         Nakuru Dispatch Officer Sign-Off
                       </p>
-                      <div className="h-8 border-b border-dashed border-[#b99b8d] mt-3" />
-                      <p className="text-[10px] text-[#5e4046] mt-1">
+                      <div className="h-8 border-b border-dashed border-[#8e7c7e] mt-3" />
+                      <p className="text-[10px] text-[#5c4d4f] mt-1">
                         Cold-Chain Verified &amp; Seal Inspected
                       </p>
                     </div>
-                    <div className="p-4 rounded-xl border border-[#e3d0c4] bg-white">
-                      <p className="text-[10px] uppercase tracking-wider text-[#6c4b52] font-bold">
+                    <div className="p-4 rounded-xl border border-[#e6d6d7] bg-white">
+                      <p className="text-[10px] uppercase tracking-wider text-[#5c4d4f] font-bold">
                         Customer Receiver Sign &amp; Stamp
                       </p>
                       <p className="text-xs font-semibold mt-2">
                         {dsp.receiverName ?? '______________________________'}
                       </p>
-                      <p className="text-[10px] text-[#5e4046] mt-1">
+                      <p className="text-[10px] text-[#5c4d4f] mt-1">
                         {dsp.deliveredAt
                           ? `Delivered ${formatNairobiTime(dsp.deliveredAt)} EAT`
                           : 'Pending Delivery Sign-Off'}
@@ -549,9 +562,9 @@ export function BrandedDocumentModal() {
                       { label: 'Cold Stock On Hand', val: formatKg(totalStockKg, 0) },
                       { label: 'Stock Valuation', val: formatKes(totalStockVal) },
                     ].map((k) => (
-                      <div key={k.label} className="p-3 rounded-xl border border-[#e3d0c4] bg-white">
-                        <p className="text-[10px] uppercase tracking-wider text-[#6c4b52]">{k.label}</p>
-                        <p className="font-display text-lg font-bold text-[#8b1e2d] mt-1 tabular-nums">
+                      <div key={k.label} className="p-3 rounded-xl border border-[#e6d6d7] bg-white">
+                        <p className="text-[10px] uppercase tracking-wider text-[#5c4d4f]">{k.label}</p>
+                        <p className="font-display text-lg font-bold text-[#b30d15] mt-1 tabular-nums">
                           {k.val}
                         </p>
                       </div>
@@ -559,8 +572,8 @@ export function BrandedDocumentModal() {
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div className="p-4 rounded-xl border border-[#e3d0c4] bg-white space-y-1.5">
-                      <h4 className="font-bold text-[#8b1e2d] uppercase text-[11px]">
+                    <div className="p-4 rounded-xl border border-[#e6d6d7] bg-white space-y-1.5">
+                      <h4 className="font-bold text-[#b30d15] uppercase text-[11px]">
                         Financial Position Snapshot
                       </h4>
                       <div className="flex justify-between">
@@ -577,8 +590,8 @@ export function BrandedDocumentModal() {
                       </div>
                     </div>
 
-                    <div className="p-4 rounded-xl border border-[#e3d0c4] bg-white space-y-1.5">
-                      <h4 className="font-bold text-[#8b1e2d] uppercase text-[11px]">
+                    <div className="p-4 rounded-xl border border-[#e6d6d7] bg-white space-y-1.5">
+                      <h4 className="font-bold text-[#b30d15] uppercase text-[11px]">
                         Plant &amp; Dispatch Summary
                       </h4>
                       <div className="flex justify-between">
@@ -606,35 +619,35 @@ export function BrandedDocumentModal() {
               return (
                 <div className="space-y-4">
                   <div className="grid grid-cols-3 gap-3">
-                    <div className="p-3 rounded-xl border border-[#e3d0c4] bg-white">
-                      <p className="text-[10px] uppercase tracking-wider text-[#6c4b52]">Active Chambers</p>
-                      <p className="font-display text-lg font-bold text-[#8b1e2d] mt-1">{coldRooms.length}</p>
+                    <div className="p-3 rounded-xl border border-[#e6d6d7] bg-white">
+                      <p className="text-[10px] uppercase tracking-wider text-[#5c4d4f]">Active Chambers</p>
+                      <p className="font-display text-lg font-bold text-[#b30d15] mt-1">{coldRooms.length}</p>
                     </div>
-                    <div className="p-3 rounded-xl border border-[#e3d0c4] bg-white">
-                      <p className="text-[10px] uppercase tracking-wider text-[#6c4b52]">Excursions Logged</p>
-                      <p className="font-display text-lg font-bold text-[#8b1e2d] mt-1">{excursionCount}</p>
+                    <div className="p-3 rounded-xl border border-[#e6d6d7] bg-white">
+                      <p className="text-[10px] uppercase tracking-wider text-[#5c4d4f]">Excursions Logged</p>
+                      <p className="font-display text-lg font-bold text-[#b30d15] mt-1">{excursionCount}</p>
                     </div>
-                    <div className="p-3 rounded-xl border border-[#e3d0c4] bg-white">
-                      <p className="text-[10px] uppercase tracking-wider text-[#6c4b52]">Pending Triage</p>
-                      <p className="font-display text-lg font-bold text-[#8b1e2d] mt-1">{unackedCount}</p>
+                    <div className="p-3 rounded-xl border border-[#e6d6d7] bg-white">
+                      <p className="text-[10px] uppercase tracking-wider text-[#5c4d4f]">Pending Triage</p>
+                      <p className="font-display text-lg font-bold text-[#b30d15] mt-1">{unackedCount}</p>
                     </div>
                   </div>
 
-                  <table className="w-full border-collapse border border-[#e3d0c4] bg-white">
+                  <table className="w-full border-collapse border border-[#e6d6d7] bg-white">
                     <thead>
-                      <tr className="bg-[#f5ebe0] text-[#251015] text-[10px] uppercase tracking-wider">
-                        <th className="py-2 px-3 text-left border-b border-[#e3d0c4]">Time (EAT)</th>
-                        <th className="py-2 px-3 text-left border-b border-[#e3d0c4]">Chamber</th>
-                        <th className="py-2 px-3 text-right border-b border-[#e3d0c4]">Reading / Target</th>
-                        <th className="py-2 px-3 text-center border-b border-[#e3d0c4]">Band (±2.5°C)</th>
-                        <th className="py-2 px-3 text-left border-b border-[#e3d0c4]">Corrective Action</th>
+                      <tr className="bg-[#f9efef] text-[#141214] text-[10px] uppercase tracking-wider">
+                        <th className="py-2 px-3 text-left border-b border-[#e6d6d7]">Time (EAT)</th>
+                        <th className="py-2 px-3 text-left border-b border-[#e6d6d7]">Chamber</th>
+                        <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Reading / Target</th>
+                        <th className="py-2 px-3 text-center border-b border-[#e6d6d7]">Band (±2.5°C)</th>
+                        <th className="py-2 px-3 text-left border-b border-[#e6d6d7]">Corrective Action</th>
                       </tr>
                     </thead>
                     <tbody>
                       {coldRoomReadings.slice(0, 20).map((r) => {
                         const room = getColdRoom(r.coldRoomId);
                         return (
-                          <tr key={r.id} className="border-b border-[#efe2d8]">
+                          <tr key={r.id} className="border-b border-[#f1e4e5]">
                             <td className="py-2 px-3 font-mono text-[10px]">{formatNairobiTime(r.recordedAt)}</td>
                             <td className="py-2 px-3 font-semibold">{room?.name ?? r.coldRoomId}</td>
                             <td className="py-2 px-3 text-right tabular-nums">
@@ -656,10 +669,10 @@ export function BrandedDocumentModal() {
             })()}
 
             <footer
-              className="pt-4 border-t text-center text-[10px] text-[#7c5c62]"
-              style={{ borderColor: '#e3d0c4' }}
+              className="pt-4 border-t text-center text-[10px] text-[#5c4d4f]"
+              style={{ borderColor: '#e6d6d7' }}
             >
-              Victoria Butchery Management System · Nakuru Central Cold-Chain Operations · Generated in Africa/Nairobi Timezone
+              {VICTORIA_BRAND.legalName} · {VICTORIA_BRAND.slogan} · {VICTORIA_BRAND.email} · Tel: {VICTORIA_BRAND.phones}
             </footer>
           </div>
         </motion.div>

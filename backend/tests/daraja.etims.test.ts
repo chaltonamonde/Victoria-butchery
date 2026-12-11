@@ -97,6 +97,22 @@ const txMock = {
       mpesaState.stkRequests.push(rec);
       return rec;
     }),
+    updateMany: vi.fn(
+      async ({
+        where,
+        data,
+      }: {
+        where: { id: string; status?: string };
+        data: Record<string, unknown>;
+      }) => {
+        const row = mpesaState.stkRequests.find(
+          (r) => r.id === where.id && (!where.status || r.status === where.status)
+        );
+        if (!row) return { count: 0 };
+        Object.assign(row, data);
+        return { count: 1 };
+      }
+    ),
     update: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
       const row = mpesaState.stkRequests.find((r) => r.id === where.id)!;
       Object.assign(row, data);
@@ -109,6 +125,22 @@ const txMock = {
       if (where.transId) return mpesaState.c2bTransactions.find((c) => c.transId === where.transId) ?? null;
       return null;
     }),
+    updateMany: vi.fn(
+      async ({
+        where,
+        data,
+      }: {
+        where: { id: string; status?: string };
+        data: Record<string, unknown>;
+      }) => {
+        const row = mpesaState.c2bTransactions.find(
+          (c) => c.id === where.id && (!where.status || c.status === where.status)
+        );
+        if (!row) return { count: 0 };
+        Object.assign(row, data);
+        return { count: 1 };
+      }
+    ),
     create: vi.fn(
       async ({
         data,
@@ -142,6 +174,7 @@ const txMock = {
   },
   paymentRecord: {
     count: vi.fn(async () => mpesaState.payments.length),
+    findFirst: vi.fn(async () => null),
     create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
       const rec = { id: `pay-${mpesaState.payments.length + 1}`, ...data };
       mpesaState.payments.push(rec);
@@ -347,7 +380,8 @@ describe('Phase 4 — M-Pesa Daraja STK Push, Callbacks & KRA eTIMS Adapter', ()
 
     expect(cbRes1.status).toBe(200);
     expect(mpesaState.customer.currentBalanceKes).toBe(80000);
-    expect(mpesaState.customer.overdueDays).toBe(0);
+    // Partial M-Pesa settlement keeps overdueDays until balance reaches <= 0 (Q1)
+    expect(mpesaState.customer.overdueDays).toBe(34);
     expect(mpesaState.payments).toHaveLength(1);
     expect(mpesaState.ledger).toHaveLength(1);
 

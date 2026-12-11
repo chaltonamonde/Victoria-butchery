@@ -54,19 +54,21 @@ export function OrdersModule() {
   // Form state
   const [customerId, setCustomerId] = useState('');
   const [branchId, setBranchId] = useState('');
-  const [deliveryDate, setDeliveryDate] = useState('2026-12-08');
+  const [deliveryDate, setDeliveryDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [paymentMode, setPaymentMode] = useState<PaymentMode>('credit');
   const [notes, setNotes] = useState('');
   const [lines, setLines] = useState<{ productId: string; quantityUnits: number }[]>([
     { productId: '', quantityUnits: 25 },
   ]);
   const [formError, setFormError] = useState<string | null>(null);
+  const [orderBusy, setOrderBusy] = useState(false);
 
   // Catch-Weight modal state
   const [weighTarget, setWeighTarget] = useState<Order | null>(null);
   const [weighedMap, setWeighedMap] = useState<Record<string, number>>({});
   const [weighNotes, setWeighNotes] = useState('');
   const [weighError, setWeighError] = useState<string | null>(null);
+  const [weighBusy, setWeighBusy] = useState(false);
 
   const canCreate = roleMeta.canEditStockAndOrders || role === 'cashier';
   const sellableProducts = useMemo(() => products.filter((p) => !p.isRawInput), [products]);
@@ -105,24 +107,29 @@ export function OrdersModule() {
     setWeighTarget(ord);
   };
 
-  const handleSaveCatchWeight = (e: React.FormEvent) => {
+  const handleSaveCatchWeight = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!weighTarget) return;
+    if (!weighTarget || weighBusy) return;
     setWeighError(null);
-    const res = recordOrderCatchWeight({
-      orderId: weighTarget.id,
-      lines: weighTarget.items.map((it, idx) => ({
-        orderItemId: it.id,
-        productId: it.productId,
-        actualWeightKg: Number(weighedMap[it.id ?? `${it.productId}-${idx}`] ?? it.weightKg),
-      })),
-      notes: weighNotes,
-    });
-    if (!res.ok) {
-      setWeighError(res.message);
-      return;
+    setWeighBusy(true);
+    try {
+      const res = await recordOrderCatchWeight({
+        orderId: weighTarget.id,
+        lines: weighTarget.items.map((it, idx) => ({
+          orderItemId: it.id,
+          productId: it.productId,
+          actualWeightKg: Number(weighedMap[it.id ?? `${it.productId}-${idx}`] ?? it.weightKg),
+        })),
+        notes: weighNotes,
+      });
+      if (!res.ok) {
+        setWeighError(res.message);
+        return;
+      }
+      setWeighTarget(null);
+    } finally {
+      setWeighBusy(false);
     }
-    setWeighTarget(null);
   };
 
   const previewTotals = useMemo(() => {
@@ -158,29 +165,35 @@ export function OrdersModule() {
     });
   }, [getCustomer, orders, search, statusFilter]);
 
-  const handleSubmitOrder = (e: React.FormEvent) => {
+  const handleSubmitOrder = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (orderBusy) return;
     setFormError(null);
-    const res = createOrder({
-      customerId: effectiveCustomerId,
-      branchId: effectiveBranchId,
-      deliveryDate,
-      paymentMode,
-      notes,
-      lines: resolvedLines,
-    });
-    if (!res.ok) {
-      setFormError(res.message);
-      return;
+    setOrderBusy(true);
+    try {
+      const res = await createOrder({
+        customerId: effectiveCustomerId,
+        branchId: effectiveBranchId,
+        deliveryDate,
+        paymentMode,
+        notes,
+        lines: resolvedLines,
+      });
+      if (!res.ok) {
+        setFormError(res.message);
+        return;
+      }
+      setCreateOpen(false);
+      setNotes('');
+      setLines([{ productId: sellableProducts[0]?.id ?? '', quantityUnits: 25 }]);
+    } finally {
+      setOrderBusy(false);
     }
-    setCreateOpen(false);
-    setNotes('');
-    setLines([{ productId: sellableProducts[0]?.id ?? '', quantityUnits: 25 }]);
   };
 
   const creditGuardState = (() => {
     if (!selectedCustomer || paymentMode !== 'credit') return null;
-    if (selectedCustomer.overdueDays > 30) {
+    if (selectedCustomer.overdueDays > 30 && selectedCustomer.currentBalance > 0) {
       return {
         tone: 'danger' as const,
         label: `HARD BLOCK: ${selectedCustomer.overdueDays} days overdue (>30-day limit). Switch to M-Pesa/Cash or settle overdue invoices.`,
@@ -361,7 +374,7 @@ export function OrdersModule() {
                       <div className="flex items-center gap-2">
                         <button
                           type="button"
-                          onClick={() => resolveApproval(matchingApproval.id, 'approved')}
+                          onClick={() => void resolveApproval(matchingApproval.id, 'approved')}
                           className="px-3.5 py-1 rounded-full text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
                           style={{
                             backgroundColor: 'var(--vb-success-soft)',
@@ -374,7 +387,7 @@ export function OrdersModule() {
                         </button>
                         <button
                           type="button"
-                          onClick={() => resolveApproval(matchingApproval.id, 'rejected')}
+                          onClick={() => void resolveApproval(matchingApproval.id, 'rejected')}
                           className="px-3.5 py-1 rounded-full text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
                           style={{
                             backgroundColor: 'var(--vb-danger-soft)',
@@ -474,7 +487,7 @@ export function OrdersModule() {
                       {ord.status === 'approved' && (
                         <button
                           type="button"
-                          onClick={() => advanceOrderStatus(ord.id, 'packing')}
+                          onClick={() => void advanceOrderStatus(ord.id, 'packing')}
                           className="px-3.5 py-1.5 text-xs vb-btn-secondary inline-flex items-center gap-1.5 cursor-pointer"
                         >
                           Start Packing
@@ -484,7 +497,7 @@ export function OrdersModule() {
                       {(ord.status === 'approved' || ord.status === 'packing') && (
                         <button
                           type="button"
-                          onClick={() => advanceOrderStatus(ord.id, 'dispatched')}
+                          onClick={() => void advanceOrderStatus(ord.id, 'dispatched')}
                           className="px-4 py-1.5 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
                         >
                           Send Order &amp; Make Invoice
@@ -494,7 +507,7 @@ export function OrdersModule() {
                       {ord.status === 'dispatched' && (
                         <button
                           type="button"
-                          onClick={() => advanceOrderStatus(ord.id, 'delivered')}
+                          onClick={() => void advanceOrderStatus(ord.id, 'delivered')}
                           className="px-3.5 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                           style={{
                             backgroundColor: 'var(--vb-success-soft)',
@@ -838,9 +851,10 @@ export function OrdersModule() {
               </button>
               <button
                 type="submit"
-                className="px-5 py-2 text-xs vb-btn-primary cursor-pointer"
+                disabled={orderBusy}
+                className="px-5 py-2 text-xs vb-btn-primary cursor-pointer disabled:opacity-50"
               >
-                Submit &amp; Reserve Stock
+                {orderBusy ? 'Submitting...' : 'Submit & Reserve Stock'}
               </button>
             </div>
           </div>
@@ -948,8 +962,12 @@ export function OrdersModule() {
               >
                 Cancel
               </button>
-              <button type="submit" className="px-5 py-2 text-xs vb-btn-primary cursor-pointer">
-                Save Scale Weights
+              <button
+                type="submit"
+                disabled={weighBusy}
+                className="px-5 py-2 text-xs vb-btn-primary cursor-pointer disabled:opacity-50"
+              >
+                {weighBusy ? 'Saving...' : 'Save Scale Weights'}
               </button>
             </div>
           </form>

@@ -571,7 +571,7 @@ async function main() {
         productId: rawBeefId,
         coldRoomId: carcassChillerId,
         quantityKg: 18.5,
-        reason: 'Chiller door frost trim (>15 kg requires Ops approval)',
+        reason: 'Chiller door frost trim (>15 kg requires Finance/Admin approval)',
         reportedByName: 'Brian Ochieng',
         status: WastageStatus.PENDING_OPS_APPROVAL,
       },

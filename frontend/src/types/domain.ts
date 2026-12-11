@@ -151,6 +151,7 @@ export interface Order {
   subtotalKes: number;
   vatKes: number;
   totalKes: number;
+  actualCogsKes?: number;
   creditFlagReason?: string;
   overrideApprovedBy?: string;
   etimsControlCode?: string;
@@ -197,8 +198,10 @@ export interface Supplier {
 }
 
 export interface PurchaseOrderItem {
+  id?: string;
   productId: string;
   orderedKg: number;
+  receivedKg?: number;
   unitCostPerKg: number;
   lineTotalKes: number;
 }
@@ -206,6 +209,7 @@ export interface PurchaseOrderItem {
 export type PurchaseOrderStatus =
   | 'pending_finance_approval'
   | 'approved'
+  | 'partially_received'
   | 'received'
   | 'rejected';
 
@@ -228,6 +232,7 @@ export interface GoodsReceivedNote {
   id: string;
   grnNumber: string;
   poId: string;
+  poItemId?: string;
   supplierId: string;
   coldRoomId: string;
   receivedAt: string;
@@ -259,7 +264,29 @@ export type ApprovalType =
   | 'po_over_250k'
   | 'wastage_over_15kg'
   | 'credit_override'
-  | 'credit_limit_change';
+  | 'credit_limit_change'
+  | 'stock_reconcile_gain';
+
+export interface PnlBranchSummary {
+  id: string;
+  name: string;
+  revKes: number;
+  cogsKes: number;
+  marginPct: number;
+}
+
+export interface PnlSummaryReport {
+  totalRevenueKes: number;
+  totalCogsKes: number;
+  totalWastageLossKes: number;
+  netStockAdjustmentLossKes: number;
+  grossProfitKes: number;
+  totalExpensesKes: number;
+  netProfitKes: number;
+  totalReceivablesKes: number;
+  totalPayablesKes: number;
+  branchBreakdown: PnlBranchSummary[];
+}
 
 export interface ApprovalRequest {
   id: string;
@@ -273,6 +300,14 @@ export interface ApprovalRequest {
   status: 'pending' | 'approved' | 'rejected';
   referenceId: string;
   proposedNumber?: number;
+  metadata?: {
+    batchId?: string;
+    targetColdRoomId?: string;
+    countedRemainingKg?: number;
+    oldKg?: number;
+    deltaKg?: number;
+    reason?: string;
+  };
 }
 
 export type DeliveryStatus = 'staged' | 'in_transit' | 'delivered' | 'issue';

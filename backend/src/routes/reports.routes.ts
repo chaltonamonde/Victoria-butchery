@@ -1,8 +1,9 @@
-import { LedgerEntryType, Role } from '@prisma/client';
+import { LedgerEntryType, Role, WastageStatus } from '@prisma/client';
 import { Router } from 'express';
 import { z } from 'zod';
 import { writeAuditLog } from '../lib/audit.js';
 import { prisma } from '../lib/prisma.js';
+import { nextExpenseCode } from '../lib/sequences.js';
 import { requireAuth, requireCapability, requireRoles } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
 
@@ -25,38 +26,101 @@ const expenseSchema = z.object({
 
 reportsRouter.get('/pnl', requireCapability('canViewCompanyProfit'), async (_req, res, next) => {
   try {
-    const [orders, expenses, customers, suppliers] = await Promise.all([
-      prisma.order.findMany({
-        where: { status: { not: 'CANCELLED' } },
-        include: { items: { include: { product: true } }, customer: true, branch: true },
-      }),
-      prisma.expenseRecord.findMany({ orderBy: { expenseDate: 'desc' } }),
-      prisma.customer.findMany(),
-      prisma.supplier.findMany(),
-    ]);
+    const [orders, expenses, customers, suppliers, wastages, ledgerAdjustments, branches] =
+      await Promise.all([
+        prisma.order.findMany({
+          where: { status: { not: 'CANCELLED' } },
+          include: { items: { include: { product: true } }, customer: true, branch: true },
+        }),
+        prisma.expenseRecord.findMany({ orderBy: { expenseDate: 'desc' } }),
+        prisma.customer.findMany(),
+        prisma.supplier.findMany(),
+        prisma.wastageAdjustment.findMany({
+          where: { status: WastageStatus.APPLIED },
+          include: { batch: true },
+        }),
+        prisma.financialLedgerEntry.findMany({
+          where: {
+            entryType: {
+              in: [
+                LedgerEntryType.STOCK_RECONCILIATION_GAIN,
+                LedgerEntryType.STOCK_RECONCILIATION_LOSS,
+              ],
+            },
+          },
+        }),
+        prisma.branch.findMany({ orderBy: { name: 'asc' } }),
+      ]);
 
-    const totalRevenueKes = orders.reduce((s, o) => s + Number(o.subtotalKes), 0);
-    const totalCogsKes = orders.reduce(
-      (s, o) =>
-        s +
-        o.items.reduce(
-          (x, i) => x + Number(i.weightKg) * Number(i.product.standardCostPerKg),
-          0
-        ),
+    const branchMap = new Map<string, { id: string; name: string; revKes: number; cogsKes: number }>();
+    for (const br of branches) {
+      branchMap.set(br.id, { id: br.id, name: br.name, revKes: 0, cogsKes: 0 });
+    }
+
+    let totalRevenueKes = 0;
+    let totalCogsKes = 0;
+
+    for (const o of orders) {
+      const orderRev = Number(o.subtotalKes);
+      const orderCogs =
+        o.actualCogsKes !== null && o.actualCogsKes !== undefined && Number(o.actualCogsKes) > 0
+          ? Number(o.actualCogsKes)
+          : o.items.reduce(
+              (x, i) => x + Number(i.weightKg) * Number(i.product.standardCostPerKg),
+              0
+            );
+      totalRevenueKes += orderRev;
+      totalCogsKes += orderCogs;
+      const entry = branchMap.get(o.branchId);
+      if (entry) {
+        entry.revKes += orderRev;
+        entry.cogsKes += orderCogs;
+      }
+    }
+
+    const totalWastageLossKes = wastages.reduce(
+      (sum, w) => sum + Math.round(Number(w.quantityKg) * Number(w.batch?.unitCostPerKg ?? 0)),
       0
     );
+    const reconcileGainKes = ledgerAdjustments
+      .filter((l) => l.entryType === LedgerEntryType.STOCK_RECONCILIATION_GAIN)
+      .reduce((sum, l) => sum + Number(l.amountKes), 0);
+    const reconcileLossKes = ledgerAdjustments
+      .filter((l) => l.entryType === LedgerEntryType.STOCK_RECONCILIATION_LOSS)
+      .reduce((sum, l) => sum + Number(l.amountKes), 0);
+    const netStockAdjustmentLossKes = Number(
+      (totalWastageLossKes + reconcileLossKes - reconcileGainKes).toFixed(2)
+    );
+
     const totalExpensesKes = expenses.reduce((s, e) => s + Number(e.amountKes), 0);
     const totalReceivablesKes = customers.reduce((s, c) => s + Number(c.currentBalanceKes), 0);
     const totalPayablesKes = suppliers.reduce((s, sp) => s + Number(sp.payableBalanceKes), 0);
 
+    const grossProfitKes = Number(
+      (totalRevenueKes - totalCogsKes - netStockAdjustmentLossKes).toFixed(2)
+    );
+    const netProfitKes = Number((grossProfitKes - totalExpensesKes).toFixed(2));
+
+    const branchBreakdown = Array.from(branchMap.values()).map((b) => ({
+      id: b.id,
+      name: b.name,
+      revKes: Math.round(b.revKes),
+      cogsKes: Math.round(b.cogsKes),
+      marginPct:
+        b.revKes > 0 ? Number((((b.revKes - b.cogsKes) / b.revKes) * 100).toFixed(1)) : 0,
+    }));
+
     res.json({
-      totalRevenueKes,
-      totalCogsKes,
-      grossProfitKes: Number((totalRevenueKes - totalCogsKes).toFixed(2)),
-      totalExpensesKes,
-      netProfitKes: Number((totalRevenueKes - totalCogsKes - totalExpensesKes).toFixed(2)),
-      totalReceivablesKes,
-      totalPayablesKes,
+      totalRevenueKes: Math.round(totalRevenueKes),
+      totalCogsKes: Math.round(totalCogsKes),
+      totalWastageLossKes,
+      netStockAdjustmentLossKes,
+      grossProfitKes,
+      totalExpensesKes: Math.round(totalExpensesKes),
+      netProfitKes,
+      totalReceivablesKes: Math.round(totalReceivablesKes),
+      totalPayablesKes: Math.round(totalPayablesKes),
+      branchBreakdown,
       expenses,
     });
   } catch (err) {
@@ -74,8 +138,7 @@ reportsRouter.post(
       const input = req.body as z.infer<typeof expenseSchema>;
 
       const expense = await prisma.$transaction(async (tx) => {
-        const count = await tx.expenseRecord.count();
-        const code = `EXP-2026-${String(314 + count).padStart(3, '0')}`;
+        const code = await nextExpenseCode(tx);
 
         const created = await tx.expenseRecord.create({
           data: {

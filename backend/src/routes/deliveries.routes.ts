@@ -3,6 +3,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { writeAuditLog } from '../lib/audit.js';
 import { prisma } from '../lib/prisma.js';
+import { nextDispatchNumber } from '../lib/sequences.js';
 import { requireAuth, requireRoles } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { validateBody } from '../middleware/validate.js';
@@ -66,6 +67,26 @@ deliveriesRouter.post(
             'Cannot dispatch order while Finance credit override is pending.'
           );
         }
+        if (order.status === OrderStatus.CANCELLED || order.status === OrderStatus.DELIVERED) {
+          throw new AppError(
+            409,
+            'ORDER_NOT_DISPATCHABLE',
+            `Cannot assign dispatch for ${order.orderNumber} in ${order.status} status.`
+          );
+        }
+
+        if (typeof tx.deliveryDispatch?.findUnique === 'function') {
+          const existingDispatch = await tx.deliveryDispatch.findUnique({
+            where: { orderId: order.id },
+          });
+          if (existingDispatch) {
+            throw new AppError(
+              409,
+              'DISPATCH_ALREADY_EXISTS',
+              `Order ${order.orderNumber} already has dispatch ${existingDispatch.dispatchNumber}.`
+            );
+          }
+        }
 
         if (order.status === OrderStatus.APPROVED || order.status === OrderStatus.PACKING) {
           await deductFefoStockAndPostReceivable(tx, order.id);
@@ -75,8 +96,7 @@ deliveriesRouter.post(
           });
         }
 
-        const count = await tx.deliveryDispatch.count();
-        const dispatchNumber = `VB-DSP-2026-${String(303 + count).padStart(4, '0')}`;
+        const dispatchNumber = await nextDispatchNumber(tx);
 
         const created = await tx.deliveryDispatch.create({
           data: {
@@ -131,6 +151,25 @@ deliveriesRouter.patch(
       const updated = await prisma.$transaction(async (tx) => {
         const existing = await tx.deliveryDispatch.findUniqueOrThrow({ where: { id } });
 
+        const DELIVERY_TRANSITIONS: Record<DeliveryStatus, DeliveryStatus[]> = {
+          [DeliveryStatus.STAGED]: [
+            DeliveryStatus.IN_TRANSIT,
+            DeliveryStatus.DELIVERED,
+            DeliveryStatus.ISSUE,
+          ],
+          [DeliveryStatus.IN_TRANSIT]: [DeliveryStatus.DELIVERED, DeliveryStatus.ISSUE],
+          [DeliveryStatus.ISSUE]: [DeliveryStatus.IN_TRANSIT, DeliveryStatus.DELIVERED],
+          [DeliveryStatus.DELIVERED]: [],
+        };
+
+        if (existing.status !== status && !DELIVERY_TRANSITIONS[existing.status].includes(status)) {
+          throw new AppError(
+            409,
+            'INVALID_DELIVERY_TRANSITION',
+            `Cannot change dispatch ${existing.dispatchNumber} from ${existing.status} to ${status}.`
+          );
+        }
+
         const saved = await tx.deliveryDispatch.update({
           where: { id },
           data: {
@@ -143,6 +182,13 @@ deliveriesRouter.patch(
 
         if (status === DeliveryStatus.DELIVERED) {
           const order = await tx.order.findUniqueOrThrow({ where: { id: existing.orderId } });
+          if (order.status === OrderStatus.CANCELLED) {
+            throw new AppError(
+              409,
+              'ORDER_CANCELLED',
+              `Cannot deliver dispatch ${existing.dispatchNumber}: order ${order.orderNumber} is cancelled.`
+            );
+          }
           if (order.status === OrderStatus.APPROVED || order.status === OrderStatus.PACKING) {
             await deductFefoStockAndPostReceivable(tx, order.id);
           }

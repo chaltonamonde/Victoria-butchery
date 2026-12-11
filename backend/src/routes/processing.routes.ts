@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { writeAuditLog } from '../lib/audit.js';
 import { calculateProcessingAllocation } from '../lib/domainRules.js';
 import { prisma } from '../lib/prisma.js';
+import { lockBatchesForUpdate, nextProcessingRunCode } from '../lib/sequences.js';
 import { requireAuth, requireRoles } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { validateBody } from '../middleware/validate.js';
@@ -58,6 +59,7 @@ processingRouter.post(
       const input = req.body as z.infer<typeof createRunSchema>;
 
       const createdRun = await prisma.$transaction(async (tx) => {
+        await lockBatchesForUpdate(tx, { batchId: input.inputBatchId });
         const rawBatch = await tx.stockBatch.findUniqueOrThrow({
           where: { id: input.inputBatchId },
         });
@@ -103,8 +105,7 @@ processingRouter.post(
           },
         });
 
-        const existingCount = await tx.processingRun.count();
-        const runCode = `CUT-NKR-${String(1208 + existingCount)}`;
+        const runCode = await nextProcessingRunCode(tx);
 
         const run = await tx.processingRun.create({
           data: {

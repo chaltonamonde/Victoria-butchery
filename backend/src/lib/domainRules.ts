@@ -1,5 +1,32 @@
 import { PaymentMode, TaxCategory } from '@prisma/client';
+import { z } from 'zod';
 import { AppError } from '../middleware/errorHandler.js';
+
+export const strictIsoDateSchema = z
+  .string()
+  .min(1)
+  .refine(
+    (raw) => {
+      const trimmed = raw.trim();
+      const isoPrefix = /^(\d{4})-(\d{2})-(\d{2})(?:$|[T\s])/.exec(trimmed);
+      if (isoPrefix) {
+        const y = Number(isoPrefix[1]);
+        const m = Number(isoPrefix[2]);
+        const d = Number(isoPrefix[3]);
+        const dt = new Date(Date.UTC(y, m - 1, d));
+        if (
+          dt.getUTCFullYear() !== y ||
+          dt.getUTCMonth() + 1 !== m ||
+          dt.getUTCDate() !== d
+        ) {
+          return false;
+        }
+      }
+      const parsed = new Date(trimmed);
+      return !Number.isNaN(parsed.getTime());
+    },
+    { message: 'Enter a valid calendar date (YYYY-MM-DD or ISO-8601).' }
+  );
 
 export type CreditEvaluation =
   | { status: 'OK'; projectedBalance: number }
@@ -29,7 +56,7 @@ export function evaluateOrderCreditGuard(params: {
     return { status: 'OK', projectedBalance: currentBalanceKes };
   }
 
-  if (overdueDays > hardLockOverdueDays) {
+  if (overdueDays > hardLockOverdueDays && currentBalanceKes > 0) {
     return {
       status: 'HARD_BLOCK_OVERDUE',
       reason: `Customer has invoices ${overdueDays} days overdue (>${hardLockOverdueDays}-day hard block). Settle arrears or use M-Pesa/Cash.`,
@@ -164,6 +191,40 @@ export function computeCatchWeightLineTotals(params: {
     lineTotalKes,
     vatKes,
     weightDeltaKg: Number((params.actualWeightKg - params.orderedWeightKg).toFixed(3)),
+  };
+}
+
+/**
+ * Approved policy (Q3): +/-5% cutting/trim variance is permitted freely; if final weighed
+ * invoice exceeds customer credit limit AND total weight exceeds ordered baseline by >5%,
+ * Finance credit override approval is required before dispatch.
+ */
+export function requiresCatchWeightCreditOverride(params: {
+  paymentMode: PaymentMode;
+  currentBalanceKes: number;
+  creditLimitKes: number;
+  newTotalKes: number;
+  orderedBaselineWeightKg: number;
+  newTotalWeightKg: number;
+  tolerancePct?: number;
+}): { required: boolean; projectedBalance: number; reason?: string } {
+  const projectedBalance = Number((params.currentBalanceKes + params.newTotalKes).toFixed(2));
+  if (params.paymentMode !== PaymentMode.CREDIT) {
+    return { required: false, projectedBalance: params.currentBalanceKes };
+  }
+  if (projectedBalance <= params.creditLimitKes) {
+    return { required: false, projectedBalance };
+  }
+  const tolerance = params.tolerancePct ?? 0.05;
+  const maxFreeWeightKg = Number((params.orderedBaselineWeightKg * (1 + tolerance)).toFixed(3));
+  if (params.newTotalWeightKg <= maxFreeWeightKg) {
+    return { required: false, projectedBalance };
+  }
+  const excessKes = Number((projectedBalance - params.creditLimitKes).toFixed(2));
+  return {
+    required: true,
+    projectedBalance,
+    reason: `Catch-weight total (${params.newTotalWeightKg.toFixed(1)} kg > +5% allowance ${maxFreeWeightKg.toFixed(1)} kg) pushes balance KSh ${projectedBalance.toLocaleString()} over limit KSh ${params.creditLimitKes.toLocaleString()} by KSh ${excessKes.toLocaleString()}.`,
   };
 }
 

@@ -12,6 +12,8 @@ import {
   type ParsedDarajaCallback,
 } from '../lib/daraja.js';
 import { prisma } from '../lib/prisma.js';
+import { nextReceiptNumber } from '../lib/sequences.js';
+import { timingSafeEqualStrings } from '../lib/sessions.js';
 import { requireAuth, requireCapability } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { validateBody } from '../middleware/validate.js';
@@ -59,15 +61,30 @@ async function postReconciledMpesaReceipt(
     metadata?: unknown;
   }
 ) {
+  const normalizedRef = params.referenceCode.trim().toUpperCase();
+  if (typeof tx.paymentRecord?.findFirst === 'function') {
+    const dup = await tx.paymentRecord.findFirst({
+      where: { method: PaymentMode.MPESA, referenceCode: normalizedRef },
+    });
+    if (dup) {
+      throw new AppError(
+        409,
+        'DUPLICATE_PAYMENT_REFERENCE',
+        `M-Pesa reference ${normalizedRef} was already reconciled (${dup.receiptNumber}).`
+      );
+    }
+  }
+
   const customer = await tx.customer.findUniqueOrThrow({
     where: { id: params.customerId },
   });
   const oldBal = Number(customer.currentBalanceKes);
-  const newBal = Math.max(0, Number((oldBal - params.amountKes).toFixed(2)));
-  const clearedArrears = newBal <= 0 || params.amountKes >= oldBal * 0.5;
+  // Approved Q1 policy: allow negative currentBalanceKes as Prepaid Credit Wallet;
+  // overdueDays only resets once balance clears to KSh 0 or below.
+  const newBal = Number((oldBal - params.amountKes).toFixed(2));
+  const clearedArrears = newBal <= 0;
 
-  const payCount = await tx.paymentRecord.count();
-  const receiptNumber = `VB-RCP-2026-${String(1107 + payCount).padStart(4, '0')}`;
+  const receiptNumber = await nextReceiptNumber(tx);
 
   const payment = await tx.paymentRecord.create({
     data: {
@@ -76,7 +93,7 @@ async function postReconciledMpesaReceipt(
       orderId: params.orderId || undefined,
       amountKes: params.amountKes,
       method: PaymentMode.MPESA,
-      referenceCode: params.referenceCode,
+      referenceCode: normalizedRef,
       paymentType: 'account_settlement',
       recordedById: params.recordedById,
       note: params.note,
@@ -129,6 +146,16 @@ export async function reconcileMpesaCallback(parsed: ParsedDarajaCallback) {
 
     if (stkReq.status !== 'PENDING') {
       return { status: 'ALREADY_PROCESSED' as const, stkReq };
+    }
+
+    if (typeof tx.mpesaStkRequest.updateMany === 'function') {
+      const claim = await tx.mpesaStkRequest.updateMany({
+        where: { id: stkReq.id, status: 'PENDING' },
+        data: { status: parsed.resultCode === 0 ? 'PROCESSING' : 'FAILED' },
+      });
+      if (claim.count === 0) {
+        return { status: 'ALREADY_PROCESSED' as const, stkReq };
+      }
     }
 
     if (parsed.resultCode !== 0) {
@@ -271,13 +298,7 @@ mpesaRouter.post(
 
 mpesaRouter.post('/mpesa/callback', async (req, res, next) => {
   try {
-    if (
-      env.MPESA_CALLBACK_TOKEN &&
-      req.query.token !== env.MPESA_CALLBACK_TOKEN &&
-      req.headers['x-mpesa-callback-token'] !== env.MPESA_CALLBACK_TOKEN
-    ) {
-      throw new AppError(403, 'FORBIDDEN_WEBHOOK', 'Invalid M-Pesa webhook token.');
-    }
+    assertWebhookAuthorized(req as { query: Record<string, unknown>; headers: Record<string, unknown> });
 
     const parsed = parseDarajaCallback(req.body);
     await reconcileMpesaCallback(parsed);
@@ -382,19 +403,28 @@ mpesaRouter.post(
   }
 );
 
-function assertC2bWebhookAuthorized(req: { query: Record<string, unknown>; headers: Record<string, unknown> }) {
-  if (
-    env.MPESA_CALLBACK_TOKEN &&
-    req.query.token !== env.MPESA_CALLBACK_TOKEN &&
-    req.headers['x-mpesa-callback-token'] !== env.MPESA_CALLBACK_TOKEN
-  ) {
+function assertWebhookAuthorized(req: { query: Record<string, unknown>; headers: Record<string, unknown> }) {
+  const expected = env.MPESA_CALLBACK_TOKEN?.trim() ?? '';
+  if (!expected) {
+    if (env.NODE_ENV === 'production' || !env.MPESA_SIMULATOR_ENABLED) {
+      throw new AppError(403, 'FORBIDDEN_WEBHOOK', 'Webhook callback token is required.');
+    }
+    return;
+  }
+  const headerToken =
+    typeof req.headers['x-mpesa-callback-token'] === 'string'
+      ? req.headers['x-mpesa-callback-token'].trim()
+      : '';
+  const queryToken = typeof req.query.token === 'string' ? req.query.token.trim() : '';
+  const supplied = headerToken || queryToken;
+  if (!supplied || !timingSafeEqualStrings(supplied, expected)) {
     throw new AppError(403, 'FORBIDDEN_WEBHOOK', 'Invalid M-Pesa webhook token.');
   }
 }
 
 mpesaRouter.post('/mpesa/c2b-validation', async (req, res, next) => {
   try {
-    assertC2bWebhookAuthorized(req as { query: Record<string, unknown>; headers: Record<string, unknown> });
+    assertWebhookAuthorized(req as { query: Record<string, unknown>; headers: Record<string, unknown> });
     const parsed = parseDarajaC2bConfirmation(req.body);
     void parsed;
     res.status(200).json({ ResultCode: 0, ResultDesc: 'Accepted' });
@@ -405,7 +435,7 @@ mpesaRouter.post('/mpesa/c2b-validation', async (req, res, next) => {
 
 mpesaRouter.post('/mpesa/c2b-confirmation', async (req, res, next) => {
   try {
-    assertC2bWebhookAuthorized(req as { query: Record<string, unknown>; headers: Record<string, unknown> });
+    assertWebhookAuthorized(req as { query: Record<string, unknown>; headers: Record<string, unknown> });
     const parsed = parseDarajaC2bConfirmation(req.body);
 
     const outcome = await prisma.$transaction(async (tx) => {
@@ -423,8 +453,18 @@ mpesaRouter.post('/mpesa/c2b-confirmation', async (req, res, next) => {
       );
 
       if (exactCustomer) {
-        const systemUser = await tx.staffUser.findFirst({ where: { role: Role.CASHIER } });
-        const recordedById = systemUser?.id ?? exactCustomer.branchId;
+        const systemUser =
+          (await tx.staffUser.findFirst({ where: { active: true, role: Role.CASHIER } })) ??
+          (await tx.staffUser.findFirst({ where: { active: true, role: Role.ADMIN } })) ??
+          (await tx.staffUser.findFirst({ where: { role: Role.CASHIER } }));
+        if (!systemUser) {
+          throw new AppError(
+            500,
+            'SYSTEM_CASHIER_MISSING',
+            'No active staff user available to attribute automated M-Pesa receipt.'
+          );
+        }
+        const recordedById = systemUser.id;
         const { payment } = await postReconciledMpesaReceipt(tx, {
           customerId: exactCustomer.id,
           amountKes: parsed.transAmount,
@@ -503,6 +543,21 @@ mpesaRouter.post(
         }
         if (slip.status !== 'UNMATCHED') {
           throw new AppError(409, 'C2B_ALREADY_MATCHED', 'Paybill slip has already been reconciled.');
+        }
+        if (typeof tx.mpesaC2bTransaction.updateMany === 'function') {
+          const claim = await tx.mpesaC2bTransaction.updateMany({
+            where: { id: slip.id, status: 'UNMATCHED' },
+            data: { status: 'MATCHING' },
+          });
+          if (claim.count === 0) {
+            throw new AppError(409, 'C2B_ALREADY_MATCHED', 'Paybill slip has already been reconciled.');
+          }
+        }
+        if (orderId && typeof tx.order?.findUnique === 'function') {
+          const ord = await tx.order.findUnique({ where: { id: orderId } });
+          if (!ord || ord.customerId !== customerId) {
+            throw new AppError(400, 'ORDER_CUSTOMER_MISMATCH', 'Selected order does not belong to this customer.');
+          }
         }
 
         const { payment, newBalanceKes } = await postReconciledMpesaReceipt(tx, {

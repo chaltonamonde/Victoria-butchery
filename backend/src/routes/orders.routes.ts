@@ -12,9 +12,15 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { env } from '../config/env.js';
 import { writeAuditLog } from '../lib/audit.js';
-import { computeCatchWeightLineTotals, evaluateOrderCreditGuard } from '../lib/domainRules.js';
+import {
+  computeCatchWeightLineTotals,
+  evaluateOrderCreditGuard,
+  requiresCatchWeightCreditOverride,
+  strictIsoDateSchema,
+} from '../lib/domainRules.js';
 import { buildKraEtimsPayload, submitToEtimsAdapter } from '../lib/etims.js';
 import { prisma } from '../lib/prisma.js';
+import { lockBatchesForUpdate, nextOrderNumber } from '../lib/sequences.js';
 import { requireAuth, requireRoles } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { validateBody } from '../middleware/validate.js';
@@ -26,7 +32,7 @@ ordersRouter.use(requireAuth);
 const createOrderSchema = z.object({
   customerId: z.string().min(1),
   branchId: z.string().min(1),
-  deliveryDate: z.string().min(1),
+  deliveryDate: strictIsoDateSchema,
   paymentMode: z.nativeEnum(PaymentMode),
   notes: z.string().max(500).optional(),
   lines: z
@@ -64,8 +70,11 @@ export async function deductFefoStockAndPostReceivable(
     include: { items: true },
   });
 
+  let actualCogsKes = 0;
+
   for (const item of order.items) {
     let remainingToDeduct = Number(item.weightKg);
+    await lockBatchesForUpdate(tx, { productId: item.productId });
     const batches = await tx.stockBatch.findMany({
       where: { productId: item.productId, remainingKg: { gt: 0 } },
       orderBy: { expiryDate: 'asc' },
@@ -77,6 +86,7 @@ export async function deductFefoStockAndPostReceivable(
       const batchReserved = Number(batch.reservedKg);
       const take = Math.min(batchRemaining, remainingToDeduct);
       const releaseReserved = Math.min(batchReserved, take);
+      actualCogsKes += take * Number(batch.unitCostPerKg ?? 0);
 
       await tx.stockBatch.update({
         where: { id: batch.id },
@@ -96,6 +106,11 @@ export async function deductFefoStockAndPostReceivable(
       );
     }
   }
+
+  await tx.order.update({
+    where: { id: order.id },
+    data: { actualCogsKes: Number(actualCogsKes.toFixed(2)) },
+  });
 
   if (order.paymentMode === PaymentMode.CREDIT) {
     const cust = await tx.customer.findUniqueOrThrow({ where: { id: order.customerId } });
@@ -175,6 +190,7 @@ ordersRouter.post(
         }
 
         const neededKg = Number((line.quantityUnits * Number(product.unitWeightKg)).toFixed(3));
+        await lockBatchesForUpdate(tx, { productId: product.id });
         const batches = await tx.stockBatch.findMany({
           where: { productId: product.id, remainingKg: { gt: 0 } },
           orderBy: { expiryDate: 'asc' },
@@ -242,8 +258,7 @@ ordersRouter.post(
         throw new AppError(422, 'CREDIT_HARD_LOCK', creditEval.reason);
       }
 
-      const existingCount = await tx.order.count();
-      const orderNumber = `VB-ORD-2026-${String(421 + existingCount).padStart(4, '0')}`;
+      const orderNumber = await nextOrderNumber(tx, 'VB-ORD-2026');
       const status =
         creditEval.status === 'SOFT_BLOCK_OVERRIDE'
           ? OrderStatus.PENDING_CREDIT_OVERRIDE
@@ -320,13 +335,82 @@ ordersRouter.patch(
       const actor = req.user!;
 
       const updated = await prisma.$transaction(async (tx) => {
-        const order = await tx.order.findUniqueOrThrow({ where: { id } });
+        const order = await tx.order.findUniqueOrThrow({
+          where: { id },
+          include: { items: true },
+        });
         if (order.status === OrderStatus.PENDING_CREDIT_OVERRIDE && nextStatus !== OrderStatus.CANCELLED) {
           throw new AppError(
             409,
             'CREDIT_OVERRIDE_REQUIRED',
             'Finance Manager must approve credit override before packing or dispatching.'
           );
+        }
+
+        const ALLOWED_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
+          [OrderStatus.PENDING_CREDIT_OVERRIDE]: [OrderStatus.CANCELLED],
+          [OrderStatus.APPROVED]: [OrderStatus.PACKING, OrderStatus.DISPATCHED, OrderStatus.CANCELLED],
+          [OrderStatus.PACKING]: [OrderStatus.DISPATCHED, OrderStatus.CANCELLED],
+          [OrderStatus.DISPATCHED]: [OrderStatus.DELIVERED],
+          [OrderStatus.DELIVERED]: [],
+          [OrderStatus.CANCELLED]: [],
+        };
+
+        if (order.status !== nextStatus && !ALLOWED_TRANSITIONS[order.status].includes(nextStatus)) {
+          throw new AppError(
+            409,
+            'INVALID_ORDER_TRANSITION',
+            `Cannot transition order ${order.orderNumber} from ${order.status} to ${nextStatus}.`
+          );
+        }
+
+        if (nextStatus === OrderStatus.CANCELLED && order.status !== OrderStatus.CANCELLED) {
+          if (typeof tx.deliveryDispatch?.findUnique === 'function') {
+            const existingDispatch = await tx.deliveryDispatch.findUnique({
+              where: { orderId: order.id },
+            });
+            if (existingDispatch) {
+              throw new AppError(
+                409,
+                'DISPATCH_EXISTS',
+                `Order ${order.orderNumber} already has dispatch ${existingDispatch.dispatchNumber}.`
+              );
+            }
+          }
+
+          for (const item of order.items ?? []) {
+            let toRelease = Number(item.weightKg);
+            if (toRelease <= 0) continue;
+            await lockBatchesForUpdate(tx, { productId: item.productId });
+            const batches = await tx.stockBatch.findMany({
+              where: { productId: item.productId, reservedKg: { gt: 0 } },
+              orderBy: { expiryDate: 'desc' },
+            });
+            for (const batch of batches) {
+              if (toRelease <= 0) break;
+              const rel = Math.min(Number(batch.reservedKg), toRelease);
+              await tx.stockBatch.update({
+                where: { id: batch.id },
+                data: { reservedKg: Number((Number(batch.reservedKg) - rel).toFixed(3)) },
+              });
+              toRelease = Number((toRelease - rel).toFixed(3));
+            }
+          }
+
+          if (typeof tx.approvalRequest?.updateMany === 'function') {
+            await tx.approvalRequest.updateMany({
+              where: {
+                referenceId: order.id,
+                type: ApprovalType.CREDIT_OVERRIDE,
+                status: ApprovalStatus.PENDING,
+              },
+              data: {
+                status: ApprovalStatus.REJECTED,
+                decidedByName: `${actor.name} (Order cancelled)`,
+                decidedAt: new Date(),
+              },
+            });
+          }
         }
 
         const wasUndeducted =
@@ -405,6 +489,7 @@ ordersRouter.post(
           const deltaKg = Number((line.actualWeightKg - currentReservedWeight).toFixed(3));
 
           if (deltaKg > 0.001) {
+            await lockBatchesForUpdate(tx, { productId: item.productId });
             const batches = await tx.stockBatch.findMany({
               where: { productId: item.productId, remainingKg: { gt: 0 } },
               orderBy: { expiryDate: 'asc' },
@@ -434,6 +519,7 @@ ordersRouter.post(
             }
           } else if (deltaKg < -0.001) {
             let toRelease = Math.abs(deltaKg);
+            await lockBatchesForUpdate(tx, { productId: item.productId });
             const batches = await tx.stockBatch.findMany({
               where: { productId: item.productId, reservedKg: { gt: 0 } },
               orderBy: { expiryDate: 'desc' },
@@ -479,14 +565,34 @@ ordersRouter.post(
         );
         const nextTotal = Number((nextSubtotal + nextVat).toFixed(2));
         const nextWeightKg = refreshedItems.reduce((s, i) => s + Number(i.weightKg), 0);
+        const orderedBaselineWeightKg = refreshedItems.reduce(
+          (s, i) => s + Number(i.orderedWeightKg ?? i.weightKg),
+          0
+        );
+
+        const creditOverrideCheck = requiresCatchWeightCreditOverride({
+          paymentMode: order.paymentMode,
+          currentBalanceKes: Number(order.customer.currentBalanceKes),
+          creditLimitKes: Number(order.customer.creditLimitKes),
+          newTotalKes: nextTotal,
+          orderedBaselineWeightKg,
+          newTotalWeightKg: nextWeightKg,
+        });
+
+        const nextStatus = creditOverrideCheck.required
+          ? OrderStatus.PENDING_CREDIT_OVERRIDE
+          : OrderStatus.PACKING;
 
         const savedOrder = await tx.order.update({
           where: { id: order.id },
           data: {
-            status: OrderStatus.PACKING,
+            status: nextStatus,
             subtotalKes: nextSubtotal,
             vatKes: nextVat,
             totalKes: nextTotal,
+            creditFlagReason: creditOverrideCheck.required
+              ? creditOverrideCheck.reason
+              : order.creditFlagReason,
             catchWeightRecordedAt: new Date(),
             catchWeightByName: actor.name,
             ...(notes?.trim() ? { notes: notes.trim() } : {}),
@@ -500,13 +606,35 @@ ordersRouter.post(
           },
         });
 
+        if (creditOverrideCheck.required && typeof tx.approvalRequest?.create === 'function') {
+          await tx.approvalRequest.create({
+            data: {
+              type: ApprovalType.CREDIT_OVERRIDE,
+              title: `Catch-Weight Credit Override — ${order.customer.name} (${order.orderNumber})`,
+              subtitle:
+                creditOverrideCheck.reason ??
+                `Catch-weight variance exceeded credit limit for ${order.customer.name}.`,
+              metricBadge: `KSh ${nextTotal.toLocaleString()}`,
+              requestedByName: actor.name,
+              requiredRole: Role.FINANCE,
+              status: ApprovalStatus.PENDING,
+              referenceId: order.id,
+              proposedAmount: nextTotal,
+            },
+          });
+        }
+
         await writeAuditLog(tx, {
           actorId: actor.sub,
           actorRole: actor.role,
           actorName: actor.name,
           module: 'orders',
-          action: 'ORDER_CATCH_WEIGHT_RECONCILED',
-          summary: `Weighed ${order.orderNumber} in packhouse: ${oldWeightKg.toFixed(1)} kg -> ${nextWeightKg.toFixed(1)} kg (KSh ${nextTotal.toLocaleString()}).`,
+          action: creditOverrideCheck.required
+            ? 'ORDER_CATCH_WEIGHT_CREDIT_FLAGGED'
+            : 'ORDER_CATCH_WEIGHT_RECONCILED',
+          summary: creditOverrideCheck.required
+            ? `Weighed ${order.orderNumber} (${oldWeightKg.toFixed(1)} -> ${nextWeightKg.toFixed(1)} kg, KSh ${nextTotal.toLocaleString()}); queued for Finance credit override.`
+            : `Weighed ${order.orderNumber} in packhouse: ${oldWeightKg.toFixed(1)} kg -> ${nextWeightKg.toFixed(1)} kg (KSh ${nextTotal.toLocaleString()}).`,
           oldValue: `${oldWeightKg.toFixed(1)} kg · KSh ${oldTotalKes.toLocaleString()}`,
           newValue: `${nextWeightKg.toFixed(1)} kg · KSh ${nextTotal.toLocaleString()}`,
         });
@@ -514,7 +642,10 @@ ordersRouter.post(
         return savedOrder;
       });
 
-      res.json({ order: updatedOrder });
+      res.json({
+        order: updatedOrder,
+        creditOverrideRequired: updatedOrder.status === OrderStatus.PENDING_CREDIT_OVERRIDE,
+      });
     } catch (err) {
       next(err);
     }

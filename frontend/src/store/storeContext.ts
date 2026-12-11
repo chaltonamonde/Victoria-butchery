@@ -21,6 +21,7 @@ import type {
   OrderStatus,
   PaymentMode,
   PaymentRecord,
+  PnlSummaryReport,
   PrintableDocument,
   ProcessingRun,
   Product,
@@ -71,6 +72,7 @@ export interface CreatePOInput {
 
 export interface RecordGRNInput {
   poId: string;
+  poItemId?: string;
   coldRoomId: string;
   receivedWeightKg: number;
   tempAtIntakeC: number;
@@ -276,6 +278,7 @@ export interface VictoriaStoreContextValue {
   mpesaRequests: MpesaStkRequestItem[];
   mpesaC2bInbox: MpesaC2bTransactionItem[];
   expenses: ExpenseRecord[];
+  pnlSummary: PnlSummaryReport | null;
   staffUsers: StaffUser[];
   approvals: ApprovalRequest[];
   auditLog: AuditEntry[];
@@ -297,40 +300,44 @@ export interface VictoriaStoreContextValue {
   getSupplier: (id: string) => Supplier | undefined;
   getOrder: (id: string) => Order | undefined;
 
-  createOrder: (input: CreateOrderInput) => ActionResult;
-  advanceOrderStatus: (orderId: string, nextStatus: OrderStatus) => ActionResult;
-  recordWastage: (input: RecordWastageInput) => ActionResult;
-  recordProcessingRun: (input: RecordProcessingInput) => ActionResult;
-  createPurchaseOrder: (input: CreatePOInput) => ActionResult;
-  recordGoodsReceived: (input: RecordGRNInput) => ActionResult;
-  assignDispatch: (input: AssignDispatchInput) => ActionResult;
+  createOrder: (input: CreateOrderInput) => Promise<ActionResult>;
+  advanceOrderStatus: (orderId: string, nextStatus: OrderStatus) => Promise<ActionResult>;
+  recordWastage: (input: RecordWastageInput) => Promise<ActionResult>;
+  recordProcessingRun: (input: RecordProcessingInput) => Promise<ActionResult>;
+  createPurchaseOrder: (input: CreatePOInput) => Promise<ActionResult>;
+  recordGoodsReceived: (input: RecordGRNInput) => Promise<ActionResult>;
+  assignDispatch: (input: AssignDispatchInput) => Promise<ActionResult>;
   updateDeliveryStatus: (
     dispatchId: string,
     status: DeliveryStatus,
     receiverName?: string
-  ) => ActionResult;
-  recordPayment: (input: RecordPaymentInput) => ActionResult;
-  createQuickSale: (input: QuickSaleInput) => ActionResult;
-  updateCustomerCreditLimit: (customerId: string, newLimit: number) => ActionResult;
-  addCustomer: (input: AddCustomerInput) => ActionResult;
-  addProduct: (input: AddProductInput) => ActionResult;
-  updateProductPrices: (input: UpdateProductPricesInput) => ActionResult;
-  addSupplier: (input: AddSupplierInput) => ActionResult;
-  paySupplierBalance: (input: PaySupplierInput) => ActionResult;
-  updateColdRoomTelemetry: (input: UpdateColdRoomInput) => ActionResult;
-  reconcileStockBatch: (input: ReconcileBatchInput) => ActionResult;
-  recordExpense: (input: RecordExpenseInput) => ActionResult;
-  addStaffUser: (input: AddStaffUserInput) => ActionResult;
-  toggleStaffActive: (userId: string) => ActionResult;
-  resolveApproval: (approvalId: string, decision: 'approved' | 'rejected') => ActionResult;
-  sendMpesaStkPush: (input: SendStkPushInput) => ActionResult;
-  simulateMpesaCallback: (checkoutRequestId: string, succeed: boolean) => ActionResult;
-  recordOrderCatchWeight: (input: RecordCatchWeightInput) => ActionResult;
-  queryMpesaStkStatus: (stkId: string) => ActionResult;
-  matchMpesaC2bTransaction: (input: MatchMpesaC2bInput) => ActionResult;
-  simulateIncomingMpesaC2b: (input: SimulateMpesaC2bInput) => ActionResult;
-  saveCustomerOrderGuide: (input: SaveOrderGuideInput) => ActionResult;
-  acknowledgeColdRoomReading: (input: AcknowledgeReadingInput) => ActionResult;
+  ) => Promise<ActionResult>;
+  recordPayment: (input: RecordPaymentInput) => Promise<ActionResult>;
+  createQuickSale: (input: QuickSaleInput) => Promise<ActionResult>;
+  updateCustomerCreditLimit: (
+    customerId: string,
+    newLimit: number,
+    clearOverdue?: boolean
+  ) => Promise<ActionResult>;
+  addCustomer: (input: AddCustomerInput) => Promise<ActionResult>;
+  addProduct: (input: AddProductInput) => Promise<ActionResult>;
+  updateProductPrices: (input: UpdateProductPricesInput) => Promise<ActionResult>;
+  addSupplier: (input: AddSupplierInput) => Promise<ActionResult>;
+  paySupplierBalance: (input: PaySupplierInput) => Promise<ActionResult>;
+  updateColdRoomTelemetry: (input: UpdateColdRoomInput) => Promise<ActionResult>;
+  reconcileStockBatch: (input: ReconcileBatchInput) => Promise<ActionResult>;
+  recordExpense: (input: RecordExpenseInput) => Promise<ActionResult>;
+  addStaffUser: (input: AddStaffUserInput) => Promise<ActionResult>;
+  toggleStaffActive: (userId: string) => Promise<ActionResult>;
+  resolveApproval: (approvalId: string, decision: 'approved' | 'rejected') => Promise<ActionResult>;
+  sendMpesaStkPush: (input: SendStkPushInput) => Promise<ActionResult>;
+  simulateMpesaCallback: (checkoutRequestId: string, succeed: boolean) => Promise<ActionResult>;
+  recordOrderCatchWeight: (input: RecordCatchWeightInput) => Promise<ActionResult>;
+  queryMpesaStkStatus: (stkId: string) => Promise<ActionResult>;
+  matchMpesaC2bTransaction: (input: MatchMpesaC2bInput) => Promise<ActionResult>;
+  simulateIncomingMpesaC2b: (input: SimulateMpesaC2bInput) => Promise<ActionResult>;
+  saveCustomerOrderGuide: (input: SaveOrderGuideInput) => Promise<ActionResult>;
+  acknowledgeColdRoomReading: (input: AcknowledgeReadingInput) => Promise<ActionResult>;
   resetDemoData: () => void;
 }
 

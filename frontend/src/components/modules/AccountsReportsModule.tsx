@@ -32,6 +32,8 @@ export function AccountsReportsModule() {
     branches,
     expenses,
     stockBatches,
+    wastageAdjustments,
+    pnlSummary,
     getCustomer,
     getProduct,
     getBranch,
@@ -48,32 +50,55 @@ export function AccountsReportsModule() {
   const effectiveExpBranchId = resolveOptionId(expBranchId, branches);
   const [expDesc, setExpDesc] = useState('');
   const [expAmount, setExpAmount] = useState(18500);
+  const [expBusy, setExpBusy] = useState(false);
 
-  // Live revenue & COGS calculated from active orders + catalog standard costs + realistic baseline month data
+  // Live revenue, actual COGS, wastage/stock shrinkage & operating profit
   const metrics = useMemo(() => {
+    if (pnlSummary) {
+      return {
+        orderRevenue: pnlSummary.totalRevenueKes,
+        orderCogs: pnlSummary.totalCogsKes,
+        stockAdjustmentLoss: pnlSummary.netStockAdjustmentLossKes,
+        grossProfit: pnlSummary.grossProfitKes,
+        totalExpenses: pnlSummary.totalExpensesKes,
+        netProfit: pnlSummary.netProfitKes,
+      };
+    }
+
     const activeOrders = orders.filter((o) => o.status !== 'cancelled');
     const orderRevenue = activeOrders.reduce((s, o) => s + o.subtotalKes, 0);
     const orderCogs = activeOrders.reduce(
       (s, o) =>
         s +
-        o.items.reduce((itemSum, item) => {
-          const p = getProduct(item.productId);
-          return itemSum + item.weightKg * (p?.standardCostPerKg ?? 600);
-        }, 0),
+        (o.actualCogsKes !== undefined && o.actualCogsKes > 0
+          ? o.actualCogsKes
+          : o.items.reduce((itemSum, item) => {
+            const p = getProduct(item.productId);
+            return itemSum + item.weightKg * (p?.standardCostPerKg ?? 600);
+          }, 0)),
       0
     );
 
+    const stockAdjustmentLoss = wastageAdjustments
+      .filter((w) => w.status === 'applied')
+      .reduce((sum, w) => {
+        const batch = stockBatches.find((b) => b.id === w.batchId);
+        const unitCost = batch?.unitCostPerKg ?? getProduct(w.productId)?.standardCostPerKg ?? 0;
+        return sum + Math.round(w.quantityKg * unitCost);
+      }, 0);
+
     const totalExpenses = expenses.reduce((s, e) => s + e.amountKes, 0);
-    const grossProfit = orderRevenue - orderCogs;
+    const grossProfit = orderRevenue - orderCogs - stockAdjustmentLoss;
     const netProfit = grossProfit - totalExpenses;
     return {
       orderRevenue,
       orderCogs,
+      stockAdjustmentLoss,
       grossProfit,
       totalExpenses,
       netProfit,
     };
-  }, [expenses, getProduct, orders]);
+  }, [expenses, getProduct, orders, pnlSummary, stockBatches, wastageAdjustments]);
 
   const breakdownRows = useMemo(() => {
     const activeOrders = orders.filter((o) => o.status !== 'cancelled');
@@ -167,16 +192,35 @@ export function AccountsReportsModule() {
     }
 
     // branch
+    if (pnlSummary?.branchBreakdown?.length) {
+      return pnlSummary.branchBreakdown
+        .map((b) => {
+          const br = getBranch(b.id);
+          const profit = b.revKes - b.cogsKes;
+          return {
+            key: b.id,
+            name: b.name,
+            meta: `${br?.city ?? 'Kenya'} · Mgr: ${br?.manager ?? 'Branch Lead'}`,
+            rev: b.revKes,
+            profit,
+            margin: b.marginPct,
+          };
+        })
+        .sort((a, b) => b.rev - a.rev);
+    }
+
     return branches.map((b) => {
       const brOrders = activeOrders.filter((o) => o.branchId === b.id);
       const rev = brOrders.reduce((s, o) => s + o.subtotalKes, 0);
       const cogs = brOrders.reduce(
         (s, o) =>
           s +
-          o.items.reduce(
-            (x, i) => x + i.weightKg * (getProduct(i.productId)?.standardCostPerKg ?? 600),
-            0
-          ),
+          (o.actualCogsKes !== undefined && o.actualCogsKes > 0
+            ? o.actualCogsKes
+            : o.items.reduce(
+              (x, i) => x + i.weightKg * (getProduct(i.productId)?.standardCostPerKg ?? 600),
+              0
+            )),
         0
       );
       const profit = rev - cogs;
@@ -190,7 +234,7 @@ export function AccountsReportsModule() {
         margin,
       };
     });
-  }, [branches, customers, getCustomer, getProduct, orders, products, tab]);
+  }, [branches, customers, getBranch, getCustomer, getProduct, orders, pnlSummary, products, tab]);
 
   const maxRev = Math.max(1, ...breakdownRows.map((r) => r.rev));
 
@@ -245,17 +289,23 @@ export function AccountsReportsModule() {
     pushToast({ tone: 'success', title: 'Exported Cold-Room Stock Valuation CSV' });
   };
 
-  const handleAddExpense = (e: React.FormEvent) => {
+  const handleAddExpense = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = recordExpense({
-      category: expCategory,
-      branchId: effectiveExpBranchId,
-      description: expDesc,
-      amountKes: expAmount,
-    });
-    if (res.ok) {
-      setExpOpen(false);
-      setExpDesc('');
+    if (expBusy) return;
+    setExpBusy(true);
+    try {
+      const res = await recordExpense({
+        category: expCategory,
+        branchId: effectiveExpBranchId,
+        description: expDesc,
+        amountKes: expAmount,
+      });
+      if (res.ok) {
+        setExpOpen(false);
+        setExpDesc('');
+      }
+    } finally {
+      setExpBusy(false);
     }
   };
 
@@ -264,10 +314,33 @@ export function AccountsReportsModule() {
       {/* Executive P&L KPIs */}
       <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         {[
-          { label: 'Active Order Revenue', value: metrics.orderRevenue, icon: TrendingUp },
-          { label: 'Estimated COGS', value: metrics.orderCogs, icon: BarChart3 },
-          { label: 'Operating Expenses', value: metrics.totalExpenses, icon: Receipt },
-          { label: 'Net Operating Margin', value: metrics.netProfit, icon: Wallet },
+          {
+            label: 'Active Order Revenue',
+            value: metrics.orderRevenue,
+            sub: undefined,
+            icon: TrendingUp,
+          },
+          {
+            label: 'Dispatched COGS (FEFO)',
+            value: metrics.orderCogs,
+            sub:
+              metrics.stockAdjustmentLoss !== 0
+                ? `Stock loss/shrinkage: ${formatKes(metrics.stockAdjustmentLoss)}`
+                : undefined,
+            icon: BarChart3,
+          },
+          {
+            label: 'Operating Expenses',
+            value: metrics.totalExpenses,
+            sub: undefined,
+            icon: Receipt,
+          },
+          {
+            label: 'Net Operating Margin',
+            value: metrics.netProfit,
+            sub: `Gross Profit: ${formatKes(metrics.grossProfit)}`,
+            icon: Wallet,
+          },
         ].map((k) => {
           const Icon = k.icon;
           return (
@@ -281,6 +354,11 @@ export function AccountsReportsModule() {
               <p className="font-display text-2xl font-bold mt-2">
                 <AnimatedNumber value={k.value} formatter={(v) => formatKes(v)} />
               </p>
+              {k.sub && (
+                <p className="text-[11px] mt-1 tabular-nums" style={{ color: 'var(--vb-text-soft)' }}>
+                  {k.sub}
+                </p>
+              )}
             </div>
           );
         })}
@@ -293,7 +371,7 @@ export function AccountsReportsModule() {
             Profit Reports &amp; Daily Downloads
           </h2>
           <p className="text-xs mt-0.5" style={{ color: 'var(--vb-text-muted)' }}>
-            Download Excel spreadsheets or print today&apos;s Victoria Butchery summary report.
+            Download Excel spreadsheets or print today&apos;s Victoria Butcheries Limited summary report.
           </p>
         </div>
 
@@ -553,9 +631,10 @@ export function AccountsReportsModule() {
             </button>
             <button
               type="submit"
-              className="px-5 py-2 text-xs vb-btn-primary cursor-pointer"
+              disabled={expBusy}
+              className="px-5 py-2 text-xs vb-btn-primary cursor-pointer disabled:opacity-50"
             >
-              Save Expense
+              {expBusy ? 'Saving...' : 'Save Expense'}
             </button>
           </div>
         </form>

@@ -55,12 +55,13 @@ const envSchema = z.object({
     .optional()
     .transform((v) => v?.trim() || defaultCallbackUrl),
   MPESA_CALLBACK_TOKEN: z.string().default(''),
+  DIRECT_URL: z.string().optional(),
   MPESA_SIMULATOR_ENABLED: z
     .string()
     .optional()
     .transform((v) => (v === undefined ? process.env.NODE_ENV !== 'production' : v === 'true')),
 
-  // KRA eTIMS OSCU/VSCU Adapter Readiness
+  // KRA eTIMS OSCU/VSCU Readiness (Phase 4 Adapter)
   KRA_ETIMS_ENABLED: z
     .string()
     .optional()
@@ -69,6 +70,16 @@ const envSchema = z.object({
   KRA_ETIMS_BHF_ID: z.string().default('00'),
   KRA_ETIMS_DEVICE_SERIAL: z.string().default('VB-OSCU-PENDING'),
   KRA_ETIMS_API_URL: z.string().default('https://etims-api-sbx.kra.go.ke/etims-api'),
+}).superRefine((val, ctx) => {
+  if (!isTest && val.NODE_ENV === 'production') {
+    if (!val.MPESA_CALLBACK_TOKEN || val.MPESA_CALLBACK_TOKEN.trim().length < 16) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['MPESA_CALLBACK_TOKEN'],
+        message: 'MPESA_CALLBACK_TOKEN (>= 16 chars) is required in production (fail-closed webhook security).',
+      });
+    }
+  }
 });
 
 const rawEnv = isTest

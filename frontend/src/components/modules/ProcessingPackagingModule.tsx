@@ -94,6 +94,7 @@ export function ProcessingPackagingModule() {
     { productId: '', outputWeightKg: 100, trayCount: 100 },
   ]);
   const [formError, setFormError] = useState<string | null>(null);
+  const [runBusy, setRunBusy] = useState(false);
 
   const effectiveColdRoomId = resolveOptionId(targetColdRoomId, coldRooms);
   const resolvedOutputs = useMemo(
@@ -117,27 +118,33 @@ export function ProcessingPackagingModule() {
 
   const latestRun = processingRuns[0];
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (runBusy) return;
     setFormError(null);
     if (!activeRawBatch) {
       setFormError('No raw carcass batch available.');
       return;
     }
-    const res = recordProcessingRun({
-      inputBatchId: activeRawBatch.id,
-      inputWeightKg,
-      targetColdRoomId: effectiveColdRoomId,
-      trimWasteKg,
-      notes,
-      outputs: resolvedOutputs,
-    });
-    if (!res.ok) {
-      setFormError(res.message);
-      return;
+    setRunBusy(true);
+    try {
+      const res = await recordProcessingRun({
+        inputBatchId: activeRawBatch.id,
+        inputWeightKg,
+        targetColdRoomId: effectiveColdRoomId,
+        trimWasteKg,
+        notes,
+        outputs: resolvedOutputs,
+      });
+      if (!res.ok) {
+        setFormError(res.message);
+        return;
+      }
+      setModalOpen(false);
+      setNotes('');
+    } finally {
+      setRunBusy(false);
     }
-    setModalOpen(false);
-    setNotes('');
   };
 
   return (
@@ -525,10 +532,11 @@ export function ProcessingPackagingModule() {
             </button>
             <button
               type="submit"
-              className="px-5 py-2 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
+              disabled={runBusy}
+              className="px-5 py-2 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
               <Sparkles className="w-3.5 h-3.5" />
-              Complete &amp; Stock Cuts
+              {runBusy ? 'Saving...' : 'Complete & Stock Cuts'}
             </button>
           </div>
         </form>

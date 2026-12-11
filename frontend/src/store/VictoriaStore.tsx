@@ -93,6 +93,7 @@ import type {
   OrderItem,
   OrderStatus,
   PaymentRecord,
+  PnlSummaryReport,
   PrintableDocument,
   ProcessingOutputLine,
   ProcessingRun,
@@ -217,6 +218,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
   const [coldRoomReadings, setColdRoomReadings] = useState<ColdRoomReading[]>(
     IS_DEMO_MODE_ALLOWED ? INITIAL_COLD_ROOM_READINGS : []
   );
+  const [pnlSummary, setPnlSummary] = useState<PnlSummaryReport | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [activeDocument, setActiveDocument] = useState<PrintableDocument | null>(null);
 
@@ -406,8 +408,8 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       const vatKes = items.reduce((s, i) => s + i.vatKes, 0);
       const totalKes = subtotalKes + vatKes;
 
-      // Credit rule check: hard block if > 30 days overdue on credit orders
-      if (input.paymentMode === 'credit' && customer.overdueDays > 30) {
+      // Credit rule check: hard block if > 30 days overdue on credit orders with unpaid balance
+      if (input.paymentMode === 'credit' && customer.overdueDays > 30 && customer.currentBalance > 0) {
         const msg = `HARD BLOCK: ${customer.name} has invoices ${customer.overdueDays} days overdue (>30-day limit). Collect payment before creating credit orders.`;
         pushToast({ tone: 'danger', title: 'Credit Hard Block Triggered', description: msg });
         return { ok: false, message: msg };
@@ -646,7 +648,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         approvedBy: needsOpsApproval
           ? undefined
           : input.quantityKg > 15
-            ? `${roleMeta.userName} (Direct Ops/Admin)`
+            ? `${roleMeta.userName} (Finance/Admin)`
             : 'Auto-applied (<= 15 kg)',
       };
 
@@ -658,11 +660,11 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
             id: makeId('apr'),
             type: 'wastage_over_15kg',
             title: `Wastage Write-off — ${product?.name ?? batch.batchCode}`,
-            subtitle: `${input.reason.trim()} (>15 kg threshold requires Ops Manager)`,
+            subtitle: `${input.reason.trim()} (>15 kg requires Finance/Admin dual-control)`,
             metricBadge: formatKg(input.quantityKg),
             requestedBy: roleMeta.userName,
             requestedAt: new Date().toISOString(),
-            requiredRole: 'ops',
+            requiredRole: 'finance',
             status: 'pending',
             referenceId: wstId,
           },
@@ -671,14 +673,14 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         appendAudit({
           module: 'stock',
           action: 'WASTAGE_APPROVAL_REQUESTED',
-          summary: `Logged ${formatKg(input.quantityKg)} wastage on ${batch.batchCode} (>15 kg routed to Ops Manager).`,
+          summary: `Logged ${formatKg(input.quantityKg)} wastage on ${batch.batchCode} (>15 kg routed to Finance/Admin).`,
           oldValue: `Remaining ${formatKg(batch.remainingKg)}`,
-          newValue: `Pending write-off ${formatKg(input.quantityKg)}`,
+          newValue: `Pending Finance/Admin write-off ${formatKg(input.quantityKg)}`,
         });
         pushToast({
           tone: 'warning',
-          title: `${code} Sent for Ops Manager Approval`,
-          description: `Adjustments above 15 kg require Ops Manager sign-off before stock deduction.`,
+          title: `${code} Sent for Finance/Admin Approval`,
+          description: `Adjustments above 15 kg require Finance/Admin sign-off before stock deduction.`,
         });
       } else {
         appendAudit({
@@ -920,7 +922,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       }
       const po = purchaseOrders.find((p) => p.id === input.poId);
       if (!po) return { ok: false, message: 'Purchase Order not found.' };
-      if (po.status !== 'approved') {
+      if (po.status !== 'approved' && po.status !== 'partially_received') {
         return { ok: false, message: 'Only Finance-approved Purchase Orders can be received.' };
       }
       if (!input.qualityPassed) {
@@ -930,12 +932,23 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         };
       }
 
-      const mainItem = po.items[0];
+      const mainItem =
+        (input.poItemId ? po.items.find((i) => i.id === input.poItemId) : undefined) ??
+        po.items.find((i) => (i.receivedKg ?? 0) < i.orderedKg) ??
+        po.items[0];
       const unitCost = mainItem.unitCostPerKg;
       const totalValueKes = Math.round(input.receivedWeightKg * unitCost);
       const batchCode = `NKR-GRN-${String(12 + grns.length).padStart(2, '0')}`;
       const grnNumber = `VB-GRN-2026-${String(813 + grns.length).padStart(4, '0')}`;
       const supplier = suppliers.find((s) => s.id === po.supplierId);
+      const nextReceivedKg = Number(((mainItem.receivedKg ?? 0) + input.receivedWeightKg).toFixed(3));
+      const allLinesComplete = po.items.every((item) => {
+        const rec = item === mainItem ? nextReceivedKg : (item.receivedKg ?? 0);
+        return rec >= item.orderedKg * 0.9;
+      });
+      const nextPoStatus: PurchaseOrder['status'] = allLinesComplete
+        ? 'received'
+        : 'partially_received';
 
       // Increase cold-room stock
       setStockBatches((prev) => [
@@ -949,7 +962,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
           remainingKg: input.receivedWeightKg,
           reservedKg: 0,
           unitCostPerKg: unitCost,
-          receivedDate: '2026-12-07',
+          receivedDate: new Date().toISOString().slice(0, 10),
           expiryDate: input.expiryDate,
           sourceType: 'grn',
           qualityGrade: input.qualityGrade,
@@ -966,15 +979,25 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         )
       );
 
-      // Mark PO received
       setPurchaseOrders((prev) =>
-        prev.map((p) => (p.id === po.id ? { ...p, status: 'received' } : p))
+        prev.map((p) =>
+          p.id === po.id
+            ? {
+                ...p,
+                status: nextPoStatus,
+                items: p.items.map((item) =>
+                  item === mainItem ? { ...item, receivedKg: nextReceivedKg } : item
+                ),
+              }
+            : p
+        )
       );
 
       const newGrn: GoodsReceivedNote = {
         id: makeId('grn'),
         grnNumber,
         poId: po.id,
+        poItemId: mainItem.id,
         supplierId: po.supplierId,
         coldRoomId: input.coldRoomId,
         receivedAt: new Date().toISOString(),
@@ -1020,10 +1043,22 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       if (req.requiredRole === 'finance' && !roleMeta.canApprovePOOver250k && role !== 'admin') {
         return { ok: false, message: 'Only Finance Manager or Admin can decide this request.' };
       }
-      if (req.requiredRole === 'ops' && !roleMeta.canApproveWastageOver15kg && role !== 'admin') {
+      if (req.type === 'wastage_over_15kg' && !roleMeta.canApproveWastageOver15kg && role !== 'admin') {
         return {
           ok: false,
-          message: 'Only Operations Manager or Admin can decide wastage > 15 kg.',
+          message: 'Only Finance Manager or Admin can decide wastage > 15 kg.',
+        };
+      }
+      if (req.type === 'stock_reconcile_gain' && !roleMeta.canEditFinance) {
+        return {
+          ok: false,
+          message: 'Only Finance Manager or Admin can approve upward stock reconciliation gains.',
+        };
+      }
+      if (req.requiredRole === 'ops' && !roleMeta.canEditStockAndOrders && role !== 'admin') {
+        return {
+          ok: false,
+          message: 'Only Operations Manager or Admin can decide this item.',
         };
       }
 
@@ -1106,6 +1141,36 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
             prev.map((c) => (c.id === req.referenceId ? { ...c, creditLimit: targetLimit } : c))
           );
         }
+      } else if (req.type === 'stock_reconcile_gain' && decision === 'approved') {
+        const meta = req.metadata ?? {};
+        const targetBatchId = meta.batchId ?? req.referenceId;
+        const batch = stockBatches.find((b) => b.id === targetBatchId);
+        if (batch) {
+          const nextRemaining = Number(
+            meta.countedRemainingKg ?? batch.remainingKg + (req.proposedNumber ?? 0)
+          );
+          if (nextRemaining < batch.reservedKg) {
+            return {
+              ok: false,
+              message: `Reconciled count (${formatKg(nextRemaining)}) cannot be below reserved orders (${formatKg(batch.reservedKg)}).`,
+            };
+          }
+          const destRoom = meta.targetColdRoomId
+            ? coldRooms.find((cr) => cr.id === meta.targetColdRoomId)
+            : coldRooms.find((cr) => cr.id === batch.coldRoomId);
+          setStockBatches((prev) =>
+            prev.map((b) =>
+              b.id === batch.id
+                ? {
+                    ...b,
+                    remainingKg: Number(nextRemaining.toFixed(3)),
+                    coldRoomId: destRoom?.id ?? b.coldRoomId,
+                    branchId: destRoom?.branchId ?? b.branchId,
+                  }
+                : b
+            )
+          );
+        }
       }
 
       appendAudit({
@@ -1131,7 +1196,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
 
       return { ok: true, message: `Request ${decision}.` };
     },
-    [approvals, appendAudit, orders, pushToast, role, roleMeta, wastageAdjustments]
+    [approvals, appendAudit, coldRooms, orders, pushToast, role, roleMeta, stockBatches, wastageAdjustments]
   );
 
   const assignDispatch = useCallback(
@@ -1262,8 +1327,8 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       if (input.amountKes <= 0) return { ok: false, message: 'Payment amount must exceed KSh 0.' };
 
       const receiptNumber = `VB-RCP-2026-${String(1107 + payments.length).padStart(4, '0')}`;
-      const newBalance = Math.max(0, customer.currentBalance - input.amountKes);
-      const clearedArrears = newBalance <= 0 || input.amountKes >= customer.currentBalance * 0.5;
+      const newBalance = Number((customer.currentBalance - input.amountKes).toFixed(2));
+      const clearedArrears = newBalance <= 0;
 
       const payment: PaymentRecord = {
         id: makeId('pay'),
@@ -1447,7 +1512,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
   );
 
   const updateCustomerCreditLimit = useCallback(
-    (customerId: string, newLimit: number): ActionResult => {
+    (customerId: string, newLimit: number, clearOverdue?: boolean): ActionResult => {
       if (role === 'cashier' || role === 'ops' || role === 'procurement') {
         return {
           ok: false,
@@ -1459,15 +1524,21 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       if (newLimit < 0) return { ok: false, message: 'Credit limit cannot be negative.' };
 
       setCustomers((prev) =>
-        prev.map((c) => (c.id === customerId ? { ...c, creditLimit: newLimit } : c))
+        prev.map((c) =>
+          c.id === customerId
+            ? { ...c, creditLimit: newLimit, ...(clearOverdue ? { overdueDays: 0 } : {}) }
+            : c
+        )
       );
 
       appendAudit({
         module: 'customers',
-        action: 'CREDIT_LIMIT_UPDATED',
-        summary: `Updated credit limit for ${customer.name}.`,
-        oldValue: formatKes(customer.creditLimit),
-        newValue: formatKes(newLimit),
+        action: clearOverdue ? 'OVERDUE_ARREARS_OVERRIDDEN' : 'CREDIT_LIMIT_UPDATED',
+        summary: clearOverdue
+          ? `Updated credit limit and cleared overdue lock for ${customer.name}.`
+          : `Updated credit limit for ${customer.name}.`,
+        oldValue: `Limit ${formatKes(customer.creditLimit)} (${customer.overdueDays}d overdue)`,
+        newValue: `Limit ${formatKes(newLimit)} (${clearOverdue ? 0 : customer.overdueDays}d overdue)`,
       });
 
       pushToast({
@@ -1861,10 +1932,50 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       if (deltaKg < -15 && !roleMeta.canApproveWastageOver15kg) {
         return {
           ok: false,
-          message: 'Negative stock variance > 15 kg requires Ops/Admin sign-off or Record Wastage.',
+          message: 'Negative stock variance > 15 kg requires Finance/Admin sign-off or Record Wastage.',
         };
       }
       const oldRoom = coldRooms.find((cr) => cr.id === batch.coldRoomId);
+      const prod = products.find((p) => p.id === batch.productId);
+      if (deltaKg > 0.001 && !roleMeta.canEditFinance) {
+        setApprovals((prev) => [
+          {
+            id: makeId('apr'),
+            type: 'stock_reconcile_gain',
+            title: `Stock Gain Verification (+${deltaKg.toFixed(1)} kg) — ${batch.batchCode}`,
+            subtitle: `${prod?.name ?? batch.batchCode}: ${batch.remainingKg.toFixed(1)} -> ${nextRemaining.toFixed(1)} kg (${input.reason.trim()})`,
+            metricBadge: `+${deltaKg.toFixed(1)} kg`,
+            requestedBy: roleMeta.userName,
+            requestedAt: new Date().toISOString(),
+            requiredRole: 'finance',
+            status: 'pending',
+            referenceId: batch.id,
+            proposedNumber: deltaKg,
+            metadata: {
+              batchId: batch.id,
+              targetColdRoomId: destRoom.id,
+              countedRemainingKg: Number(nextRemaining.toFixed(3)),
+              oldKg: batch.remainingKg,
+              deltaKg,
+              reason: input.reason.trim(),
+            },
+          },
+          ...prev,
+        ]);
+        appendAudit({
+          module: 'stock',
+          action: 'STOCK_RECONCILE_GAIN_REQUESTED',
+          summary: `Requested Finance/Admin sign-off to add +${deltaKg.toFixed(1)} kg to ${batch.batchCode} (${input.reason.trim()}).`,
+          oldValue: `${formatKg(batch.remainingKg)}`,
+          newValue: `Pending +${deltaKg.toFixed(1)} kg -> ${formatKg(nextRemaining)}`,
+        });
+        pushToast({
+          tone: 'warning',
+          title: `Queued for Finance Approval`,
+          description: `Upward gain (+${deltaKg.toFixed(1)} kg) on ${batch.batchCode} requires Finance/Admin sign-off.`,
+        });
+        return { ok: true, message: 'Upward stock adjustment queued for Finance/Admin approval.' };
+      }
       setStockBatches((prev) =>
         prev.map((b) =>
           b.id === input.batchId
@@ -1894,9 +2005,12 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
     [
       appendAudit,
       coldRooms,
+      products,
       pushToast,
       roleMeta.canApproveWastageOver15kg,
+      roleMeta.canEditFinance,
       roleMeta.canEditStockAndOrders,
+      roleMeta.userName,
       stockBatches,
     ]
   );
@@ -1913,7 +2027,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       const newExp: ExpenseRecord = {
         id: makeId('exp'),
         code,
-        date: '2026-12-07',
+        date: new Date().toISOString().slice(0, 10),
         category: input.category,
         branchId: input.branchId,
         description: input.description.trim(),
@@ -2027,6 +2141,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
     setAuditLog(IS_DEMO_MODE_ALLOWED ? INITIAL_AUDIT_LOG : []);
     setOrderGuideItems(IS_DEMO_MODE_ALLOWED ? INITIAL_ORDER_GUIDES : []);
     setColdRoomReadings(IS_DEMO_MODE_ALLOWED ? INITIAL_COLD_ROOM_READINGS : []);
+    setPnlSummary(null);
     setActiveDocument(null);
     setRoleState('ops');
     setActiveModuleState('dashboard');
@@ -2038,8 +2153,14 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       const shouldLoadBootstrap =
         (options?.loadBootstrap ?? true) && !res.session.isLocked && !res.user.usingDefaultPassword;
       if (shouldLoadBootstrap) {
-        const bootstrap = await victoriaApi.fetchBootstrap();
+        const [bootstrap, pnl] = await Promise.all([
+          victoriaApi.fetchBootstrap(),
+          ROLE_DEFINITIONS[mappedRole].canViewCompanyProfit
+            ? victoriaApi.fetchPnlSummary().catch(() => null)
+            : Promise.resolve(null),
+        ]);
         applyBootstrapState(bootstrap);
+        setPnlSummary(pnl);
       } else if (res.session.isLocked || res.user.usingDefaultPassword) {
         // Keep company records cleared while locked or awaiting personal password setup
         setBranches([]);
@@ -2063,6 +2184,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         setAuditLog([]);
         setOrderGuideItems([]);
         setColdRoomReadings([]);
+        setPnlSummary(null);
       }
       setLiveUser(res.user);
       setAuthSession(res.session);
@@ -2297,7 +2419,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         pushToast({
           tone: 'success',
           title: 'Password Updated',
-          description: 'Your personal Victoria Butchery login password has been saved.',
+          description: 'Your personal Victoria Butcheries Limited login password has been saved.',
         });
       } finally {
         setIsSyncingApi(false);
@@ -2498,32 +2620,71 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
   const refreshLiveData = useCallback(async () => {
     if (sessionMode !== 'live') return;
     try {
-      const fresh = await victoriaApi.fetchBootstrap();
+      const [fresh, freshPnl] = await Promise.all([
+        victoriaApi.fetchBootstrap(),
+        roleMeta.canViewCompanyProfit
+          ? victoriaApi.fetchPnlSummary().catch(() => null)
+          : Promise.resolve(null),
+      ]);
       applyBootstrapState(fresh);
+      if (freshPnl) setPnlSummary(freshPnl);
     } catch {
       // Ignore transient poll errors while waiting on asynchronous webhooks
     }
-  }, [applyBootstrapState, sessionMode]);
+  }, [applyBootstrapState, roleMeta.canViewCompanyProfit, sessionMode]);
 
   const runLiveMutation = useCallback(
-    async (fn: () => Promise<unknown>, successTitle: string) => {
+    async (fn: () => Promise<unknown>, successTitle: string): Promise<ActionResult> => {
       setIsSyncingApi(true);
       try {
-        await fn();
-        const fresh = await victoriaApi.fetchBootstrap();
+        const result = await fn();
+        const [fresh, freshPnl] = await Promise.all([
+          victoriaApi.fetchBootstrap(),
+          roleMeta.canViewCompanyProfit
+            ? victoriaApi.fetchPnlSummary().catch(() => null)
+            : Promise.resolve(null),
+        ]);
         applyBootstrapState(fresh);
-        pushToast({ tone: 'success', title: successTitle });
+        if (freshPnl) setPnlSummary(freshPnl);
+        const pendingApproval =
+          Boolean(
+            result &&
+              typeof result === 'object' &&
+              'approvalRequired' in result &&
+              (result as { approvalRequired?: boolean }).approvalRequired
+          ) ||
+          Boolean(
+            result &&
+              typeof result === 'object' &&
+              'creditOverrideRequired' in result &&
+              (result as { creditOverrideRequired?: boolean }).creditOverrideRequired
+          );
+        const serverMsg =
+          result &&
+          typeof result === 'object' &&
+          'message' in result &&
+          typeof (result as { message?: unknown }).message === 'string'
+            ? (result as { message: string }).message
+            : undefined;
+        pushToast({
+          tone: pendingApproval ? 'warning' : 'success',
+          title: pendingApproval ? 'Queued for Finance Approval' : successTitle,
+          ...(serverMsg ? { description: serverMsg } : {}),
+        });
+        return { ok: true, message: serverMsg || successTitle };
       } catch (err) {
+        const errMsg = err instanceof Error ? err.message : 'Request failed.';
         pushToast({
           tone: 'danger',
           title: 'Server Rejected Action',
-          description: err instanceof Error ? err.message : 'Request failed.',
+          description: errMsg,
         });
+        return { ok: false, message: errMsg };
       } finally {
         setIsSyncingApi(false);
       }
     },
-    [applyBootstrapState, pushToast]
+    [applyBootstrapState, pushToast, roleMeta.canViewCompanyProfit]
   );
 
   const sendMpesaStkPushDemo = useCallback(
@@ -2906,10 +3067,9 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         liveRunner: (...args: TArgs) => Promise<unknown>,
         successTitle: string
       ) => {
-        return (...args: TArgs): ActionResult => {
+        return async (...args: TArgs): Promise<ActionResult> => {
           if (sessionMode === 'live') {
-            void runLiveMutation(() => liveRunner(...args), successTitle);
-            return { ok: true, message: 'Syncing with server...' };
+            return runLiveMutation(() => liveRunner(...args), successTitle);
           }
           return localFn(...args);
         };
@@ -2968,6 +3128,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         mpesaRequests,
         mpesaC2bInbox,
         expenses,
+        pnlSummary,
         staffUsers,
         approvals,
         auditLog,
@@ -3057,8 +3218,8 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         ),
         updateCustomerCreditLimit: liveWrap(
           updateCustomerCreditLimit,
-          (customerId, newLimit) =>
-            victoriaApi.updateCustomerCreditLimit(customerId, newLimit),
+          (customerId, newLimit, clearOverdue) =>
+            victoriaApi.updateCustomerCreditLimit(customerId, newLimit, clearOverdue),
           'Credit Limit Updated'
         ),
         addCustomer: liveWrap(
@@ -3293,6 +3454,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       orders,
       paySupplierBalance,
       payments,
+      pnlSummary,
       processingRuns,
       products,
       purchaseOrders,

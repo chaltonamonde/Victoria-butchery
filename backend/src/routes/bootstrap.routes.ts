@@ -180,13 +180,18 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
       totalValueKes: canSeeProfit ? g.totalValueKes : 0,
     }));
 
+    const sanitizedOrders = orders.map((o) => ({
+      ...o,
+      actualCogsKes: canSeeProfit ? o.actualCogsKes : undefined,
+    }));
+
     res.json({
       branches,
       coldRooms,
       products: sanitizedProducts,
       stockBatches: sanitizedBatches,
       customers,
-      orders,
+      orders: sanitizedOrders,
       processingRuns,
       suppliers: sanitizedSuppliers,
       purchaseOrders,

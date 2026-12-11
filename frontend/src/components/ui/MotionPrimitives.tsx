@@ -31,7 +31,7 @@ const PILL_STYLES: Record<PillTone, { bg: string; color: string; border: string 
   info: {
     bg: 'var(--vb-info-soft)',
     color: 'var(--vb-info)',
-    border: 'rgba(75, 90, 200, 0.28)',
+    border: 'var(--vb-line-strong)',
   },
   gold: {
     bg: 'var(--vb-accent-soft)',
@@ -92,11 +92,11 @@ export function ColdRoomSparkline({
     readings && readings.length > 0
       ? [...readings].reverse().slice(-6)
       : [
-          { tempC: targetTempC - 0.2, targetTempC, isExcursion: false },
-          { tempC: targetTempC + 0.1, targetTempC, isExcursion: false },
-          { tempC: targetTempC, targetTempC, isExcursion: false },
-          { tempC: currentTempC, targetTempC, isExcursion: Math.abs(currentTempC - targetTempC) > tol },
-        ];
+        { tempC: targetTempC - 0.2, targetTempC, isExcursion: false },
+        { tempC: targetTempC + 0.1, targetTempC, isExcursion: false },
+        { tempC: targetTempC, targetTempC, isExcursion: false },
+        { tempC: currentTempC, targetTempC, isExcursion: Math.abs(currentTempC - targetTempC) > tol },
+      ];
 
   const bandLow = targetTempC - tol;
   const bandHigh = targetTempC + tol;

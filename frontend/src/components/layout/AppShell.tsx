@@ -32,6 +32,7 @@ import { useVictoriaStore } from '../../store/storeContext';
 import type { ModuleId } from '../../types/domain';
 import { ChangePasswordModal } from '../auth/ChangePasswordModal';
 import { LiveLoginModal } from '../auth/LiveLoginModal';
+import { VICTORIA_BRAND } from '../brand/brandConstants';
 import { VictoriaCrest } from '../brand/VictoriaCrest';
 import { SkeletonDashboard, StatusPill, ToastStack } from '../ui/MotionPrimitives';
 
@@ -205,15 +206,19 @@ export function AppShell({ children }: { children: ReactNode }) {
     <div className="flex flex-col h-full justify-between gap-4">
       <div className="space-y-5 min-h-0 flex-1 flex flex-col">
         {/* Brand Block */}
-        <div className="flex items-center justify-between gap-3 px-1 pt-1">
+        <div className="flex items-center justify-between gap-2.5 px-1 pt-1">
           <div className="flex items-center gap-2.5 min-w-0">
-            <VictoriaCrest size={36} className="shrink-0" />
+            <VictoriaCrest size={38} className="shrink-0" />
             <div className="min-w-0">
-              <p className="text-[14px] font-bold tracking-tight leading-tight truncate">
-                VICTORIA BUTCHERY
+              <p className="text-[13px] font-bold tracking-tight leading-tight truncate">
+                VICTORIA BUTCHERIES
               </p>
-              <p className="text-[11px] font-medium truncate" style={{ color: 'var(--vb-text-muted)' }}>
-                Nakuru Main Plant · KSh
+              <p
+                className="text-[10.5px] font-semibold truncate"
+                style={{ color: 'var(--vb-accent-strong)' }}
+                title={VICTORIA_BRAND.slogan}
+              >
+                Limited · Nakuru Plant
               </p>
             </div>
           </div>

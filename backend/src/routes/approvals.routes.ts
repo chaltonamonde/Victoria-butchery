@@ -1,6 +1,7 @@
 import {
   ApprovalStatus,
   ApprovalType,
+  LedgerEntryType,
   OrderStatus,
   PurchaseOrderStatus,
   Role,
@@ -11,6 +12,7 @@ import { z } from 'zod';
 import { writeAuditLog } from '../lib/audit.js';
 import { prisma } from '../lib/prisma.js';
 import { hasCapability } from '../lib/rbac.js';
+import { lockBatchesForUpdate } from '../lib/sequences.js';
 import { requireAuth, requireRoles } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { validateBody } from '../middleware/validate.js';
@@ -69,14 +71,32 @@ approvalsRouter.post(
         }
 
         if (
-          reqRow.requiredRole === Role.OPS &&
+          reqRow.type === ApprovalType.WASTAGE_OVER_15KG &&
           !hasCapability(actor.role, 'canApproveWastageOver15kg')
         ) {
           throw new AppError(
             403,
             'FORBIDDEN',
-            'Only Operations Manager or Admin can approve wastage > 15 kg.'
+            'Only Finance Manager or Admin can approve wastage > 15 kg.'
           );
+        }
+
+        if (
+          reqRow.type === ApprovalType.STOCK_RECONCILE_GAIN &&
+          !hasCapability(actor.role, 'canEditFinance')
+        ) {
+          throw new AppError(
+            403,
+            'FORBIDDEN',
+            'Only Finance Manager or Admin can approve upward stock reconciliation gains.'
+          );
+        }
+
+        if (
+          reqRow.requiredRole === Role.OPS &&
+          !hasCapability(actor.role, 'canEditStockAndOrders')
+        ) {
+          throw new AppError(403, 'FORBIDDEN', 'Only Operations Manager or Admin can decide this item.');
         }
 
         const decided = await tx.approvalRequest.update({
@@ -118,6 +138,7 @@ approvalsRouter.post(
           if (decision === ApprovalStatus.REJECTED) {
             for (const item of order.items) {
               let toRelease = Number(item.weightKg);
+              await lockBatchesForUpdate(tx, { productId: item.productId });
               const batches = await tx.stockBatch.findMany({
                 where: { productId: item.productId, reservedKg: { gt: 0 } },
                 orderBy: { expiryDate: 'asc' },
@@ -149,14 +170,78 @@ approvalsRouter.post(
           });
 
           if (decision === ApprovalStatus.APPROVED) {
+            await lockBatchesForUpdate(tx, { batchId: wst.batchId });
             const batch = await tx.stockBatch.findUniqueOrThrow({ where: { id: wst.batchId } });
+            const freeKg = Number(batch.remainingKg) - Number(batch.reservedKg);
+            if (Number(wst.quantityKg) > freeKg + 0.001) {
+              throw new AppError(
+                409,
+                'INSUFFICIENT_FREE_STOCK',
+                `Cannot apply ${wst.code}: free unreserved stock (${freeKg.toFixed(1)} kg) is below ${wst.quantityKg} kg.`
+              );
+            }
             await tx.stockBatch.update({
               where: { id: batch.id },
               data: {
-                remainingKg: Math.max(
-                  0,
-                  Number((Number(batch.remainingKg) - Number(wst.quantityKg)).toFixed(3))
-                ),
+                remainingKg: Number((Number(batch.remainingKg) - Number(wst.quantityKg)).toFixed(3)),
+              },
+            });
+            if (typeof tx.financialLedgerEntry?.create === 'function') {
+              await tx.financialLedgerEntry.create({
+                data: {
+                  entryType: LedgerEntryType.WASTAGE_WRITE_OFF,
+                  referenceCode: wst.code,
+                  amountKes: Math.round(Number(wst.quantityKg) * Number(batch.unitCostPerKg ?? 0)),
+                  branchId: batch.branchId,
+                  note: `Approved wastage ${wst.code}: ${wst.reason}`,
+                },
+              });
+            }
+          }
+        } else if (reqRow.type === ApprovalType.STOCK_RECONCILE_GAIN && decision === ApprovalStatus.APPROVED) {
+          const meta = (reqRow.metadata ?? {}) as {
+            batchId?: string;
+            targetColdRoomId?: string;
+            countedRemainingKg?: number;
+            reason?: string;
+          };
+          const targetBatchId = meta.batchId ?? reqRow.referenceId;
+          await lockBatchesForUpdate(tx, { batchId: targetBatchId });
+          const batch = await tx.stockBatch.findUniqueOrThrow({ where: { id: targetBatchId } });
+          const nextRemaining = Number(
+            meta.countedRemainingKg ?? Number(batch.remainingKg) + Number(reqRow.proposedAmount ?? 0)
+          );
+          if (nextRemaining < Number(batch.reservedKg)) {
+            throw new AppError(
+              409,
+              'RESERVED_STOCK_CONFLICT',
+              `Reconciled count (${nextRemaining.toFixed(1)} kg) cannot be less than reserved stock (${Number(batch.reservedKg).toFixed(1)} kg).`
+            );
+          }
+          let targetBranchId = batch.branchId;
+          let targetColdRoomId = batch.coldRoomId;
+          if (meta.targetColdRoomId) {
+            const room = await tx.coldRoom.findUniqueOrThrow({ where: { id: meta.targetColdRoomId } });
+            targetBranchId = room.branchId;
+            targetColdRoomId = room.id;
+          }
+          const deltaKg = Math.max(0, Number((nextRemaining - Number(batch.remainingKg)).toFixed(3)));
+          await tx.stockBatch.update({
+            where: { id: batch.id },
+            data: {
+              remainingKg: Number(nextRemaining.toFixed(3)),
+              coldRoomId: targetColdRoomId,
+              branchId: targetBranchId,
+            },
+          });
+          if (typeof tx.financialLedgerEntry?.create === 'function') {
+            await tx.financialLedgerEntry.create({
+              data: {
+                entryType: LedgerEntryType.STOCK_RECONCILIATION_GAIN,
+                referenceCode: batch.batchCode,
+                amountKes: Math.round(deltaKg * Number(batch.unitCostPerKg ?? 0)),
+                branchId: targetBranchId,
+                note: `Approved reconcile gain (+${deltaKg.toFixed(2)} kg): ${meta.reason ?? reqRow.subtitle}`,
               },
             });
           }

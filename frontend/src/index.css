@@ -6,99 +6,103 @@
 }
 
 /* ============================================================================
-   DESIGN TOKENS — Victoria Butchery Modern Cold-Chain ERP UI
-   Light Mode: Lavender-Grey Backdrop (#DAD8E8), White Rounded App Shell (#FFFFFF),
-   Light Grey Cards (#F7F7F7), Purple Accent (#9487E0 / #6E5FD1), Charcoal (#2E2E2E)
+   DESIGN TOKENS — Victoria Butcheries Limited Brand System
+   Official Identity: Crimson Red (#D91820 / #B30D15), Jet Black (#111114),
+   and Pure Butcher White (#FFFFFF) · Freshness and Excellence You Can Trust
    ============================================================================ */
 :root,
 [data-theme="light"] {
-  --vb-backdrop: #dad8e8;
+  --vb-backdrop: #f3eeee;
   --vb-bg: #ffffff;
-  --vb-bg-elevated: #f7f7f7;
-  --vb-panel: #f7f7f7;
+  --vb-bg-elevated: #faf7f7;
+  --vb-panel: #f9f6f6;
   --vb-panel-solid: #ffffff;
-  --vb-panel-hover: #efedf8;
-  --vb-text: #2e2e2e;
-  --vb-text-muted: #656275;
-  --vb-text-soft: #7b788a;
-  --vb-charcoal: #2e2e2e;
+  --vb-panel-hover: #fcf0f1;
+  --vb-text: #141112;
+  --vb-text-muted: #5a4f52;
+  --vb-text-soft: #786a6d;
+  --vb-charcoal: #111114;
 
-  --vb-accent: #9487e0;
-  --vb-accent-strong: #6e5fd1;
-  --vb-accent-gradient: linear-gradient(135deg, #9d90e8 0%, #6e5fd1 100%);
-  --vb-accent-soft: rgba(148, 135, 224, 0.14);
+  --vb-accent: #d91820;
+  --vb-accent-strong: #b30d15;
+  --vb-accent-gradient: linear-gradient(135deg, #e01b24 0%, #9b0b12 100%);
+  --vb-accent-soft: rgba(217, 24, 32, 0.11);
 
-  /* Semantic tokens mapped across existing module variables */
-  --vb-gold: #6e5fd1;
-  --vb-gold-bright: #5a4ac4;
-  --vb-gold-soft: rgba(148, 135, 224, 0.14);
-  --vb-wine: #6e5fd1;
-  --vb-wine-bright: #9487e0;
-  --vb-wine-soft: rgba(148, 135, 224, 0.14);
+  /* Semantic tokens mapped cleanly across modules */
+  --vb-gold: #b30d15;
+  --vb-gold-bright: #990b12;
+  --vb-gold-soft: rgba(217, 24, 32, 0.11);
+  --vb-wine: #990b12;
+  --vb-wine-bright: #d91820;
+  --vb-wine-soft: rgba(217, 24, 32, 0.12);
 
-  --vb-line: #e7e5ef;
-  --vb-line-strong: #d5d2e3;
-  --vb-line-gold: rgba(148, 135, 224, 0.36);
+  --vb-line: #eadfe0;
+  --vb-line-strong: #d8c7c9;
+  --vb-line-gold: rgba(179, 13, 21, 0.28);
 
-  --vb-shadow: 0 2px 10px rgba(46, 46, 70, 0.04);
-  --vb-shell-shadow: 0 24px 64px -18px rgba(59, 53, 99, 0.2);
+  --vb-shadow: 0 2px 10px rgba(20, 14, 16, 0.05);
+  --vb-shell-shadow: 0 24px 64px -18px rgba(17, 17, 20, 0.22);
 
   --vb-success: #147a50;
   --vb-success-soft: #e4f5ed;
   --vb-warning: #9a5b00;
   --vb-warning-soft: #fff2d6;
-  --vb-danger: #b92b3b;
-  --vb-danger-soft: #fde8eb;
-  --vb-info: #4b5ac8;
-  --vb-info-soft: #ebebfc;
+  --vb-danger: #c41624;
+  --vb-danger-soft: #fde8ea;
+  --vb-info: #1f2937;
+  --vb-info-soft: #f1f2f4;
 
-  --vb-table-head: #f0eff6;
-  --vb-table-stripe: #faf9fd;
+  --vb-table-head: #f7efef;
+  --vb-table-stripe: #fcf9f9;
+  --vb-auth-wallpaper-opacity: 0.22;
+  --vb-auth-scrim: radial-gradient(circle at 50% 48%, rgba(255, 255, 255, 0.72) 0%, rgba(250, 244, 244, 0.56) 55%, rgba(17, 17, 20, 0.14) 100%);
   color-scheme: light;
 }
 
 [data-theme="dark"] {
-  --vb-backdrop: #12111a;
-  --vb-bg: #1c1b26;
-  --vb-bg-elevated: #252433;
-  --vb-panel: #252433;
-  --vb-panel-solid: #1e1d2a;
-  --vb-panel-hover: #2f2d40;
-  --vb-text: #f3f2f8;
-  --vb-text-muted: #b0adc4;
-  --vb-text-soft: #8d8aa3;
-  --vb-charcoal: #14131d;
+  --vb-backdrop: #0b090a;
+  --vb-bg: #141112;
+  --vb-bg-elevated: #1d181a;
+  --vb-panel: #1d181a;
+  --vb-panel-solid: #191516;
+  --vb-panel-hover: #2c1e22;
+  --vb-text: #faf7f7;
+  --vb-text-muted: #c2b5b8;
+  --vb-text-soft: #97888c;
+  --vb-charcoal: #0d0b0c;
 
-  --vb-accent: #9487e0;
-  --vb-accent-strong: #8374dc;
-  --vb-accent-gradient: linear-gradient(135deg, #9d90e8 0%, #7364d6 100%);
-  --vb-accent-soft: rgba(148, 135, 224, 0.18);
+  --vb-accent: #e62830;
+  --vb-accent-strong: #cf151e;
+  --vb-accent-gradient: linear-gradient(135deg, #e62830 0%, #9b0b12 100%);
+  --vb-accent-soft: rgba(230, 40, 48, 0.16);
 
-  --vb-gold: #a99ef0;
-  --vb-gold-bright: #c5befa;
-  --vb-gold-soft: rgba(148, 135, 224, 0.16);
-  --vb-wine: #7869dc;
-  --vb-wine-bright: #9487e0;
-  --vb-wine-soft: rgba(148, 135, 224, 0.16);
+  --vb-gold: #ff6b72;
+  --vb-gold-bright: #ff8a90;
+  --vb-gold-soft: rgba(230, 40, 48, 0.16);
+  --vb-wine: #cf151e;
+  --vb-wine-bright: #e62830;
+  --vb-wine-soft: rgba(230, 40, 48, 0.16);
 
-  --vb-line: #343247;
-  --vb-line-strong: #46445f;
-  --vb-line-gold: rgba(148, 135, 224, 0.38);
+  --vb-line: #31272a;
+  --vb-line-strong: #46363b;
+  --vb-line-gold: rgba(230, 40, 48, 0.36);
 
-  --vb-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
-  --vb-shell-shadow: 0 28px 70px -16px rgba(0, 0, 0, 0.65);
+  --vb-shadow: 0 6px 20px rgba(0, 0, 0, 0.34);
+  --vb-shell-shadow: 0 28px 70px -16px rgba(0, 0, 0, 0.72);
 
   --vb-success: #4dd198;
   --vb-success-soft: rgba(77, 209, 152, 0.16);
   --vb-warning: #f0b64d;
   --vb-warning-soft: rgba(240, 182, 77, 0.16);
-  --vb-danger: #f26b7a;
-  --vb-danger-soft: rgba(242, 107, 122, 0.16);
-  --vb-info: #89b3ff;
-  --vb-info-soft: rgba(137, 179, 255, 0.16);
+  --vb-danger: #ff6b7a;
+  --vb-danger-soft: rgba(255, 107, 122, 0.16);
+  --vb-info: #d1d5db;
+  --vb-info-soft: rgba(209, 213, 219, 0.14);
 
-  --vb-table-head: #2b2a3c;
-  --vb-table-stripe: #201f2d;
+  --vb-table-head: #261e21;
+  --vb-table-stripe: #191416;
+  --vb-auth-wallpaper-opacity: 0.16;
+  --vb-auth-scrim: radial-gradient(circle at 50% 48%, rgba(20, 14, 16, 0.68) 0%, rgba(15, 11, 13, 0.80) 60%, rgba(8, 6, 7, 0.92) 100%);
   color-scheme: dark;
 }
 
@@ -189,8 +193,8 @@ body {
 }
 
 .vb-btn-primary:hover:not(:disabled) {
-  filter: brightness(1.05);
-  box-shadow: 0 8px 20px -6px rgba(110, 95, 209, 0.55);
+  filter: brightness(1.06);
+  box-shadow: 0 8px 20px -6px rgba(179, 13, 21, 0.48);
   transform: translateY(-1px);
 }
 
@@ -229,7 +233,7 @@ body {
   background: var(--vb-accent-gradient);
   color: #ffffff !important;
   border-color: transparent !important;
-  box-shadow: 0 10px 22px -10px rgba(110, 95, 209, 0.72);
+  box-shadow: 0 10px 22px -10px rgba(179, 13, 21, 0.58);
 }
 
 .vb-input {
@@ -273,18 +277,17 @@ table tbody tr:nth-child(even) {
   0% {
     background-position: -200% 0;
   }
+
   100% {
     background-position: 200% 0;
   }
 }
 
 .vb-skeleton {
-  background: linear-gradient(
-    90deg,
-    var(--vb-panel) 25%,
-    var(--vb-panel-hover) 50%,
-    var(--vb-panel) 75%
-  );
+  background: linear-gradient(90deg,
+      var(--vb-panel) 25%,
+      var(--vb-panel-hover) 50%,
+      var(--vb-panel) 75%);
   background-size: 200% 100%;
   animation: vb-shimmer 1.4s infinite linear;
 }
@@ -294,10 +297,12 @@ table tbody tr:nth-child(even) {
     transform: scale(0.95);
     opacity: 0.85;
   }
+
   70% {
     transform: scale(1.75);
     opacity: 0;
   }
+
   100% {
     transform: scale(1.75);
     opacity: 0;
@@ -315,6 +320,7 @@ table tbody tr:nth-child(even) {
 
 /* Reduced Motion Respect */
 @media (prefers-reduced-motion: reduce) {
+
   *,
   *::before,
   *::after {

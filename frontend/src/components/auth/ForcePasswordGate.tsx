@@ -1,7 +1,8 @@
 import { KeyRound, LogOut, ShieldAlert } from 'lucide-react';
 import { useState } from 'react';
 import { useVictoriaStore } from '../../store/storeContext';
-import { VictoriaCrest } from '../brand/VictoriaCrest';
+import { VICTORIA_BRAND } from '../brand/brandConstants';
+import { BrandedAuthBackdrop, VictoriaCrest } from '../brand/VictoriaCrest';
 
 export function ForcePasswordGate() {
   const { liveUser, roleMeta, changeOwnPassword, logoutToDemo } = useVictoriaStore();
@@ -36,10 +37,7 @@ export function ForcePasswordGate() {
   };
 
   return (
-    <div
-      className="min-h-screen w-full flex items-center justify-center px-4 py-8"
-      style={{ backgroundColor: 'var(--vb-backdrop)', color: 'var(--vb-text)' }}
-    >
+    <BrandedAuthBackdrop>
       <div className="w-full max-w-md vb-shell-frame rounded-3xl p-6 sm:p-8 space-y-5">
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
@@ -51,7 +49,7 @@ export function ForcePasswordGate() {
               >
                 Password Setup Required
               </p>
-              <h1 className="font-display text-xl font-bold truncate">Victoria Butchery</h1>
+              <h1 className="text-base font-bold truncate">{VICTORIA_BRAND.legalName}</h1>
             </div>
           </div>
           <span
@@ -160,7 +158,7 @@ export function ForcePasswordGate() {
           </div>
         </form>
       </div>
-    </div>
+    </BrandedAuthBackdrop>
   );
 }
 

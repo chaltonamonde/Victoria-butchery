@@ -1,0 +1,21 @@
+{
+  "name": "Victoria Butcheries Limited",
+  "short_name": "Victoria ERP",
+  "description": "Quality Meat, Freshness and Excellence You Can Trust — Cold-Chain, Inventory, POS & Finance Management System",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/images/victoria-crest.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ],
+  "theme_color": "#b30d15",
+  "background_color": "#ffffff",
+  "display": "standalone"
+}
+

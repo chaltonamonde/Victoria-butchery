@@ -1,7 +1,11 @@
-import { KeyRound, Moon, Server, ShieldCheck, Sun } from 'lucide-react';
+import { KeyRound, Mail, Moon, Phone, Server, ShieldCheck, Sun } from 'lucide-react';
 import { useState } from 'react';
 import { useVictoriaStore } from '../../store/storeContext';
-import { VictoriaCrest } from '../brand/VictoriaCrest';
+import { VICTORIA_BRAND } from '../brand/brandConstants';
+import {
+  BrandedAuthBackdrop,
+  VictoriaCrest,
+} from '../brand/VictoriaCrest';
 import { ModalShell } from '../ui/MotionPrimitives';
 
 function StaffLoginForm({
@@ -11,6 +15,7 @@ function StaffLoginForm({
   submitLabel,
   bannerTitle,
   bannerBody,
+  showCrestInBanner = true,
 }: {
   onSuccess?: () => void;
   onCancel?: () => void;
@@ -18,6 +23,7 @@ function StaffLoginForm({
   submitLabel: string;
   bannerTitle: string;
   bannerBody: string;
+  showCrestInBanner?: boolean;
 }) {
   const { loginToLiveServer } = useVictoriaStore();
   const [email, setEmail] = useState('');
@@ -46,7 +52,7 @@ function StaffLoginForm({
         className="flex items-center gap-3 p-3.5 rounded-2xl border"
         style={{ backgroundColor: 'var(--vb-bg-elevated)', borderColor: 'var(--vb-line-gold)' }}
       >
-        <VictoriaCrest size={38} className="shrink-0" />
+        {showCrestInBanner && <VictoriaCrest size={38} className="shrink-0" />}
         <div className="text-xs">
           <p className="font-semibold flex items-center gap-1.5" style={{ color: 'var(--vb-accent-strong)' }}>
             <Server className="w-3.5 h-3.5" strokeWidth={1.75} />
@@ -64,7 +70,7 @@ function StaffLoginForm({
           className="p-3 rounded-xl border text-xs font-medium"
           style={{
             backgroundColor: 'var(--vb-danger-soft)',
-            borderColor: 'rgba(185, 43, 59, 0.35)',
+            borderColor: 'rgba(196, 22, 36, 0.35)',
             color: 'var(--vb-danger)',
           }}
         >
@@ -138,7 +144,7 @@ export function LiveLoginModal({
     <ModalShell
       open={open}
       onClose={onClose}
-      title="Staff Sign In"
+      title={`${VICTORIA_BRAND.legalName} — Sign In`}
       subtitle="Sign in with your own work email and password to access your account."
       maxWidthClass="max-w-md"
     >
@@ -149,6 +155,7 @@ export function LiveLoginModal({
         submitLabel="Sign In"
         bannerTitle="Staff Portal"
         bannerBody="Each account is strictly locked to its own role permissions and records."
+        showCrestInBanner
       />
     </ModalShell>
   );
@@ -158,30 +165,29 @@ export function StaffLoginGate() {
   const { theme, toggleTheme } = useVictoriaStore();
 
   return (
-    <div
-      className="min-h-screen flex flex-col items-center justify-center px-4 py-10 relative"
-      style={{ backgroundColor: 'var(--vb-backdrop)', color: 'var(--vb-text)' }}
-    >
+    <BrandedAuthBackdrop>
       <button
         type="button"
         onClick={toggleTheme}
         aria-label="Toggle color theme"
-        className="absolute top-5 right-5 w-10 h-10 vb-icon-circle inline-flex items-center justify-center cursor-pointer"
+        className="fixed top-5 right-5 z-20 w-10 h-10 vb-icon-circle inline-flex items-center justify-center cursor-pointer shadow-md"
       >
         {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
       </button>
 
       <div
-        className="vb-shell-frame w-full max-w-md rounded-[24px] p-6 sm:p-8 space-y-5"
+        className="vb-shell-frame w-full max-w-[460px] rounded-[24px] p-5 sm:p-7 space-y-4 backdrop-blur-xs"
         style={{ backgroundColor: 'var(--vb-bg)' }}
       >
-        <div className="text-center space-y-1.5">
-          <div className="flex justify-center mb-2">
-            <VictoriaCrest size={52} />
-          </div>
-          <h1 className="text-2xl font-bold tracking-tight">VICTORIA BUTCHERY</h1>
-          <p className="text-[11px] font-semibold uppercase tracking-[0.18em]" style={{ color: 'var(--vb-accent-strong)' }}>
-            Nakuru Main Plant · Private Staff Login
+        {/* Official Brand Crest Showcase Header */}
+        <VictoriaCrest variant="banner" />
+
+        <div className="text-center space-y-1">
+          <p
+            className="text-[11px] font-bold uppercase tracking-[0.18em]"
+            style={{ color: 'var(--vb-accent-strong)' }}
+          >
+            Nakuru Main Plant · Private Staff Portal
           </p>
         </div>
 
@@ -189,16 +195,29 @@ export function StaffLoginGate() {
           submitLabel="Sign In"
           bannerTitle="Strict Account Access"
           bannerBody="Enter your personal work email and password to access only your assigned workspace."
+          showCrestInBanner={false}
         />
 
         <div
-          className="flex items-center justify-center gap-1.5 text-[11px] pt-1"
-          style={{ color: 'var(--vb-text-soft)' }}
+          className="pt-3 border-t text-[11px] space-y-1.5"
+          style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-text-soft)' }}
         >
-          <ShieldCheck className="w-3.5 h-3.5" style={{ color: 'var(--vb-accent-strong)' }} />
-          <span>Kenya Operations · KES · Africa/Nairobi (EAT)</span>
+          <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1">
+            <span className="inline-flex items-center gap-1">
+              <Mail className="w-3 h-3" style={{ color: 'var(--vb-accent-strong)' }} />
+              {VICTORIA_BRAND.email}
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <Phone className="w-3 h-3" style={{ color: 'var(--vb-accent-strong)' }} />
+              {VICTORIA_BRAND.phones}
+            </span>
+          </div>
+          <div className="flex items-center justify-center gap-1.5">
+            <ShieldCheck className="w-3.5 h-3.5" style={{ color: 'var(--vb-accent-strong)' }} />
+            <span>Kenya Cold-Chain ERP · KES · Africa/Nairobi (EAT)</span>
+          </div>
         </div>
       </div>
-    </div>
+    </BrandedAuthBackdrop>
   );
 }

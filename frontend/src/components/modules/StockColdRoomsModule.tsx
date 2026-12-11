@@ -82,6 +82,10 @@ export function StockColdRoomsModule() {
   const [triageTarget, setTriageTarget] = useState<ColdRoomReading | null>(null);
   const [triageNote, setTriageNote] = useState('');
   const [triageError, setTriageError] = useState<string | null>(null);
+  const [triageBusy, setTriageBusy] = useState(false);
+  const [wastageBusy, setWastageBusy] = useState(false);
+  const [telemetryBusy, setTelemetryBusy] = useState(false);
+  const [reconcileBusy, setReconcileBusy] = useState(false);
 
   const openExcursions = useMemo(
     () => coldRoomReadings.filter((r) => r.isExcursion && !r.acknowledgedAt),
@@ -122,20 +126,25 @@ export function StockColdRoomsModule() {
     );
   };
 
-  const handleTriageSubmit = (e: React.FormEvent) => {
+  const handleTriageSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!triageTarget) return;
+    if (!triageTarget || triageBusy) return;
     setTriageError(null);
-    const res = acknowledgeColdRoomReading({
-      readingId: triageTarget.id,
-      triageNote,
-    });
-    if (!res.ok) {
-      setTriageError(res.message);
-      return;
+    setTriageBusy(true);
+    try {
+      const res = await acknowledgeColdRoomReading({
+        readingId: triageTarget.id,
+        triageNote,
+      });
+      if (!res.ok) {
+        setTriageError(res.message);
+        return;
+      }
+      setTriageTarget(null);
+      setTriageNote('');
+    } finally {
+      setTriageBusy(false);
     }
-    setTriageTarget(null);
-    setTriageNote('');
   };
 
   const freeBatches = useMemo(
@@ -167,17 +176,23 @@ export function StockColdRoomsModule() {
 
   const selectedBatch = stockBatches.find((b) => b.id === effectiveBatchId);
 
-  const handleWastageSubmit = (e: React.FormEvent) => {
+  const handleWastageSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (wastageBusy) return;
     setFormError(null);
-    const res = recordWastage({ batchId: effectiveBatchId, quantityKg, reason });
-    if (!res.ok) {
-      setFormError(res.message);
-      return;
+    setWastageBusy(true);
+    try {
+      const res = await recordWastage({ batchId: effectiveBatchId, quantityKg, reason });
+      if (!res.ok) {
+        setFormError(res.message);
+        return;
+      }
+      setWastageOpen(false);
+      setReason('');
+      setQuantityKg(6);
+    } finally {
+      setWastageBusy(false);
     }
-    setWastageOpen(false);
-    setReason('');
-    setQuantityKg(6);
   };
 
   const openTelemetryModal = (room: ColdRoom) => {
@@ -188,9 +203,9 @@ export function StockColdRoomsModule() {
     setTelemetryRoom(room);
   };
 
-  const handleTelemetrySubmit = (e: React.FormEvent) => {
+  const handleTelemetrySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!telemetryRoom) return;
+    if (!telemetryRoom || telemetryBusy) return;
     setTelemetryError(null);
     if (tempCurrentC < -25 || tempCurrentC > 15 || tempTargetC < -25 || tempTargetC > 15) {
       setTelemetryError('Temperatures must be between -25°C and +15°C.');
@@ -200,17 +215,22 @@ export function StockColdRoomsModule() {
       setTelemetryError('Relative humidity must be between 30% and 100%.');
       return;
     }
-    const res = updateColdRoomTelemetry({
-      coldRoomId: telemetryRoom.id,
-      currentTempC: tempCurrentC,
-      targetTempC: tempTargetC,
-      humidityPct,
-    });
-    if (!res.ok) {
-      setTelemetryError(res.message);
-      return;
+    setTelemetryBusy(true);
+    try {
+      const res = await updateColdRoomTelemetry({
+        coldRoomId: telemetryRoom.id,
+        currentTempC: tempCurrentC,
+        targetTempC: tempTargetC,
+        humidityPct,
+      });
+      if (!res.ok) {
+        setTelemetryError(res.message);
+        return;
+      }
+      setTelemetryRoom(null);
+    } finally {
+      setTelemetryBusy(false);
     }
-    setTelemetryRoom(null);
   };
 
   const openReconcileModal = (batch: StockBatch) => {
@@ -221,9 +241,9 @@ export function StockColdRoomsModule() {
     setReconcileBatch(batch);
   };
 
-  const handleReconcileSubmit = (e: React.FormEvent) => {
+  const handleReconcileSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!reconcileBatch) return;
+    if (!reconcileBatch || reconcileBusy) return;
     setReconcileError(null);
     if (reconcileReason.trim().length < 3) {
       setReconcileError('Enter a brief physical count or transfer reason (3+ chars).');
@@ -238,21 +258,26 @@ export function StockColdRoomsModule() {
     const deltaKg = countedKg - reconcileBatch.remainingKg;
     if (deltaKg < -15 && !roleMeta.canApproveWastageOver15kg) {
       setReconcileError(
-        'Negative write-down > 15 kg requires Ops/Admin sign-off or use Record Wastage.'
+        'Negative write-down > 15 kg requires Finance/Admin sign-off or use Record Wastage.'
       );
       return;
     }
-    const res = reconcileStockBatch({
-      batchId: reconcileBatch.id,
-      coldRoomId: destRoomId,
-      countedRemainingKg: countedKg,
-      reason: reconcileReason,
-    });
-    if (!res.ok) {
-      setReconcileError(res.message);
-      return;
+    setReconcileBusy(true);
+    try {
+      const res = await reconcileStockBatch({
+        batchId: reconcileBatch.id,
+        coldRoomId: destRoomId,
+        countedRemainingKg: countedKg,
+        reason: reconcileReason,
+      });
+      if (!res.ok) {
+        setReconcileError(res.message);
+        return;
+      }
+      setReconcileBatch(null);
+    } finally {
+      setReconcileBusy(false);
     }
-    setReconcileBatch(null);
   };
 
   return (
@@ -741,7 +766,7 @@ export function StockColdRoomsModule() {
             </h3>
           </div>
           <span className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
-            Threshold: &gt; 15 kg routes to Ops Manager
+            Threshold: &gt; 15 kg routes to Finance/Admin
           </span>
         </div>
         <div className="space-y-2">
@@ -765,7 +790,7 @@ export function StockColdRoomsModule() {
                     w.status === 'applied'
                       ? 'Deducted'
                       : w.status === 'pending_ops_approval'
-                        ? 'Pending Ops (>15 kg)'
+                        ? 'Pending Finance (>15 kg)'
                         : 'Rejected'
                   }
                   tone={
@@ -787,7 +812,7 @@ export function StockColdRoomsModule() {
         open={wastageOpen}
         onClose={() => setWastageOpen(false)}
         title="Record Wastage / Shrinkage Adjustment"
-        subtitle="Adjustments over 15 kg automatically require Operations Manager sign-off before deduction."
+        subtitle="Adjustments over 15 kg automatically require Finance/Admin sign-off before deduction."
       >
         <form onSubmit={handleWastageSubmit} className="space-y-4">
           {formError && (
@@ -838,8 +863,8 @@ export function StockColdRoomsModule() {
             >
               {quantityKg > 15
                 ? roleMeta.canApproveWastageOver15kg
-                  ? 'Over 15 kg: Applied directly under Ops Manager / Admin authority.'
-                  : 'Over 15 kg: Will be held for Operations Manager approval.'
+                  ? 'Over 15 kg: Applied directly under Finance / Admin authority.'
+                  : 'Over 15 kg: Will be held for Finance/Admin dual-control approval.'
                 : 'Within 15 kg limit: Applied to batch immediately.'}
             </p>
           </div>
@@ -866,9 +891,10 @@ export function StockColdRoomsModule() {
             </button>
             <button
               type="submit"
-              className="px-5 py-2 text-xs vb-btn-primary cursor-pointer"
+              disabled={wastageBusy}
+              className="px-5 py-2 text-xs vb-btn-primary cursor-pointer disabled:opacity-50"
             >
-              Log Adjustment
+              {wastageBusy ? 'Logging...' : 'Log Adjustment'}
             </button>
           </div>
         </form>
@@ -957,9 +983,10 @@ export function StockColdRoomsModule() {
             </button>
             <button
               type="submit"
-              className="px-5 py-2 text-xs vb-btn-primary cursor-pointer"
+              disabled={telemetryBusy}
+              className="px-5 py-2 text-xs vb-btn-primary cursor-pointer disabled:opacity-50"
             >
-              Save Sensor Reading
+              {telemetryBusy ? 'Saving...' : 'Save Sensor Reading'}
             </button>
           </div>
         </form>
@@ -1018,6 +1045,11 @@ export function StockColdRoomsModule() {
               onChange={(e) => setCountedKg(Number(e.target.value))}
               className="w-full vb-input text-sm tabular-nums"
             />
+            {reconcileBatch && !roleMeta.canEditFinance && countedKg > reconcileBatch.remainingKg + 0.001 && (
+              <p className="text-xs mt-1.5 font-medium" style={{ color: 'var(--vb-warning)' }}>
+                Upward gain (+{formatKg(countedKg - reconcileBatch.remainingKg)}): Will be queued for Finance/Admin dual-control approval.
+              </p>
+            )}
           </div>
 
           <div>
@@ -1042,9 +1074,10 @@ export function StockColdRoomsModule() {
             </button>
             <button
               type="submit"
-              className="px-5 py-2 text-xs vb-btn-primary cursor-pointer"
+              disabled={reconcileBusy}
+              className="px-5 py-2 text-xs vb-btn-primary cursor-pointer disabled:opacity-50"
             >
-              Confirm Stock Take
+              {reconcileBusy ? 'Saving...' : 'Confirm Stock Take'}
             </button>
           </div>
         </form>
@@ -1104,8 +1137,8 @@ export function StockColdRoomsModule() {
             >
               Cancel
             </button>
-            <button type="submit" className="px-5 py-2 text-xs vb-btn-primary cursor-pointer">
-              Save Check
+            <button type="submit" disabled={triageBusy} className="px-5 py-2 text-xs vb-btn-primary cursor-pointer disabled:opacity-50">
+              {triageBusy ? 'Saving...' : 'Save Check'}
             </button>
           </div>
         </form>

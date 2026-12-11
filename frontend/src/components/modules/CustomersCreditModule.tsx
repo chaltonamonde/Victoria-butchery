@@ -39,6 +39,9 @@ export function CustomersCreditModule() {
   const [addOpen, setAddOpen] = useState(false);
   const [limitTarget, setLimitTarget] = useState<Customer | null>(null);
   const [newLimit, setNewLimit] = useState(0);
+  const [clearOverdue, setClearOverdue] = useState(false);
+  const [limitError, setLimitError] = useState<string | null>(null);
+  const [limitBusy, setLimitBusy] = useState(false);
   const [catalogModal, setCatalogModal] = useState<{ product: Product | null } | null>(null);
 
   // Order Guide & PAR modal state
@@ -47,6 +50,7 @@ export function CustomersCreditModule() {
     { productId: string; defaultQuantityUnits: number; parLevelKg: number; notes: string }[]
   >([]);
   const [guideError, setGuideError] = useState<string | null>(null);
+  const [guideBusy, setGuideBusy] = useState(false);
 
   // Add Customer form state
   const [name, setName] = useState('');
@@ -59,6 +63,7 @@ export function CustomersCreditModule() {
   const [kraPin, setKraPin] = useState('');
   const [creditLimit, setCreditLimit] = useState(150000);
   const [formError, setFormError] = useState<string | null>(null);
+  const [addBusy, setAddBusy] = useState(false);
 
   const canEditLimits = roleMeta.canEditFinance;
   const canEditGuides = roleMeta.canEditStockAndOrders || roleMeta.canEditFinance;
@@ -71,36 +76,41 @@ export function CustomersCreditModule() {
     setGuideDraft(
       existing.length > 0
         ? existing.map((g) => ({
-            productId: g.productId,
-            defaultQuantityUnits: g.defaultQuantityUnits,
-            parLevelKg: g.parLevelKg,
-            notes: g.notes ?? '',
-          }))
+          productId: g.productId,
+          defaultQuantityUnits: g.defaultQuantityUnits,
+          parLevelKg: g.parLevelKg,
+          notes: g.notes ?? '',
+        }))
         : [
-            {
-              productId: sellableProducts[0]?.id ?? '',
-              defaultQuantityUnits: 40,
-              parLevelKg: 80,
-              notes: '',
-            },
-          ]
+          {
+            productId: sellableProducts[0]?.id ?? '',
+            defaultQuantityUnits: 40,
+            parLevelKg: 80,
+            notes: '',
+          },
+        ]
     );
     setGuideTarget(cust);
   };
 
-  const handleSaveGuide = (e: React.FormEvent) => {
+  const handleSaveGuide = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!guideTarget) return;
+    if (!guideTarget || guideBusy) return;
     setGuideError(null);
-    const res = saveCustomerOrderGuide({
-      customerId: guideTarget.id,
-      items: guideDraft,
-    });
-    if (!res.ok) {
-      setGuideError(res.message);
-      return;
+    setGuideBusy(true);
+    try {
+      const res = await saveCustomerOrderGuide({
+        customerId: guideTarget.id,
+        items: guideDraft,
+      });
+      if (!res.ok) {
+        setGuideError(res.message);
+        return;
+      }
+      setGuideTarget(null);
+    } finally {
+      setGuideBusy(false);
     }
-    setGuideTarget(null);
   };
 
   const filteredCustomers = useMemo(() => {
@@ -117,34 +127,52 @@ export function CustomersCreditModule() {
     });
   }, [customers, search, tierFilter]);
 
-  const handleAddCustomer = (e: React.FormEvent) => {
+  const handleAddCustomer = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (addBusy) return;
     setFormError(null);
-    const res = addCustomer({
-      name,
-      tier,
-      city,
-      route,
-      branchId: effectiveBranchId,
-      phone,
-      kraPin,
-      creditLimit,
-    });
-    if (!res.ok) {
-      setFormError(res.message);
-      return;
+    setAddBusy(true);
+    try {
+      const res = await addCustomer({
+        name,
+        tier,
+        city,
+        route,
+        branchId: effectiveBranchId,
+        phone,
+        kraPin,
+        creditLimit,
+      });
+      if (!res.ok) {
+        setFormError(res.message);
+        return;
+      }
+      setAddOpen(false);
+      setName('');
+      setKraPin('');
+    } finally {
+      setAddBusy(false);
     }
-    setAddOpen(false);
-    setName('');
-    setKraPin('');
   };
 
-  const handleUpdateLimit = (e: React.FormEvent) => {
+  const handleUpdateLimit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!limitTarget) return;
-    const res = updateCustomerCreditLimit(limitTarget.id, newLimit);
-    if (res.ok) {
+    if (!limitTarget || limitBusy) return;
+    setLimitError(null);
+    setLimitBusy(true);
+    try {
+      const res = await updateCustomerCreditLimit(
+        limitTarget.id,
+        newLimit,
+        limitTarget.overdueDays > 0 ? clearOverdue : undefined
+      );
+      if (!res.ok) {
+        setLimitError(res.message);
+        return;
+      }
       setLimitTarget(null);
+    } finally {
+      setLimitBusy(false);
     }
   };
 
@@ -249,7 +277,7 @@ export function CustomersCreditModule() {
           <div className="px-5 py-3.5 border-b flex flex-wrap items-center justify-between gap-2" style={{ borderColor: 'var(--vb-line)' }}>
             <div>
               <h3 className="font-display text-lg font-semibold">
-                Victoria Butchery 4-Tier Price List (KSh)
+                Victoria Butcheries Limited 4-Tier Price List (KSh)
               </h3>
               <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
                 {canEditLimits
@@ -353,13 +381,13 @@ export function CustomersCreditModule() {
         <EmptyState
           icon={Building2}
           title="No matching customers"
-          description="Clear search or tier filter to view all Victoria Butchery accounts."
+          description="Clear search or tier filter to view all Victoria Butcheries Limited accounts."
         />
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {filteredCustomers.map((c) => {
             const pct = c.creditLimit > 0 ? Math.round((c.currentBalance / c.creditLimit) * 100) : 0;
-            const hardLocked = c.overdueDays > 30;
+            const hardLocked = c.overdueDays > 30 && c.currentBalance > 0;
             const nearLimit = pct >= 90 && !hardLocked;
 
             return (
@@ -478,6 +506,8 @@ export function CustomersCreditModule() {
                       <button
                         type="button"
                         onClick={() => {
+                          setLimitError(null);
+                          setClearOverdue(false);
                           setNewLimit(c.creditLimit);
                           setLimitTarget(c);
                         }}
@@ -504,6 +534,18 @@ export function CustomersCreditModule() {
         subtitle="Logged immediately to the immutable Audit Trail with old vs. new limit."
       >
         <form onSubmit={handleUpdateLimit} className="space-y-4">
+          {limitError && (
+            <div
+              className="p-3 rounded-xl border text-xs"
+              style={{
+                backgroundColor: 'var(--vb-danger-soft)',
+                borderColor: 'var(--vb-danger)',
+                color: 'var(--vb-danger)',
+              }}
+            >
+              {limitError}
+            </div>
+          )}
           <div
             className="p-3 rounded-xl border text-xs flex justify-between"
             style={{ backgroundColor: 'var(--vb-bg-elevated)', borderColor: 'var(--vb-line)' }}
@@ -527,6 +569,19 @@ export function CustomersCreditModule() {
               }}
             />
           </div>
+          {limitTarget && limitTarget.overdueDays > 0 && (
+            <label className="flex items-start gap-2.5 p-3 rounded-xl border text-xs cursor-pointer" style={{ backgroundColor: 'var(--vb-warning-soft)', borderColor: 'rgba(234, 179, 73, 0.4)' }}>
+              <input
+                type="checkbox"
+                checked={clearOverdue}
+                onChange={(e) => setClearOverdue(e.target.checked)}
+                className="mt-0.5"
+              />
+              <span>
+                Clear <strong>{limitTarget.overdueDays}d overdue lock</strong> (Finance override resets overdue days to 0 and records audit trail).
+              </span>
+            </label>
+          )}
           <div className="flex justify-end gap-2">
             <button
               type="button"
@@ -537,9 +592,10 @@ export function CustomersCreditModule() {
             </button>
             <button
               type="submit"
-              className="px-5 py-2 text-xs vb-btn-primary cursor-pointer"
+              disabled={limitBusy}
+              className="px-5 py-2 text-xs vb-btn-primary cursor-pointer disabled:opacity-50"
             >
-              Save New Credit Limit
+              {limitBusy ? 'Saving...' : 'Save New Credit Limit'}
             </button>
           </div>
         </form>
@@ -717,9 +773,10 @@ export function CustomersCreditModule() {
             </button>
             <button
               type="submit"
-              className="px-5 py-2 text-xs vb-btn-primary cursor-pointer"
+              disabled={addBusy}
+              className="px-5 py-2 text-xs vb-btn-primary cursor-pointer disabled:opacity-50"
             >
-              Save Customer
+              {addBusy ? 'Saving...' : 'Save Customer'}
             </button>
           </div>
         </form>
@@ -884,8 +941,12 @@ export function CustomersCreditModule() {
                 Close
               </button>
               {canEditGuides && (
-                <button type="submit" className="px-5 py-2 text-xs vb-btn-primary cursor-pointer">
-                  Save Order Guide
+                <button
+                  type="submit"
+                  disabled={guideBusy}
+                  className="px-5 py-2 text-xs vb-btn-primary cursor-pointer disabled:opacity-50"
+                >
+                  {guideBusy ? 'Saving...' : 'Save Order Guide'}
                 </button>
               )}
             </div>

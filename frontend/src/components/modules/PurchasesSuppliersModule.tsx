@@ -54,12 +54,13 @@ export function PurchasesSuppliersModule() {
   // Create PO form state
   const [supplierId, setSupplierId] = useState('');
   const [destinationBranchId, setDestinationBranchId] = useState('');
-  const [expectedDate, setExpectedDate] = useState('2026-12-08');
+  const [expectedDate, setExpectedDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [productId, setProductId] = useState('');
   const [orderedKg, setOrderedKg] = useState(400);
   const [unitCostPerKg, setUnitCostPerKg] = useState(495);
   const [poNotes, setPoNotes] = useState('');
   const [poError, setPoError] = useState<string | null>(null);
+  const [poBusy, setPoBusy] = useState(false);
 
   // Add Supplier form state
   const [supName, setSupName] = useState('');
@@ -68,6 +69,7 @@ export function PurchasesSuppliersModule() {
   const [supPhone, setSupPhone] = useState('+254 7');
   const [supKraPin, setSupKraPin] = useState('');
   const [supError, setSupError] = useState<string | null>(null);
+  const [supBusy, setSupBusy] = useState(false);
 
   // Pay Supplier form state
   const [payAmountKes, setPayAmountKes] = useState(0);
@@ -75,15 +77,21 @@ export function PurchasesSuppliersModule() {
   const [payReference, setPayReference] = useState('');
   const [payNote, setPayNote] = useState('');
   const [payError, setPayError] = useState<string | null>(null);
+  const [payBusy, setPayBusy] = useState(false);
 
   // GRN form state
+  const [grnPoItemId, setGrnPoItemId] = useState('');
   const [coldRoomId, setColdRoomId] = useState('');
   const [receivedWeightKg, setReceivedWeightKg] = useState(380);
   const [tempAtIntakeC, setTempAtIntakeC] = useState(1.7);
   const [qualityGrade, setQualityGrade] = useState<'Prime A' | 'Choice B' | 'Standard'>('Prime A');
   const [qualityPassed, setQualityPassed] = useState(true);
-  const [expiryDate, setExpiryDate] = useState('2026-12-15');
+  const [expiryDate, setExpiryDate] = useState(() => {
+    const dt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    return dt.toISOString().slice(0, 10);
+  });
   const [grnError, setGrnError] = useState<string | null>(null);
+  const [grnBusy, setGrnBusy] = useState(false);
 
   const effectiveSupplierId = resolveOptionId(supplierId, suppliers);
   const effectiveDestBranchId = resolveOptionId(destinationBranchId, branches);
@@ -93,26 +101,33 @@ export function PurchasesSuppliersModule() {
   const poPreviewTotal = orderedKg * unitCostPerKg;
   const poNeedsFinance = poPreviewTotal > 250000;
 
-  const handlePoSubmit = (e: React.FormEvent) => {
+  const handlePoSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (poBusy) return;
     setPoError(null);
-    const res = createPurchaseOrder({
-      supplierId: effectiveSupplierId,
-      destinationBranchId: effectiveDestBranchId,
-      expectedDate,
-      notes: poNotes,
-      items: [{ productId: effectiveProductId, orderedKg, unitCostPerKg }],
-    });
-    if (!res.ok) {
-      setPoError(res.message);
-      return;
+    setPoBusy(true);
+    try {
+      const res = await createPurchaseOrder({
+        supplierId: effectiveSupplierId,
+        destinationBranchId: effectiveDestBranchId,
+        expectedDate,
+        notes: poNotes,
+        items: [{ productId: effectiveProductId, orderedKg, unitCostPerKg }],
+      });
+      if (!res.ok) {
+        setPoError(res.message);
+        return;
+      }
+      setPoModalOpen(false);
+      setPoNotes('');
+    } finally {
+      setPoBusy(false);
     }
-    setPoModalOpen(false);
-    setPoNotes('');
   };
 
-  const handleSupplierSubmit = (e: React.FormEvent) => {
+  const handleSupplierSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (supBusy) return;
     setSupError(null);
     if (
       supName.trim().length < 2 ||
@@ -123,21 +138,26 @@ export function PurchasesSuppliersModule() {
       setSupError('Supplier name, region, specialty, and valid phone (8+ chars) are required.');
       return;
     }
-    const res = addSupplier({
-      name: supName,
-      region: supRegion,
-      specialty: supSpecialty,
-      phone: supPhone,
-      kraPin: supKraPin || undefined,
-    });
-    if (!res.ok) {
-      setSupError(res.message);
-      return;
+    setSupBusy(true);
+    try {
+      const res = await addSupplier({
+        name: supName,
+        region: supRegion,
+        specialty: supSpecialty,
+        phone: supPhone,
+        kraPin: supKraPin || undefined,
+      });
+      if (!res.ok) {
+        setSupError(res.message);
+        return;
+      }
+      setSupplierModalOpen(false);
+      setSupName('');
+      setSupKraPin('');
+      setSupPhone('+254 7');
+    } finally {
+      setSupBusy(false);
     }
-    setSupplierModalOpen(false);
-    setSupName('');
-    setSupKraPin('');
-    setSupPhone('+254 7');
   };
 
   const openPaySupplierModal = (sup: Supplier) => {
@@ -149,9 +169,9 @@ export function PurchasesSuppliersModule() {
     setPayTarget(sup);
   };
 
-  const handlePaySupplierSubmit = (e: React.FormEvent) => {
+  const handlePaySupplierSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!payTarget) return;
+    if (!payTarget || payBusy) return;
     setPayError(null);
     if (payAmountKes <= 0 || payAmountKes > payTarget.payableBalanceKes) {
       setPayError(
@@ -163,38 +183,49 @@ export function PurchasesSuppliersModule() {
       setPayError('Enter bank EFT / M-Pesa / voucher reference code.');
       return;
     }
-    const res = paySupplierBalance({
-      supplierId: payTarget.id,
-      amountKes: payAmountKes,
-      method: payMethod,
-      referenceCode: payReference,
-      note: payNote || undefined,
-    });
-    if (!res.ok) {
-      setPayError(res.message);
-      return;
+    setPayBusy(true);
+    try {
+      const res = await paySupplierBalance({
+        supplierId: payTarget.id,
+        amountKes: payAmountKes,
+        method: payMethod,
+        referenceCode: payReference,
+        note: payNote || undefined,
+      });
+      if (!res.ok) {
+        setPayError(res.message);
+        return;
+      }
+      setPayTarget(null);
+    } finally {
+      setPayBusy(false);
     }
-    setPayTarget(null);
   };
 
-  const handleGrnSubmit = (e: React.FormEvent) => {
+  const handleGrnSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!grnPo) return;
+    if (!grnPo || grnBusy) return;
     setGrnError(null);
-    const res = recordGoodsReceived({
-      poId: grnPo.id,
-      coldRoomId: effectiveColdRoomId,
-      receivedWeightKg,
-      tempAtIntakeC,
-      qualityGrade,
-      qualityPassed,
-      expiryDate,
-    });
-    if (!res.ok) {
-      setGrnError(res.message);
-      return;
+    setGrnBusy(true);
+    try {
+      const res = await recordGoodsReceived({
+        poId: grnPo.id,
+        poItemId: grnPoItemId || undefined,
+        coldRoomId: effectiveColdRoomId,
+        receivedWeightKg,
+        tempAtIntakeC,
+        qualityGrade,
+        qualityPassed,
+        expiryDate,
+      });
+      if (!res.ok) {
+        setGrnError(res.message);
+        return;
+      }
+      setGrnPo(null);
+    } finally {
+      setGrnBusy(false);
     }
-    setGrnPo(null);
   };
 
   return (
@@ -336,7 +367,13 @@ export function PurchasesSuppliersModule() {
                     {formatKes(po.totalKes)}
                   </p>
                   <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
-                    {po.items.map((i) => `${getProduct(i.productId)?.name} (${formatKg(i.orderedKg)})`).join(', ')}
+                    {po.items
+                      .map((i) => {
+                        const rec = i.receivedKg ?? 0;
+                        const recNote = rec > 0 ? ` · ${formatKg(rec)} received` : '';
+                        return `${getProduct(i.productId)?.name} (${formatKg(i.orderedKg)}${recNote})`;
+                      })
+                      .join(', ')}
                   </p>
                 </div>
               </div>
@@ -367,7 +404,7 @@ export function PurchasesSuppliersModule() {
                     <>
                       <button
                         type="button"
-                        onClick={() => resolveApproval(pendingApproval.id, 'approved')}
+                        onClick={() => void resolveApproval(pendingApproval.id, 'approved')}
                         className="px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
                         style={{
                           backgroundColor: 'var(--vb-success-soft)',
@@ -380,7 +417,7 @@ export function PurchasesSuppliersModule() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => resolveApproval(pendingApproval.id, 'rejected')}
+                        onClick={() => void resolveApproval(pendingApproval.id, 'rejected')}
                         className="px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
                         style={{
                           backgroundColor: 'var(--vb-danger-soft)',
@@ -394,20 +431,27 @@ export function PurchasesSuppliersModule() {
                     </>
                   )}
 
-                  {po.status === 'approved' && (roleMeta.canEditPurchases ?? roleMeta.canEditStockAndOrders) && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setGrnError(null);
-                        setReceivedWeightKg(po.items[0]?.orderedKg ?? 300);
-                        setGrnPo(po);
-                      }}
-                      className="px-3.5 py-1.5 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <PackagePlus className="w-3.5 h-3.5" />
-                      Receive Stock (GRN)
-                    </button>
-                  )}
+                  {(po.status === 'approved' || po.status === 'partially_received') &&
+                    (roleMeta.canEditPurchases ?? roleMeta.canEditStockAndOrders) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setGrnError(null);
+                          const nextItem =
+                            po.items.find((i) => (i.receivedKg ?? 0) < i.orderedKg) ?? po.items[0];
+                          const remKg = nextItem
+                            ? Math.max(1, Number((nextItem.orderedKg - (nextItem.receivedKg ?? 0)).toFixed(2)))
+                            : 300;
+                          setGrnPoItemId(nextItem?.id ?? '');
+                          setReceivedWeightKg(remKg);
+                          setGrnPo(po);
+                        }}
+                        className="px-3.5 py-1.5 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <PackagePlus className="w-3.5 h-3.5" />
+                        {po.status === 'partially_received' ? 'Receive Balance (GRN)' : 'Receive Stock (GRN)'}
+                      </button>
+                    )}
                 </div>
               </div>
             </div>
@@ -473,6 +517,42 @@ export function PurchasesSuppliersModule() {
               }}
             >
               {poError}
+            </div>
+          )}
+
+          {grnPo && grnPo.items.length > 0 && (
+            <div>
+              <label className="block text-xs font-semibold mb-1">PO Line Item</label>
+              <select
+                value={grnPoItemId || grnPo.items[0]?.id || ''}
+                onChange={(e) => {
+                  const chosenId = e.target.value;
+                  setGrnPoItemId(chosenId);
+                  const chosen = grnPo.items.find((i) => i.id === chosenId);
+                  if (chosen) {
+                    setReceivedWeightKg(
+                      Math.max(1, Number((chosen.orderedKg - (chosen.receivedKg ?? 0)).toFixed(2)))
+                    );
+                  }
+                }}
+                className="w-full px-3 py-2 rounded-xl border text-sm"
+                style={{
+                  backgroundColor: 'var(--vb-bg-elevated)',
+                  borderColor: 'var(--vb-line)',
+                  color: 'var(--vb-text)',
+                }}
+              >
+                {grnPo.items.map((item, idx) => {
+                  const prod = getProduct(item.productId);
+                  const rec = item.receivedKg ?? 0;
+                  const rem = Math.max(0, Number((item.orderedKg - rec).toFixed(2)));
+                  return (
+                    <option key={item.id ?? `${item.productId}-${idx}`} value={item.id ?? ''}>
+                      {prod?.name ?? item.productId} — Ordered {formatKg(item.orderedKg)} · Received {formatKg(rec)} · Remaining {formatKg(rem)}
+                    </option>
+                  );
+                })}
+              </select>
             </div>
           )}
 
@@ -630,9 +710,10 @@ export function PurchasesSuppliersModule() {
             </button>
             <button
               type="submit"
-              className="px-5 py-2 text-xs vb-btn-primary cursor-pointer"
+              disabled={poBusy}
+              className="px-5 py-2 text-xs vb-btn-primary cursor-pointer disabled:opacity-50"
             >
-              Submit Purchase Order
+              {poBusy ? 'Submitting...' : 'Submit Purchase Order'}
             </button>
           </div>
         </form>
@@ -656,6 +737,42 @@ export function PurchasesSuppliersModule() {
               }}
             >
               {grnError}
+            </div>
+          )}
+
+          {grnPo && grnPo.items.length > 0 && (
+            <div>
+              <label className="block text-xs font-semibold mb-1">PO Line Item</label>
+              <select
+                value={grnPoItemId || grnPo.items[0]?.id || ''}
+                onChange={(e) => {
+                  const chosenId = e.target.value;
+                  setGrnPoItemId(chosenId);
+                  const chosen = grnPo.items.find((i) => i.id === chosenId);
+                  if (chosen) {
+                    setReceivedWeightKg(
+                      Math.max(1, Number((chosen.orderedKg - (chosen.receivedKg ?? 0)).toFixed(2)))
+                    );
+                  }
+                }}
+                className="w-full px-3 py-2 rounded-xl border text-sm"
+                style={{
+                  backgroundColor: 'var(--vb-bg-elevated)',
+                  borderColor: 'var(--vb-line)',
+                  color: 'var(--vb-text)',
+                }}
+              >
+                {grnPo.items.map((item, idx) => {
+                  const prod = getProduct(item.productId);
+                  const rec = item.receivedKg ?? 0;
+                  const rem = Math.max(0, Number((item.orderedKg - rec).toFixed(2)));
+                  return (
+                    <option key={item.id ?? `${item.productId}-${idx}`} value={item.id ?? ''}>
+                      {prod?.name ?? item.productId} — Ordered {formatKg(item.orderedKg)} · Received {formatKg(rec)} · Remaining {formatKg(rem)}
+                    </option>
+                  );
+                })}
+              </select>
             </div>
           )}
 
@@ -770,10 +887,11 @@ export function PurchasesSuppliersModule() {
             </button>
             <button
               type="submit"
-              className="px-5 py-2 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
+              disabled={grnBusy}
+              className="px-5 py-2 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
               <Truck className="w-3.5 h-3.5" />
-              Confirm GRN &amp; Stock Batch
+              {grnBusy ? 'Stocking...' : 'Confirm GRN & Stock Batch'}
             </button>
           </div>
         </form>
@@ -797,6 +915,42 @@ export function PurchasesSuppliersModule() {
               }}
             >
               {supError}
+            </div>
+          )}
+
+          {grnPo && grnPo.items.length > 0 && (
+            <div>
+              <label className="block text-xs font-semibold mb-1">PO Line Item</label>
+              <select
+                value={grnPoItemId || grnPo.items[0]?.id || ''}
+                onChange={(e) => {
+                  const chosenId = e.target.value;
+                  setGrnPoItemId(chosenId);
+                  const chosen = grnPo.items.find((i) => i.id === chosenId);
+                  if (chosen) {
+                    setReceivedWeightKg(
+                      Math.max(1, Number((chosen.orderedKg - (chosen.receivedKg ?? 0)).toFixed(2)))
+                    );
+                  }
+                }}
+                className="w-full px-3 py-2 rounded-xl border text-sm"
+                style={{
+                  backgroundColor: 'var(--vb-bg-elevated)',
+                  borderColor: 'var(--vb-line)',
+                  color: 'var(--vb-text)',
+                }}
+              >
+                {grnPo.items.map((item, idx) => {
+                  const prod = getProduct(item.productId);
+                  const rec = item.receivedKg ?? 0;
+                  const rem = Math.max(0, Number((item.orderedKg - rec).toFixed(2)));
+                  return (
+                    <option key={item.id ?? `${item.productId}-${idx}`} value={item.id ?? ''}>
+                      {prod?.name ?? item.productId} — Ordered {formatKg(item.orderedKg)} · Received {formatKg(rec)} · Remaining {formatKg(rem)}
+                    </option>
+                  );
+                })}
+              </select>
             </div>
           )}
 
@@ -894,9 +1048,10 @@ export function PurchasesSuppliersModule() {
             </button>
             <button
               type="submit"
-              className="px-5 py-2 text-xs vb-btn-primary cursor-pointer"
+              disabled={supBusy}
+              className="px-5 py-2 text-xs vb-btn-primary cursor-pointer disabled:opacity-50"
             >
-              Save Supplier
+              {supBusy ? 'Saving...' : 'Save Supplier'}
             </button>
           </div>
         </form>
@@ -920,6 +1075,42 @@ export function PurchasesSuppliersModule() {
               }}
             >
               {payError}
+            </div>
+          )}
+
+          {grnPo && grnPo.items.length > 0 && (
+            <div>
+              <label className="block text-xs font-semibold mb-1">PO Line Item</label>
+              <select
+                value={grnPoItemId || grnPo.items[0]?.id || ''}
+                onChange={(e) => {
+                  const chosenId = e.target.value;
+                  setGrnPoItemId(chosenId);
+                  const chosen = grnPo.items.find((i) => i.id === chosenId);
+                  if (chosen) {
+                    setReceivedWeightKg(
+                      Math.max(1, Number((chosen.orderedKg - (chosen.receivedKg ?? 0)).toFixed(2)))
+                    );
+                  }
+                }}
+                className="w-full px-3 py-2 rounded-xl border text-sm"
+                style={{
+                  backgroundColor: 'var(--vb-bg-elevated)',
+                  borderColor: 'var(--vb-line)',
+                  color: 'var(--vb-text)',
+                }}
+              >
+                {grnPo.items.map((item, idx) => {
+                  const prod = getProduct(item.productId);
+                  const rec = item.receivedKg ?? 0;
+                  const rem = Math.max(0, Number((item.orderedKg - rec).toFixed(2)));
+                  return (
+                    <option key={item.id ?? `${item.productId}-${idx}`} value={item.id ?? ''}>
+                      {prod?.name ?? item.productId} — Ordered {formatKg(item.orderedKg)} · Received {formatKg(rec)} · Remaining {formatKg(rem)}
+                    </option>
+                  );
+                })}
+              </select>
             </div>
           )}
 
@@ -1005,9 +1196,10 @@ export function PurchasesSuppliersModule() {
             </button>
             <button
               type="submit"
-              className="px-5 py-2 text-xs vb-btn-primary cursor-pointer"
+              disabled={payBusy}
+              className="px-5 py-2 text-xs vb-btn-primary cursor-pointer disabled:opacity-50"
             >
-              Post Supplier Payment
+              {payBusy ? 'Posting...' : 'Post Supplier Payment'}
             </button>
           </div>
         </form>

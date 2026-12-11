@@ -131,7 +131,7 @@ export function AuditTrailModule() {
         <EmptyState
           icon={History}
           title="No audit events match this filter"
-          description="Clear search or module filters to inspect the complete Victoria Butchery audit stream."
+          description="Clear search or module filters to inspect the complete Victoria Butcheries Limited audit stream."
         />
       ) : (
         <section className="vb-card rounded-2xl overflow-hidden">
