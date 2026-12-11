@@ -1,4 +1,4 @@
-import { LedgerEntryType, Role, WastageStatus } from '@prisma/client';
+import { DocumentStatus, LedgerEntryType, Role, WastageStatus } from '@prisma/client';
 import { Router } from 'express';
 import { z } from 'zod';
 import { writeAuditLog } from '../lib/audit.js';
@@ -26,7 +26,7 @@ const expenseSchema = z.object({
 
 reportsRouter.get('/pnl', requireCapability('canViewCompanyProfit'), async (_req, res, next) => {
   try {
-    const [orders, expenses, customers, suppliers, wastages, ledgerAdjustments, branches] =
+    const [orders, expenses, customers, suppliers, wastages, ledgerAdjustments, branches, dailySales] =
       await Promise.all([
         prisma.order.findMany({
           where: { status: { not: 'CANCELLED' } },
@@ -50,12 +50,44 @@ reportsRouter.get('/pnl', requireCapability('canViewCompanyProfit'), async (_req
           },
         }),
         prisma.branch.findMany({ orderBy: { name: 'asc' } }),
+        typeof prisma.butcheryDailySale?.findMany === 'function'
+          ? prisma.butcheryDailySale.findMany({
+              where: { status: DocumentStatus.COMPLETED },
+              orderBy: { saleDate: 'desc' },
+            })
+          : Promise.resolve([]),
       ]);
 
     const branchMap = new Map<string, { id: string; name: string; revKes: number; cogsKes: number }>();
     for (const br of branches) {
       branchMap.set(br.id, { id: br.id, name: br.name, revKes: 0, cogsKes: 0 });
     }
+
+    const dailyMap = new Map<
+      string,
+      { date: string; orderSalesKes: number; dailySheetSalesKes: number; totalSalesKes: number; cogsKes: number }
+    >();
+    const monthlyMap = new Map<
+      string,
+      { month: string; revenueKes: number; cogsKes: number; expensesKes: number }
+    >();
+
+    const touchDay = (dateKey: string) => {
+      let d = dailyMap.get(dateKey);
+      if (!d) {
+        d = { date: dateKey, orderSalesKes: 0, dailySheetSalesKes: 0, totalSalesKes: 0, cogsKes: 0 };
+        dailyMap.set(dateKey, d);
+      }
+      return d;
+    };
+    const touchMonth = (monthKey: string) => {
+      let m = monthlyMap.get(monthKey);
+      if (!m) {
+        m = { month: monthKey, revenueKes: 0, cogsKes: 0, expensesKes: 0 };
+        monthlyMap.set(monthKey, m);
+      }
+      return m;
+    };
 
     let totalRevenueKes = 0;
     let totalCogsKes = 0;
@@ -76,6 +108,45 @@ reportsRouter.get('/pnl', requireCapability('canViewCompanyProfit'), async (_req
         entry.revKes += orderRev;
         entry.cogsKes += orderCogs;
       }
+
+      const dKey = (o.deliveryDate ?? new Date()).toISOString().slice(0, 10);
+      const dayRow = touchDay(dKey);
+      dayRow.orderSalesKes += orderRev;
+      dayRow.totalSalesKes += orderRev;
+      dayRow.cogsKes += orderCogs;
+
+      const monthRow = touchMonth(dKey.slice(0, 7));
+      monthRow.revenueKes += orderRev;
+      monthRow.cogsKes += orderCogs;
+    }
+
+    let butcheryDailySalesRevenueKes = 0;
+    for (const s of dailySales) {
+      const rev = Number(s.totalSalesKes);
+      const cogs = Number(s.estimatedCogsKes);
+      butcheryDailySalesRevenueKes += rev;
+      totalRevenueKes += rev;
+      totalCogsKes += cogs;
+      const entry = branchMap.get(s.branchId);
+      if (entry) {
+        entry.revKes += rev;
+        entry.cogsKes += cogs;
+      }
+
+      const dKey = s.saleDate.toISOString().slice(0, 10);
+      const dayRow = touchDay(dKey);
+      dayRow.dailySheetSalesKes += rev;
+      dayRow.totalSalesKes += rev;
+      dayRow.cogsKes += cogs;
+
+      const monthRow = touchMonth(dKey.slice(0, 7));
+      monthRow.revenueKes += rev;
+      monthRow.cogsKes += cogs;
+    }
+
+    for (const e of expenses) {
+      const mKey = (e.expenseDate ?? new Date()).toISOString().slice(0, 7);
+      touchMonth(mKey).expensesKes += Number(e.amountKes);
     }
 
     const totalWastageLossKes = wastages.reduce(
@@ -110,9 +181,42 @@ reportsRouter.get('/pnl', requireCapability('canViewCompanyProfit'), async (_req
         b.revKes > 0 ? Number((((b.revKes - b.cogsKes) / b.revKes) * 100).toFixed(1)) : 0,
     }));
 
+    const dailySalesSeries = Array.from(dailyMap.values())
+      .map((d) => ({
+        date: d.date,
+        orderSalesKes: Math.round(d.orderSalesKes),
+        dailySheetSalesKes: Math.round(d.dailySheetSalesKes),
+        totalSalesKes: Math.round(d.totalSalesKes),
+        cogsKes: Math.round(d.cogsKes),
+        estimatedProfitKes: Math.round(d.totalSalesKes - d.cogsKes),
+      }))
+      .sort((a, b) => b.date.localeCompare(a.date))
+      .slice(0, 31);
+
+    const monthlySalesSeries = Array.from(monthlyMap.values())
+      .map((m) => {
+        const rev = Math.round(m.revenueKes);
+        const cogs = Math.round(m.cogsKes);
+        const exp = Math.round(m.expensesKes);
+        const gp = rev - cogs;
+        const np = gp - exp;
+        return {
+          month: m.month,
+          revenueKes: rev,
+          cogsKes: cogs,
+          expensesKes: exp,
+          grossProfitKes: gp,
+          netProfitKes: np,
+          marginPct: rev > 0 ? Number(((gp / rev) * 100).toFixed(1)) : 0,
+        };
+      })
+      .sort((a, b) => b.month.localeCompare(a.month))
+      .slice(0, 12);
+
     res.json({
       totalRevenueKes: Math.round(totalRevenueKes),
       totalCogsKes: Math.round(totalCogsKes),
+      butcheryDailySalesRevenueKes: Math.round(butcheryDailySalesRevenueKes),
       totalWastageLossKes,
       netStockAdjustmentLossKes,
       grossProfitKes,
@@ -121,6 +225,8 @@ reportsRouter.get('/pnl', requireCapability('canViewCompanyProfit'), async (_req
       totalReceivablesKes: Math.round(totalReceivablesKes),
       totalPayablesKes: Math.round(totalPayablesKes),
       branchBreakdown,
+      dailySalesSeries,
+      monthlySalesSeries,
       expenses,
     });
   } catch (err) {

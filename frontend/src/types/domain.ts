@@ -1,4 +1,4 @@
-export type RoleId = 'admin' | 'ops' | 'finance' | 'procurement' | 'cashier';
+export type RoleId = 'admin' | 'ops' | 'finance' | 'procurement' | 'cashier' | 'store' | 'production';
 
 export type ModuleId =
   | 'dashboard'
@@ -47,7 +47,11 @@ export interface RoleDefinition {
   canEditFinance: boolean;
   canEditStockAndOrders: boolean;
   canEditPurchases?: boolean;
+  canManageStore?: boolean;
+  canReceiveSupplierStock?: boolean;
+  canManageProduction?: boolean;
   canApprovePOOver250k: boolean;
+  canApproveLpoAndPayment?: boolean;
   canApproveCreditOverride: boolean;
   canApproveWastageOver15kg: boolean;
 }
@@ -105,6 +109,7 @@ export interface StockBatch {
   receivedDate: string;
   expiryDate: string;
   sourceType: 'grn' | 'processing';
+  locationStage?: 'STORE' | 'PRODUCTION';
   qualityGrade: 'Prime A' | 'Choice B' | 'Standard';
 }
 
@@ -222,10 +227,63 @@ export interface PurchaseOrder {
   expectedDate: string;
   createdBy: string;
   status: PurchaseOrderStatus;
+  docStatus?: DocumentStatus;
+  requisitionId?: string | null;
+  submittedAt?: string | null;
+  reviewedByName?: string | null;
+  reviewedAt?: string | null;
+  rejectionReason?: string | null;
+  sentToSupplierAt?: string | null;
+  sentToSupplierBy?: string | null;
+  supplierDispatchChannel?: string | null;
   items: PurchaseOrderItem[];
   totalKes: number;
   approvedBy?: string;
   notes?: string;
+}
+
+export interface CashAccount {
+  id: string;
+  code: string;
+  name: string;
+  accountType: 'BANK' | 'MPESA' | 'CASH' | string;
+  balanceKes: number;
+}
+
+export interface AccountCashSummary {
+  hasCashAccountsConfigured: boolean;
+  accounts: CashAccount[];
+  totalCashKes: number;
+  committedPendingKes: number;
+  availableForLpoKes: number;
+}
+
+export interface SupplierInvoice {
+  id: string;
+  voucherNumber: string;
+  supplierInvoiceRef: string;
+  poId: string;
+  supplierId: string;
+  amountKes: number;
+  invoiceDate: string;
+  dueDate?: string | null;
+  status: DocumentStatus;
+  notes?: string | null;
+  rejectionReason?: string | null;
+  fileName?: string | null;
+  mimeType?: string | null;
+  fileSizeBytes?: number | null;
+  uploadedById: string;
+  uploadedByName: string;
+  submittedAt?: string | null;
+  reviewedByName?: string | null;
+  reviewedAt?: string | null;
+  paidFromAccountId?: string | null;
+  paidByName?: string | null;
+  paidAt?: string | null;
+  paymentMethod?: string | null;
+  paymentReference?: string | null;
+  createdAt: string;
 }
 
 export interface GoodsReceivedNote {
@@ -278,6 +336,7 @@ export interface PnlBranchSummary {
 export interface PnlSummaryReport {
   totalRevenueKes: number;
   totalCogsKes: number;
+  butcheryDailySalesRevenueKes?: number;
   totalWastageLossKes: number;
   netStockAdjustmentLossKes: number;
   grossProfitKes: number;
@@ -286,6 +345,23 @@ export interface PnlSummaryReport {
   totalReceivablesKes: number;
   totalPayablesKes: number;
   branchBreakdown: PnlBranchSummary[];
+  dailySalesSeries?: {
+    date: string;
+    orderSalesKes: number;
+    dailySheetSalesKes: number;
+    totalSalesKes: number;
+    cogsKes: number;
+    estimatedProfitKes: number;
+  }[];
+  monthlySalesSeries?: {
+    month: string;
+    revenueKes: number;
+    cogsKes: number;
+    expensesKes: number;
+    grossProfitKes: number;
+    netProfitKes: number;
+    marginPct: number;
+  }[];
 }
 
 export interface ApprovalRequest {
@@ -387,7 +463,87 @@ export type PrintableDocument =
   | { kind: 'purchase_order'; poId: string }
   | { kind: 'receipt'; paymentId: string }
   | { kind: 'daily_summary' }
-  | { kind: 'haccp_cold_chain' };
+  | { kind: 'haccp_cold_chain' }
+  | { kind: 'stock_sheet'; branchId?: string }
+  | { kind: 'requisition'; requisitionId: string }
+  | { kind: 'client_statement'; customerId: string; fromDate?: string; toDate?: string }
+  | { kind: 'cash_flow_statement'; fromDate?: string; toDate?: string }
+  | { kind: 'payment_reminder'; customerId: string };
+
+export type DocumentStatus = 'draft' | 'pending' | 'approved' | 'rejected' | 'completed';
+
+export type StoreMovementType =
+  | 'SUPPLIER_TO_STORE'
+  | 'STORE_TO_PRODUCTION'
+  | 'PRODUCTION_TO_STORE'
+  | 'PRODUCTION_TO_BUTCHERY'
+  | 'PRODUCTION_TO_ORDER';
+
+export interface StockRequisitionItem {
+  id: string;
+  requisitionId: string;
+  productId: string;
+  requestedKg: number;
+  currentStockKg: number;
+  purpose?: string | null;
+}
+
+export interface StockRequisition {
+  id: string;
+  reqNumber: string;
+  status: DocumentStatus;
+  title: string;
+  notes?: string | null;
+  rejectionReason?: string | null;
+  targetBranchId: string;
+  requestedById: string;
+  requestedByName: string;
+  reviewedByName?: string | null;
+  reviewedAt?: string | null;
+  submittedAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  items: StockRequisitionItem[];
+}
+
+export interface StoreMovement {
+  id: string;
+  movementCode: string;
+  movementType: StoreMovementType;
+  status: DocumentStatus;
+  batchId?: string | null;
+  productId: string;
+  fromColdRoomId?: string | null;
+  toColdRoomId?: string | null;
+  targetBranchId?: string | null;
+  targetOrderId?: string | null;
+  poId?: string | null;
+  grnId?: string | null;
+  processingRunId?: string | null;
+  quantityKg: number;
+  unitCostPerKg?: number | null;
+  notes?: string | null;
+  rejectionReason?: string | null;
+  createdById: string;
+  createdByName: string;
+  receivedById?: string | null;
+  receivedByName?: string | null;
+  receivedAt?: string | null;
+  createdAt: string;
+}
+
+export interface RoleNotification {
+  id: string;
+  targetRole: RoleId;
+  title: string;
+  message: string;
+  module: ModuleId;
+  referenceType: string;
+  referenceId: string;
+  isRead: boolean;
+  readAt?: string | null;
+  createdAt: string;
+}
 
 export interface AuditEntry {
   id: string;
@@ -460,5 +616,130 @@ export interface ToastItem {
   title: string;
   description?: string;
   tone: 'success' | 'warning' | 'danger' | 'info';
+}
+
+export interface CashTransaction {
+  id: string;
+  txCode: string;
+  direction: 'IN' | 'OUT';
+  category: string;
+  status: DocumentStatus;
+  amountKes: number;
+  cashAccountId: string;
+  branchId?: string | null;
+  counterparty?: string | null;
+  referenceCode?: string | null;
+  description: string;
+  rejectionReason?: string | null;
+  submittedById: string;
+  submittedByName: string;
+  submittedByRole: RoleId;
+  submittedAt?: string | null;
+  reviewedByName?: string | null;
+  reviewedAt?: string | null;
+  createdAt: string;
+}
+
+export interface ClientDebt {
+  id: string;
+  debtCode: string;
+  customerId: string;
+  branchId: string;
+  orderId?: string | null;
+  referenceCode: string;
+  description: string;
+  amountKes: number;
+  paidKes: number;
+  dueDate: string;
+  status: DocumentStatus;
+  lastReminderAt?: string | null;
+  lastReminderChannel?: string | null;
+  lastReminderByName?: string | null;
+  recordedById: string;
+  recordedByName: string;
+  createdAt: string;
+}
+
+export interface ButcheryDailySale {
+  id: string;
+  saleCode: string;
+  saleDate: string;
+  branchId: string;
+  status: DocumentStatus;
+  cashKes: number;
+  mpesaKes: number;
+  bankKes: number;
+  creditKes: number;
+  totalSalesKes: number;
+  estimatedCogsKes: number;
+  totalKgSold: number;
+  receiptsCount: number;
+  cashAccountId?: string | null;
+  notes?: string | null;
+  rejectionReason?: string | null;
+  recordedById: string;
+  recordedByName: string;
+  recordedByRole: RoleId;
+  submittedAt?: string | null;
+  reviewedByName?: string | null;
+  reviewedAt?: string | null;
+  createdAt: string;
+}
+
+export interface CustomerStatementLine {
+  id: string;
+  date: string;
+  type: 'INVOICE' | 'DEBT' | 'PAYMENT';
+  reference: string;
+  description: string;
+  debitKes: number;
+  creditKes: number;
+  runningBalanceKes: number;
+  status: string;
+}
+
+export interface CustomerStatementReport {
+  customerId: string;
+  statementLines: CustomerStatementLine[];
+  totalDebitsKes: number;
+  totalCreditsKes: number;
+  closingBalanceKes: number;
+  aging: {
+    currentKes: number;
+    days1to30Kes: number;
+    days31to60Kes: number;
+    over60Kes: number;
+  };
+  openDebts: ClientDebt[];
+}
+
+export interface CashFlowEntryItem {
+  id: string;
+  date: string;
+  direction: 'IN' | 'OUT';
+  category: string;
+  reference: string;
+  description: string;
+  amountKes: number;
+}
+
+export interface CashFlowStatementReport {
+  fromDate: string | null;
+  toDate: string | null;
+  accounts: CashAccount[];
+  totalCashKes: number;
+  totalInflowsKes: number;
+  totalOutflowsKes: number;
+  netCashFlowKes: number;
+  breakdown: {
+    customerReceiptsKes: number;
+    posQuickSalesKes: number;
+    dailySalesCollectionsKes: number;
+    otherCashInflowsKes: number;
+    supplierInvoicesPaidKes: number;
+    operatingExpensesKes: number;
+    otherCashOutflowsKes: number;
+  };
+  entries: CashFlowEntryItem[];
 }
 

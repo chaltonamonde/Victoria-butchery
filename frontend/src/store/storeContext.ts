@@ -1,13 +1,20 @@
 import { createContext, useContext } from 'react';
 import type { AuthSessionInfo, DeviceTrustMeta, LiveAuthUser } from '../api/victoriaApi';
 import type {
+  AccountCashSummary,
   ApprovalRequest,
   AuditEntry,
   Branch,
+  ButcheryDailySale,
+  CashAccount,
+  CashFlowStatementReport,
+  CashTransaction,
+  ClientDebt,
   ColdRoom,
   ColdRoomReading,
   Customer,
   CustomerOrderGuideItem,
+  CustomerStatementReport,
   CustomerTier,
   DeliveryDispatch,
   DeliveryStatus,
@@ -29,10 +36,14 @@ import type {
   PurchaseOrder,
   RoleDefinition,
   RoleId,
+  RoleNotification,
   SellingUnit,
   StaffUser,
   StockBatch,
+  StockRequisition,
+  StoreMovement,
   Supplier,
+  SupplierInvoice,
   ThemeMode,
   ToastItem,
   WastageAdjustment,
@@ -56,7 +67,8 @@ export interface RecordWastageInput {
 export interface RecordProcessingInput {
   inputBatchId: string;
   inputWeightKg: number;
-  targetColdRoomId: string;
+  targetColdRoomId?: string;
+  keepInProduction?: boolean;
   trimWasteKg: number;
   notes?: string;
   outputs: { productId: string; outputWeightKg: number; trayCount: number }[];
@@ -66,8 +78,33 @@ export interface CreatePOInput {
   supplierId: string;
   destinationBranchId: string;
   expectedDate: string;
+  requisitionId?: string;
+  saveAsDraft?: boolean;
   notes?: string;
   items: { productId: string; orderedKg: number; unitCostPerKg: number }[];
+}
+
+export interface SubmitPOInput {
+  poId: string;
+  supplierId?: string;
+  destinationBranchId?: string;
+  expectedDate?: string;
+  notes?: string;
+  items?: { productId: string; orderedKg: number; unitCostPerKg: number }[];
+}
+
+export interface UploadSupplierInvoiceInput {
+  poId: string;
+  supplierInvoiceRef: string;
+  amountKes: number;
+  invoiceDate: string;
+  dueDate?: string;
+  notes?: string;
+  submitNow: boolean;
+  fileName?: string;
+  mimeType?: string;
+  fileSizeBytes?: number;
+  fileDataBase64?: string;
 }
 
 export interface RecordGRNInput {
@@ -228,6 +265,86 @@ export interface AcknowledgeReadingInput {
   triageNote: string;
 }
 
+export interface CreateRequisitionInput {
+  title: string;
+  targetBranchId: string;
+  notes?: string;
+  submitNow: boolean;
+  items: { productId: string; requestedKg: number; purpose?: string }[];
+}
+
+export interface IssueToProductionInput {
+  batchId: string;
+  quantityKg: number;
+  notes?: string;
+}
+
+export interface SendFromProductionInput {
+  batchId: string;
+  quantityKg: number;
+  destination: 'STORE' | 'BUTCHERY' | 'ORDER';
+  toColdRoomId?: string;
+  targetBranchId?: string;
+  targetOrderId?: string;
+  notes?: string;
+}
+
+export interface PaySupplierInvoiceInput {
+  invoiceId: string;
+  cashAccountId: string;
+  paymentMethod: 'BANK' | 'MPESA' | 'CASH';
+  paymentReference: string;
+  note?: string;
+}
+
+export interface CreateCashTxInput {
+  direction: 'IN' | 'OUT';
+  category: string;
+  cashAccountId: string;
+  branchId?: string;
+  amountKes: number;
+  counterparty?: string;
+  referenceCode?: string;
+  description: string;
+  submitNow: boolean;
+  postImmediately?: boolean;
+}
+
+export interface CreateClientDebtInput {
+  customerId: string;
+  branchId: string;
+  referenceCode: string;
+  description: string;
+  amountKes: number;
+  dueDate: string;
+}
+
+export interface SettleClientDebtInput {
+  customerId: string;
+  debtId: string;
+  amountKes: number;
+  cashAccountId?: string;
+  method: 'BANK' | 'MPESA' | 'CASH';
+  referenceCode: string;
+  note?: string;
+}
+
+export interface CreateButcheryDailySaleInput {
+  branchId: string;
+  saleDate: string;
+  cashKes: number;
+  mpesaKes: number;
+  bankKes: number;
+  creditKes: number;
+  estimatedCogsKes: number;
+  totalKgSold: number;
+  receiptsCount: number;
+  cashAccountId?: string;
+  notes?: string;
+  saveAsDraft?: boolean;
+  postImmediately?: boolean;
+}
+
 export interface ActionResult {
   ok: boolean;
   message: string;
@@ -284,6 +401,15 @@ export interface VictoriaStoreContextValue {
   auditLog: AuditEntry[];
   orderGuideItems: CustomerOrderGuideItem[];
   coldRoomReadings: ColdRoomReading[];
+  stockRequisitions: StockRequisition[];
+  storeMovements: StoreMovement[];
+  notifications: RoleNotification[];
+  cashAccounts: CashAccount[];
+  cashSummary: AccountCashSummary | null;
+  supplierInvoices: SupplierInvoice[];
+  cashTransactions: CashTransaction[];
+  clientDebts: ClientDebt[];
+  butcheryDailySales: ButcheryDailySale[];
   toasts: ToastItem[];
   activeDocument: PrintableDocument | null;
   openDocument: (doc: PrintableDocument) => void;
@@ -329,7 +455,11 @@ export interface VictoriaStoreContextValue {
   recordExpense: (input: RecordExpenseInput) => Promise<ActionResult>;
   addStaffUser: (input: AddStaffUserInput) => Promise<ActionResult>;
   toggleStaffActive: (userId: string) => Promise<ActionResult>;
-  resolveApproval: (approvalId: string, decision: 'approved' | 'rejected') => Promise<ActionResult>;
+  resolveApproval: (
+    approvalId: string,
+    decision: 'approved' | 'rejected',
+    rejectionReason?: string
+  ) => Promise<ActionResult>;
   sendMpesaStkPush: (input: SendStkPushInput) => Promise<ActionResult>;
   simulateMpesaCallback: (checkoutRequestId: string, succeed: boolean) => Promise<ActionResult>;
   recordOrderCatchWeight: (input: RecordCatchWeightInput) => Promise<ActionResult>;
@@ -338,6 +468,90 @@ export interface VictoriaStoreContextValue {
   simulateIncomingMpesaC2b: (input: SimulateMpesaC2bInput) => Promise<ActionResult>;
   saveCustomerOrderGuide: (input: SaveOrderGuideInput) => Promise<ActionResult>;
   acknowledgeColdRoomReading: (input: AcknowledgeReadingInput) => Promise<ActionResult>;
+  createRequisition: (input: CreateRequisitionInput) => Promise<ActionResult>;
+  submitRequisition: (requisitionId: string) => Promise<ActionResult>;
+  decideRequisition: (
+    requisitionId: string,
+    decision: 'APPROVED' | 'REJECTED',
+    rejectionReason?: string
+  ) => Promise<ActionResult>;
+  issueToProduction: (input: IssueToProductionInput) => Promise<ActionResult>;
+  sendFromProduction: (input: SendFromProductionInput) => Promise<ActionResult>;
+  receiveStoreMovement: (
+    movementId: string,
+    toColdRoomId?: string,
+    notes?: string
+  ) => Promise<ActionResult>;
+  rejectStoreMovement: (movementId: string, rejectionReason: string) => Promise<ActionResult>;
+  markNotificationRead: (notificationId: string) => Promise<ActionResult>;
+  markAllNotificationsRead: () => Promise<ActionResult>;
+  submitPurchaseOrder: (input: SubmitPOInput) => Promise<ActionResult>;
+  decidePurchaseOrder: (
+    poId: string,
+    decision: 'APPROVED' | 'REJECTED',
+    rejectionReason?: string
+  ) => Promise<ActionResult>;
+  printApprovedPurchaseOrder: (poId: string) => Promise<ActionResult>;
+  sendPoToSupplier: (
+    poId: string,
+    channel: 'WhatsApp' | 'Email' | 'Printed Hand-off'
+  ) => Promise<ActionResult>;
+  uploadSupplierInvoice: (input: UploadSupplierInvoiceInput) => Promise<ActionResult>;
+  submitSupplierInvoice: (invoiceId: string) => Promise<ActionResult>;
+  decideSupplierInvoice: (
+    invoiceId: string,
+    decision: 'APPROVED' | 'REJECTED',
+    rejectionReason?: string
+  ) => Promise<ActionResult>;
+  paySupplierInvoice: (input: PaySupplierInvoiceInput) => Promise<ActionResult>;
+  recordCashTransaction: (input: CreateCashTxInput) => Promise<ActionResult>;
+  submitCashTransaction: (
+    id: string,
+    patch?: {
+      amountKes?: number;
+      cashAccountId?: string;
+      description?: string;
+      referenceCode?: string;
+      counterparty?: string;
+    }
+  ) => Promise<ActionResult>;
+  decideCashTransaction: (
+    id: string,
+    decision: 'APPROVED' | 'REJECTED',
+    rejectionReason?: string
+  ) => Promise<ActionResult>;
+  recordClientDebt: (input: CreateClientDebtInput) => Promise<ActionResult>;
+  settleClientDebt: (input: SettleClientDebtInput) => Promise<ActionResult>;
+  getCustomerStatement: (
+    customerId: string,
+    fromDate?: string,
+    toDate?: string
+  ) => Promise<CustomerStatementReport>;
+  logCustomerReminder: (
+    customerId: string,
+    channel: 'WHATSAPP' | 'PDF_DOWNLOAD',
+    note?: string
+  ) => Promise<ActionResult>;
+  getCashFlowStatement: (fromDate?: string, toDate?: string) => Promise<CashFlowStatementReport>;
+  recordButcheryDailySale: (input: CreateButcheryDailySaleInput) => Promise<ActionResult>;
+  submitButcheryDailySale: (
+    id: string,
+    patch?: {
+      cashKes?: number;
+      mpesaKes?: number;
+      bankKes?: number;
+      creditKes?: number;
+      totalKgSold?: number;
+      receiptsCount?: number;
+      cashAccountId?: string;
+      notes?: string;
+    }
+  ) => Promise<ActionResult>;
+  decideButcheryDailySale: (
+    id: string,
+    decision: 'APPROVED' | 'REJECTED',
+    rejectionReason?: string
+  ) => Promise<ActionResult>;
   resetDemoData: () => void;
 }
 

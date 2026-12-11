@@ -102,7 +102,7 @@ async function main() {
   const eldoretId = branches.get('ELD-DEP')!;
   const mombasaId = branches.get('MBA-HUB')!;
 
-  // 2. Staff Users (5 Roles)
+  // 2. Staff Users (7 Roles: Admin/CEO, Ops/Manager, Finance & Accounts, Procurement, Cashier, Store, Production)
   const staffSeed = [
     {
       name: 'David Kamau',
@@ -138,6 +138,20 @@ async function main() {
       phone: '+254 722 819 400',
       role: Role.CASHIER,
       branchId: nakuruRtlId,
+    },
+    {
+      name: 'Peter Kariuki',
+      email: 'store.nakuru@victoriabutchery.co.ke',
+      phone: '+254 721 660 310',
+      role: Role.STORE,
+      branchId: nakuruHqId,
+    },
+    {
+      name: 'Faith Mutua',
+      email: 'production.nakuru@victoriabutchery.co.ke',
+      phone: '+254 725 884 190',
+      role: Role.PRODUCTION,
+      branchId: nakuruHqId,
     },
   ];
 
@@ -765,6 +779,35 @@ async function main() {
     }
 
     await prisma.coldRoomReading.createMany({ data: readingRows });
+  }
+
+  // 11. Company Cash & Bank Working Capital Accounts
+  const cashSeed = [
+    {
+      code: 'BANK-KCB',
+      name: 'KCB Corporate Operating Account',
+      accountType: 'BANK',
+      balanceKes: 6500000,
+    },
+    {
+      code: 'MPESA-TILL',
+      name: 'M-Pesa Paybill & Business Till (522533)',
+      accountType: 'MPESA',
+      balanceKes: 950000,
+    },
+    {
+      code: 'CASH-MAIN',
+      name: 'Nakuru HQ & Flagship Cash Safe',
+      accountType: 'CASH',
+      balanceKes: 250000,
+    },
+  ];
+  for (const acc of cashSeed) {
+    await prisma.cashAccount.upsert({
+      where: { code: acc.code },
+      update: {},
+      create: { ...acc, active: true },
+    });
   }
 
   console.log('Victoria Butchery PostgreSQL seed complete.');

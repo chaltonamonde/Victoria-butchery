@@ -1,21 +1,35 @@
 import {
+  ArrowDownLeft,
+  ArrowUpRight,
   Banknote,
+  Calendar,
+  Check,
   CheckCircle2,
   CreditCard,
+  Edit3,
   FileText,
   Lock,
   Plus,
   RefreshCw,
   Search,
+  Send,
   ShieldAlert,
   Smartphone,
   Trash2,
+  Wallet,
+  X,
   Zap,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { useVictoriaStore } from '../../store/storeContext';
-import type { MpesaC2bTransactionItem, PaymentMode } from '../../types/domain';
+import type {
+  ButcheryDailySale,
+  CashTransaction,
+  MpesaC2bTransactionItem,
+  PaymentMode,
+} from '../../types/domain';
 import {
+  DOC_STATUS_META,
   formatKes,
   formatKg,
   formatNairobiTime,
@@ -37,9 +51,13 @@ export function PaymentsCashierModule() {
     payments,
     mpesaRequests,
     mpesaC2bInbox,
+    cashAccounts,
+    cashTransactions,
+    butcheryDailySales,
     orders,
     getCustomer,
     getProduct,
+    getBranch,
     getAvailableStockKg,
     recordPayment,
     createQuickSale,
@@ -48,6 +66,12 @@ export function PaymentsCashierModule() {
     matchMpesaC2bTransaction,
     simulateIncomingMpesaC2b,
     simulateMpesaCallback,
+    recordCashTransaction,
+    submitCashTransaction,
+    decideCashTransaction,
+    recordButcheryDailySale,
+    submitButcheryDailySale,
+    decideButcheryDailySale,
     refreshLiveData,
     openDocument,
   } = useVictoriaStore();
@@ -104,7 +128,48 @@ export function PaymentsCashierModule() {
   const [matchError, setMatchError] = useState<string | null>(null);
   const [matchBusy, setMatchBusy] = useState(false);
 
+  // Stage 4: Cashier Butchery Daily Sales Sheet state
+  const [dailySaleOpen, setDailySaleOpen] = useState(false);
+  const [editingSale, setEditingSale] = useState<ButcheryDailySale | null>(null);
+  const [dsBranchId, setDsBranchId] = useState('');
+  const [dsDate, setDsDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [dsCashKes, setDsCashKes] = useState(0);
+  const [dsMpesaKes, setDsMpesaKes] = useState(0);
+  const [dsBankKes, setDsBankKes] = useState(0);
+  const [dsCreditKes, setDsCreditKes] = useState(0);
+  const [dsKgSold, setDsKgSold] = useState(0);
+  const [dsReceipts, setDsReceipts] = useState(0);
+  const [dsAccId, setDsAccId] = useState('');
+  const [dsNotes, setDsNotes] = useState('');
+  const [dsError, setDsError] = useState<string | null>(null);
+  const [dsBusy, setDsBusy] = useState(false);
+  const [dsBusyId, setDsBusyId] = useState<string | null>(null);
+
+  // Stage 4: Cashier Money In / Out state
+  const [cashTxOpen, setCashTxOpen] = useState(false);
+  const [editingCashTx, setEditingCashTx] = useState<CashTransaction | null>(null);
+  const [ctDir, setCtDir] = useState<'IN' | 'OUT'>('IN');
+  const [ctCategory, setCtCategory] = useState('BUTCHERY_SALE_REMITTANCE');
+  const [ctAccId, setCtAccId] = useState('');
+  const [ctBranchId, setCtBranchId] = useState('');
+  const [ctAmountKes, setCtAmountKes] = useState(0);
+  const [ctRef, setCtRef] = useState('');
+  const [ctCounterparty, setCtCounterparty] = useState('');
+  const [ctDesc, setCtDesc] = useState('');
+  const [ctError, setCtError] = useState<string | null>(null);
+  const [ctBusy, setCtBusy] = useState(false);
+  const [ctBusyId, setCtBusyId] = useState<string | null>(null);
+
+  const [rejectSaleTarget, setRejectSaleTarget] = useState<ButcheryDailySale | null>(null);
+  const [rejectSaleReason, setRejectSaleReason] = useState('');
+  const [rejectSaleErr, setRejectSaleErr] = useState<string | null>(null);
+  const [rejectTxTarget, setRejectTxTarget] = useState<CashTransaction | null>(null);
+  const [rejectTxReason, setRejectTxReason] = useState('');
+  const [rejectTxErr, setRejectTxErr] = useState<string | null>(null);
+
   const canTransact = role === 'cashier' || role === 'finance' || role === 'admin';
+  const canDirectPost = role === 'finance' || role === 'admin';
+  const canApproveFinance = role === 'finance' || role === 'admin' || role === 'ops';
   const sellableProducts = useMemo(() => products.filter((p) => !p.isRawInput), [products]);
 
   const effectiveBalanceCheckCustomerId = resolveOptionId(balanceCheckCustomerId, customers);
@@ -1374,6 +1439,858 @@ export function PaymentsCashierModule() {
             </div>
           </form>
         )}
+      </ModalShell>
+
+      {/* Stage 4: Butchery Daily Sales Tracker */}
+      {canTransact && (
+        <section className="vb-card rounded-2xl p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="font-display text-lg font-semibold">
+                Butchery Daily Sales Sheets
+              </h3>
+              <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+                Record &amp; submit daily counter Cash, M-Pesa, Bank &amp; Credit sales totals to Finance &amp; Accounts.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setDsError(null);
+                setEditingSale(null);
+                setDsBranchId(branches[0]?.id ?? '');
+                setDsDate(new Date().toISOString().slice(0, 10));
+                setDsCashKes(0);
+                setDsMpesaKes(0);
+                setDsBankKes(0);
+                setDsCreditKes(0);
+                setDsKgSold(0);
+                setDsReceipts(0);
+                setDsAccId(cashAccounts[0]?.id ?? '');
+                setDsNotes('');
+                setDailySaleOpen(true);
+              }}
+              className="px-4 py-2 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              Record Butchery Sale
+            </button>
+          </div>
+
+          {butcheryDailySales.length === 0 ? (
+            <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+              No daily butchery sales sheets recorded yet.
+            </p>
+          ) : (
+            <div className="space-y-2.5">
+              {butcheryDailySales.map((s) => {
+                const meta = DOC_STATUS_META[s.status];
+                const br = getBranch(s.branchId);
+                return (
+                  <div
+                    key={s.id}
+                    className="vb-card-solid rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs"
+                  >
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono font-bold">{s.saleCode}</span>
+                        <StatusPill label={meta.label} tone={meta.tone} />
+                        <span className="font-semibold">{br?.name ?? s.branchId}</span>
+                        <span className="inline-flex items-center gap-1" style={{ color: 'var(--vb-text-muted)' }}>
+                          <Calendar className="w-3 h-3" />
+                          {s.saleDate}
+                        </span>
+                      </div>
+                      <p style={{ color: 'var(--vb-text-muted)' }}>
+                        Cash {formatKes(s.cashKes)} · M-Pesa {formatKes(s.mpesaKes)} · Bank{' '}
+                        {formatKes(s.bankKes)} · Credit {formatKes(s.creditKes)} ·{' '}
+                        {formatKg(s.totalKgSold)} ({s.receiptsCount} receipts)
+                      </p>
+                      <p style={{ color: 'var(--vb-text-soft)' }}>
+                        Recorded by {s.recordedByName}
+                        {s.reviewedByName ? ` · Verified by ${s.reviewedByName}` : ''}
+                      </p>
+                      {s.status === 'rejected' && s.rejectionReason && (
+                        <p className="font-medium" style={{ color: 'var(--vb-danger)' }}>
+                          Returned by Finance: {s.rejectionReason}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        className="font-display text-base font-bold tabular-nums mr-1"
+                        style={{ color: 'var(--vb-gold)' }}
+                      >
+                        {formatKes(s.totalSalesKes)}
+                      </span>
+                      {(s.status === 'draft' || s.status === 'rejected') && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDsError(null);
+                              setEditingSale(s);
+                              setDsBranchId(s.branchId);
+                              setDsDate(s.saleDate);
+                              setDsCashKes(s.cashKes);
+                              setDsMpesaKes(s.mpesaKes);
+                              setDsBankKes(s.bankKes);
+                              setDsCreditKes(s.creditKes);
+                              setDsKgSold(s.totalKgSold);
+                              setDsReceipts(s.receiptsCount);
+                              setDsAccId(s.cashAccountId ?? cashAccounts[0]?.id ?? '');
+                              setDsNotes(s.notes ?? '');
+                              setDailySaleOpen(true);
+                            }}
+                            className="px-3 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-text)' }}
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                            Edit &amp; Resubmit
+                          </button>
+                          {s.status === 'draft' && (
+                            <button
+                              type="button"
+                              disabled={dsBusyId === s.id}
+                              onClick={async () => {
+                                setDsBusyId(s.id);
+                                try {
+                                  await submitButcheryDailySale(s.id);
+                                } finally {
+                                  setDsBusyId(null);
+                                }
+                              }}
+                              className="px-3 py-1.5 text-xs vb-btn-primary inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Send className="w-3.5 h-3.5" />
+                              Submit to Finance
+                            </button>
+                          )}
+                        </>
+                      )}
+                      {s.status === 'pending' && canApproveFinance && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={dsBusyId === s.id}
+                            onClick={async () => {
+                              setDsBusyId(s.id);
+                              try {
+                                await decideButcheryDailySale(s.id, 'APPROVED');
+                              } finally {
+                                setDsBusyId(null);
+                              }
+                            }}
+                            className="px-3 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            style={{
+                              backgroundColor: 'var(--vb-success-soft)',
+                              color: 'var(--vb-success)',
+                              border: '1px solid var(--vb-success)',
+                            }}
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            Approve
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRejectSaleErr(null);
+                              setRejectSaleReason('');
+                              setRejectSaleTarget(s);
+                            }}
+                            className="px-3 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            style={{
+                              backgroundColor: 'var(--vb-danger-soft)',
+                              color: 'var(--vb-danger)',
+                              border: '1px solid var(--vb-danger)',
+                            }}
+                          >
+                            <X className="w-3.5 h-3.5" />
+                            Reject
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Stage 4: Butchery Money In & Out (Submit to Finance & Accounts) */}
+      {canTransact && (
+        <section className="vb-card rounded-2xl p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="font-display text-lg font-semibold">
+                Butchery Money In &amp; Out Submissions
+              </h3>
+              <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+                Record counter deposits, shift cash remittances, or petty payouts and submit them to Finance &amp; Accounts.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setCtError(null);
+                setEditingCashTx(null);
+                setCtDir('IN');
+                setCtCategory('BUTCHERY_SALE_REMITTANCE');
+                setCtAccId(cashAccounts[0]?.id ?? '');
+                setCtBranchId(branches[0]?.id ?? '');
+                setCtAmountKes(0);
+                setCtRef('');
+                setCtCounterparty('');
+                setCtDesc('');
+                setCashTxOpen(true);
+              }}
+              className="px-4 py-2 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Wallet className="w-4 h-4" />
+              Record Money In / Out
+            </button>
+          </div>
+
+          {cashTransactions.length === 0 ? (
+            <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+              No money in / out entries logged yet.
+            </p>
+          ) : (
+            <div className="space-y-2.5">
+              {cashTransactions.map((c) => {
+                const meta = DOC_STATUS_META[c.status];
+                const acc = cashAccounts.find((a) => a.id === c.cashAccountId);
+                return (
+                  <div
+                    key={c.id}
+                    className="vb-card-solid rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs"
+                  >
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono font-bold">{c.txCode}</span>
+                        <StatusPill label={meta.label} tone={meta.tone} />
+                        <StatusPill
+                          label={c.direction === 'IN' ? 'Money In' : 'Money Out'}
+                          tone={c.direction === 'IN' ? 'success' : 'warning'}
+                        />
+                        <span className="font-semibold">{c.category}</span>
+                      </div>
+                      <p>{c.description}</p>
+                      <p style={{ color: 'var(--vb-text-muted)' }}>
+                        Account: {acc?.name ?? c.cashAccountId}
+                        {c.referenceCode ? ` · Ref ${c.referenceCode}` : ''} · By {c.submittedByName} (
+                        {formatNairobiTime(c.createdAt)})
+                      </p>
+                      {c.status === 'rejected' && c.rejectionReason && (
+                        <p className="font-medium" style={{ color: 'var(--vb-danger)' }}>
+                          Returned by Finance: {c.rejectionReason}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        className="font-display text-base font-bold tabular-nums mr-1 inline-flex items-center gap-1"
+                        style={{ color: c.direction === 'IN' ? 'var(--vb-success)' : 'var(--vb-danger)' }}
+                      >
+                        {c.direction === 'IN' ? (
+                          <ArrowDownLeft className="w-3.5 h-3.5" />
+                        ) : (
+                          <ArrowUpRight className="w-3.5 h-3.5" />
+                        )}
+                        {c.direction === 'IN' ? '+' : '−'}
+                        {formatKes(c.amountKes)}
+                      </span>
+
+                      {(c.status === 'draft' || c.status === 'rejected') && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCtError(null);
+                              setEditingCashTx(c);
+                              setCtDir(c.direction);
+                              setCtCategory(c.category);
+                              setCtAccId(c.cashAccountId);
+                              setCtBranchId(c.branchId ?? branches[0]?.id ?? '');
+                              setCtAmountKes(c.amountKes);
+                              setCtRef(c.referenceCode ?? '');
+                              setCtCounterparty(c.counterparty ?? '');
+                              setCtDesc(c.description);
+                              setCashTxOpen(true);
+                            }}
+                            className="px-3 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-text)' }}
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                            Edit &amp; Resubmit
+                          </button>
+                          {c.status === 'draft' && (
+                            <button
+                              type="button"
+                              disabled={ctBusyId === c.id}
+                              onClick={async () => {
+                                setCtBusyId(c.id);
+                                try {
+                                  await submitCashTransaction(c.id);
+                                } finally {
+                                  setCtBusyId(null);
+                                }
+                              }}
+                              className="px-3 py-1.5 text-xs vb-btn-primary inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Send className="w-3.5 h-3.5" />
+                              Submit to Finance
+                            </button>
+                          )}
+                        </>
+                      )}
+
+                      {c.status === 'pending' && canApproveFinance && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={ctBusyId === c.id}
+                            onClick={async () => {
+                              setCtBusyId(c.id);
+                              try {
+                                await decideCashTransaction(c.id, 'APPROVED');
+                              } finally {
+                                setCtBusyId(null);
+                              }
+                            }}
+                            className="px-3 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            style={{
+                              backgroundColor: 'var(--vb-success-soft)',
+                              color: 'var(--vb-success)',
+                              border: '1px solid var(--vb-success)',
+                            }}
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            Approve
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRejectTxErr(null);
+                              setRejectTxReason('');
+                              setRejectTxTarget(c);
+                            }}
+                            className="px-3 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            style={{
+                              backgroundColor: 'var(--vb-danger-soft)',
+                              color: 'var(--vb-danger)',
+                              border: '1px solid var(--vb-danger)',
+                            }}
+                          >
+                            <X className="w-3.5 h-3.5" />
+                            Reject
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Record / Edit Butchery Daily Sale Modal */}
+      <ModalShell
+        open={dailySaleOpen}
+        onClose={() => {
+          setDailySaleOpen(false);
+          setEditingSale(null);
+        }}
+        title={
+          editingSale
+            ? `Edit & Resubmit Daily Sale — ${editingSale.saleCode}`
+            : 'Record Butchery Daily Sales Sheet'
+        }
+        subtitle="Cashiers submit to Finance & Accounts; Finance/Admin can post directly into daily/monthly P&L."
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (dsBusy) return;
+            setDsError(null);
+            const total = dsCashKes + dsMpesaKes + dsBankKes + dsCreditKes;
+            if (total <= 0) {
+              setDsError('Total daily sales must exceed KSh 0.');
+              return;
+            }
+            setDsBusy(true);
+            try {
+              const res = editingSale
+                ? await submitButcheryDailySale(editingSale.id, {
+                    cashKes: dsCashKes,
+                    mpesaKes: dsMpesaKes,
+                    bankKes: dsBankKes,
+                    creditKes: dsCreditKes,
+                    totalKgSold: dsKgSold,
+                    receiptsCount: dsReceipts,
+                    cashAccountId: dsAccId || undefined,
+                    notes: dsNotes.trim() || undefined,
+                  })
+                : await recordButcheryDailySale({
+                    branchId: dsBranchId || branches[0]?.id || '',
+                    saleDate: dsDate,
+                    cashKes: dsCashKes,
+                    mpesaKes: dsMpesaKes,
+                    bankKes: dsBankKes,
+                    creditKes: dsCreditKes,
+                    estimatedCogsKes: 0,
+                    totalKgSold: dsKgSold,
+                    receiptsCount: dsReceipts,
+                    cashAccountId: dsAccId || undefined,
+                    notes: dsNotes.trim() || undefined,
+                    saveAsDraft: false,
+                    postImmediately: canDirectPost,
+                  });
+              if (!res.ok) {
+                setDsError(res.message);
+                return;
+              }
+              setDailySaleOpen(false);
+              setEditingSale(null);
+            } finally {
+              setDsBusy(false);
+            }
+          }}
+          className="space-y-4"
+        >
+          {dsError && (
+            <div className="p-3 rounded-xl border text-xs" style={{ backgroundColor: 'var(--vb-danger-soft)', borderColor: 'var(--vb-danger)', color: 'var(--vb-danger)' }}>
+              {dsError}
+            </div>
+          )}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold mb-1">Butchery Branch</label>
+              <select
+                disabled={Boolean(editingSale)}
+                value={dsBranchId || branches[0]?.id || ''}
+                onChange={(e) => setDsBranchId(e.target.value)}
+                className="w-full vb-input text-sm disabled:opacity-60"
+              >
+                {branches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1">Sale Date</label>
+              <input
+                type="date"
+                required
+                disabled={Boolean(editingSale)}
+                value={dsDate}
+                onChange={(e) => setDsDate(e.target.value)}
+                className="w-full vb-input text-sm disabled:opacity-60"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1">Cash Sales (KSh)</label>
+              <input type="number" min={0} value={dsCashKes} onChange={(e) => setDsCashKes(Number(e.target.value))} className="w-full vb-input text-sm tabular-nums" />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1">M-Pesa Sales (KSh)</label>
+              <input type="number" min={0} value={dsMpesaKes} onChange={(e) => setDsMpesaKes(Number(e.target.value))} className="w-full vb-input text-sm tabular-nums" />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1">Bank / PDQ Card (KSh)</label>
+              <input type="number" min={0} value={dsBankKes} onChange={(e) => setDsBankKes(Number(e.target.value))} className="w-full vb-input text-sm tabular-nums" />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1">Credit Sales (KSh)</label>
+              <input type="number" min={0} value={dsCreditKes} onChange={(e) => setDsCreditKes(Number(e.target.value))} className="w-full vb-input text-sm tabular-nums" />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1">Total Weight Sold (kg)</label>
+              <input type="number" min={0} step="0.5" value={dsKgSold} onChange={(e) => setDsKgSold(Number(e.target.value))} className="w-full vb-input text-sm tabular-nums" />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1">Receipts Count</label>
+              <input type="number" min={0} value={dsReceipts} onChange={(e) => setDsReceipts(Number(e.target.value))} className="w-full vb-input text-sm tabular-nums" />
+            </div>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold mb-1">Deposit Destination Account</label>
+              <select value={dsAccId} onChange={(e) => setDsAccId(e.target.value)} className="w-full vb-input text-sm">
+                <option value="">— Report Only —</option>
+                {cashAccounts.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.name} ({a.code})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1">Notes</label>
+              <input type="text" value={dsNotes} onChange={(e) => setDsNotes(e.target.value)} placeholder="e.g. Shift closing Z-report" className="w-full vb-input text-sm" />
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <span className="text-xs font-semibold">
+              Total:{' '}
+              <strong style={{ color: 'var(--vb-gold)' }}>
+                {formatKes(dsCashKes + dsMpesaKes + dsBankKes + dsCreditKes)}
+              </strong>
+            </span>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setDailySaleOpen(false);
+                  setEditingSale(null);
+                }}
+                className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer"
+              >
+                Cancel
+              </button>
+              {!editingSale && (
+                <button
+                  type="button"
+                  disabled={dsBusy}
+                  onClick={async () => {
+                    if (dsBusy) return;
+                    setDsError(null);
+                    const total = dsCashKes + dsMpesaKes + dsBankKes + dsCreditKes;
+                    if (total <= 0) {
+                      setDsError('Total daily sales must exceed KSh 0.');
+                      return;
+                    }
+                    setDsBusy(true);
+                    try {
+                      const res = await recordButcheryDailySale({
+                        branchId: dsBranchId || branches[0]?.id || '',
+                        saleDate: dsDate,
+                        cashKes: dsCashKes,
+                        mpesaKes: dsMpesaKes,
+                        bankKes: dsBankKes,
+                        creditKes: dsCreditKes,
+                        estimatedCogsKes: 0,
+                        totalKgSold: dsKgSold,
+                        receiptsCount: dsReceipts,
+                        cashAccountId: dsAccId || undefined,
+                        notes: dsNotes.trim() || undefined,
+                        saveAsDraft: true,
+                      });
+                      if (!res.ok) {
+                        setDsError(res.message);
+                        return;
+                      }
+                      setDailySaleOpen(false);
+                    } finally {
+                      setDsBusy(false);
+                    }
+                  }}
+                  className="px-4 py-2 rounded-full border text-xs font-semibold cursor-pointer"
+                  style={{ borderColor: 'var(--vb-line-gold)', color: 'var(--vb-gold)' }}
+                >
+                  Save Draft
+                </button>
+              )}
+              <button type="submit" disabled={dsBusy} className="px-5 py-2 text-xs vb-btn-primary cursor-pointer disabled:opacity-50">
+                {dsBusy
+                  ? 'Saving...'
+                  : editingSale
+                    ? 'Resubmit to Finance'
+                    : canDirectPost
+                      ? 'Post Daily Sales'
+                      : 'Submit to Finance & Accounts'}
+              </button>
+            </div>
+          </div>
+        </form>
+      </ModalShell>
+
+      {/* Record / Edit Money In / Out Modal */}
+      <ModalShell
+        open={cashTxOpen}
+        onClose={() => {
+          setCashTxOpen(false);
+          setEditingCashTx(null);
+        }}
+        title={
+          editingCashTx
+            ? `Edit & Resubmit Cash Entry — ${editingCashTx.txCode}`
+            : 'Record Butchery Money In / Out'
+        }
+        subtitle="Cashiers submit cash movements for Finance & Accounts verification."
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (ctBusy) return;
+            setCtError(null);
+            const accId = ctAccId || cashAccounts[0]?.id || '';
+            if (!accId || ctAmountKes <= 0 || ctDesc.trim().length < 3) {
+              setCtError('Select account, positive amount, and description (3+ chars).');
+              return;
+            }
+            setCtBusy(true);
+            try {
+              const res = editingCashTx
+                ? await submitCashTransaction(editingCashTx.id, {
+                    amountKes: ctAmountKes,
+                    cashAccountId: accId,
+                    description: ctDesc.trim(),
+                    referenceCode: ctRef.trim() || undefined,
+                    counterparty: ctCounterparty.trim() || undefined,
+                  })
+                : await recordCashTransaction({
+                    direction: ctDir,
+                    category: ctCategory,
+                    cashAccountId: accId,
+                    branchId: ctBranchId || branches[0]?.id || undefined,
+                    amountKes: ctAmountKes,
+                    counterparty: ctCounterparty.trim() || undefined,
+                    referenceCode: ctRef.trim() || undefined,
+                    description: ctDesc.trim(),
+                    submitNow: true,
+                    postImmediately: canDirectPost,
+                  });
+              if (!res.ok) {
+                setCtError(res.message);
+                return;
+              }
+              setCashTxOpen(false);
+              setEditingCashTx(null);
+            } finally {
+              setCtBusy(false);
+            }
+          }}
+          className="space-y-4"
+        >
+          {ctError && (
+            <div className="p-3 rounded-xl border text-xs" style={{ backgroundColor: 'var(--vb-danger-soft)', borderColor: 'var(--vb-danger)', color: 'var(--vb-danger)' }}>
+              {ctError}
+            </div>
+          )}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold mb-1">Direction</label>
+              <select
+                disabled={Boolean(editingCashTx)}
+                value={ctDir}
+                onChange={(e) => setCtDir(e.target.value as 'IN' | 'OUT')}
+                className="w-full vb-input text-sm disabled:opacity-60"
+              >
+                <option value="IN">Money In (Cash / M-Pesa Remittance)</option>
+                <option value="OUT">Money Out (Shift Payout / Expense)</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1">Category</label>
+              <select
+                disabled={Boolean(editingCashTx)}
+                value={ctCategory}
+                onChange={(e) => setCtCategory(e.target.value)}
+                className="w-full vb-input text-sm disabled:opacity-60"
+              >
+                <option value="BUTCHERY_SALE_REMITTANCE">Butchery Sale Remittance</option>
+                <option value="PETTY_CASH">Petty Cash</option>
+                <option value="BANK_DEPOSIT">Bank Deposit / Till Transfer</option>
+                <option value="FLOAT_TOPUP">Float Top-Up</option>
+                <option value="OTHER_INFLOW">Other Inflow</option>
+                <option value="OTHER_OUTFLOW">Other Outflow</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1">Target Cash / Till Account</label>
+              <select
+                value={ctAccId || cashAccounts[0]?.id || ''}
+                onChange={(e) => setCtAccId(e.target.value)}
+                className="w-full vb-input text-sm"
+              >
+                {cashAccounts.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.name} ({a.code})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1">Amount (KSh)</label>
+              <input
+                type="number"
+                min={1}
+                required
+                value={ctAmountKes}
+                onChange={(e) => setCtAmountKes(Number(e.target.value))}
+                className="w-full vb-input text-sm tabular-nums"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1">Reference (Optional)</label>
+              <input type="text" value={ctRef} onChange={(e) => setCtRef(e.target.value)} placeholder="e.g. TILL-CLOSE-01" className="w-full vb-input text-sm" />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1">Payee / Payer (Optional)</label>
+              <input type="text" value={ctCounterparty} onChange={(e) => setCtCounterparty(e.target.value)} placeholder="e.g. Shift Cashier / Vendor" className="w-full vb-input text-sm" />
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold mb-1">Description</label>
+            <input type="text" required value={ctDesc} onChange={(e) => setCtDesc(e.target.value)} placeholder="Explain money in or out..." className="w-full vb-input text-sm" />
+          </div>
+          <div className="flex flex-wrap justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setCashTxOpen(false);
+                setEditingCashTx(null);
+              }}
+              className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer"
+            >
+              Cancel
+            </button>
+            {!editingCashTx && (
+              <button
+                type="button"
+                disabled={ctBusy}
+                onClick={async () => {
+                  if (ctBusy) return;
+                  setCtError(null);
+                  const accId = ctAccId || cashAccounts[0]?.id || '';
+                  if (!accId || ctAmountKes <= 0 || ctDesc.trim().length < 3) {
+                    setCtError('Select account, positive amount, and description.');
+                    return;
+                  }
+                  setCtBusy(true);
+                  try {
+                    const res = await recordCashTransaction({
+                      direction: ctDir,
+                      category: ctCategory,
+                      cashAccountId: accId,
+                      branchId: ctBranchId || branches[0]?.id || undefined,
+                      amountKes: ctAmountKes,
+                      counterparty: ctCounterparty.trim() || undefined,
+                      referenceCode: ctRef.trim() || undefined,
+                      description: ctDesc.trim(),
+                      submitNow: false,
+                    });
+                    if (!res.ok) {
+                      setCtError(res.message);
+                      return;
+                    }
+                    setCashTxOpen(false);
+                  } finally {
+                    setCtBusy(false);
+                  }
+                }}
+                className="px-4 py-2 rounded-full border text-xs font-semibold cursor-pointer"
+                style={{ borderColor: 'var(--vb-line-gold)', color: 'var(--vb-gold)' }}
+              >
+                Save Draft
+              </button>
+            )}
+            <button type="submit" disabled={ctBusy} className="px-5 py-2 text-xs vb-btn-primary cursor-pointer disabled:opacity-50">
+              {ctBusy
+                ? 'Saving...'
+                : editingCashTx
+                  ? 'Resubmit to Finance'
+                  : canDirectPost
+                    ? 'Approve & Post Now'
+                    : 'Submit to Finance & Accounts'}
+            </button>
+          </div>
+        </form>
+      </ModalShell>
+
+      {/* Reject Daily Sale Modal */}
+      <ModalShell
+        open={Boolean(rejectSaleTarget)}
+        onClose={() => setRejectSaleTarget(null)}
+        title={`Reject Daily Sale — ${rejectSaleTarget?.saleCode ?? ''}`}
+        subtitle="Requires a reason; returns to the submitter."
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!rejectSaleTarget) return;
+            if (rejectSaleReason.trim().length < 3) {
+              setRejectSaleErr('Enter at least 3 characters.');
+              return;
+            }
+            setDsBusyId(rejectSaleTarget.id);
+            setRejectSaleErr(null);
+            try {
+              const res = await decideButcheryDailySale(rejectSaleTarget.id, 'REJECTED', rejectSaleReason.trim());
+              if (!res.ok) {
+                setRejectSaleErr(res.message);
+                return;
+              }
+              setRejectSaleTarget(null);
+            } finally {
+              setDsBusyId(null);
+            }
+          }}
+          className="space-y-4"
+        >
+          {rejectSaleErr && (
+            <div className="p-3 rounded-xl border text-xs" style={{ backgroundColor: 'var(--vb-danger-soft)', borderColor: 'var(--vb-danger)', color: 'var(--vb-danger)' }}>
+              {rejectSaleErr}
+            </div>
+          )}
+          <textarea rows={3} required value={rejectSaleReason} onChange={(e) => setRejectSaleReason(e.target.value)} placeholder="Reason for returning daily sales..." className="w-full vb-input text-sm" />
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setRejectSaleTarget(null)} className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer">Cancel</button>
+            <button type="submit" disabled={dsBusyId === rejectSaleTarget?.id} className="px-5 py-2 text-xs rounded-full font-semibold cursor-pointer" style={{ backgroundColor: 'var(--vb-danger)', color: '#fff' }}>Confirm Reject</button>
+          </div>
+        </form>
+      </ModalShell>
+
+      {/* Reject Money In/Out Modal */}
+      <ModalShell
+        open={Boolean(rejectTxTarget)}
+        onClose={() => setRejectTxTarget(null)}
+        title={`Reject Cash Entry — ${rejectTxTarget?.txCode ?? ''}`}
+        subtitle="Requires a reason; returns to the submitter."
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!rejectTxTarget) return;
+            if (rejectTxReason.trim().length < 3) {
+              setRejectTxErr('Enter at least 3 characters.');
+              return;
+            }
+            setCtBusyId(rejectTxTarget.id);
+            setRejectTxErr(null);
+            try {
+              const res = await decideCashTransaction(rejectTxTarget.id, 'REJECTED', rejectTxReason.trim());
+              if (!res.ok) {
+                setRejectTxErr(res.message);
+                return;
+              }
+              setRejectTxTarget(null);
+            } finally {
+              setCtBusyId(null);
+            }
+          }}
+          className="space-y-4"
+        >
+          {rejectTxErr && (
+            <div className="p-3 rounded-xl border text-xs" style={{ backgroundColor: 'var(--vb-danger-soft)', borderColor: 'var(--vb-danger)', color: 'var(--vb-danger)' }}>
+              {rejectTxErr}
+            </div>
+          )}
+          <textarea rows={3} required value={rejectTxReason} onChange={(e) => setRejectTxReason(e.target.value)} placeholder="Reason for returning money entry..." className="w-full vb-input text-sm" />
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setRejectTxTarget(null)} className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer">Cancel</button>
+            <button type="submit" disabled={ctBusyId === rejectTxTarget?.id} className="px-5 py-2 text-xs rounded-full font-semibold cursor-pointer" style={{ backgroundColor: 'var(--vb-danger)', color: '#fff' }}>Confirm Reject</button>
+          </div>
+        </form>
       </ModalShell>
     </div>
   );

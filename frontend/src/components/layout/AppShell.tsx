@@ -172,6 +172,11 @@ export function AppShell({ children }: { children: ReactNode }) {
     approvals,
     deliveries,
     auditLog,
+    stockRequisitions,
+    storeMovements,
+    notifications,
+    markNotificationRead,
+    markAllNotificationsRead,
     toasts,
     dismissToast,
     pushToast,
@@ -180,11 +185,23 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [changePwdOpen, setChangePwdOpen] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
 
   const visibleNav = NAV_ITEMS.filter((item) => roleMeta.allowedModules.includes(item.id));
   const pendingForRole = approvals.filter(
     (a) => a.status === 'pending' && (role === 'admin' || a.requiredRole === role)
   ).length;
+  const myNotifications = notifications.filter(
+    (n) => role === 'admin' || n.targetRole === role
+  );
+  const unreadNotifCount = myNotifications.filter((n) => !n.isRead).length;
+  const pendingProductionSuppliesCount = storeMovements.filter(
+    (m) => m.movementType === 'STORE_TO_PRODUCTION' && m.status === 'pending'
+  ).length;
+  const pendingStoreReturnsCount = storeMovements.filter(
+    (m) => m.movementType === 'PRODUCTION_TO_STORE' && m.status === 'pending'
+  ).length;
+  const pendingReqForProcCount = stockRequisitions.filter((r) => r.status === 'pending').length;
   const activeDeliveriesCount = deliveries.filter((d) => d.status === 'in_transit').length;
   const activeUserName = liveUser?.name ?? roleMeta.userName;
   const firstName = activeUserName.split(' ')[0] || 'Team';
@@ -192,6 +209,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   const activeNavMeta = NAV_ITEMS.find((n) => n.id === activeModule) ?? NAV_ITEMS[0];
 
   const primaryHeaderCta: { label: string; module: ModuleId } = (() => {
+    if (role === 'store') return { label: 'Store & Fridges', module: 'stock' };
+    if (role === 'production') return { label: 'Cutting Line', module: 'processing' };
     if (role === 'procurement') return { label: 'Order Stock', module: 'purchases' };
     if (role === 'finance') return { label: 'View Reports', module: 'reports' };
     if (role === 'cashier') return { label: 'Quick Sale', module: 'payments' };
@@ -241,11 +260,17 @@ export function AppShell({ children }: { children: ReactNode }) {
             const Icon = item.icon;
             const isActive = item.id === activeModule;
             const badgeCount =
-              item.id === 'dashboard' && pendingForRole > 0
-                ? pendingForRole
-                : item.id === 'audit'
-                  ? auditLog.length
-                  : 0;
+              item.id === 'dashboard' && pendingForRole + unreadNotifCount > 0
+                ? pendingForRole + unreadNotifCount
+                : item.id === 'stock' && pendingStoreReturnsCount > 0
+                  ? pendingStoreReturnsCount
+                  : item.id === 'processing' && pendingProductionSuppliesCount > 0
+                    ? pendingProductionSuppliesCount
+                    : item.id === 'purchases' && pendingReqForProcCount > 0
+                      ? pendingReqForProcCount
+                      : item.id === 'audit'
+                        ? auditLog.length
+                        : 0;
 
             return (
               <button
@@ -577,26 +602,102 @@ export function AppShell({ children }: { children: ReactNode }) {
                 </button>
               </div>
 
-              {/* Circular Dark Icon Quick Actions */}
-              {(role === 'admin' || role === 'finance' || role === 'ops') && (
+              {/* Notifications Bell + Popover for All Roles */}
+              <div className="relative">
                 <button
                   type="button"
-                  onClick={() => setActiveModule('dashboard')}
-                  aria-label="View approval notifications"
-                  title={`${pendingForRole} pending approval(s)`}
+                  onClick={() => setNotifOpen((prev) => !prev)}
+                  aria-label="View role notifications"
+                  title={`${unreadNotifCount} unread alert(s) · ${pendingForRole} pending approval(s)`}
                   className="relative w-10 h-10 vb-icon-circle inline-flex items-center justify-center cursor-pointer"
                 >
                   <Bell className="w-4 h-4" strokeWidth={1.65} />
-                  {pendingForRole > 0 && (
+                  {pendingForRole + unreadNotifCount > 0 && (
                     <span
-                      className="absolute -top-0.5 -right-0.5 w-4 h-4 rounded-full text-[9px] font-bold flex items-center justify-center text-white"
+                      className="absolute -top-0.5 -right-0.5 min-w-4 h-4 px-1 rounded-full text-[9px] font-bold flex items-center justify-center text-white"
                       style={{ backgroundColor: 'var(--vb-accent-strong)' }}
                     >
-                      {pendingForRole}
+                      {pendingForRole + unreadNotifCount}
                     </span>
                   )}
                 </button>
-              )}
+
+                {notifOpen && (
+                  <div
+                    className="absolute right-0 mt-2 w-80 sm:w-96 rounded-2xl border shadow-2xl p-3.5 z-50 space-y-2.5"
+                    style={{
+                      backgroundColor: 'var(--vb-panel)',
+                      borderColor: 'var(--vb-line-strong)',
+                    }}
+                  >
+                    <div className="flex items-center justify-between gap-2 pb-2 border-b" style={{ borderColor: 'var(--vb-line)' }}>
+                      <span className="text-xs font-bold">
+                        Alerts for {roleMeta.shortLabel} ({unreadNotifCount} unread)
+                      </span>
+                      <div className="flex items-center gap-2">
+                        {unreadNotifCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => void markAllNotificationsRead()}
+                            className="text-[11px] font-semibold cursor-pointer hover:underline"
+                            style={{ color: 'var(--vb-accent-strong)' }}
+                          >
+                            Mark all read
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setNotifOpen(false)}
+                          className="text-xs cursor-pointer"
+                          style={{ color: 'var(--vb-text-muted)' }}
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {myNotifications.length === 0 ? (
+                      <p className="text-xs py-3 text-center" style={{ color: 'var(--vb-text-muted)' }}>
+                        No workflow alerts yet.
+                      </p>
+                    ) : (
+                      <div className="max-h-72 overflow-y-auto space-y-1.5">
+                        {myNotifications.slice(0, 12).map((n) => (
+                          <button
+                            key={n.id}
+                            type="button"
+                            onClick={() => {
+                              if (!n.isRead) void markNotificationRead(n.id);
+                              if (roleMeta.allowedModules.includes(n.module)) {
+                                setActiveModule(n.module);
+                              }
+                              setNotifOpen(false);
+                            }}
+                            className="w-full text-left p-2.5 rounded-xl border transition-colors cursor-pointer"
+                            style={{
+                              backgroundColor: n.isRead ? 'var(--vb-bg-elevated)' : 'var(--vb-gold-soft)',
+                              borderColor: n.isRead ? 'var(--vb-line)' : 'var(--vb-line-gold)',
+                            }}
+                          >
+                            <div className="flex items-center justify-between gap-2 text-xs">
+                              <span className="font-bold truncate">{n.title}</span>
+                              {!n.isRead && (
+                                <span
+                                  className="w-2 h-2 rounded-full shrink-0"
+                                  style={{ backgroundColor: 'var(--vb-accent-strong)' }}
+                                />
+                              )}
+                            </div>
+                            <p className="text-[11px] mt-0.5" style={{ color: 'var(--vb-text-muted)' }}>
+                              {n.message}
+                            </p>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
 
               {roleMeta.allowedModules.includes('audit') && (
                 <button

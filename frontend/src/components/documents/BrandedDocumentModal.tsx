@@ -1,12 +1,18 @@
 import { AnimatePresence, motion } from 'framer-motion';
 import { Printer, QrCode, ShieldCheck, X } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useVictoriaStore } from '../../store/storeContext';
+import type {
+  CashFlowStatementReport,
+  CustomerStatementReport,
+} from '../../types/domain';
 import {
+  DOC_STATUS_META,
+  PO_STATUS_META,
+  TIER_LABELS,
   formatKes,
   formatKg,
   formatNairobiTime,
-  TIER_LABELS,
 } from '../../utils/formatters';
 import { VICTORIA_BRAND } from '../brand/brandConstants';
 import { VictoriaCrest } from '../brand/VictoriaCrest';
@@ -15,11 +21,15 @@ export function BrandedDocumentModal() {
   const {
     activeDocument,
     closeDocument,
+    branches,
+    products,
     orders,
     deliveries,
     purchaseOrders,
     payments,
     stockBatches,
+    stockRequisitions,
+    clientDebts,
     coldRooms,
     coldRoomReadings,
     processingRuns,
@@ -32,14 +42,61 @@ export function BrandedDocumentModal() {
     getProduct,
     getColdRoom,
     getSupplier,
+    getCustomerStatement,
+    getCashFlowStatement,
   } = useVictoriaStore();
 
   const [printedAtLabel] = useState(() => formatNairobiTime(new Date().toISOString()));
   const [showEtimsPayload, setShowEtimsPayload] = useState(false);
+  const [statementData, setStatementData] = useState<CustomerStatementReport | null>(null);
+  const [cashFlowData, setCashFlowData] = useState<CashFlowStatementReport | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    if (!activeDocument) {
+      return undefined;
+    }
+    if (activeDocument.kind === 'client_statement') {
+      void getCustomerStatement(
+        activeDocument.customerId,
+        activeDocument.fromDate,
+        activeDocument.toDate
+      )
+        .then((res) => {
+          if (active) setStatementData(res);
+        })
+        .catch(() => {
+          if (active) setStatementData(null);
+        });
+    } else if (activeDocument.kind === 'cash_flow_statement') {
+      void getCashFlowStatement(activeDocument.fromDate, activeDocument.toDate)
+        .then((res) => {
+          if (active) setCashFlowData(res);
+        })
+        .catch(() => {
+          if (active) setCashFlowData(null);
+        });
+    }
+    return () => {
+      active = false;
+    };
+  }, [activeDocument, getCashFlowStatement, getCustomerStatement]);
 
   if (!activeDocument) return null;
 
+  const activePo =
+    activeDocument.kind === 'purchase_order'
+      ? purchaseOrders.find((p) => p.id === activeDocument.poId)
+      : undefined;
+  const isPoPrintBlocked =
+    activeDocument.kind === 'purchase_order' &&
+    (!activePo ||
+      (activePo.docStatus
+        ? activePo.docStatus !== 'approved' && activePo.docStatus !== 'completed'
+        : activePo.status === 'pending_finance_approval' || activePo.status === 'rejected'));
+
   const handlePrint = () => {
+    if (isPoPrintBlocked) return;
     window.print();
   };
 
@@ -72,14 +129,23 @@ export function BrandedDocumentModal() {
               <span className="font-semibold">{VICTORIA_BRAND.legalName} Official Document Preview</span>
             </div>
             <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={handlePrint}
-                className="px-4 py-1.5 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <Printer className="w-3.5 h-3.5" />
-                Print / Save PDF
-              </button>
+              {!isPoPrintBlocked ? (
+                <button
+                  type="button"
+                  onClick={handlePrint}
+                  className="px-4 py-1.5 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  Print / Save PDF
+                </button>
+              ) : (
+                <span
+                  className="px-3.5 py-1.5 text-xs rounded-full font-semibold"
+                  style={{ backgroundColor: '#5c1f24', color: '#ffd4d8' }}
+                >
+                  Print Locked Until Approved
+                </span>
+              )}
               <button
                 type="button"
                 onClick={closeDocument}
@@ -141,6 +207,8 @@ export function BrandedDocumentModal() {
                   {activeDocument.kind === 'delivery_note' && 'Delivery Note'}
                   {activeDocument.kind === 'daily_summary' && 'Daily Executive Summary'}
                   {activeDocument.kind === 'haccp_cold_chain' && 'HACCP Cold-Chain Log'}
+                  {activeDocument.kind === 'stock_sheet' && 'Store Stock Sheet'}
+                  {activeDocument.kind === 'requisition' && 'Store Stock Requisition'}
                 </span>
                 <p className="text-[11px] text-[#5c4d4f] mt-1.5">
                   Printed: {printedAtLabel} EAT
@@ -382,8 +450,29 @@ export function BrandedDocumentModal() {
               if (!po) return <p>Purchase Order not found.</p>;
               const sup = getSupplier(po.supplierId);
               const branch = getBranch(po.destinationBranchId);
+              const linkedReq = po.requisitionId
+                ? stockRequisitions.find((r) => r.id === po.requisitionId)
+                : undefined;
+              const docKey = po.docStatus ?? (po.status === 'rejected' ? 'rejected' : po.status === 'pending_finance_approval' ? 'pending' : po.status === 'received' ? 'completed' : 'approved');
+              const isApproved = docKey === 'approved' || docKey === 'completed';
               return (
                 <div className="space-y-4">
+                  {!isApproved && (
+                    <div
+                      className="p-3.5 rounded-xl border text-xs font-semibold"
+                      style={{
+                        backgroundColor: '#fdf2f3',
+                        borderColor: '#b30d15',
+                        color: '#8f0a11',
+                      }}
+                    >
+                      PRINT &amp; SUPPLIER DISPATCH LOCKED — This LPO is currently{' '}
+                      <strong>{DOC_STATUS_META[docKey].label}</strong> and cannot be printed or
+                      sent until approved by Finance &amp; Accounts (or CEO / Manager backup).
+                      {po.rejectionReason ? ` Rejection reason: ${po.rejectionReason}` : ''}
+                    </div>
+                  )}
+
                   <div className="p-4 rounded-xl border border-[#e6d6d7] bg-white grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
                       <p className="text-[10px] uppercase tracking-wider text-[#b30d15] font-bold">
@@ -394,14 +483,23 @@ export function BrandedDocumentModal() {
                         {sup?.region} · KRA PIN: {sup?.kraPin}
                       </p>
                       <p className="text-[#5c4d4f]">{sup?.phone}</p>
+                      {linkedReq && (
+                        <p className="text-[11px] font-semibold mt-1 text-[#7a1d24]">
+                          From Store Requisition: {linkedReq.reqNumber} ({linkedReq.title})
+                        </p>
+                      )}
                     </div>
                     <div className="sm:text-right">
                       <p className="text-[10px] uppercase tracking-wider text-[#b30d15] font-bold">
-                        Purchase Order #
+                        Local Purchase Order (LPO)
                       </p>
                       <p className="font-mono text-sm font-bold mt-0.5">{po.poNumber}</p>
                       <p className="text-[#5c4d4f]">Deliver To: {branch?.name}</p>
                       <p className="text-[#5c4d4f]">Expected: {po.expectedDate}</p>
+                      <p className="font-bold text-[#b30d15] mt-1">
+                        Document Status: {DOC_STATUS_META[docKey].label.toUpperCase()} · Delivery:{' '}
+                        {PO_STATUS_META[po.status].label.toUpperCase()}
+                      </p>
                     </div>
                   </div>
 
@@ -430,17 +528,26 @@ export function BrandedDocumentModal() {
                     </tbody>
                   </table>
 
-                  <div className="flex justify-between items-center p-4 rounded-xl border border-[#e6d6d7] bg-white">
-                    <div>
+                  <div className="flex flex-col sm:flex-row justify-between sm:items-center gap-3 p-4 rounded-xl border border-[#e6d6d7] bg-white">
+                    <div className="space-y-0.5">
                       <p className="text-[#5c4d4f]">
                         Raised By: <strong>{po.createdBy}</strong>
                       </p>
                       <p className="text-[#5c4d4f]">
-                        Authorization: <strong>{po.approvedBy ?? 'Pending Finance Sign-off'}</strong>
+                        Authorization:{' '}
+                        <strong>
+                          {po.reviewedByName ?? po.approvedBy ?? 'Pending Finance & Accounts Sign-off'}
+                        </strong>
                       </p>
+                      {po.sentToSupplierAt && (
+                        <p className="text-[#147a50] font-semibold">
+                          Dispatched to Supplier via {po.supplierDispatchChannel ?? 'Verified Channel'} ·{' '}
+                          {formatNairobiTime(po.sentToSupplierAt)} ({po.sentToSupplierBy})
+                        </p>
+                      )}
                     </div>
-                    <div className="text-right">
-                      <p className="text-[10px] uppercase tracking-wider text-[#5c4d4f]">PO Value</p>
+                    <div className="sm:text-right">
+                      <p className="text-[10px] uppercase tracking-wider text-[#5c4d4f]">LPO Value</p>
                       <p className="font-display text-2xl font-bold text-[#b30d15] tabular-nums">
                         {formatKes(po.totalKes)}
                       </p>
@@ -664,6 +771,476 @@ export function BrandedDocumentModal() {
                       })}
                     </tbody>
                   </table>
+                </div>
+              );
+            })()}
+
+            {/* 7. STORE PHYSICAL STOCK SHEET */}
+            {activeDocument.kind === 'stock_sheet' && (() => {
+              const storeBatches = stockBatches.filter(
+                (b) =>
+                  b.locationStage !== 'PRODUCTION' &&
+                  b.remainingKg > 0 &&
+                  (!activeDocument.branchId || b.branchId === activeDocument.branchId)
+              );
+              const totalKg = storeBatches.reduce((s, b) => s + b.remainingKg, 0);
+              const freeTotalKg = storeBatches.reduce(
+                (s, b) => s + Math.max(0, b.remainingKg - b.reservedKg),
+                0
+              );
+              return (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-3 gap-3">
+                    <div className="p-3 rounded-xl border border-[#e6d6d7] bg-white">
+                      <p className="text-[10px] uppercase tracking-wider text-[#5c4d4f]">Active Batches</p>
+                      <p className="font-display text-lg font-bold text-[#b30d15] mt-1">{storeBatches.length}</p>
+                    </div>
+                    <div className="p-3 rounded-xl border border-[#e6d6d7] bg-white">
+                      <p className="text-[10px] uppercase tracking-wider text-[#5c4d4f]">Total Cold-Room Stock</p>
+                      <p className="font-display text-lg font-bold text-[#141214] mt-1">{formatKg(totalKg)}</p>
+                    </div>
+                    <div className="p-3 rounded-xl border border-[#e6d6d7] bg-white">
+                      <p className="text-[10px] uppercase tracking-wider text-[#5c4d4f]">Unreserved Free Stock</p>
+                      <p className="font-display text-lg font-bold text-[#166534] mt-1">{formatKg(freeTotalKg)}</p>
+                    </div>
+                  </div>
+
+                  <table className="w-full border-collapse border border-[#e6d6d7] bg-white">
+                    <thead>
+                      <tr className="bg-[#f9efef] text-[#141214] text-[10px] uppercase tracking-wider">
+                        <th className="py-2 px-3 text-left border-b border-[#e6d6d7]">Batch Code</th>
+                        <th className="py-2 px-3 text-left border-b border-[#e6d6d7]">Product / Cut</th>
+                        <th className="py-2 px-3 text-left border-b border-[#e6d6d7]">Cold Room</th>
+                        <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Remaining</th>
+                        <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Reserved</th>
+                        <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Free</th>
+                        <th className="py-2 px-3 text-left border-b border-[#e6d6d7]">Expiry / Physical Count</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {storeBatches.map((b) => {
+                        const prod = getProduct(b.productId);
+                        const room = getColdRoom(b.coldRoomId);
+                        const br = getBranch(b.branchId);
+                        return (
+                          <tr key={b.id} className="border-b border-[#f0e4e5]">
+                            <td className="py-2 px-3 font-mono font-bold">{b.batchCode}</td>
+                            <td className="py-2 px-3">
+                              {prod?.name ?? b.productId} ({prod?.sku ?? ''})
+                            </td>
+                            <td className="py-2 px-3">
+                              {room?.name ?? ''} · {br?.code ?? ''}
+                            </td>
+                            <td className="py-2 px-3 text-right tabular-nums">{formatKg(b.remainingKg)}</td>
+                            <td className="py-2 px-3 text-right tabular-nums">{formatKg(b.reservedKg)}</td>
+                            <td className="py-2 px-3 text-right tabular-nums font-bold">
+                              {formatKg(Math.max(0, b.remainingKg - b.reservedKg))}
+                            </td>
+                            <td className="py-2 px-3">{b.expiryDate} · [ _____ kg ]</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+
+                  <div className="grid grid-cols-2 gap-4 pt-3 text-[11px] text-[#5c4d4f]">
+                    <div className="border-t border-[#e6d6d7] pt-2">
+                      Store Officer Name &amp; Signature: ______________________________
+                    </div>
+                    <div className="border-t border-[#e6d6d7] pt-2">
+                      Auditor / Manager Verification: ______________________________
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* 8. STORE STOCK REQUISITION */}
+            {activeDocument.kind === 'requisition' && (() => {
+              const req = stockRequisitions.find((r) => r.id === activeDocument.requisitionId);
+              if (!req) return <p>Stock Requisition not found.</p>;
+              const br = branches.find((b) => b.id === req.targetBranchId);
+              const meta = DOC_STATUS_META[req.status];
+              return (
+                <div className="space-y-4">
+                  <div className="p-4 rounded-xl border border-[#e6d6d7] bg-white grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <p className="text-[10px] uppercase tracking-wider text-[#b30d15] font-bold">
+                        Store Requisition
+                      </p>
+                      <p className="font-display text-lg font-bold mt-0.5">{req.reqNumber}</p>
+                      <p className="font-semibold">{req.title}</p>
+                      <p className="text-[#5c4d4f]">Branch: {br?.name ?? req.targetBranchId}</p>
+                    </div>
+                    <div className="sm:text-right space-y-1">
+                      <span className="inline-block px-3 py-1 rounded-full border border-[#b30d15] text-[#b30d15] font-bold uppercase text-[10px]">
+                        Status: {meta.label}
+                      </span>
+                      <p className="text-[#5c4d4f]">Requested By: {req.requestedByName}</p>
+                      <p className="text-[#5c4d4f]">
+                        Created: {formatNairobiTime(req.createdAt)}
+                      </p>
+                      {req.reviewedByName && (
+                        <p className="text-[#5c4d4f]">Reviewed By: {req.reviewedByName}</p>
+                      )}
+                    </div>
+                  </div>
+
+                  {req.status === 'rejected' && req.rejectionReason && (
+                    <div className="p-3 rounded-xl border border-[#b30d15] bg-[#fdf2f3] text-[#8a0d14] text-xs">
+                      <strong>Returned Rejection Reason:</strong> {req.rejectionReason}
+                    </div>
+                  )}
+
+                  <table className="w-full border-collapse border border-[#e6d6d7] bg-white">
+                    <thead>
+                      <tr className="bg-[#f9efef] text-[#141214] text-[10px] uppercase tracking-wider">
+                        <th className="py-2 px-3 text-left border-b border-[#e6d6d7]">#</th>
+                        <th className="py-2 px-3 text-left border-b border-[#e6d6d7]">Product / Meat Cut</th>
+                        <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Current Store Stock</th>
+                        <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Requested Qty</th>
+                        <th className="py-2 px-3 text-left border-b border-[#e6d6d7]">Purpose / Note</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {req.items.map((item, idx) => {
+                        const prod = products.find((p) => p.id === item.productId);
+                        return (
+                          <tr key={item.id} className="border-b border-[#f0e4e5]">
+                            <td className="py-2 px-3">{idx + 1}</td>
+                            <td className="py-2 px-3 font-semibold">{prod?.name ?? item.productId}</td>
+                            <td className="py-2 px-3 text-right tabular-nums">{formatKg(item.currentStockKg)}</td>
+                            <td className="py-2 px-3 text-right tabular-nums font-bold">{formatKg(item.requestedKg)}</td>
+                            <td className="py-2 px-3">{item.purpose || req.notes || '—'}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+
+                  <div className="grid grid-cols-2 gap-4 pt-3 text-[11px] text-[#5c4d4f]">
+                    <div className="border-t border-[#e6d6d7] pt-2">
+                      Store Sign-off ({req.requestedByName}): _______________________
+                    </div>
+                    <div className="border-t border-[#e6d6d7] pt-2">
+                      Procurement Review ({req.reviewedByName ?? 'Pending'}): _______________________
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* 9. CLIENT ACCOUNT STATEMENT */}
+            {activeDocument.kind === 'client_statement' && (() => {
+              const cust = getCustomer(activeDocument.customerId);
+              if (!cust) return <p>Customer not found.</p>;
+              const st = statementData?.customerId === cust.id ? statementData : null;
+              const lines = st?.statementLines ?? [];
+              return (
+                <div className="space-y-4">
+                  <div className="p-4 rounded-xl border border-[#e6d6d7] bg-white grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <p className="text-[10px] uppercase tracking-wider text-[#b30d15] font-bold">
+                        Customer Account Statement
+                      </p>
+                      <p className="text-base font-bold mt-0.5">{cust.name}</p>
+                      <p className="text-[#5c4d4f]">
+                        Account Code: <strong>{cust.code}</strong> · {TIER_LABELS[cust.tier]}
+                      </p>
+                      <p className="text-[#5c4d4f]">
+                        Tel: {cust.phone} · KRA PIN: {cust.kraPin}
+                      </p>
+                    </div>
+                    <div className="sm:text-right space-y-0.5">
+                      <p className="text-[10px] uppercase tracking-wider text-[#b30d15] font-bold">
+                        Statement Summary
+                      </p>
+                      <p className="text-[#5c4d4f]">
+                        Period:{' '}
+                        <strong>
+                          {activeDocument.fromDate || 'Opening'} → {activeDocument.toDate || 'Current'}
+                        </strong>
+                      </p>
+                      <p className="text-[#5c4d4f]">Credit Limit: {formatKes(cust.creditLimit)}</p>
+                      <p className="font-display text-lg font-bold text-[#b30d15]">
+                        Closing Unpaid Balance: {formatKes(st?.closingBalanceKes ?? cust.currentBalance)}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <div className="p-3 rounded-xl border border-[#e6d6d7] bg-white">
+                      <p className="text-[10px] uppercase tracking-wider text-[#5c4d4f]">Total Billed</p>
+                      <p className="font-display text-base font-bold tabular-nums mt-0.5">
+                        {formatKes(st?.totalDebitsKes ?? 0)}
+                      </p>
+                    </div>
+                    <div className="p-3 rounded-xl border border-[#e6d6d7] bg-white">
+                      <p className="text-[10px] uppercase tracking-wider text-[#5c4d4f]">Total Paid</p>
+                      <p className="font-display text-base font-bold text-[#147a50] tabular-nums mt-0.5">
+                        {formatKes(st?.totalCreditsKes ?? 0)}
+                      </p>
+                    </div>
+                    <div className="p-3 rounded-xl border border-[#e6d6d7] bg-white">
+                      <p className="text-[10px] uppercase tracking-wider text-[#5c4d4f]">1–30d Bucket</p>
+                      <p className="font-display text-base font-bold tabular-nums mt-0.5">
+                        {formatKes(st?.aging.days1to30Kes ?? 0)}
+                      </p>
+                    </div>
+                    <div className="p-3 rounded-xl border border-[#e6d6d7] bg-white">
+                      <p className="text-[10px] uppercase tracking-wider text-[#5c4d4f]">&gt;30d Overdue</p>
+                      <p className="font-display text-base font-bold text-[#b30d15] tabular-nums mt-0.5">
+                        {formatKes((st?.aging.days31to60Kes ?? 0) + (st?.aging.over60Kes ?? 0))}
+                      </p>
+                    </div>
+                  </div>
+
+                  <table className="w-full border-collapse border border-[#e6d6d7] bg-white">
+                    <thead>
+                      <tr className="bg-[#f9efef] text-[#141214] text-[10px] uppercase tracking-wider">
+                        <th className="py-2 px-3 text-left border-b border-[#e6d6d7]">Date</th>
+                        <th className="py-2 px-3 text-left border-b border-[#e6d6d7]">Ref</th>
+                        <th className="py-2 px-3 text-left border-b border-[#e6d6d7]">Particulars</th>
+                        <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Debit (Billed)</th>
+                        <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Credit (Paid)</th>
+                        <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Running Bal</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {lines.length === 0 ? (
+                        <tr>
+                          <td colSpan={6} className="py-4 text-center text-[#5c4d4f]">
+                            No ledger movements recorded in this date range.
+                          </td>
+                        </tr>
+                      ) : (
+                        lines.map((line) => (
+                          <tr key={line.id} className="border-b border-[#f0e4e5]">
+                            <td className="py-2 px-3 font-mono text-[10px]">{line.date.slice(0, 10)}</td>
+                            <td className="py-2 px-3 font-mono font-semibold">{line.reference}</td>
+                            <td className="py-2 px-3">{line.description}</td>
+                            <td className="py-2 px-3 text-right tabular-nums">
+                              {line.debitKes > 0 ? formatKes(line.debitKes) : '—'}
+                            </td>
+                            <td className="py-2 px-3 text-right tabular-nums text-[#147a50]">
+                              {line.creditKes > 0 ? formatKes(line.creditKes) : '—'}
+                            </td>
+                            <td className="py-2 px-3 text-right font-bold tabular-nums">
+                              {formatKes(line.runningBalanceKes)}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+
+                  <div className="p-3.5 rounded-xl border border-dashed border-[#b30d15] bg-[#fdf7f7] text-[11px]">
+                    <strong>Remittance Details:</strong> M-Pesa Paybill <strong>522533</strong> · Account Ref{' '}
+                    <strong>{cust.code}</strong> · Enquiries: {VICTORIA_BRAND.phones}
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* 10. COMPANY CASH FLOW STATEMENT */}
+            {activeDocument.kind === 'cash_flow_statement' && (() => {
+              const cf = cashFlowData;
+              if (!cf) return <p>Loading cash flow statement...</p>;
+              return (
+                <div className="space-y-4">
+                  <div className="p-4 rounded-xl border border-[#e6d6d7] bg-white grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <p className="text-[10px] uppercase tracking-wider text-[#b30d15] font-bold">
+                        Company Cash Flow Statement
+                      </p>
+                      <p className="text-sm font-bold mt-0.5">
+                        {VICTORIA_BRAND.legalName} — All Branches &amp; Plant
+                      </p>
+                      <p className="text-[#5c4d4f]">
+                        Period: {cf.fromDate || 'Opening'} → {cf.toDate || 'Current'}
+                      </p>
+                    </div>
+                    <div className="sm:text-right">
+                      <p className="text-[10px] uppercase tracking-wider text-[#b30d15] font-bold">
+                        Total Cash Position
+                      </p>
+                      <p className="font-display text-2xl font-bold text-[#b30d15] tabular-nums">
+                        {formatKes(cf.totalCashKes)}
+                      </p>
+                      <p className="text-[11px] text-[#5c4d4f]">
+                        Net Period Flow: {formatKes(cf.netCashFlowKes)}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="p-3.5 rounded-xl border border-[#e6d6d7] bg-white">
+                      <p className="text-[10px] uppercase tracking-wider text-[#5c4d4f]">Total Cash Inflows</p>
+                      <p className="font-display text-lg font-bold text-[#147a50] tabular-nums mt-1">
+                        +{formatKes(cf.totalInflowsKes)}
+                      </p>
+                    </div>
+                    <div className="p-3.5 rounded-xl border border-[#e6d6d7] bg-white">
+                      <p className="text-[10px] uppercase tracking-wider text-[#5c4d4f]">Total Cash Outflows</p>
+                      <p className="font-display text-lg font-bold text-[#b30d15] tabular-nums mt-1">
+                        −{formatKes(cf.totalOutflowsKes)}
+                      </p>
+                    </div>
+                    <div className="p-3.5 rounded-xl border border-[#e6d6d7] bg-white">
+                      <p className="text-[10px] uppercase tracking-wider text-[#5c4d4f]">Net Cash Flow</p>
+                      <p className="font-display text-lg font-bold tabular-nums mt-1">
+                        {formatKes(cf.netCashFlowKes)}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div className="p-4 rounded-xl border border-[#e6d6d7] bg-white space-y-1.5">
+                      <h4 className="font-bold text-[#147a50] uppercase text-[11px]">Cash Inflows Breakdown</h4>
+                      <div className="flex justify-between">
+                        <span>Client Account Settlements</span>
+                        <strong>{formatKes(cf.breakdown.customerReceiptsKes)}</strong>
+                      </div>
+                      <div className="flex justify-between">
+                        <span>POS Quick Counter Sales</span>
+                        <strong>{formatKes(cf.breakdown.posQuickSalesKes)}</strong>
+                      </div>
+                      <div className="flex justify-between">
+                        <span>Butchery Daily Counter Collections</span>
+                        <strong>{formatKes(cf.breakdown.dailySalesCollectionsKes)}</strong>
+                      </div>
+                      <div className="flex justify-between">
+                        <span>Other Approved Inflows</span>
+                        <strong>{formatKes(cf.breakdown.otherCashInflowsKes)}</strong>
+                      </div>
+                    </div>
+
+                    <div className="p-4 rounded-xl border border-[#e6d6d7] bg-white space-y-1.5">
+                      <h4 className="font-bold text-[#b30d15] uppercase text-[11px]">Cash Outflows Breakdown</h4>
+                      <div className="flex justify-between">
+                        <span>Paid Supplier Invoices</span>
+                        <strong>{formatKes(cf.breakdown.supplierInvoicesPaidKes)}</strong>
+                      </div>
+                      <div className="flex justify-between">
+                        <span>Operating Plant &amp; Shop Expenses</span>
+                        <strong>{formatKes(cf.breakdown.operatingExpensesKes)}</strong>
+                      </div>
+                      <div className="flex justify-between">
+                        <span>Approved Cash Register Outflows</span>
+                        <strong>{formatKes(cf.breakdown.otherCashOutflowsKes)}</strong>
+                      </div>
+                      <div className="border-t border-[#e6d6d7] pt-1.5 flex justify-between font-bold">
+                        <span>Cash Accounts ({cf.accounts.length})</span>
+                        <span>{formatKes(cf.totalCashKes)}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <table className="w-full border-collapse border border-[#e6d6d7] bg-white">
+                    <thead>
+                      <tr className="bg-[#f9efef] text-[#141214] text-[10px] uppercase tracking-wider">
+                        <th className="py-2 px-3 text-left border-b border-[#e6d6d7]">Date</th>
+                        <th className="py-2 px-3 text-left border-b border-[#e6d6d7]">Ref</th>
+                        <th className="py-2 px-3 text-left border-b border-[#e6d6d7]">Category &amp; Details</th>
+                        <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Amount</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {cf.entries.slice(0, 25).map((entry) => (
+                        <tr key={entry.id} className="border-b border-[#f0e4e5]">
+                          <td className="py-2 px-3 font-mono text-[10px]">{entry.date.slice(0, 10)}</td>
+                          <td className="py-2 px-3 font-mono font-semibold">{entry.reference}</td>
+                          <td className="py-2 px-3">
+                            <strong>{entry.category}</strong> · {entry.description}
+                          </td>
+                          <td
+                            className={`py-2 px-3 text-right font-bold tabular-nums ${
+                              entry.direction === 'IN' ? 'text-[#147a50]' : 'text-[#b30d15]'
+                            }`}
+                          >
+                            {entry.direction === 'IN' ? '+' : '−'}
+                            {formatKes(entry.amountKes)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              );
+            })()}
+
+            {/* 11. OFFICIAL CLIENT PAYMENT REMINDER */}
+            {activeDocument.kind === 'payment_reminder' && (() => {
+              const cust = getCustomer(activeDocument.customerId);
+              if (!cust) return <p>Customer not found.</p>;
+              const openDebts = clientDebts.filter(
+                (d) => d.customerId === cust.id && d.status !== 'completed'
+              );
+              return (
+                <div className="space-y-4">
+                  <div className="p-4 rounded-xl border border-[#b30d15] bg-[#fdf7f7] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <p className="text-[10px] uppercase tracking-wider text-[#b30d15] font-bold">
+                        Official Payment Reminder Notice
+                      </p>
+                      <p className="text-base font-bold mt-0.5">{cust.name}</p>
+                      <p className="text-[#5c4d4f]">
+                        Account {cust.code} · {cust.city} · Tel: {cust.phone}
+                      </p>
+                    </div>
+                    <div className="sm:text-right">
+                      <p className="text-[10px] uppercase tracking-wider text-[#5c4d4f]">Amount Due</p>
+                      <p className="font-display text-2xl font-bold text-[#b30d15] tabular-nums">
+                        {formatKes(cust.currentBalance)}
+                      </p>
+                      <p className="text-xs font-semibold text-[#8f0a11]">
+                        {cust.overdueDays > 0 ? `${cust.overdueDays} Days Overdue` : 'Settlement Requested'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <p className="text-xs leading-relaxed">
+                    Dear <strong>{cust.name}</strong>, our Finance &amp; Accounts desk kindly reminds you of your
+                    outstanding balance of <strong>{formatKes(cust.currentBalance)}</strong> with{' '}
+                    <strong>{VICTORIA_BRAND.legalName}</strong>.
+                    {cust.overdueDays > 30
+                      ? ' Please note that credit releases pause automatically beyond 30 days overdue until cleared.'
+                      : ' Prompt settlement keeps your wholesale credit limit active.'}
+                  </p>
+
+                  {openDebts.length > 0 && (
+                    <table className="w-full border-collapse border border-[#e6d6d7] bg-white">
+                      <thead>
+                        <tr className="bg-[#f9efef] text-[10px] uppercase tracking-wider">
+                          <th className="py-2 px-3 text-left border-b border-[#e6d6d7]">Debt Ref</th>
+                          <th className="py-2 px-3 text-left border-b border-[#e6d6d7]">Description</th>
+                          <th className="py-2 px-3 text-left border-b border-[#e6d6d7]">Due Date</th>
+                          <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Unpaid Balance</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {openDebts.map((d) => (
+                          <tr key={d.id} className="border-b border-[#f0e4e5]">
+                            <td className="py-2 px-3 font-mono font-bold">{d.debtCode} ({d.referenceCode})</td>
+                            <td className="py-2 px-3">{d.description}</td>
+                            <td className="py-2 px-3">{d.dueDate}</td>
+                            <td className="py-2 px-3 text-right font-bold text-[#b30d15] tabular-nums">
+                              {formatKes(Math.max(0, d.amountKes - d.paidKes))}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+
+                  <div className="p-4 rounded-xl border border-[#e6d6d7] bg-white space-y-1 text-xs">
+                    <h4 className="font-bold text-[#b30d15] uppercase text-[10px]">
+                      How to Pay Immediately
+                    </h4>
+                    <p>1. M-Pesa Paybill: <strong>522533</strong> · Account: <strong>{cust.code}</strong></p>
+                    <p>2. Bank EFT / RTGS: KCB Corporate — {VICTORIA_BRAND.legalName}</p>
+                    <p>3. Share payment confirmation to: {VICTORIA_BRAND.phones} / {VICTORIA_BRAND.email}</p>
+                  </div>
                 </div>
               );
             })()}

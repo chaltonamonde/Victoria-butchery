@@ -13,6 +13,24 @@ enum Role {
   FINANCE
   PROCUREMENT
   CASHIER
+  STORE
+  PRODUCTION
+}
+
+enum DocumentStatus {
+  DRAFT
+  PENDING
+  APPROVED
+  REJECTED
+  COMPLETED
+}
+
+enum StoreMovementType {
+  SUPPLIER_TO_STORE
+  STORE_TO_PRODUCTION
+  PRODUCTION_TO_STORE
+  PRODUCTION_TO_BUTCHERY
+  PRODUCTION_TO_ORDER
 }
 
 enum ColdRoomZone {
@@ -109,6 +127,11 @@ enum LedgerEntryType {
   STOCK_RECONCILIATION_LOSS
 }
 
+enum CashDirection {
+  IN
+  OUT
+}
+
 model Branch {
   id             String   @id @default(cuid())
   code           String   @unique
@@ -126,9 +149,12 @@ model Branch {
   stockBatches   StockBatch[]
   customers      Customer[]
   orders         Order[]
-  purchaseOrders PurchaseOrder[]
-  dispatches     DeliveryDispatch[]
-  expenses       ExpenseRecord[]
+  purchaseOrders     PurchaseOrder[]
+  dispatches         DeliveryDispatch[]
+  expenses           ExpenseRecord[]
+  cashTransactions   CashTransaction[]
+  clientDebts        ClientDebt[]
+  butcheryDailySales ButcheryDailySale[]
 }
 
 model StaffUser {
@@ -153,6 +179,7 @@ model StaffUser {
   auditLogs      AuditLog[]
   sessions       AuthSession[]
   trustedDevices DeviceUserTrust[]
+  requisitions   StockRequisition[]
 }
 
 model ColdRoom {
@@ -226,6 +253,7 @@ model StockBatch {
   receivedDate  DateTime
   expiryDate    DateTime
   sourceType    String
+  locationStage String   @default("STORE")
   qualityGrade  String
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
@@ -241,6 +269,7 @@ model StockBatch {
   wastages       WastageAdjustment[]
 
   @@index([productId, expiryDate])
+  @@index([locationStage, remainingKg])
 }
 
 model Customer {
@@ -266,6 +295,7 @@ model Customer {
   payments          PaymentRecord[]
   dispatches        DeliveryDispatch[]
   orderGuideItems   CustomerOrderGuideItem[]
+  clientDebts       ClientDebt[]
 }
 
 model Order {
@@ -367,27 +397,38 @@ model Supplier {
 
   purchaseOrders    PurchaseOrder[]
   grns              GoodsReceivedNote[]
+  invoices          SupplierInvoice[]
 }
 
 model PurchaseOrder {
-  id                  String              @id @default(cuid())
-  poNumber            String              @unique
-  status              PurchaseOrderStatus @default(PENDING_FINANCE_APPROVAL)
-  expectedDate        DateTime
-  createdByName       String
-  approvedByName      String?
-  totalKes            Decimal             @db.Decimal(14, 2)
-  notes               String?
-  createdAt           DateTime            @default(now())
-  updatedAt           DateTime            @updatedAt
+  id                      String              @id @default(cuid())
+  poNumber                String              @unique
+  status                  PurchaseOrderStatus @default(PENDING_FINANCE_APPROVAL)
+  docStatus               DocumentStatus      @default(PENDING)
+  requisitionId           String?
+  expectedDate            DateTime
+  createdByName           String
+  approvedByName          String?
+  submittedAt             DateTime?
+  reviewedByName          String?
+  reviewedAt              DateTime?
+  rejectionReason         String?
+  sentToSupplierAt        DateTime?
+  sentToSupplierBy        String?
+  supplierDispatchChannel String?
+  totalKes                Decimal             @db.Decimal(14, 2)
+  notes                   String?
+  createdAt               DateTime            @default(now())
+  updatedAt               DateTime            @updatedAt
 
-  supplierId          String
-  supplier            Supplier            @relation(fields: [supplierId], references: [id])
-  destinationBranchId String
-  destinationBranch   Branch              @relation(fields: [destinationBranchId], references: [id])
+  supplierId              String
+  supplier                Supplier            @relation(fields: [supplierId], references: [id])
+  destinationBranchId     String
+  destinationBranch       Branch              @relation(fields: [destinationBranchId], references: [id])
 
-  items               PurchaseOrderItem[]
-  grns                GoodsReceivedNote[]
+  items                   PurchaseOrderItem[]
+  grns                    GoodsReceivedNote[]
+  invoices                SupplierInvoice[]
 }
 
 model PurchaseOrderItem {
@@ -678,5 +719,218 @@ model RateLimitBucket {
   resetAt   DateTime
   updatedAt DateTime @updatedAt
 }
+
+model StockRequisition {
+  id              String         @id @default(cuid())
+  reqNumber       String         @unique
+  status          DocumentStatus @default(DRAFT)
+  title           String
+  notes           String?
+  rejectionReason String?
+  targetBranchId  String
+  requestedById   String
+  requestedBy     StaffUser      @relation(fields: [requestedById], references: [id])
+  requestedByName String
+  reviewedByName  String?
+  reviewedAt      DateTime?
+  submittedAt     DateTime?
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  items           StockRequisitionItem[]
+
+  @@index([status, createdAt])
+}
+
+model StockRequisitionItem {
+  id             String           @id @default(cuid())
+  requisitionId  String
+  requisition    StockRequisition @relation(fields: [requisitionId], references: [id], onDelete: Cascade)
+  productId      String
+  requestedKg    Decimal          @db.Decimal(12, 3)
+  currentStockKg Decimal          @db.Decimal(12, 3)
+  purpose        String?
+}
+
+model StoreMovement {
+  id              String            @id @default(cuid())
+  movementCode    String            @unique
+  movementType    StoreMovementType
+  status          DocumentStatus    @default(PENDING)
+  batchId         String?
+  productId       String
+  fromColdRoomId  String?
+  toColdRoomId    String?
+  targetBranchId  String?
+  targetOrderId   String?
+  poId            String?
+  grnId           String?
+  processingRunId String?
+  quantityKg      Decimal           @db.Decimal(12, 3)
+  unitCostPerKg   Decimal?          @db.Decimal(14, 2)
+  notes           String?
+  rejectionReason String?
+  createdById     String
+  createdByName   String
+  receivedById    String?
+  receivedByName  String?
+  receivedAt      DateTime?
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+
+  @@index([movementType, status, createdAt])
+}
+
+model RoleNotification {
+  id            String    @id @default(cuid())
+  targetRole    Role
+  title         String
+  message       String
+  module        String
+  referenceType String
+  referenceId   String
+  isRead        Boolean   @default(false)
+  readAt        DateTime?
+  createdAt     DateTime  @default(now())
+
+  @@index([targetRole, isRead, createdAt])
+}
+
+model CashAccount {
+  id               String            @id @default(cuid())
+  code             String            @unique
+  name             String
+  accountType      String
+  balanceKes       Decimal           @db.Decimal(14, 2) @default(0)
+  active           Boolean           @default(true)
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+  cashTransactions CashTransaction[]
+}
+
+model CashTransaction {
+  id              String         @id @default(cuid())
+  txCode          String         @unique
+  direction       CashDirection
+  category        String
+  status          DocumentStatus @default(PENDING)
+  amountKes       Decimal        @db.Decimal(14, 2)
+  counterparty    String?
+  referenceCode   String?
+  description     String
+  rejectionReason String?
+  submittedById   String
+  submittedByName String
+  submittedByRole Role
+  submittedAt     DateTime?
+  reviewedByName  String?
+  reviewedAt      DateTime?
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  cashAccountId   String
+  cashAccount     CashAccount    @relation(fields: [cashAccountId], references: [id])
+  branchId        String?
+  branch          Branch?        @relation(fields: [branchId], references: [id])
+
+  @@index([status, createdAt])
+  @@index([cashAccountId, createdAt])
+  @@index([branchId, createdAt])
+}
+
+model ClientDebt {
+  id                  String         @id @default(cuid())
+  debtCode            String         @unique
+  orderId             String?
+  referenceCode       String
+  description         String
+  amountKes           Decimal        @db.Decimal(14, 2)
+  paidKes             Decimal        @db.Decimal(14, 2) @default(0)
+  dueDate             DateTime
+  status              DocumentStatus @default(PENDING)
+  lastReminderAt      DateTime?
+  lastReminderChannel String?
+  lastReminderByName  String?
+  recordedById        String
+  recordedByName      String
+  createdAt           DateTime       @default(now())
+  updatedAt           DateTime       @updatedAt
+
+  customerId          String
+  customer            Customer       @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  branchId            String
+  branch              Branch         @relation(fields: [branchId], references: [id])
+
+  @@index([customerId, status, dueDate])
+}
+
+model ButcheryDailySale {
+  id               String         @id @default(cuid())
+  saleCode         String         @unique
+  saleDate         DateTime
+  status           DocumentStatus @default(COMPLETED)
+  cashKes          Decimal        @db.Decimal(14, 2) @default(0)
+  mpesaKes         Decimal        @db.Decimal(14, 2) @default(0)
+  bankKes          Decimal        @db.Decimal(14, 2) @default(0)
+  creditKes        Decimal        @db.Decimal(14, 2) @default(0)
+  totalSalesKes    Decimal        @db.Decimal(14, 2)
+  estimatedCogsKes Decimal        @db.Decimal(14, 2) @default(0)
+  totalKgSold      Decimal        @db.Decimal(12, 3) @default(0)
+  receiptsCount    Int            @default(0)
+  cashAccountId    String?
+  notes            String?
+  rejectionReason  String?
+  recordedById     String
+  recordedByName   String
+  recordedByRole   Role
+  submittedAt      DateTime?
+  reviewedByName   String?
+  reviewedAt       DateTime?
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+
+  branchId         String
+  branch           Branch         @relation(fields: [branchId], references: [id])
+
+  @@index([branchId, saleDate])
+  @@index([status, saleDate])
+}
+
+model SupplierInvoice {
+  id                 String         @id @default(cuid())
+  voucherNumber      String         @unique
+  supplierInvoiceRef String
+  amountKes          Decimal        @db.Decimal(14, 2)
+  invoiceDate        DateTime
+  dueDate            DateTime?
+  status             DocumentStatus @default(PENDING)
+  notes              String?
+  rejectionReason    String?
+  fileName           String?
+  mimeType           String?
+  fileSizeBytes      Int?
+  fileDataBase64     String?
+  uploadedById       String
+  uploadedByName     String
+  submittedAt        DateTime?
+  reviewedByName     String?
+  reviewedAt         DateTime?
+  paidFromAccountId  String?
+  paidByName         String?
+  paidAt             DateTime?
+  paymentMethod      String?
+  paymentReference   String?
+  createdAt          DateTime       @default(now())
+  updatedAt          DateTime       @updatedAt
+
+  poId               String
+  po                 PurchaseOrder  @relation(fields: [poId], references: [id], onDelete: Cascade)
+  supplierId         String
+  supplier           Supplier       @relation(fields: [supplierId], references: [id])
+
+  @@index([poId, status, createdAt])
+  @@index([supplierId, status, createdAt])
+}
+
 
 

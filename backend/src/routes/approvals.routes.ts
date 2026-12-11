@@ -1,6 +1,7 @@
 import {
   ApprovalStatus,
   ApprovalType,
+  DocumentStatus,
   LedgerEntryType,
   OrderStatus,
   PurchaseOrderStatus,
@@ -10,6 +11,7 @@ import {
 import { Router } from 'express';
 import { z } from 'zod';
 import { writeAuditLog } from '../lib/audit.js';
+import { createRoleNotification } from '../lib/notifications.js';
 import { prisma } from '../lib/prisma.js';
 import { hasCapability } from '../lib/rbac.js';
 import { lockBatchesForUpdate } from '../lib/sequences.js';
@@ -23,6 +25,7 @@ approvalsRouter.use(requireAuth);
 
 const decisionSchema = z.object({
   decision: z.enum(['APPROVED', 'REJECTED']),
+  rejectionReason: z.string().max(400).optional(),
 });
 
 approvalsRouter.get(
@@ -35,7 +38,12 @@ approvalsRouter.get(
         role === Role.FINANCE
           ? { requiredRole: Role.FINANCE }
           : role === Role.OPS
-            ? { requiredRole: Role.OPS }
+            ? {
+                OR: [
+                  { requiredRole: Role.OPS },
+                  { type: ApprovalType.PO_OVER_250K },
+                ],
+              }
             : {};
       const approvals = await prisma.approvalRequest.findMany({
         where,
@@ -54,7 +62,7 @@ approvalsRouter.post(
   async (req, res, next) => {
     try {
       const { id } = req.params;
-      const { decision } = req.body as z.infer<typeof decisionSchema>;
+      const { decision, rejectionReason } = req.body as z.infer<typeof decisionSchema>;
       const actor = req.user!;
 
       const updated = await prisma.$transaction(async (tx) => {
@@ -63,7 +71,22 @@ approvalsRouter.post(
           throw new AppError(409, 'ALREADY_DECIDED', 'Approval request was already decided.');
         }
 
-        if (
+        if (reqRow.type === ApprovalType.PO_OVER_250K) {
+          if (!hasCapability(actor.role, 'canApproveLpoAndPayment')) {
+            throw new AppError(
+              403,
+              'FORBIDDEN',
+              'Only Finance & Accounts (or CEO / Manager backup) can approve or reject LPOs.'
+            );
+          }
+          if (decision === 'REJECTED' && (!rejectionReason || rejectionReason.trim().length < 3)) {
+            throw new AppError(
+              400,
+              'REJECTION_REASON_REQUIRED',
+              'Provide a written reason before returning a rejected LPO to Procurement.'
+            );
+          }
+        } else if (
           reqRow.requiredRole === Role.FINANCE &&
           !hasCapability(actor.role, 'canApprovePOOver250k')
         ) {
@@ -109,16 +132,40 @@ approvalsRouter.post(
         });
 
         if (reqRow.type === ApprovalType.PO_OVER_250K) {
-          await tx.purchaseOrder.update({
+          const updatedPo = await tx.purchaseOrder.update({
             where: { id: reqRow.referenceId },
             data: {
               status:
                 decision === ApprovalStatus.APPROVED
                   ? PurchaseOrderStatus.APPROVED
                   : PurchaseOrderStatus.REJECTED,
-              approvedByName: actor.name,
+              docStatus:
+                decision === ApprovalStatus.APPROVED
+                  ? DocumentStatus.APPROVED
+                  : DocumentStatus.REJECTED,
+              approvedByName: decision === ApprovalStatus.APPROVED ? actor.name : undefined,
+              reviewedByName: actor.name,
+              reviewedAt: new Date(),
+              rejectionReason:
+                decision === ApprovalStatus.REJECTED ? rejectionReason!.trim() : null,
             },
           });
+          if (typeof tx.roleNotification?.create === 'function') {
+            await createRoleNotification(tx, {
+              targetRole: Role.PROCUREMENT,
+              title:
+                decision === ApprovalStatus.APPROVED
+                  ? `LPO ${updatedPo.poNumber ?? reqRow.title} Approved`
+                  : `LPO ${updatedPo.poNumber ?? reqRow.title} Rejected`,
+              message:
+                decision === ApprovalStatus.APPROVED
+                  ? `${actor.name} approved this LPO. Print and send to supplier now.`
+                  : `Returned by ${actor.name}: ${rejectionReason!.trim()}`,
+              module: 'purchases',
+              referenceType: 'purchase_order',
+              referenceId: reqRow.referenceId,
+            });
+          }
         } else if (reqRow.type === ApprovalType.CREDIT_OVERRIDE) {
           const order = await tx.order.findUniqueOrThrow({
             where: { id: reqRow.referenceId },
@@ -258,7 +305,7 @@ approvalsRouter.post(
                 ? 'orders'
                 : 'stock',
           action: `APPROVAL_${decision}`,
-          summary: `${actor.name} ${decision.toLowerCase()} "${reqRow.title}".`,
+          summary: `${actor.name}${actor.role !== Role.FINANCE && reqRow.requiredRole === Role.FINANCE ? ' [Backup Approver]' : ''} ${decision.toLowerCase()} "${reqRow.title}"${rejectionReason?.trim() ? ` (${rejectionReason.trim()})` : ''}.`,
           oldValue: 'PENDING',
           newValue: decision,
         });

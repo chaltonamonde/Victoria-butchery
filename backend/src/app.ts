@@ -11,6 +11,7 @@ import { bootstrapRouter } from './routes/bootstrap.routes.js';
 import { catalogRouter } from './routes/catalog.routes.js';
 import { customersRouter } from './routes/customers.routes.js';
 import { deliveriesRouter } from './routes/deliveries.routes.js';
+import { financeRouter } from './routes/finance.routes.js';
 import { healthRouter } from './routes/health.routes.js';
 import { mpesaRouter } from './routes/mpesa.routes.js';
 import { ordersRouter } from './routes/orders.routes.js';
@@ -19,6 +20,7 @@ import { processingRouter } from './routes/processing.routes.js';
 import { purchasesRouter } from './routes/purchases.routes.js';
 import { reportsRouter } from './routes/reports.routes.js';
 import { stockRouter } from './routes/stock.routes.js';
+import { storeRouter } from './routes/store.routes.js';
 import { usersRouter } from './routes/users.routes.js';
 
 export function createApp() {
@@ -61,12 +63,14 @@ export function createApp() {
   app.use('/api/catalog', catalogRouter);
   app.use('/api/orders', ordersRouter);
   app.use('/api/stock', stockRouter);
+  app.use('/api/store', storeRouter);
   app.use('/api/processing', processingRouter);
   app.use('/api/purchases', purchasesRouter);
   app.use('/api/deliveries', deliveriesRouter);
   app.use('/api/customers', customersRouter);
   app.use('/api/payments', mpesaRouter);
   app.use('/api/payments', paymentsRouter);
+  app.use('/api/finance', financeRouter);
   app.use('/api/approvals', approvalsRouter);
   app.use('/api/reports', reportsRouter);
 

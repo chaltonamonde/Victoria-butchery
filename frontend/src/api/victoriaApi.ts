@@ -1,14 +1,22 @@
 import type {
+  AccountCashSummary,
   ApprovalRequest,
   AuditEntry,
   Branch,
+  ButcheryDailySale,
+  CashAccount,
+  CashFlowStatementReport,
+  CashTransaction,
+  ClientDebt,
   ColdRoom,
   ColdRoomReading,
   Customer,
   CustomerOrderGuideItem,
+  CustomerStatementReport,
   CustomerTier,
   DeliveryDispatch,
   DeliveryStatus,
+  DocumentStatus,
   ExpenseCategory,
   ExpenseRecord,
   GoodsReceivedNote,
@@ -26,10 +34,15 @@ import type {
   PurchaseOrder,
   PurchaseOrderStatus,
   RoleId,
+  RoleNotification,
   SellingUnit,
   StaffUser,
   StockBatch,
+  StockRequisition,
+  StoreMovement,
+  StoreMovementType,
   Supplier,
+  SupplierInvoice,
   WastageAdjustment,
 } from '../types/domain';
 
@@ -147,6 +160,15 @@ export interface ApiBootstrapState {
   auditLog: AuditEntry[];
   orderGuideItems: CustomerOrderGuideItem[];
   coldRoomReadings: ColdRoomReading[];
+  stockRequisitions: StockRequisition[];
+  storeMovements: StoreMovement[];
+  notifications: RoleNotification[];
+  cashAccounts: CashAccount[];
+  cashSummary: AccountCashSummary | null;
+  supplierInvoices: SupplierInvoice[];
+  cashTransactions: CashTransaction[];
+  clientDebts: ClientDebt[];
+  butcheryDailySales: ButcheryDailySale[];
 }
 
 async function ensureCsrfToken(): Promise<string | null> {
@@ -237,7 +259,9 @@ export function mapOptionalServerRole(role: string | null | undefined): RoleId |
     lower === 'ops' ||
     lower === 'finance' ||
     lower === 'procurement' ||
-    lower === 'cashier'
+    lower === 'cashier' ||
+    lower === 'store' ||
+    lower === 'production'
   ) {
     return lower;
   }
@@ -264,7 +288,8 @@ export function mapDeliveryStatusToApi(status: DeliveryStatus): string {
   return status.toUpperCase();
 }
 
-export function mapBootstrapResponse(raw: Record<string, unknown[]>): ApiBootstrapState {
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function mapBootstrapResponse(raw: Record<string, any>): ApiBootstrapState {
   const branches: Branch[] = (raw.branches ?? []).map((b: any) => ({
     id: b.id,
     code: b.code,
@@ -330,6 +355,7 @@ export function mapBootstrapResponse(raw: Record<string, unknown[]>): ApiBootstr
     receivedDate: String(b.receivedDate).slice(0, 10),
     expiryDate: String(b.expiryDate).slice(0, 10),
     sourceType: b.sourceType === 'processing' ? 'processing' : 'grn',
+    locationStage: b.locationStage === 'PRODUCTION' ? 'PRODUCTION' : 'STORE',
     qualityGrade: b.qualityGrade,
   }));
 
@@ -430,6 +456,15 @@ export function mapBootstrapResponse(raw: Record<string, unknown[]>): ApiBootstr
     expectedDate: String(po.expectedDate).slice(0, 10),
     createdBy: po.createdByName,
     status: String(po.status).toLowerCase() as PurchaseOrderStatus,
+    docStatus: po.docStatus ? (String(po.docStatus).toLowerCase() as DocumentStatus) : undefined,
+    requisitionId: po.requisitionId ?? undefined,
+    submittedAt: po.submittedAt ?? undefined,
+    reviewedByName: po.reviewedByName ?? undefined,
+    reviewedAt: po.reviewedAt ?? undefined,
+    rejectionReason: po.rejectionReason ?? undefined,
+    sentToSupplierAt: po.sentToSupplierAt ?? undefined,
+    sentToSupplierBy: po.sentToSupplierBy ?? undefined,
+    supplierDispatchChannel: po.supplierDispatchChannel ?? undefined,
     items: (po.items ?? []).map((i: any) => ({
       id: i.id,
       productId: i.productId,
@@ -638,6 +673,184 @@ export function mapBootstrapResponse(raw: Record<string, unknown[]>): ApiBootstr
     auditLog,
     orderGuideItems,
     coldRoomReadings,
+    stockRequisitions: (raw.stockRequisitions ?? []).map((r: any) => ({
+      id: r.id,
+      reqNumber: r.reqNumber,
+      status: String(r.status).toLowerCase() as DocumentStatus,
+      title: r.title,
+      notes: r.notes ?? undefined,
+      rejectionReason: r.rejectionReason ?? undefined,
+      targetBranchId: r.targetBranchId,
+      requestedById: r.requestedById,
+      requestedByName: r.requestedByName,
+      reviewedByName: r.reviewedByName ?? undefined,
+      reviewedAt: r.reviewedAt ?? undefined,
+      submittedAt: r.submittedAt ?? undefined,
+      createdAt: r.createdAt,
+      updatedAt: r.updatedAt,
+      items: (r.items ?? []).map((it: any) => ({
+        id: it.id,
+        requisitionId: it.requisitionId,
+        productId: it.productId,
+        requestedKg: Number(it.requestedKg),
+        currentStockKg: Number(it.currentStockKg),
+        purpose: it.purpose ?? undefined,
+      })),
+    })),
+    storeMovements: (raw.storeMovements ?? []).map((m: any) => ({
+      id: m.id,
+      movementCode: m.movementCode,
+      movementType: m.movementType as StoreMovementType,
+      status: String(m.status).toLowerCase() as DocumentStatus,
+      batchId: m.batchId ?? undefined,
+      productId: m.productId,
+      fromColdRoomId: m.fromColdRoomId ?? undefined,
+      toColdRoomId: m.toColdRoomId ?? undefined,
+      targetBranchId: m.targetBranchId ?? undefined,
+      targetOrderId: m.targetOrderId ?? undefined,
+      poId: m.poId ?? undefined,
+      grnId: m.grnId ?? undefined,
+      processingRunId: m.processingRunId ?? undefined,
+      quantityKg: Number(m.quantityKg),
+      unitCostPerKg:
+        m.unitCostPerKg !== null && m.unitCostPerKg !== undefined
+          ? Number(m.unitCostPerKg)
+          : undefined,
+      notes: m.notes ?? undefined,
+      rejectionReason: m.rejectionReason ?? undefined,
+      createdById: m.createdById,
+      createdByName: m.createdByName,
+      receivedById: m.receivedById ?? undefined,
+      receivedByName: m.receivedByName ?? undefined,
+      receivedAt: m.receivedAt ?? undefined,
+      createdAt: m.createdAt,
+    })),
+    notifications: (raw.notifications ?? []).map((n: any) => ({
+      id: n.id,
+      targetRole: mapServerRole(n.targetRole),
+      title: n.title,
+      message: n.message,
+      module: n.module as ModuleId,
+      referenceType: n.referenceType,
+      referenceId: n.referenceId,
+      isRead: Boolean(n.isRead),
+      readAt: n.readAt ?? undefined,
+      createdAt: n.createdAt,
+    })),
+    cashAccounts: (raw.cashAccounts ?? []).map((a: any) => ({
+      id: a.id,
+      code: a.code,
+      name: a.name,
+      accountType: a.accountType,
+      balanceKes: Number(a.balanceKes),
+    })),
+    cashSummary: raw.cashSummary
+      ? {
+          hasCashAccountsConfigured: Boolean(raw.cashSummary.hasCashAccountsConfigured),
+          accounts: (raw.cashSummary.accounts ?? []).map((a: any) => ({
+            id: a.id,
+            code: a.code,
+            name: a.name,
+            accountType: a.accountType,
+            balanceKes: Number(a.balanceKes),
+          })),
+          totalCashKes: Number(raw.cashSummary.totalCashKes ?? 0),
+          committedPendingKes: Number(raw.cashSummary.committedPendingKes ?? 0),
+          availableForLpoKes: Number(raw.cashSummary.availableForLpoKes ?? 0),
+        }
+      : null,
+    supplierInvoices: (raw.supplierInvoices ?? []).map((i: any) => ({
+      id: i.id,
+      voucherNumber: i.voucherNumber,
+      supplierInvoiceRef: i.supplierInvoiceRef,
+      poId: i.poId,
+      supplierId: i.supplierId,
+      amountKes: Number(i.amountKes),
+      invoiceDate: String(i.invoiceDate).slice(0, 10),
+      dueDate: i.dueDate ? String(i.dueDate).slice(0, 10) : undefined,
+      status: String(i.status).toLowerCase() as DocumentStatus,
+      notes: i.notes ?? undefined,
+      rejectionReason: i.rejectionReason ?? undefined,
+      fileName: i.fileName ?? undefined,
+      mimeType: i.mimeType ?? undefined,
+      fileSizeBytes: i.fileSizeBytes !== null && i.fileSizeBytes !== undefined ? Number(i.fileSizeBytes) : undefined,
+      uploadedById: i.uploadedById,
+      uploadedByName: i.uploadedByName,
+      submittedAt: i.submittedAt ?? undefined,
+      reviewedByName: i.reviewedByName ?? undefined,
+      reviewedAt: i.reviewedAt ?? undefined,
+      paidFromAccountId: i.paidFromAccountId ?? undefined,
+      paidByName: i.paidByName ?? undefined,
+      paidAt: i.paidAt ?? undefined,
+      paymentMethod: i.paymentMethod ?? undefined,
+      paymentReference: i.paymentReference ?? undefined,
+      createdAt: i.createdAt,
+    })),
+    cashTransactions: (raw.cashTransactions ?? []).map((c: any) => ({
+      id: c.id,
+      txCode: c.txCode,
+      direction: c.direction as 'IN' | 'OUT',
+      category: c.category,
+      status: String(c.status).toLowerCase() as DocumentStatus,
+      amountKes: Number(c.amountKes),
+      cashAccountId: c.cashAccountId,
+      branchId: c.branchId ?? undefined,
+      counterparty: c.counterparty ?? undefined,
+      referenceCode: c.referenceCode ?? undefined,
+      description: c.description,
+      rejectionReason: c.rejectionReason ?? undefined,
+      submittedById: c.submittedById,
+      submittedByName: c.submittedByName,
+      submittedByRole: mapServerRole(c.submittedByRole),
+      submittedAt: c.submittedAt ?? undefined,
+      reviewedByName: c.reviewedByName ?? undefined,
+      reviewedAt: c.reviewedAt ?? undefined,
+      createdAt: c.createdAt,
+    })),
+    clientDebts: (raw.clientDebts ?? []).map((d: any) => ({
+      id: d.id,
+      debtCode: d.debtCode,
+      customerId: d.customerId,
+      branchId: d.branchId,
+      orderId: d.orderId ?? undefined,
+      referenceCode: d.referenceCode,
+      description: d.description,
+      amountKes: Number(d.amountKes),
+      paidKes: Number(d.paidKes ?? 0),
+      dueDate: String(d.dueDate).slice(0, 10),
+      status: String(d.status).toLowerCase() as DocumentStatus,
+      lastReminderAt: d.lastReminderAt ?? undefined,
+      lastReminderChannel: d.lastReminderChannel ?? undefined,
+      lastReminderByName: d.lastReminderByName ?? undefined,
+      recordedById: d.recordedById,
+      recordedByName: d.recordedByName,
+      createdAt: d.createdAt,
+    })),
+    butcheryDailySales: (raw.butcheryDailySales ?? []).map((s: any) => ({
+      id: s.id,
+      saleCode: s.saleCode,
+      saleDate: String(s.saleDate).slice(0, 10),
+      branchId: s.branchId,
+      status: String(s.status).toLowerCase() as DocumentStatus,
+      cashKes: Number(s.cashKes ?? 0),
+      mpesaKes: Number(s.mpesaKes ?? 0),
+      bankKes: Number(s.bankKes ?? 0),
+      creditKes: Number(s.creditKes ?? 0),
+      totalSalesKes: Number(s.totalSalesKes),
+      estimatedCogsKes: Number(s.estimatedCogsKes ?? 0),
+      totalKgSold: Number(s.totalKgSold ?? 0),
+      receiptsCount: Number(s.receiptsCount ?? 0),
+      cashAccountId: s.cashAccountId ?? undefined,
+      notes: s.notes ?? undefined,
+      rejectionReason: s.rejectionReason ?? undefined,
+      recordedById: s.recordedById,
+      recordedByName: s.recordedByName,
+      recordedByRole: mapServerRole(s.recordedByRole),
+      submittedAt: s.submittedAt ?? undefined,
+      reviewedByName: s.reviewedByName ?? undefined,
+      reviewedAt: s.reviewedAt ?? undefined,
+      createdAt: s.createdAt,
+    })),
   };
 }
 
@@ -837,10 +1050,205 @@ export const victoriaApi = {
       method: 'PATCH',
       body: JSON.stringify({ password }),
     }),
-  decideApproval: (approvalId: string, decision: 'approved' | 'rejected') =>
+  decideApproval: (approvalId: string, decision: 'approved' | 'rejected', rejectionReason?: string) =>
     apiRequest(`/approvals/${approvalId}/decision`, {
       method: 'POST',
-      body: JSON.stringify({ decision: decision.toUpperCase() }),
+      body: JSON.stringify({
+        decision: decision.toUpperCase(),
+        ...(rejectionReason ? { rejectionReason } : {}),
+      }),
+    }),
+  submitPurchaseOrder: (poId: string, body?: unknown) =>
+    apiRequest<{ purchaseOrder: unknown }>(`/purchases/orders/${poId}/submit`, {
+      method: 'PATCH',
+      body: JSON.stringify(body ?? {}),
+    }),
+  decidePurchaseOrder: (poId: string, decision: 'APPROVED' | 'REJECTED', rejectionReason?: string) =>
+    apiRequest<{ purchaseOrder: unknown }>(`/purchases/orders/${poId}/decision`, {
+      method: 'POST',
+      body: JSON.stringify({ decision, ...(rejectionReason ? { rejectionReason } : {}) }),
+    }),
+  verifyPoPrintable: (poId: string) =>
+    apiRequest<{ purchaseOrder: unknown }>(`/purchases/orders/${poId}/printable`),
+  sendPoToSupplier: (poId: string, channel: 'WhatsApp' | 'Email' | 'Printed Hand-off') =>
+    apiRequest<{ purchaseOrder: unknown }>(`/purchases/orders/${poId}/send-to-supplier`, {
+      method: 'POST',
+      body: JSON.stringify({ channel }),
+    }),
+  uploadSupplierInvoice: (poId: string, body: unknown) =>
+    apiRequest<{ invoice: unknown }>(`/purchases/orders/${poId}/invoices`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  submitSupplierInvoice: (invoiceId: string) =>
+    apiRequest<{ invoice: unknown }>(`/purchases/invoices/${invoiceId}/submit`, {
+      method: 'PATCH',
+    }),
+  decideSupplierInvoice: (
+    invoiceId: string,
+    decision: 'APPROVED' | 'REJECTED',
+    rejectionReason?: string
+  ) =>
+    apiRequest<{ invoice: unknown }>(`/purchases/invoices/${invoiceId}/decision`, {
+      method: 'POST',
+      body: JSON.stringify({ decision, ...(rejectionReason ? { rejectionReason } : {}) }),
+    }),
+  getInvoiceAttachmentUrl: (invoiceId: string) =>
+    `${API_BASE}/purchases/invoices/${invoiceId}/file`,
+  createRequisition: (body: unknown) =>
+    apiRequest<{ requisition: unknown }>('/store/requisitions', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  submitRequisition: (requisitionId: string) =>
+    apiRequest<{ requisition: unknown }>(`/store/requisitions/${requisitionId}/submit`, {
+      method: 'PATCH',
+    }),
+  decideRequisition: (requisitionId: string, decision: 'APPROVED' | 'REJECTED', rejectionReason?: string) =>
+    apiRequest<{ requisition: unknown }>(`/store/requisitions/${requisitionId}/decision`, {
+      method: 'POST',
+      body: JSON.stringify({ decision, ...(rejectionReason ? { rejectionReason } : {}) }),
+    }),
+  issueToProduction: (body: unknown) =>
+    apiRequest<{ movement: unknown }>('/store/movements/issue-to-production', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  sendFromProduction: (body: unknown) =>
+    apiRequest<{ movement: unknown }>('/store/movements/from-production', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  receiveStoreMovement: (movementId: string, body?: { toColdRoomId?: string; notes?: string }) =>
+    apiRequest<{ movement: unknown; batch?: unknown }>(`/store/movements/${movementId}/receive`, {
+      method: 'POST',
+      body: JSON.stringify(body ?? {}),
+    }),
+  rejectStoreMovement: (movementId: string, rejectionReason: string) =>
+    apiRequest<{ movement: unknown }>(`/store/movements/${movementId}/reject`, {
+      method: 'POST',
+      body: JSON.stringify({ rejectionReason }),
+    }),
+  markNotificationRead: (notificationId: string) =>
+    apiRequest(`/store/notifications/${notificationId}/read`, { method: 'POST' }),
+  markAllNotificationsRead: () =>
+    apiRequest('/store/notifications/read-all', { method: 'POST' }),
+  paySupplierInvoice: (
+    invoiceId: string,
+    body: {
+      cashAccountId: string;
+      paymentMethod: 'BANK' | 'MPESA' | 'CASH';
+      paymentReference: string;
+      note?: string;
+    }
+  ) =>
+    apiRequest<{ invoice: unknown }>(`/purchases/invoices/${invoiceId}/pay`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  recordCashTransaction: (body: unknown) =>
+    apiRequest<{ cashTransaction: unknown }>('/finance/cash-transactions', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  submitCashTransaction: (
+    id: string,
+    body?: {
+      amountKes?: number;
+      cashAccountId?: string;
+      description?: string;
+      referenceCode?: string;
+      counterparty?: string;
+    }
+  ) =>
+    apiRequest<{ cashTransaction: unknown }>(`/finance/cash-transactions/${id}/submit`, {
+      method: 'PATCH',
+      body: JSON.stringify(body ?? {}),
+    }),
+  decideCashTransaction: (id: string, decision: 'APPROVED' | 'REJECTED', rejectionReason?: string) =>
+    apiRequest<{ cashTransaction: unknown }>(`/finance/cash-transactions/${id}/decision`, {
+      method: 'POST',
+      body: JSON.stringify({ decision, ...(rejectionReason ? { rejectionReason } : {}) }),
+    }),
+  recordClientDebt: (
+    customerId: string,
+    body: {
+      branchId: string;
+      referenceCode: string;
+      description: string;
+      amountKes: number;
+      dueDate: string;
+    }
+  ) =>
+    apiRequest<{ debt: unknown; newBalanceKes: number }>(`/finance/customers/${customerId}/debts`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  settleClientDebt: (
+    customerId: string,
+    debtId: string,
+    body: {
+      amountKes: number;
+      cashAccountId?: string;
+      method: 'BANK' | 'MPESA' | 'CASH';
+      referenceCode: string;
+      note?: string;
+    }
+  ) =>
+    apiRequest<{ debt: unknown; payment: unknown }>(
+      `/finance/customers/${customerId}/debts/${debtId}/settle`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }
+    ),
+  fetchCustomerStatement: (customerId: string, fromDate?: string, toDate?: string) => {
+    const q = new URLSearchParams();
+    if (fromDate) q.set('from', fromDate);
+    if (toDate) q.set('to', toDate);
+    const qs = q.toString();
+    return apiRequest<CustomerStatementReport>(
+      `/finance/customers/${customerId}/statement${qs ? `?${qs}` : ''}`
+    );
+  },
+  logCustomerReminder: (customerId: string, channel: 'WHATSAPP' | 'PDF_DOWNLOAD', note?: string) =>
+    apiRequest(`/finance/customers/${customerId}/reminder`, {
+      method: 'POST',
+      body: JSON.stringify({ channel, ...(note ? { note } : {}) }),
+    }),
+  fetchCashFlowStatement: (fromDate?: string, toDate?: string) => {
+    const q = new URLSearchParams();
+    if (fromDate) q.set('from', fromDate);
+    if (toDate) q.set('to', toDate);
+    const qs = q.toString();
+    return apiRequest<CashFlowStatementReport>(`/finance/cash-flow${qs ? `?${qs}` : ''}`);
+  },
+  recordButcheryDailySale: (body: unknown) =>
+    apiRequest<{ butcherySale: unknown }>('/finance/butchery-sales', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  submitButcheryDailySale: (
+    id: string,
+    body?: {
+      cashKes?: number;
+      mpesaKes?: number;
+      bankKes?: number;
+      creditKes?: number;
+      totalKgSold?: number;
+      receiptsCount?: number;
+      cashAccountId?: string;
+      notes?: string;
+    }
+  ) =>
+    apiRequest<{ butcherySale: unknown }>(`/finance/butchery-sales/${id}/submit`, {
+      method: 'PATCH',
+      body: JSON.stringify(body ?? {}),
+    }),
+  decideButcheryDailySale: (id: string, decision: 'APPROVED' | 'REJECTED', rejectionReason?: string) =>
+    apiRequest<{ butcherySale: unknown }>(`/finance/butchery-sales/${id}/decision`, {
+      method: 'POST',
+      body: JSON.stringify({ decision, ...(rejectionReason ? { rejectionReason } : {}) }),
     }),
 };
 

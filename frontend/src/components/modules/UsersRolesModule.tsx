@@ -236,10 +236,11 @@ export function UsersRolesModule() {
               >
                 <th className="py-3 px-4">Role</th>
                 <th className="py-3 px-4 text-center">View Profit</th>
-                <th className="py-3 px-4 text-center">Edit Stock/Orders</th>
-                <th className="py-3 px-4 text-center">Suppliers/PO/GRN</th>
-                <th className="py-3 px-4 text-center">Approve PO &gt;250k</th>
-                <th className="py-3 px-4 text-center">Credit Overrides</th>
+                <th className="py-3 px-4 text-center">Store / Intake</th>
+                <th className="py-3 px-4 text-center">Production</th>
+                <th className="py-3 px-4 text-center">Orders &amp; Stock</th>
+                <th className="py-3 px-4 text-center">Procurement</th>
+                <th className="py-3 px-4 text-center">Approve LPO / Payment</th>
                 <th className="py-3 px-4 text-center">Wastage &gt;15 kg</th>
               </tr>
             </thead>
@@ -249,10 +250,11 @@ export function UsersRolesModule() {
                   <td className="py-3 px-4 font-semibold">{r.label}</td>
                   {[
                     r.canViewCompanyProfit,
+                    Boolean(r.canManageStore),
+                    Boolean(r.canManageProduction),
                     r.canEditStockAndOrders,
                     Boolean(r.canEditPurchases),
-                    r.canApprovePOOver250k,
-                    r.canApproveCreditOverride,
+                    Boolean(r.canApproveLpoAndPayment ?? r.canApprovePOOver250k),
                     r.canApproveWastageOver15kg,
                   ].map((allowed, idx) => (
                     <td key={idx} className="py-3 px-4 text-center">

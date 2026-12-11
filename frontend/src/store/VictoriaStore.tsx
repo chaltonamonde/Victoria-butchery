@@ -31,9 +31,15 @@ import {
   type AddStaffUserInput,
   type AddSupplierInput,
   type AssignDispatchInput,
+  type CreateButcheryDailySaleInput,
+  type CreateCashTxInput,
+  type CreateClientDebtInput,
   type CreateOrderInput,
   type CreatePOInput,
+  type CreateRequisitionInput,
+  type IssueToProductionInput,
   type MatchMpesaC2bInput,
+  type PaySupplierInvoiceInput,
   type PaySupplierInput,
   type QuickSaleInput,
   type ReconcileBatchInput,
@@ -44,16 +50,24 @@ import {
   type RecordProcessingInput,
   type RecordWastageInput,
   type SaveOrderGuideInput,
+  type SendFromProductionInput,
   type SendStkPushInput,
+  type SettleClientDebtInput,
   type SimulateMpesaC2bInput,
+  type SubmitPOInput,
   type UpdateColdRoomInput,
   type UpdateProductPricesInput,
+  type UploadSupplierInvoiceInput,
   type VictoriaStoreContextValue,
 } from './storeContext';
 import {
   INITIAL_APPROVALS,
   INITIAL_AUDIT_LOG,
   INITIAL_BRANCHES,
+  INITIAL_BUTCHERY_DAILY_SALES,
+  INITIAL_CASH_ACCOUNTS,
+  INITIAL_CASH_TRANSACTIONS,
+  INITIAL_CLIENT_DEBTS,
   INITIAL_COLD_ROOMS,
   INITIAL_COLD_ROOM_READINGS,
   INITIAL_CUSTOMERS,
@@ -67,20 +81,31 @@ import {
   INITIAL_PROCESSING_RUNS,
   INITIAL_PRODUCTS,
   INITIAL_PURCHASE_ORDERS,
+  INITIAL_ROLE_NOTIFICATIONS,
   INITIAL_STOCK_BATCHES,
+  INITIAL_STOCK_REQUISITIONS,
+  INITIAL_STORE_MOVEMENTS,
   INITIAL_SUPPLIERS,
+  INITIAL_SUPPLIER_INVOICES,
   INITIAL_USERS,
   INITIAL_WASTAGE_ADJUSTMENTS,
   ROLE_DEFINITIONS,
 } from '../data/seedData';
 import type {
+  AccountCashSummary,
   ApprovalRequest,
   AuditEntry,
   Branch,
+  ButcheryDailySale,
+  CashAccount,
+  CashFlowStatementReport,
+  CashTransaction,
+  ClientDebt,
   ColdRoom,
   ColdRoomReading,
   Customer,
   CustomerOrderGuideItem,
+  CustomerStatementReport,
   CustomerTier,
   DeliveryDispatch,
   DeliveryStatus,
@@ -102,9 +127,13 @@ import type {
   PurchaseOrder,
   PurchaseOrderItem,
   RoleId,
+  RoleNotification,
   StaffUser,
   StockBatch,
+  StockRequisition,
+  StoreMovement,
   Supplier,
+  SupplierInvoice,
   ThemeMode,
   ToastItem,
   WastageAdjustment,
@@ -218,6 +247,31 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
   const [coldRoomReadings, setColdRoomReadings] = useState<ColdRoomReading[]>(
     IS_DEMO_MODE_ALLOWED ? INITIAL_COLD_ROOM_READINGS : []
   );
+  const [stockRequisitions, setStockRequisitions] = useState<StockRequisition[]>(
+    IS_DEMO_MODE_ALLOWED ? INITIAL_STOCK_REQUISITIONS : []
+  );
+  const [storeMovements, setStoreMovements] = useState<StoreMovement[]>(
+    IS_DEMO_MODE_ALLOWED ? INITIAL_STORE_MOVEMENTS : []
+  );
+  const [notifications, setNotifications] = useState<RoleNotification[]>(
+    IS_DEMO_MODE_ALLOWED ? INITIAL_ROLE_NOTIFICATIONS : []
+  );
+  const [cashAccounts, setCashAccounts] = useState<CashAccount[]>(
+    IS_DEMO_MODE_ALLOWED ? INITIAL_CASH_ACCOUNTS : []
+  );
+  const [cashSummaryServer, setCashSummaryServer] = useState<AccountCashSummary | null>(null);
+  const [supplierInvoices, setSupplierInvoices] = useState<SupplierInvoice[]>(
+    IS_DEMO_MODE_ALLOWED ? INITIAL_SUPPLIER_INVOICES : []
+  );
+  const [cashTransactions, setCashTransactions] = useState<CashTransaction[]>(
+    IS_DEMO_MODE_ALLOWED ? INITIAL_CASH_TRANSACTIONS : []
+  );
+  const [clientDebts, setClientDebts] = useState<ClientDebt[]>(
+    IS_DEMO_MODE_ALLOWED ? INITIAL_CLIENT_DEBTS : []
+  );
+  const [butcheryDailySales, setButcheryDailySales] = useState<ButcheryDailySale[]>(
+    IS_DEMO_MODE_ALLOWED ? INITIAL_BUTCHERY_DAILY_SALES : []
+  );
   const [pnlSummary, setPnlSummary] = useState<PnlSummaryReport | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [activeDocument, setActiveDocument] = useState<PrintableDocument | null>(null);
@@ -277,6 +331,15 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
     setAuditLog(data.auditLog);
     setOrderGuideItems(data.orderGuideItems);
     setColdRoomReadings(data.coldRoomReadings);
+    setStockRequisitions(data.stockRequisitions ?? []);
+    setStoreMovements(data.storeMovements ?? []);
+    setNotifications(data.notifications ?? []);
+    setCashAccounts(data.cashAccounts ?? []);
+    setCashSummaryServer(data.cashSummary ?? null);
+    setSupplierInvoices(data.supplierInvoices ?? []);
+    setCashTransactions(data.cashTransactions ?? []);
+    setClientDebts(data.clientDebts ?? []);
+    setButcheryDailySales(data.butcheryDailySales ?? []);
   }, []);
 
   const setRole = useCallback(
@@ -365,7 +428,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
   const createOrder = useCallback(
     (input: CreateOrderInput): ActionResult => {
       if (!roleMeta.canEditStockAndOrders && role !== 'cashier') {
-        return { ok: false, message: 'Finance Manager role has read-only access to order creation.' };
+        return { ok: false, message: 'Finance & Accounts role has read-only access to order creation.' };
       }
 
       const customer = customers.find((c) => c.id === input.customerId);
@@ -539,7 +602,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       if (order.status === 'pending_credit_override') {
         return {
           ok: false,
-          message: 'Blocked: Finance Manager must approve credit override before releasing.',
+          message: 'Blocked: Finance & Accounts must approve credit override before releasing.',
         };
       }
 
@@ -704,7 +767,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
 
   const recordProcessingRun = useCallback(
     (input: RecordProcessingInput): ActionResult => {
-      if (!roleMeta.canEditStockAndOrders) {
+      if (!roleMeta.canEditStockAndOrders && !roleMeta.canManageProduction) {
         return { ok: false, message: 'This role cannot execute processing runs.' };
       }
       const batch = stockBatches.find((b) => b.id === input.inputBatchId);
@@ -758,6 +821,9 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       });
 
       const runCode = `CUT-NKR-${String(1208 + processingRuns.length)}`;
+      const targetRoomId = input.targetColdRoomId ?? batch.coldRoomId;
+      const outputStage: 'STORE' | 'PRODUCTION' =
+        role === 'production' || input.keepInProduction ? 'PRODUCTION' : 'STORE';
 
       // Deduct raw batch and add new processed cut batches
       setStockBatches((prev) => {
@@ -771,14 +837,15 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
           batchCode: `PRC-${runCode.slice(-4)}-${i + 1}`,
           productId: line.productId,
           branchId: 'br-nakuru-hq',
-          coldRoomId: input.targetColdRoomId,
+          coldRoomId: targetRoomId,
           initialKg: line.outputWeightKg,
           remainingKg: line.outputWeightKg,
           reservedKg: 0,
           unitCostPerKg: line.allocatedCostPerKg,
-          receivedDate: '2026-12-07',
-          expiryDate: '2026-12-16',
+          receivedDate: new Date().toISOString().slice(0, 10),
+          expiryDate: batch.expiryDate,
           sourceType: 'processing',
+          locationStage: outputStage,
           qualityGrade: batch.qualityGrade,
         }));
         return [...newBatches, ...updated];
@@ -789,7 +856,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         runCode,
         createdAt: new Date().toISOString(),
         operator: roleMeta.userName,
-        coldRoomId: input.targetColdRoomId,
+        coldRoomId: targetRoomId,
         inputBatchId: batch.id,
         inputProductId: batch.productId,
         inputWeightKg: input.inputWeightKg,
@@ -821,7 +888,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
 
       return { ok: true, message: `${runCode} recorded.` };
     },
-    [appendAudit, processingRuns.length, products, pushToast, roleMeta, stockBatches]
+    [appendAudit, processingRuns.length, products, pushToast, role, roleMeta, stockBatches]
   );
 
   const createPurchaseOrder = useCallback(
@@ -846,79 +913,150 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       }
 
       const totalKes = validItems.reduce((s, i) => s + i.lineTotalKes, 0);
-      const needsFinance = totalKes > 250000;
+
+      let linkedReq: StockRequisition | undefined;
+      if (input.requisitionId) {
+        linkedReq = stockRequisitions.find((r) => r.id === input.requisitionId);
+        if (!linkedReq) {
+          return { ok: false, message: 'Referenced store requisition not found.' };
+        }
+        if (linkedReq.status !== 'approved') {
+          return {
+            ok: false,
+            message: `Requisition ${linkedReq.reqNumber} must be approved before converting to an LPO.`,
+          };
+        }
+      }
+
+      if (!input.saveAsDraft && cashAccounts.length > 0) {
+        const totalCashKes = cashAccounts.reduce((s, a) => s + a.balanceKes, 0);
+        const committedPendingKes = purchaseOrders
+          .filter((po) => po.status !== 'rejected' && po.docStatus !== 'rejected')
+          .reduce((sum, po) => {
+            const settled = supplierInvoices
+              .filter(
+                (inv) =>
+                  inv.poId === po.id && (inv.status === 'completed' || Boolean(inv.paidAt))
+              )
+              .reduce((s, inv) => s + inv.amountKes, 0);
+            return sum + Math.max(0, po.totalKes - settled);
+          }, 0);
+        const availableForLpoKes = totalCashKes - committedPendingKes;
+        if (totalKes > availableForLpoKes) {
+          return {
+            ok: false,
+            message: `LPO value (${formatKes(totalKes)}) exceeds available uncommitted cash (${formatKes(availableForLpoKes)}).`,
+          };
+        }
+      }
+
       const poNumber = `VB-PO-2026-${String(195 + purchaseOrders.length).padStart(4, '0')}`;
       const poId = makeId('po');
+      const now = new Date().toISOString();
+      const saveAsDraft = Boolean(input.saveAsDraft);
 
       const newPo: PurchaseOrder = {
         id: poId,
         poNumber,
         supplierId: supplier.id,
         destinationBranchId: input.destinationBranchId,
-        createdAt: new Date().toISOString(),
+        createdAt: now,
         expectedDate: input.expectedDate,
         createdBy: roleMeta.userName,
-        status: needsFinance ? 'pending_finance_approval' : 'approved',
+        status: 'pending_finance_approval',
+        docStatus: saveAsDraft ? 'draft' : 'pending',
+        requisitionId: input.requisitionId ?? null,
+        submittedAt: saveAsDraft ? null : now,
         items: validItems,
         totalKes,
-        approvedBy: needsFinance ? undefined : 'Auto-approved (<= KSh 250k)',
         notes: input.notes,
       };
 
       setPurchaseOrders((prev) => [newPo, ...prev]);
 
-      if (needsFinance) {
+      if (linkedReq) {
+        setStockRequisitions((prev) =>
+          prev.map((r) =>
+            r.id === linkedReq!.id ? { ...r, status: 'completed', updatedAt: now } : r
+          )
+        );
+      }
+
+      if (!saveAsDraft) {
         setApprovals((prev) => [
           {
             id: makeId('apr'),
             type: 'po_over_250k',
-            title: `Approve PO ${poNumber} — ${supplier.name}`,
-            subtitle: `Total exceeds KSh 250,000 Finance approval limit`,
+            title: `Approve LPO ${poNumber} — ${supplier.name}`,
+            subtitle: 'Submitted by Procurement for Finance & Accounts approval (Backup: CEO / Manager)',
             metricBadge: formatKes(totalKes),
             requestedBy: roleMeta.userName,
-            requestedAt: new Date().toISOString(),
+            requestedAt: now,
             requiredRole: 'finance',
             status: 'pending',
             referenceId: poId,
           },
           ...prev,
         ]);
+        setNotifications((prev) => [
+          {
+            id: makeId('ntf'),
+            targetRole: 'finance',
+            title: `New LPO ${poNumber} Pending Approval`,
+            message: `${roleMeta.userName} submitted ${poNumber} for ${supplier.name} (${formatKes(totalKes)}).`,
+            module: 'purchases',
+            referenceType: 'purchase_order',
+            referenceId: poId,
+            isRead: false,
+            createdAt: now,
+          },
+          ...prev,
+        ]);
         appendAudit({
           module: 'purchases',
           action: 'PO_APPROVAL_REQUESTED',
-          summary: `Created ${poNumber} (${formatKes(totalKes)}) with ${supplier.name}; routed to Finance Manager.`,
-          oldValue: 'Draft',
-          newValue: 'Pending Finance (>KSh 250k)',
+          summary: `Submitted ${poNumber} (${formatKes(totalKes)}) with ${supplier.name} to Finance & Accounts.`,
+          oldValue: linkedReq ? `Requisition ${linkedReq.reqNumber}` : 'Draft',
+          newValue: 'Pending Finance Approval',
         });
         pushToast({
           tone: 'warning',
-          title: `${poNumber} Routed to Finance Manager`,
-          description: `Amount ${formatKes(totalKes)} exceeds the KSh 250,000 approval limit.`,
+          title: `${poNumber} Submitted to Finance & Accounts`,
+          description: `All LPOs require Finance approval (${formatKes(totalKes)}). Backup: CEO / Manager.`,
         });
       } else {
         appendAudit({
           module: 'purchases',
-          action: 'PO_CREATED_APPROVED',
-          summary: `Created & auto-approved ${poNumber} (${formatKes(totalKes)}) with ${supplier.name}.`,
-          oldValue: 'Draft',
-          newValue: 'Approved for Delivery',
+          action: 'PO_DRAFT_SAVED',
+          summary: `Saved draft ${poNumber} (${formatKes(totalKes)}) for ${supplier.name}.`,
+          oldValue: 'New',
+          newValue: 'Draft',
         });
         pushToast({
-          tone: 'success',
-          title: `${poNumber} Approved & Issued`,
-          description: `Ready for GRN cold-room intake (${formatKes(totalKes)}).`,
+          tone: 'info',
+          title: `${poNumber} Saved as Draft`,
+          description: `Review quantities and submit to Finance & Accounts when ready.`,
         });
       }
 
-      return { ok: true, message: `${poNumber} created.` };
+      return { ok: true, message: `${poNumber} saved.` };
     },
-    [appendAudit, purchaseOrders.length, pushToast, roleMeta, suppliers]
+    [
+      appendAudit,
+      cashAccounts,
+      purchaseOrders,
+      pushToast,
+      roleMeta,
+      stockRequisitions,
+      supplierInvoices,
+      suppliers,
+    ]
   );
 
   const recordGoodsReceived = useCallback(
     (input: RecordGRNInput): ActionResult => {
-      if (!(roleMeta.canEditPurchases ?? roleMeta.canEditStockAndOrders)) {
-        return { ok: false, message: 'This role cannot record Goods Received Notes.' };
+      if (!(roleMeta.canReceiveSupplierStock ?? roleMeta.canEditStockAndOrders)) {
+        return { ok: false, message: 'Only Store Officer, Manager, or CEO can receive supplier deliveries.' };
       }
       const po = purchaseOrders.find((p) => p.id === input.poId);
       if (!po) return { ok: false, message: 'Purchase Order not found.' };
@@ -965,6 +1103,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
           receivedDate: new Date().toISOString().slice(0, 10),
           expiryDate: input.expiryDate,
           sourceType: 'grn',
+          locationStage: 'STORE',
           qualityGrade: input.qualityGrade,
         },
         ...prev,
@@ -985,6 +1124,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
             ? {
                 ...p,
                 status: nextPoStatus,
+                docStatus: allLinesComplete ? 'completed' : (p.docStatus ?? 'approved'),
                 items: p.items.map((item) =>
                   item === mainItem ? { ...item, receivedKg: nextReceivedKg } : item
                 ),
@@ -1012,6 +1152,44 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       };
       setGrns((prev) => [newGrn, ...prev]);
 
+      setStoreMovements((prev) => [
+        {
+          id: makeId('mov'),
+          movementCode: `VB-MOV-2026-${String(102 + prev.length).padStart(4, '0')}`,
+          movementType: 'SUPPLIER_TO_STORE',
+          status: 'completed',
+          productId: mainItem.productId,
+          toColdRoomId: input.coldRoomId,
+          targetBranchId: po.destinationBranchId,
+          poId: po.id,
+          grnId: newGrn.id,
+          quantityKg: input.receivedWeightKg,
+          unitCostPerKg: unitCost,
+          notes: `Received against ${po.poNumber} from ${supplier?.name ?? 'Supplier'}`,
+          createdById: role,
+          createdByName: roleMeta.userName,
+          receivedByName: roleMeta.userName,
+          receivedAt: new Date().toISOString(),
+          createdAt: new Date().toISOString(),
+        },
+        ...prev,
+      ]);
+
+      setNotifications((prev) => [
+        {
+          id: makeId('ntf'),
+          targetRole: 'procurement',
+          title: `Supplier Delivery Received (${grnNumber})`,
+          message: `${roleMeta.userName} checked in ${formatKg(input.receivedWeightKg)} against ${po.poNumber}.`,
+          module: 'purchases',
+          referenceType: 'grn',
+          referenceId: newGrn.id,
+          isRead: false,
+          createdAt: new Date().toISOString(),
+        },
+        ...prev,
+      ]);
+
       appendAudit({
         module: 'purchases',
         action: 'GRN_RECEIVED_STOCKED',
@@ -1030,29 +1208,49 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
 
       return { ok: true, message: `${grnNumber} completed.` };
     },
-    [appendAudit, grns.length, purchaseOrders, pushToast, roleMeta, suppliers]
+    [appendAudit, grns.length, purchaseOrders, pushToast, role, roleMeta, suppliers]
   );
 
   const resolveApproval = useCallback(
-    (approvalId: string, decision: 'approved' | 'rejected'): ActionResult => {
+    (
+      approvalId: string,
+      decision: 'approved' | 'rejected',
+      rejectionReason?: string
+    ): ActionResult => {
       const req = approvals.find((a) => a.id === approvalId);
       if (!req || req.status !== 'pending') {
         return { ok: false, message: 'Approval request already handled.' };
       }
 
-      if (req.requiredRole === 'finance' && !roleMeta.canApprovePOOver250k && role !== 'admin') {
-        return { ok: false, message: 'Only Finance Manager or Admin can decide this request.' };
+      const canDecideLpo =
+        req.type === 'po_over_250k' &&
+        (Boolean(roleMeta.canApproveLpoAndPayment) ||
+          roleMeta.canApprovePOOver250k ||
+          role === 'admin' ||
+          role === 'ops');
+
+      if (req.requiredRole === 'finance' && !canDecideLpo && !roleMeta.canApprovePOOver250k && role !== 'admin') {
+        return {
+          ok: false,
+          message: 'Only Finance & Accounts (or CEO / Manager backup) can decide this request.',
+        };
+      }
+      if (req.type === 'po_over_250k' && decision === 'rejected' && (!rejectionReason || rejectionReason.trim().length < 3)) {
+        return {
+          ok: false,
+          message: 'Please provide a rejection reason (at least 3 characters) to return the LPO.',
+        };
       }
       if (req.type === 'wastage_over_15kg' && !roleMeta.canApproveWastageOver15kg && role !== 'admin') {
         return {
           ok: false,
-          message: 'Only Finance Manager or Admin can decide wastage > 15 kg.',
+          message: 'Only Finance & Accounts or Admin can decide wastage > 15 kg.',
         };
       }
       if (req.type === 'stock_reconcile_gain' && !roleMeta.canEditFinance) {
         return {
           ok: false,
-          message: 'Only Finance Manager or Admin can approve upward stock reconciliation gains.',
+          message: 'Only Finance & Accounts or Admin can approve upward stock reconciliation gains.',
         };
       }
       if (req.requiredRole === 'ops' && !roleMeta.canEditStockAndOrders && role !== 'admin') {
@@ -1061,6 +1259,10 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
           message: 'Only Operations Manager or Admin can decide this item.',
         };
       }
+
+      const now = new Date().toISOString();
+      const backupTag = role === 'admin' || role === 'ops' ? ' [Backup Approver]' : '';
+      const cleanReason = rejectionReason?.trim() || 'Returned by approver for revision';
 
       setApprovals((prev) =>
         prev.map((a) => (a.id === approvalId ? { ...a, status: decision } : a))
@@ -1073,11 +1275,38 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
               ? {
                   ...po,
                   status: decision === 'approved' ? 'approved' : 'rejected',
-                  approvedBy: roleMeta.userName,
+                  docStatus: decision === 'approved' ? 'approved' : 'rejected',
+                  approvedBy:
+                    decision === 'approved'
+                      ? `${roleMeta.userName}${backupTag}`
+                      : undefined,
+                  reviewedByName: `${roleMeta.userName}${backupTag}`,
+                  reviewedAt: now,
+                  rejectionReason: decision === 'rejected' ? cleanReason : null,
                 }
               : po
           )
         );
+        setNotifications((prev) => [
+          {
+            id: makeId('ntf'),
+            targetRole: 'procurement',
+            title:
+              decision === 'approved'
+                ? `${req.title} Approved`
+                : `${req.title} Rejected`,
+            message:
+              decision === 'approved'
+                ? `Approved by ${roleMeta.userName}${backupTag}. Ready to print & send to supplier.`
+                : `Returned by ${roleMeta.userName}${backupTag}: ${cleanReason}`,
+            module: 'purchases',
+            referenceType: 'purchase_order',
+            referenceId: req.referenceId,
+            isRead: false,
+            createdAt: now,
+          },
+          ...prev,
+        ]);
       } else if (req.type === 'credit_override') {
         setOrders((prev) =>
           prev.map((ord) =>
@@ -1320,7 +1549,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
   const recordPayment = useCallback(
     (input: RecordPaymentInput): ActionResult => {
       if (role !== 'cashier' && role !== 'finance' && role !== 'admin') {
-        return { ok: false, message: 'Only Cashier, Finance Manager, or Admin can record payments.' };
+        return { ok: false, message: 'Only Cashier, Finance & Accounts, or Admin can record payments.' };
       }
       const customer = customers.find((c) => c.id === input.customerId);
       if (!customer) return { ok: false, message: 'Select a valid customer.' };
@@ -1516,7 +1745,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       if (role === 'cashier' || role === 'ops' || role === 'procurement') {
         return {
           ok: false,
-          message: 'Cashier & Ops roles cannot edit customer credit limits. Only Finance Manager or Admin can update credit limits.',
+          message: 'Cashier & Ops roles cannot edit customer credit limits. Only Finance & Accounts or Admin can update credit limits.',
         };
       }
       const customer = customers.find((c) => c.id === customerId);
@@ -1598,7 +1827,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       if (!roleMeta.canEditFinance) {
         return {
           ok: false,
-          message: 'Only Owner / Admin or Finance Manager can create catalog cuts.',
+          message: 'Only Owner / Admin or Finance & Accounts can create catalog cuts.',
         };
       }
       const sku = input.sku.trim().toUpperCase();
@@ -1663,7 +1892,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       if (!roleMeta.canEditFinance) {
         return {
           ok: false,
-          message: 'Only Owner / Admin or Finance Manager can edit costs or tier pricing.',
+          message: 'Only Owner / Admin or Finance & Accounts can edit costs or tier pricing.',
         };
       }
       const target = products.find((p) => p.id === input.productId);
@@ -1766,7 +1995,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       if (!roleMeta.canEditFinance) {
         return {
           ok: false,
-          message: 'Only Owner / Admin or Finance Manager can settle supplier payables.',
+          message: 'Only Owner / Admin or Finance & Accounts can settle supplier payables.',
         };
       }
       const target = suppliers.find((s) => s.id === input.supplierId);
@@ -2018,7 +2247,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
   const recordExpense = useCallback(
     (input: RecordExpenseInput): ActionResult => {
       if (!roleMeta.canEditFinance) {
-        return { ok: false, message: 'Only Finance Manager or Admin can log company expenses.' };
+        return { ok: false, message: 'Only Finance & Accounts or Admin can log company expenses.' };
       }
       if (input.amountKes <= 0 || !input.description.trim()) {
         return { ok: false, message: 'Enter valid expense description and amount.' };
@@ -2141,6 +2370,15 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
     setAuditLog(IS_DEMO_MODE_ALLOWED ? INITIAL_AUDIT_LOG : []);
     setOrderGuideItems(IS_DEMO_MODE_ALLOWED ? INITIAL_ORDER_GUIDES : []);
     setColdRoomReadings(IS_DEMO_MODE_ALLOWED ? INITIAL_COLD_ROOM_READINGS : []);
+    setStockRequisitions(IS_DEMO_MODE_ALLOWED ? INITIAL_STOCK_REQUISITIONS : []);
+    setStoreMovements(IS_DEMO_MODE_ALLOWED ? INITIAL_STORE_MOVEMENTS : []);
+    setNotifications(IS_DEMO_MODE_ALLOWED ? INITIAL_ROLE_NOTIFICATIONS : []);
+    setCashAccounts(IS_DEMO_MODE_ALLOWED ? INITIAL_CASH_ACCOUNTS : []);
+    setCashSummaryServer(null);
+    setSupplierInvoices(IS_DEMO_MODE_ALLOWED ? INITIAL_SUPPLIER_INVOICES : []);
+    setCashTransactions(IS_DEMO_MODE_ALLOWED ? INITIAL_CASH_TRANSACTIONS : []);
+    setClientDebts(IS_DEMO_MODE_ALLOWED ? INITIAL_CLIENT_DEBTS : []);
+    setButcheryDailySales(IS_DEMO_MODE_ALLOWED ? INITIAL_BUTCHERY_DAILY_SALES : []);
     setPnlSummary(null);
     setActiveDocument(null);
     setRoleState('ops');
@@ -2184,6 +2422,15 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         setAuditLog([]);
         setOrderGuideItems([]);
         setColdRoomReadings([]);
+        setStockRequisitions([]);
+        setStoreMovements([]);
+        setNotifications([]);
+        setCashAccounts([]);
+        setCashSummaryServer(null);
+        setSupplierInvoices([]);
+        setCashTransactions([]);
+        setClientDebts([]);
+        setButcheryDailySales([]);
         setPnlSummary(null);
       }
       setLiveUser(res.user);
@@ -2254,6 +2501,15 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
     setAuditLog(INITIAL_AUDIT_LOG);
     setOrderGuideItems(INITIAL_ORDER_GUIDES);
     setColdRoomReadings(INITIAL_COLD_ROOM_READINGS);
+    setStockRequisitions(INITIAL_STOCK_REQUISITIONS);
+    setStoreMovements(INITIAL_STORE_MOVEMENTS);
+    setNotifications(INITIAL_ROLE_NOTIFICATIONS);
+    setCashAccounts(INITIAL_CASH_ACCOUNTS);
+    setCashSummaryServer(null);
+    setSupplierInvoices(INITIAL_SUPPLIER_INVOICES);
+    setCashTransactions(INITIAL_CASH_TRANSACTIONS);
+    setClientDebts(INITIAL_CLIENT_DEBTS);
+    setButcheryDailySales(INITIAL_BUTCHERY_DAILY_SALES);
     setActiveDocument(null);
     pushToast({
       tone: 'info',
@@ -2690,7 +2946,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
   const sendMpesaStkPushDemo = useCallback(
     (input: SendStkPushInput): ActionResult => {
       if (role !== 'cashier' && role !== 'finance' && role !== 'admin') {
-        return { ok: false, message: 'Only Cashier, Finance Manager, or Admin can send STK Push.' };
+        return { ok: false, message: 'Only Cashier, Finance & Accounts, or Admin can send STK Push.' };
       }
       const customer = customers.find((c) => c.id === input.customerId);
       if (!customer) return { ok: false, message: 'Select a valid customer.' };
@@ -3060,6 +3316,2142 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
     [appendAudit, customers, pushToast, roleMeta.canEditFinance, roleMeta.canEditStockAndOrders]
   );
 
+  const createRequisitionDemo = useCallback(
+    (input: CreateRequisitionInput): ActionResult => {
+      if (!roleMeta.canManageStore && !roleMeta.canEditStockAndOrders) {
+        return { ok: false, message: 'Only Store Officer, Manager, or CEO can raise requisitions.' };
+      }
+      const validLines = input.items.filter((i) => i.productId && i.requestedKg > 0);
+      if (validLines.length === 0) {
+        return { ok: false, message: 'Add at least one item with requested weight > 0 kg.' };
+      }
+      const reqId = makeId('req');
+      const reqNumber = `VB-REQ-2026-${String(102 + stockRequisitions.length).padStart(4, '0')}`;
+      const now = new Date().toISOString();
+      const newReq: StockRequisition = {
+        id: reqId,
+        reqNumber,
+        status: input.submitNow ? 'pending' : 'draft',
+        title: input.title.trim(),
+        notes: input.notes?.trim() || undefined,
+        targetBranchId: input.targetBranchId,
+        requestedById: role,
+        requestedByName: roleMeta.userName,
+        submittedAt: input.submitNow ? now : undefined,
+        createdAt: now,
+        updatedAt: now,
+        items: validLines.map((line) => {
+          const freeKg = stockBatches
+            .filter((b) => b.productId === line.productId && b.locationStage !== 'PRODUCTION')
+            .reduce((s, b) => s + Math.max(0, b.remainingKg - b.reservedKg), 0);
+          return {
+            id: makeId('reqi'),
+            requisitionId: reqId,
+            productId: line.productId,
+            requestedKg: line.requestedKg,
+            currentStockKg: Number(freeKg.toFixed(2)),
+            purpose: line.purpose?.trim() || undefined,
+          };
+        }),
+      };
+      setStockRequisitions((prev) => [newReq, ...prev]);
+      if (input.submitNow) {
+        setNotifications((prev) => [
+          {
+            id: makeId('ntf'),
+            targetRole: 'procurement',
+            title: `New Store Requisition ${reqNumber}`,
+            message: `${roleMeta.userName} submitted ${reqNumber} (${newReq.title}) for ${validLines.length} item(s).`,
+            module: 'purchases',
+            referenceType: 'requisition',
+            referenceId: reqId,
+            isRead: false,
+            createdAt: now,
+          },
+          ...prev,
+        ]);
+      }
+      appendAudit({
+        module: 'stock',
+        action: input.submitNow ? 'REQUISITION_SUBMITTED' : 'REQUISITION_DRAFTED',
+        summary: `${reqNumber}: ${newReq.title} (${validLines.length} items).`,
+        oldValue: 'New',
+        newValue: input.submitNow ? 'PENDING Procurement' : 'DRAFT',
+      });
+      pushToast({
+        tone: 'success',
+        title: input.submitNow ? `${reqNumber} Sent to Procurement` : `${reqNumber} Saved as Draft`,
+        description: newReq.title,
+      });
+      return { ok: true, message: reqNumber };
+    },
+    [appendAudit, pushToast, role, roleMeta, stockBatches, stockRequisitions.length]
+  );
+
+  const submitRequisitionDemo = useCallback(
+    (requisitionId: string): ActionResult => {
+      if (!roleMeta.canManageStore && !roleMeta.canEditStockAndOrders) {
+        return { ok: false, message: 'Only Store Officer, Manager, or CEO can submit requisitions.' };
+      }
+      const existing = stockRequisitions.find((r) => r.id === requisitionId);
+      if (!existing) return { ok: false, message: 'Requisition not found.' };
+      const now = new Date().toISOString();
+      setStockRequisitions((prev) =>
+        prev.map((r) =>
+          r.id === requisitionId
+            ? { ...r, status: 'pending', rejectionReason: undefined, submittedAt: now, updatedAt: now }
+            : r
+        )
+      );
+      setNotifications((prev) => [
+        {
+          id: makeId('ntf'),
+          targetRole: 'procurement',
+          title: `Store Requisition ${existing.reqNumber} Ready`,
+          message: `${roleMeta.userName} submitted ${existing.reqNumber} (${existing.title}) to Procurement.`,
+          module: 'purchases',
+          referenceType: 'requisition',
+          referenceId: existing.id,
+          isRead: false,
+          createdAt: now,
+        },
+        ...prev,
+      ]);
+      appendAudit({
+        module: 'stock',
+        action: 'REQUISITION_SUBMITTED',
+        summary: `Submitted ${existing.reqNumber} to Procurement.`,
+        oldValue: existing.status.toUpperCase(),
+        newValue: 'PENDING',
+      });
+      pushToast({
+        tone: 'success',
+        title: `${existing.reqNumber} Submitted`,
+        description: 'Routed straight to Procurement.',
+      });
+      return { ok: true, message: existing.reqNumber };
+    },
+    [appendAudit, pushToast, roleMeta, stockRequisitions]
+  );
+
+  const decideRequisitionDemo = useCallback(
+    (
+      requisitionId: string,
+      decision: 'APPROVED' | 'REJECTED',
+      rejectionReason?: string
+    ): ActionResult => {
+      if (!roleMeta.canEditPurchases && role !== 'admin' && role !== 'ops') {
+        return { ok: false, message: 'Only Procurement, Manager, or CEO can review requisitions.' };
+      }
+      if (decision === 'REJECTED' && (!rejectionReason || rejectionReason.trim().length < 3)) {
+        return { ok: false, message: 'Enter a clear rejection reason before returning to Store.' };
+      }
+      const existing = stockRequisitions.find((r) => r.id === requisitionId);
+      if (!existing) return { ok: false, message: 'Requisition not found.' };
+      const now = new Date().toISOString();
+      setStockRequisitions((prev) =>
+        prev.map((r) =>
+          r.id === requisitionId
+            ? {
+                ...r,
+                status: decision === 'APPROVED' ? 'approved' : 'rejected',
+                rejectionReason: decision === 'REJECTED' ? rejectionReason!.trim() : undefined,
+                reviewedByName: roleMeta.userName,
+                reviewedAt: now,
+                updatedAt: now,
+              }
+            : r
+        )
+      );
+      setNotifications((prev) => [
+        {
+          id: makeId('ntf'),
+          targetRole: 'store',
+          title:
+            decision === 'APPROVED'
+              ? `Requisition ${existing.reqNumber} Approved`
+              : `Requisition ${existing.reqNumber} Rejected`,
+          message:
+            decision === 'APPROVED'
+              ? `${roleMeta.userName} approved ${existing.reqNumber} for LPO sourcing.`
+              : `Returned by ${roleMeta.userName}: ${rejectionReason!.trim()}`,
+          module: 'stock',
+          referenceType: 'requisition',
+          referenceId: existing.id,
+          isRead: false,
+          createdAt: now,
+        },
+        ...prev,
+      ]);
+      appendAudit({
+        module: 'purchases',
+        action: decision === 'APPROVED' ? 'REQUISITION_APPROVED' : 'REQUISITION_REJECTED',
+        summary: `${decision} ${existing.reqNumber}${rejectionReason ? ` (${rejectionReason.trim()})` : ''}.`,
+        oldValue: existing.status.toUpperCase(),
+        newValue: decision,
+      });
+      pushToast({
+        tone: decision === 'APPROVED' ? 'success' : 'warning',
+        title: `${existing.reqNumber} ${decision === 'APPROVED' ? 'Approved' : 'Returned to Store'}`,
+        description: decision === 'REJECTED' ? rejectionReason!.trim() : 'Store notified.',
+      });
+      return { ok: true, message: existing.reqNumber };
+    },
+    [appendAudit, pushToast, role, roleMeta, stockRequisitions]
+  );
+
+  const issueToProductionDemo = useCallback(
+    (input: IssueToProductionInput): ActionResult => {
+      if (!roleMeta.canManageStore) {
+        return { ok: false, message: 'Only Store Officer, Manager, or CEO can issue stock to Production.' };
+      }
+      const batch = stockBatches.find((b) => b.id === input.batchId);
+      if (!batch || batch.locationStage === 'PRODUCTION') {
+        return { ok: false, message: 'Select a Store cold-room batch.' };
+      }
+      const freeKg = batch.remainingKg - batch.reservedKg;
+      if (input.quantityKg <= 0 || input.quantityKg > freeKg + 0.001) {
+        return {
+          ok: false,
+          message: `Issue weight exceeds free Store balance (${formatKg(freeKg)}).`,
+        };
+      }
+      const prod = products.find((p) => p.id === batch.productId);
+      const now = new Date().toISOString();
+      const movementCode = `VB-MOV-2026-${String(102 + storeMovements.length).padStart(4, '0')}`;
+      setStockBatches((prev) =>
+        prev.map((b) =>
+          b.id === batch.id
+            ? { ...b, reservedKg: Number((b.reservedKg + input.quantityKg).toFixed(3)) }
+            : b
+        )
+      );
+      const movId = makeId('mov');
+      setStoreMovements((prev) => [
+        {
+          id: movId,
+          movementCode,
+          movementType: 'STORE_TO_PRODUCTION',
+          status: 'pending',
+          batchId: batch.id,
+          productId: batch.productId,
+          fromColdRoomId: batch.coldRoomId,
+          quantityKg: input.quantityKg,
+          unitCostPerKg: batch.unitCostPerKg,
+          notes: input.notes?.trim() || `Issued ${batch.batchCode} to Production`,
+          createdById: role,
+          createdByName: roleMeta.userName,
+          createdAt: now,
+        },
+        ...prev,
+      ]);
+      setNotifications((prev) => [
+        {
+          id: makeId('ntf'),
+          targetRole: 'production',
+          title: `Supplies Issued From Store (${movementCode})`,
+          message: `${roleMeta.userName} issued ${formatKg(input.quantityKg)} of ${prod?.name ?? 'Meat'} (${batch.batchCode}). Confirm receipt to begin processing.`,
+          module: 'processing',
+          referenceType: 'movement',
+          referenceId: movId,
+          isRead: false,
+          createdAt: now,
+        },
+        ...prev,
+      ]);
+      appendAudit({
+        module: 'stock',
+        action: 'STORE_ISSUED_TO_PRODUCTION',
+        summary: `${movementCode}: issued ${formatKg(input.quantityKg)} of ${prod?.name ?? batch.productId} (${batch.batchCode}) to Production.`,
+        oldValue: `Free ${formatKg(freeKg)}`,
+        newValue: 'Pending Production receipt',
+      });
+      pushToast({
+        tone: 'success',
+        title: `${movementCode} Issued to Production`,
+        description: `${formatKg(input.quantityKg)} awaiting Production confirmation.`,
+      });
+      return { ok: true, message: movementCode };
+    },
+    [appendAudit, products, pushToast, role, roleMeta, stockBatches, storeMovements.length]
+  );
+
+  const sendFromProductionDemo = useCallback(
+    (input: SendFromProductionInput): ActionResult => {
+      if (!roleMeta.canManageProduction) {
+        return { ok: false, message: 'Only Production, Manager, or CEO can dispatch from Production.' };
+      }
+      const sourceBatch = stockBatches.find((b) => b.id === input.batchId);
+      if (!sourceBatch) return { ok: false, message: 'Select a Production batch.' };
+      const freeKg = sourceBatch.remainingKg - sourceBatch.reservedKg;
+      if (input.quantityKg <= 0 || input.quantityKg > freeKg + 0.001) {
+        return { ok: false, message: `Quantity exceeds Production balance (${formatKg(freeKg)}).` };
+      }
+      const prod = products.find((p) => p.id === sourceBatch.productId);
+      const now = new Date().toISOString();
+      const movementCode = `VB-MOV-2026-${String(102 + storeMovements.length).padStart(4, '0')}`;
+      const movId = makeId('mov');
+
+      if (input.destination === 'STORE') {
+        if (!input.toColdRoomId) return { ok: false, message: 'Select target Store cold room.' };
+        const room = coldRooms.find((c) => c.id === input.toColdRoomId);
+        setStockBatches((prev) =>
+          prev.map((b) =>
+            b.id === sourceBatch.id
+              ? { ...b, reservedKg: Number((b.reservedKg + input.quantityKg).toFixed(3)) }
+              : b
+          )
+        );
+        setStoreMovements((prev) => [
+          {
+            id: movId,
+            movementCode,
+            movementType: 'PRODUCTION_TO_STORE',
+            status: 'pending',
+            batchId: sourceBatch.id,
+            productId: sourceBatch.productId,
+            toColdRoomId: input.toColdRoomId,
+            targetBranchId: room?.branchId,
+            quantityKg: input.quantityKg,
+            unitCostPerKg: sourceBatch.unitCostPerKg,
+            notes: input.notes?.trim() || `Returned to ${room?.name ?? 'Store'}`,
+            createdById: role,
+            createdByName: roleMeta.userName,
+            createdAt: now,
+          },
+          ...prev,
+        ]);
+        setNotifications((prev) => [
+          {
+            id: makeId('ntf'),
+            targetRole: 'store',
+            title: `Products Returned From Production (${movementCode})`,
+            message: `${roleMeta.userName} returned ${formatKg(input.quantityKg)} of ${prod?.name ?? 'Cut'} for storage.`,
+            module: 'stock',
+            referenceType: 'movement',
+            referenceId: movId,
+            isRead: false,
+            createdAt: now,
+          },
+          ...prev,
+        ]);
+        appendAudit({
+          module: 'processing',
+          action: 'PRODUCTION_RETURNED_TO_STORE',
+          summary: `${movementCode}: returned ${formatKg(input.quantityKg)} of ${prod?.name ?? ''} to Store.`,
+          oldValue: sourceBatch.batchCode,
+          newValue: 'Pending Store check-in',
+        });
+        pushToast({
+          tone: 'success',
+          title: `${movementCode} Sent to Store`,
+          description: 'Store notified to confirm cold-room storage.',
+        });
+        return { ok: true, message: movementCode };
+      }
+
+      if (input.destination === 'BUTCHERY') {
+        const branch = branches.find((b) => b.id === input.targetBranchId);
+        if (!branch) return { ok: false, message: 'Select target Butchery branch.' };
+        const destRoom = coldRooms.find((c) => c.branchId === branch.id) ?? coldRooms[0];
+        const destCode = `PRC-BUT-${String(200 + stockBatches.length)}`;
+        setStockBatches((prev) => [
+          {
+            id: makeId('bat'),
+            batchCode: destCode,
+            productId: sourceBatch.productId,
+            branchId: branch.id,
+            coldRoomId: destRoom?.id ?? sourceBatch.coldRoomId,
+            initialKg: input.quantityKg,
+            remainingKg: input.quantityKg,
+            reservedKg: 0,
+            unitCostPerKg: sourceBatch.unitCostPerKg,
+            receivedDate: now.slice(0, 10),
+            expiryDate: sourceBatch.expiryDate,
+            sourceType: 'processing',
+            locationStage: 'STORE',
+            qualityGrade: sourceBatch.qualityGrade,
+          },
+          ...prev.map((b) =>
+            b.id === sourceBatch.id
+              ? { ...b, remainingKg: Number((b.remainingKg - input.quantityKg).toFixed(3)) }
+              : b
+          ),
+        ]);
+        setStoreMovements((prev) => [
+          {
+            id: movId,
+            movementCode,
+            movementType: 'PRODUCTION_TO_BUTCHERY',
+            status: 'completed',
+            batchId: sourceBatch.id,
+            productId: sourceBatch.productId,
+            toColdRoomId: destRoom?.id,
+            targetBranchId: branch.id,
+            quantityKg: input.quantityKg,
+            unitCostPerKg: sourceBatch.unitCostPerKg,
+            notes: input.notes?.trim() || `Delivered to ${branch.name}`,
+            createdById: role,
+            createdByName: roleMeta.userName,
+            receivedByName: `${branch.name} Counter`,
+            receivedAt: now,
+            createdAt: now,
+          },
+          ...prev,
+        ]);
+        setNotifications((prev) => [
+          {
+            id: makeId('ntf'),
+            targetRole: 'cashier',
+            title: `Fresh Stock Arrived at ${branch.name}`,
+            message: `${formatKg(input.quantityKg)} of ${prod?.name ?? 'Cuts'} sent from Production.`,
+            module: 'payments',
+            referenceType: 'movement',
+            referenceId: movId,
+            isRead: false,
+            createdAt: now,
+          },
+          ...prev,
+        ]);
+        appendAudit({
+          module: 'processing',
+          action: 'PRODUCTION_SENT_TO_BUTCHERY',
+          summary: `${movementCode}: sent ${formatKg(input.quantityKg)} to ${branch.name}.`,
+          oldValue: sourceBatch.batchCode,
+          newValue: `${branch.code} +${formatKg(input.quantityKg)}`,
+        });
+        pushToast({
+          tone: 'success',
+          title: `Sent to ${branch.name}`,
+          description: `${formatKg(input.quantityKg)} added to butchery counter stock.`,
+        });
+        return { ok: true, message: movementCode };
+      }
+
+      const order = orders.find((o) => o.id === input.targetOrderId);
+      if (!order) return { ok: false, message: 'Select a customer order.' };
+      setStockBatches((prev) =>
+        prev.map((b) =>
+          b.id === sourceBatch.id
+            ? { ...b, remainingKg: Number((b.remainingKg - input.quantityKg).toFixed(3)) }
+            : b
+        )
+      );
+      setOrders((prev) =>
+        prev.map((o) =>
+          o.id === order.id
+            ? {
+                ...o,
+                status: 'packing',
+                notes: o.notes
+                  ? `${o.notes} | Production packed ${input.quantityKg} kg`
+                  : `Production packed ${input.quantityKg} kg`,
+              }
+            : o
+        )
+      );
+      setStoreMovements((prev) => [
+        {
+          id: movId,
+          movementCode,
+          movementType: 'PRODUCTION_TO_ORDER',
+          status: 'completed',
+          batchId: sourceBatch.id,
+          productId: sourceBatch.productId,
+          targetBranchId: order.branchId,
+          targetOrderId: order.id,
+          quantityKg: input.quantityKg,
+          unitCostPerKg: sourceBatch.unitCostPerKg,
+          notes: input.notes?.trim() || `Packed for ${order.orderNumber}`,
+          createdById: role,
+          createdByName: roleMeta.userName,
+          receivedByName: order.orderNumber,
+          receivedAt: now,
+          createdAt: now,
+        },
+        ...prev,
+      ]);
+      setNotifications((prev) => [
+        {
+          id: makeId('ntf'),
+          targetRole: 'ops',
+          title: `Production Packed ${order.orderNumber}`,
+          message: `${roleMeta.userName} allocated ${formatKg(input.quantityKg)} of ${prod?.name ?? 'Cuts'}.`,
+          module: 'orders',
+          referenceType: 'order',
+          referenceId: order.id,
+          isRead: false,
+          createdAt: now,
+        },
+        ...prev,
+      ]);
+      appendAudit({
+        module: 'processing',
+        action: 'PRODUCTION_SENT_TO_ORDER',
+        summary: `${movementCode}: allocated ${formatKg(input.quantityKg)} to ${order.orderNumber}.`,
+        oldValue: order.status.toUpperCase(),
+        newValue: 'PACKING',
+      });
+      pushToast({
+        tone: 'success',
+        title: `Packed for ${order.orderNumber}`,
+        description: `${formatKg(input.quantityKg)} deducted & linked to order.`,
+      });
+      return { ok: true, message: movementCode };
+    },
+    [
+      appendAudit,
+      branches,
+      coldRooms,
+      orders,
+      products,
+      pushToast,
+      role,
+      roleMeta,
+      stockBatches,
+      storeMovements.length,
+    ]
+  );
+
+  const receiveStoreMovementDemo = useCallback(
+    (movementId: string, toColdRoomId?: string, notes?: string): ActionResult => {
+      const mov = storeMovements.find((m) => m.id === movementId);
+      if (!mov || mov.status !== 'pending') {
+        return { ok: false, message: 'Movement is no longer pending.' };
+      }
+      const srcBatch = stockBatches.find((b) => b.id === mov.batchId);
+      if (!srcBatch) return { ok: false, message: 'Source batch missing.' };
+      const prod = products.find((p) => p.id === mov.productId);
+      const now = new Date().toISOString();
+
+      if (mov.movementType === 'STORE_TO_PRODUCTION') {
+        if (!roleMeta.canManageProduction) {
+          return { ok: false, message: 'Only Production, Manager, or CEO can confirm supplies.' };
+        }
+        const prodCode = `PRD-${String(102 + stockBatches.length)}`;
+        setStockBatches((prev) => [
+          {
+            id: makeId('bat'),
+            batchCode: prodCode,
+            productId: srcBatch.productId,
+            branchId: srcBatch.branchId,
+            coldRoomId: srcBatch.coldRoomId,
+            initialKg: mov.quantityKg,
+            remainingKg: mov.quantityKg,
+            reservedKg: 0,
+            unitCostPerKg: srcBatch.unitCostPerKg,
+            receivedDate: now.slice(0, 10),
+            expiryDate: srcBatch.expiryDate,
+            sourceType: 'grn',
+            locationStage: 'PRODUCTION',
+            qualityGrade: srcBatch.qualityGrade,
+          },
+          ...prev.map((b) =>
+            b.id === srcBatch.id
+              ? {
+                  ...b,
+                  remainingKg: Number((b.remainingKg - mov.quantityKg).toFixed(3)),
+                  reservedKg: Math.max(0, Number((b.reservedKg - mov.quantityKg).toFixed(3))),
+                }
+              : b
+          ),
+        ]);
+        setStoreMovements((prev) =>
+          prev.map((m) =>
+            m.id === mov.id
+              ? {
+                  ...m,
+                  status: 'completed',
+                  receivedById: role,
+                  receivedByName: roleMeta.userName,
+                  receivedAt: now,
+                }
+              : m
+          )
+        );
+        setNotifications((prev) => [
+          {
+            id: makeId('ntf'),
+            targetRole: 'store',
+            title: `Production Received ${mov.movementCode}`,
+            message: `${roleMeta.userName} confirmed ${formatKg(mov.quantityKg)} of ${prod?.name ?? 'Supply'}.`,
+            module: 'stock',
+            referenceType: 'movement',
+            referenceId: mov.id,
+            isRead: false,
+            createdAt: now,
+          },
+          ...prev,
+        ]);
+        appendAudit({
+          module: 'processing',
+          action: 'PRODUCTION_RECEIVED_SUPPLIES',
+          summary: `${mov.movementCode}: Production confirmed ${formatKg(mov.quantityKg)} (${prodCode}).`,
+          oldValue: 'Pending',
+          newValue: 'Completed',
+        });
+        pushToast({
+          tone: 'success',
+          title: `${mov.movementCode} Confirmed`,
+          description: `${formatKg(mov.quantityKg)} moved into Production floor (${prodCode}).`,
+        });
+        return { ok: true, message: prodCode };
+      }
+
+      if (mov.movementType === 'PRODUCTION_TO_STORE') {
+        if (!roleMeta.canManageStore) {
+          return { ok: false, message: 'Only Store Officer, Manager, or CEO can check in returns.' };
+        }
+        const roomId = toColdRoomId ?? mov.toColdRoomId ?? coldRooms[0]?.id;
+        const room = coldRooms.find((c) => c.id === roomId);
+        const storeCode = `STR-${String(102 + stockBatches.length)}`;
+        setStockBatches((prev) => [
+          {
+            id: makeId('bat'),
+            batchCode: storeCode,
+            productId: srcBatch.productId,
+            branchId: room?.branchId ?? srcBatch.branchId,
+            coldRoomId: roomId ?? srcBatch.coldRoomId,
+            initialKg: mov.quantityKg,
+            remainingKg: mov.quantityKg,
+            reservedKg: 0,
+            unitCostPerKg: srcBatch.unitCostPerKg,
+            receivedDate: now.slice(0, 10),
+            expiryDate: srcBatch.expiryDate,
+            sourceType: 'processing',
+            locationStage: 'STORE',
+            qualityGrade: srcBatch.qualityGrade,
+          },
+          ...prev.map((b) =>
+            b.id === srcBatch.id
+              ? {
+                  ...b,
+                  remainingKg: Number((b.remainingKg - mov.quantityKg).toFixed(3)),
+                  reservedKg: Math.max(0, Number((b.reservedKg - mov.quantityKg).toFixed(3))),
+                }
+              : b
+          ),
+        ]);
+        setStoreMovements((prev) =>
+          prev.map((m) =>
+            m.id === mov.id
+              ? {
+                  ...m,
+                  status: 'completed',
+                  toColdRoomId: roomId,
+                  receivedById: role,
+                  receivedByName: roleMeta.userName,
+                  receivedAt: now,
+                  notes: notes?.trim() || m.notes,
+                }
+              : m
+          )
+        );
+        setNotifications((prev) => [
+          {
+            id: makeId('ntf'),
+            targetRole: 'production',
+            title: `Store Stored Return ${mov.movementCode}`,
+            message: `${roleMeta.userName} checked in ${formatKg(mov.quantityKg)} into ${room?.name ?? 'Cold Room'}.`,
+            module: 'processing',
+            referenceType: 'movement',
+            referenceId: mov.id,
+            isRead: false,
+            createdAt: now,
+          },
+          ...prev,
+        ]);
+        appendAudit({
+          module: 'stock',
+          action: 'STORE_RECEIVED_FROM_PRODUCTION',
+          summary: `${mov.movementCode}: Store stored ${formatKg(mov.quantityKg)} into ${room?.name ?? 'Cold Room'}.`,
+          oldValue: 'Pending Store check-in',
+          newValue: storeCode,
+        });
+        pushToast({
+          tone: 'success',
+          title: `${mov.movementCode} Stored in Cold Room`,
+          description: `${formatKg(mov.quantityKg)} added to ${room?.name ?? 'Store'}.`,
+        });
+        return { ok: true, message: storeCode };
+      }
+
+      return { ok: false, message: 'Unsupported movement confirmation.' };
+    },
+    [appendAudit, coldRooms, products, pushToast, role, roleMeta, stockBatches, storeMovements]
+  );
+
+  const rejectStoreMovementDemo = useCallback(
+    (movementId: string, rejectionReason: string): ActionResult => {
+      if (!rejectionReason || rejectionReason.trim().length < 3) {
+        return { ok: false, message: 'Enter a clear rejection reason before returning.' };
+      }
+      const mov = storeMovements.find((m) => m.id === movementId);
+      if (!mov || mov.status !== 'pending') {
+        return { ok: false, message: 'Movement is no longer pending.' };
+      }
+      const now = new Date().toISOString();
+      if (mov.batchId) {
+        setStockBatches((prev) =>
+          prev.map((b) =>
+            b.id === mov.batchId
+              ? { ...b, reservedKg: Math.max(0, Number((b.reservedKg - mov.quantityKg).toFixed(3))) }
+              : b
+          )
+        );
+      }
+      setStoreMovements((prev) =>
+        prev.map((m) =>
+          m.id === mov.id
+            ? {
+                ...m,
+                status: 'rejected',
+                rejectionReason: rejectionReason.trim(),
+                receivedById: role,
+                receivedByName: roleMeta.userName,
+                receivedAt: now,
+              }
+            : m
+        )
+      );
+      const returnRole: RoleId = mov.movementType === 'STORE_TO_PRODUCTION' ? 'store' : 'production';
+      setNotifications((prev) => [
+        {
+          id: makeId('ntf'),
+          targetRole: returnRole,
+          title: `Transfer ${mov.movementCode} Rejected`,
+          message: `Returned by ${roleMeta.userName}: ${rejectionReason.trim()}`,
+          module: returnRole === 'store' ? 'stock' : 'processing',
+          referenceType: 'movement',
+          referenceId: mov.id,
+          isRead: false,
+          createdAt: now,
+        },
+        ...prev,
+      ]);
+      appendAudit({
+        module: 'stock',
+        action: 'MOVEMENT_REJECTED',
+        summary: `${mov.movementCode} rejected by ${roleMeta.userName}: ${rejectionReason.trim()}.`,
+        oldValue: 'Pending',
+        newValue: 'Rejected & returned',
+      });
+      pushToast({
+        tone: 'warning',
+        title: `${mov.movementCode} Rejected`,
+        description: `Returned to ${returnRole === 'store' ? 'Store' : 'Production'}: ${rejectionReason.trim()}`,
+      });
+      return { ok: true, message: mov.movementCode };
+    },
+    [appendAudit, pushToast, role, roleMeta, storeMovements]
+  );
+
+  const markNotificationReadDemo = useCallback((notificationId: string): ActionResult => {
+    setNotifications((prev) =>
+      prev.map((n) => (n.id === notificationId ? { ...n, isRead: true, readAt: new Date().toISOString() } : n))
+    );
+    return { ok: true, message: 'Read' };
+  }, []);
+
+  const markAllNotificationsReadDemo = useCallback((): ActionResult => {
+    setNotifications((prev) =>
+      prev.map((n) =>
+        role === 'admin' || n.targetRole === role
+          ? { ...n, isRead: true, readAt: n.readAt ?? new Date().toISOString() }
+          : n
+      )
+    );
+    return { ok: true, message: 'All read' };
+  }, [role]);
+
+  const cashSummary = useMemo<AccountCashSummary | null>(() => {
+    if (sessionMode === 'live') {
+      return cashSummaryServer;
+    }
+    if (role === 'store') {
+      return null;
+    }
+    const totalCashKes = cashAccounts.reduce((s, a) => s + a.balanceKes, 0);
+    const committedPendingKes = purchaseOrders
+      .filter(
+        (po) =>
+          po.status !== 'rejected' &&
+          po.docStatus !== 'rejected' &&
+          po.docStatus !== 'draft'
+      )
+      .reduce((sum, po) => {
+        const settled = supplierInvoices
+          .filter(
+            (inv) => inv.poId === po.id && (inv.status === 'completed' || Boolean(inv.paidAt))
+          )
+          .reduce((s, inv) => s + inv.amountKes, 0);
+        return sum + Math.max(0, po.totalKes - settled);
+      }, 0);
+    return {
+      hasCashAccountsConfigured: cashAccounts.length > 0,
+      accounts: cashAccounts,
+      totalCashKes,
+      committedPendingKes,
+      availableForLpoKes: totalCashKes - committedPendingKes,
+    };
+  }, [cashAccounts, cashSummaryServer, purchaseOrders, role, sessionMode, supplierInvoices]);
+
+  const submitPurchaseOrderDemo = useCallback(
+    (input: SubmitPOInput): ActionResult => {
+      if (!(roleMeta.canEditPurchases ?? roleMeta.canEditStockAndOrders)) {
+        return { ok: false, message: 'Only Procurement can submit LPOs.' };
+      }
+      const existing = purchaseOrders.find((p) => p.id === input.poId);
+      if (!existing) return { ok: false, message: 'Purchase Order not found.' };
+      const curDoc = existing.docStatus ?? 'pending';
+      if (curDoc !== 'draft' && curDoc !== 'rejected' && existing.status !== 'rejected') {
+        return { ok: false, message: 'Only Draft or Rejected LPOs can be submitted.' };
+      }
+
+      const nextItems: PurchaseOrderItem[] = input.items
+        ? input.items
+            .filter((i) => i.orderedKg > 0 && i.unitCostPerKg > 0)
+            .map((i) => ({
+              productId: i.productId,
+              orderedKg: i.orderedKg,
+              unitCostPerKg: i.unitCostPerKg,
+              lineTotalKes: Math.round(i.orderedKg * i.unitCostPerKg),
+            }))
+        : existing.items;
+      if (nextItems.length === 0) {
+        return { ok: false, message: 'Add at least one meat line with kg and cost.' };
+      }
+      const nextTotalKes = nextItems.reduce((s, i) => s + i.lineTotalKes, 0);
+
+      if (cashSummary && cashSummary.hasCashAccountsConfigured) {
+        if (nextTotalKes > cashSummary.availableForLpoKes) {
+          return {
+            ok: false,
+            message: `LPO value (${formatKes(nextTotalKes)}) exceeds available uncommitted cash (${formatKes(cashSummary.availableForLpoKes)}).`,
+          };
+        }
+      }
+
+      const nextSupplierId = input.supplierId ?? existing.supplierId;
+      const supplier = suppliers.find((s) => s.id === nextSupplierId);
+      const now = new Date().toISOString();
+
+      setPurchaseOrders((prev) =>
+        prev.map((p) =>
+          p.id === existing.id
+            ? {
+                ...p,
+                supplierId: nextSupplierId,
+                destinationBranchId: input.destinationBranchId ?? p.destinationBranchId,
+                expectedDate: input.expectedDate ?? p.expectedDate,
+                notes: input.notes !== undefined ? input.notes : p.notes,
+                items: nextItems,
+                totalKes: nextTotalKes,
+                status: 'pending_finance_approval',
+                docStatus: 'pending',
+                submittedAt: now,
+                rejectionReason: null,
+              }
+            : p
+        )
+      );
+
+      setApprovals((prev) => [
+        {
+          id: makeId('apr'),
+          type: 'po_over_250k',
+          title: `Approve LPO ${existing.poNumber} — ${supplier?.name ?? 'Supplier'}`,
+          subtitle: 'Submitted by Procurement for Finance & Accounts approval',
+          metricBadge: formatKes(nextTotalKes),
+          requestedBy: roleMeta.userName,
+          requestedAt: now,
+          requiredRole: 'finance',
+          status: 'pending',
+          referenceId: existing.id,
+        },
+        ...prev.filter((a) => !(a.type === 'po_over_250k' && a.referenceId === existing.id && a.status === 'pending')),
+      ]);
+
+      setNotifications((prev) => [
+        {
+          id: makeId('ntf'),
+          targetRole: 'finance',
+          title: `LPO ${existing.poNumber} Submitted for Approval`,
+          message: `${roleMeta.userName} submitted ${existing.poNumber} (${formatKes(nextTotalKes)}) to Finance & Accounts.`,
+          module: 'purchases',
+          referenceType: 'purchase_order',
+          referenceId: existing.id,
+          isRead: false,
+          createdAt: now,
+        },
+        ...prev,
+      ]);
+
+      appendAudit({
+        module: 'purchases',
+        action: 'PO_SUBMITTED',
+        summary: `Submitted ${existing.poNumber} (${formatKes(nextTotalKes)}) to Finance & Accounts.`,
+        oldValue: curDoc,
+        newValue: 'Pending Finance Approval',
+      });
+      pushToast({
+        tone: 'warning',
+        title: `${existing.poNumber} Submitted`,
+        description: `Sent to Finance & Accounts for approval (${formatKes(nextTotalKes)}).`,
+      });
+      return { ok: true, message: `${existing.poNumber} submitted.` };
+    },
+    [appendAudit, cashSummary, purchaseOrders, pushToast, roleMeta, suppliers]
+  );
+
+  const decidePurchaseOrderDemo = useCallback(
+    (poId: string, decision: 'APPROVED' | 'REJECTED', rejectionReason?: string): ActionResult => {
+      const allowed =
+        Boolean(roleMeta.canApproveLpoAndPayment) ||
+        roleMeta.canApprovePOOver250k ||
+        role === 'admin' ||
+        role === 'ops';
+      if (!allowed) {
+        return {
+          ok: false,
+          message: 'Only Finance & Accounts (or CEO / Manager backup) can approve or reject LPOs.',
+        };
+      }
+      const po = purchaseOrders.find((p) => p.id === poId);
+      if (!po) return { ok: false, message: 'Purchase Order not found.' };
+      if ((po.docStatus ?? 'pending') !== 'pending' && po.status !== 'pending_finance_approval') {
+        return { ok: false, message: 'This LPO is not pending Finance review.' };
+      }
+      const cleanReason = rejectionReason?.trim() ?? '';
+      if (decision === 'REJECTED' && cleanReason.length < 3) {
+        return { ok: false, message: 'Rejection reason (at least 3 characters) is required.' };
+      }
+
+      const now = new Date().toISOString();
+      const backupTag = role === 'admin' || role === 'ops' ? ' [Backup Approver]' : '';
+
+      setPurchaseOrders((prev) =>
+        prev.map((p) =>
+          p.id === poId
+            ? {
+                ...p,
+                status: decision === 'APPROVED' ? 'approved' : 'rejected',
+                docStatus: decision === 'APPROVED' ? 'approved' : 'rejected',
+                approvedBy: decision === 'APPROVED' ? `${roleMeta.userName}${backupTag}` : undefined,
+                reviewedByName: `${roleMeta.userName}${backupTag}`,
+                reviewedAt: now,
+                rejectionReason: decision === 'REJECTED' ? cleanReason : null,
+              }
+            : p
+        )
+      );
+
+      setApprovals((prev) =>
+        prev.map((a) =>
+          a.type === 'po_over_250k' && a.referenceId === poId && a.status === 'pending'
+            ? { ...a, status: decision === 'APPROVED' ? 'approved' : 'rejected' }
+            : a
+        )
+      );
+
+      setNotifications((prev) => [
+        {
+          id: makeId('ntf'),
+          targetRole: 'procurement',
+          title: decision === 'APPROVED' ? `LPO ${po.poNumber} Approved` : `LPO ${po.poNumber} Rejected`,
+          message:
+            decision === 'APPROVED'
+              ? `Approved by ${roleMeta.userName}${backupTag}. Ready to print & send to supplier.`
+              : `Returned by ${roleMeta.userName}${backupTag}: ${cleanReason}`,
+          module: 'purchases',
+          referenceType: 'purchase_order',
+          referenceId: po.id,
+          isRead: false,
+          createdAt: now,
+        },
+        ...prev,
+      ]);
+
+      appendAudit({
+        module: 'purchases',
+        action: decision === 'APPROVED' ? 'PO_APPROVED' : 'PO_REJECTED',
+        summary: `${po.poNumber} ${decision.toLowerCase()} by ${roleMeta.userName}${backupTag}${decision === 'REJECTED' ? `: ${cleanReason}` : ''}.`,
+        oldValue: 'Pending Finance Approval',
+        newValue: decision === 'APPROVED' ? 'Approved' : 'Rejected',
+      });
+      pushToast({
+        tone: decision === 'APPROVED' ? 'success' : 'warning',
+        title: `${po.poNumber} ${decision === 'APPROVED' ? 'Approved' : 'Rejected'}`,
+        description:
+          decision === 'APPROVED'
+            ? 'Procurement can now print and dispatch this LPO to the supplier.'
+            : `Returned to Procurement: ${cleanReason}`,
+      });
+      return { ok: true, message: `${po.poNumber} updated.` };
+    },
+    [appendAudit, purchaseOrders, pushToast, role, roleMeta]
+  );
+
+  const printApprovedPurchaseOrderDemo = useCallback(
+    (poId: string): ActionResult => {
+      const po = purchaseOrders.find((p) => p.id === poId);
+      if (!po) return { ok: false, message: 'Purchase Order not found.' };
+      const isApproved =
+        (po.docStatus === 'approved' || po.docStatus === 'completed') &&
+        po.status !== 'pending_finance_approval' &&
+        po.status !== 'rejected';
+      if (!isApproved) {
+        return {
+          ok: false,
+          message: `${po.poNumber} cannot be printed until approved by Finance & Accounts.`,
+        };
+      }
+      appendAudit({
+        module: 'purchases',
+        action: 'LPO_PRINTED',
+        summary: `Verified & opened printable ${po.poNumber} (${formatKes(po.totalKes)}).`,
+      });
+      return { ok: true, message: `${po.poNumber} printable.` };
+    },
+    [appendAudit, purchaseOrders]
+  );
+
+  const sendPoToSupplierDemo = useCallback(
+    (poId: string, channel: 'WhatsApp' | 'Email' | 'Printed Hand-off'): ActionResult => {
+      if (!(roleMeta.canEditPurchases ?? roleMeta.canEditStockAndOrders)) {
+        return { ok: false, message: 'Only Procurement can send approved LPOs to suppliers.' };
+      }
+      const po = purchaseOrders.find((p) => p.id === poId);
+      if (!po) return { ok: false, message: 'Purchase Order not found.' };
+      const isApproved =
+        (po.docStatus === 'approved' || po.docStatus === 'completed') &&
+        po.status !== 'pending_finance_approval' &&
+        po.status !== 'rejected';
+      if (!isApproved) {
+        return {
+          ok: false,
+          message: `${po.poNumber} cannot be sent to supplier until approved.`,
+        };
+      }
+      const now = new Date().toISOString();
+      const supplier = suppliers.find((s) => s.id === po.supplierId);
+      setPurchaseOrders((prev) =>
+        prev.map((p) =>
+          p.id === po.id
+            ? {
+                ...p,
+                sentToSupplierAt: now,
+                sentToSupplierBy: roleMeta.userName,
+                supplierDispatchChannel: channel,
+              }
+            : p
+        )
+      );
+      setNotifications((prev) => [
+        {
+          id: makeId('ntf'),
+          targetRole: 'store',
+          title: `LPO ${po.poNumber} Dispatched to Supplier`,
+          message: `${supplier?.name ?? 'Supplier'} order sent via ${channel}. Prepare cold-room GRN intake against ${po.poNumber}.`,
+          module: 'purchases',
+          referenceType: 'purchase_order',
+          referenceId: po.id,
+          isRead: false,
+          createdAt: now,
+        },
+        ...prev,
+      ]);
+      appendAudit({
+        module: 'purchases',
+        action: 'LPO_SENT_TO_SUPPLIER',
+        summary: `Sent ${po.poNumber} to ${supplier?.name ?? 'Supplier'} via ${channel}.`,
+        newValue: `Dispatched (${channel})`,
+      });
+      pushToast({
+        tone: 'success',
+        title: `${po.poNumber} Sent to Supplier`,
+        description: `Dispatched via ${channel}. Store notified for upcoming intake.`,
+      });
+      return { ok: true, message: `${po.poNumber} sent via ${channel}.` };
+    },
+    [appendAudit, purchaseOrders, pushToast, roleMeta, suppliers]
+  );
+
+  const uploadSupplierInvoiceDemo = useCallback(
+    (input: UploadSupplierInvoiceInput): ActionResult => {
+      if (!(roleMeta.canEditPurchases ?? roleMeta.canEditStockAndOrders)) {
+        return { ok: false, message: 'Only Procurement can upload supplier invoices.' };
+      }
+      const po = purchaseOrders.find((p) => p.id === input.poId);
+      if (!po) return { ok: false, message: 'Purchase Order not found.' };
+      const isApproved =
+        (po.docStatus === 'approved' || po.docStatus === 'completed') &&
+        po.status !== 'pending_finance_approval' &&
+        po.status !== 'rejected';
+      if (!isApproved) {
+        return {
+          ok: false,
+          message: `${po.poNumber} must be approved before uploading a supplier invoice.`,
+        };
+      }
+      if (!input.supplierInvoiceRef.trim() || input.amountKes <= 0) {
+        return { ok: false, message: 'Enter valid invoice reference and amount.' };
+      }
+      const now = new Date().toISOString();
+      const invId = makeId('sinv');
+      const voucherNumber = `VB-SINV-2026-${String(101 + supplierInvoices.length).padStart(4, '0')}`;
+      const status = input.submitNow ? 'pending' : 'draft';
+
+      const newInv: SupplierInvoice = {
+        id: invId,
+        voucherNumber,
+        supplierInvoiceRef: input.supplierInvoiceRef.trim(),
+        poId: po.id,
+        supplierId: po.supplierId,
+        amountKes: input.amountKes,
+        invoiceDate: input.invoiceDate,
+        dueDate: input.dueDate ?? null,
+        status,
+        notes: input.notes ?? null,
+        fileName: input.fileName ?? null,
+        mimeType: input.mimeType ?? null,
+        fileSizeBytes: input.fileSizeBytes ?? null,
+        uploadedById: role,
+        uploadedByName: roleMeta.userName,
+        submittedAt: input.submitNow ? now : null,
+        createdAt: now,
+      };
+      setSupplierInvoices((prev) => [newInv, ...prev]);
+
+      if (input.submitNow) {
+        setNotifications((prev) => [
+          {
+            id: makeId('ntf'),
+            targetRole: 'finance',
+            title: `Supplier Invoice ${voucherNumber} Pending Payment Approval`,
+            message: `${roleMeta.userName} uploaded supplier invoice ${input.supplierInvoiceRef} (${formatKes(input.amountKes)}) for ${po.poNumber}.`,
+            module: 'purchases',
+            referenceType: 'supplier_invoice',
+            referenceId: invId,
+            isRead: false,
+            createdAt: now,
+          },
+          ...prev,
+        ]);
+      }
+
+      appendAudit({
+        module: 'purchases',
+        action: input.submitNow ? 'SUPPLIER_INVOICE_SUBMITTED' : 'SUPPLIER_INVOICE_DRAFTED',
+        summary: `Uploaded ${voucherNumber} (${input.supplierInvoiceRef}, ${formatKes(input.amountKes)}) against ${po.poNumber}.`,
+        newValue: input.submitNow ? 'Pending Payment Approval' : 'Draft',
+      });
+      pushToast({
+        tone: input.submitNow ? 'warning' : 'info',
+        title: `${voucherNumber} ${input.submitNow ? 'Sent to Finance' : 'Saved as Draft'}`,
+        description: `${po.poNumber} · ${formatKes(input.amountKes)}`,
+      });
+      return { ok: true, message: `${voucherNumber} saved.` };
+    },
+    [appendAudit, purchaseOrders, pushToast, role, roleMeta, supplierInvoices.length]
+  );
+
+  const submitSupplierInvoiceDemo = useCallback(
+    (invoiceId: string): ActionResult => {
+      if (!(roleMeta.canEditPurchases ?? roleMeta.canEditStockAndOrders)) {
+        return { ok: false, message: 'Only Procurement can submit supplier invoices.' };
+      }
+      const inv = supplierInvoices.find((i) => i.id === invoiceId);
+      if (!inv) return { ok: false, message: 'Supplier invoice not found.' };
+      if (inv.status !== 'draft' && inv.status !== 'rejected') {
+        return { ok: false, message: 'Only Draft or Rejected invoices can be submitted.' };
+      }
+      const now = new Date().toISOString();
+      setSupplierInvoices((prev) =>
+        prev.map((i) =>
+          i.id === inv.id
+            ? { ...i, status: 'pending', submittedAt: now, rejectionReason: null }
+            : i
+        )
+      );
+      setNotifications((prev) => [
+        {
+          id: makeId('ntf'),
+          targetRole: 'finance',
+          title: `Supplier Invoice ${inv.voucherNumber} Submitted`,
+          message: `${roleMeta.userName} submitted ${inv.supplierInvoiceRef} (${formatKes(inv.amountKes)}) for payment approval.`,
+          module: 'purchases',
+          referenceType: 'supplier_invoice',
+          referenceId: inv.id,
+          isRead: false,
+          createdAt: now,
+        },
+        ...prev,
+      ]);
+      appendAudit({
+        module: 'purchases',
+        action: 'SUPPLIER_INVOICE_SUBMITTED',
+        summary: `Submitted ${inv.voucherNumber} (${formatKes(inv.amountKes)}) for payment approval.`,
+        oldValue: inv.status,
+        newValue: 'Pending Payment Approval',
+      });
+      return { ok: true, message: `${inv.voucherNumber} submitted.` };
+    },
+    [appendAudit, roleMeta, supplierInvoices]
+  );
+
+  const decideSupplierInvoiceDemo = useCallback(
+    (invoiceId: string, decision: 'APPROVED' | 'REJECTED', rejectionReason?: string): ActionResult => {
+      const allowed =
+        Boolean(roleMeta.canApproveLpoAndPayment) ||
+        role === 'finance' ||
+        role === 'admin' ||
+        role === 'ops';
+      if (!allowed) {
+        return {
+          ok: false,
+          message: 'Only Finance & Accounts (or CEO / Manager backup) can approve/reject supplier invoices.',
+        };
+      }
+      const inv = supplierInvoices.find((i) => i.id === invoiceId);
+      if (!inv) return { ok: false, message: 'Supplier invoice not found.' };
+      if (inv.status !== 'pending') {
+        return { ok: false, message: 'Invoice is not pending payment approval.' };
+      }
+      const cleanReason = rejectionReason?.trim() ?? '';
+      if (decision === 'REJECTED' && cleanReason.length < 3) {
+        return { ok: false, message: 'Rejection reason (at least 3 characters) is required.' };
+      }
+      const now = new Date().toISOString();
+      const backupTag = role === 'admin' || role === 'ops' ? ' [Backup Approver]' : '';
+
+      setSupplierInvoices((prev) =>
+        prev.map((i) =>
+          i.id === inv.id
+            ? {
+                ...i,
+                status: decision === 'APPROVED' ? 'approved' : 'rejected',
+                reviewedByName: `${roleMeta.userName}${backupTag}`,
+                reviewedAt: now,
+                rejectionReason: decision === 'REJECTED' ? cleanReason : null,
+              }
+            : i
+        )
+      );
+      setNotifications((prev) => [
+        {
+          id: makeId('ntf'),
+          targetRole: 'procurement',
+          title:
+            decision === 'APPROVED'
+              ? `Payment Approved: ${inv.voucherNumber}`
+              : `Invoice Returned: ${inv.voucherNumber}`,
+          message:
+            decision === 'APPROVED'
+              ? `${inv.supplierInvoiceRef} (${formatKes(inv.amountKes)}) approved by ${roleMeta.userName}${backupTag}.`
+              : `Rejected by ${roleMeta.userName}${backupTag}: ${cleanReason}`,
+          module: 'purchases',
+          referenceType: 'supplier_invoice',
+          referenceId: inv.id,
+          isRead: false,
+          createdAt: now,
+        },
+        ...prev,
+      ]);
+      appendAudit({
+        module: 'purchases',
+        action: decision === 'APPROVED' ? 'SUPPLIER_INVOICE_APPROVED' : 'SUPPLIER_INVOICE_REJECTED',
+        summary: `${inv.voucherNumber} (${formatKes(inv.amountKes)}) ${decision.toLowerCase()} by ${roleMeta.userName}${backupTag}.`,
+        oldValue: 'Pending Payment Approval',
+        newValue: decision === 'APPROVED' ? 'Approved' : 'Rejected',
+      });
+      pushToast({
+        tone: decision === 'APPROVED' ? 'success' : 'warning',
+        title: `${inv.voucherNumber} ${decision === 'APPROVED' ? 'Payment Approved' : 'Rejected'}`,
+        description: decision === 'APPROVED' ? `${formatKes(inv.amountKes)} cleared for payment.` : cleanReason,
+      });
+      return { ok: true, message: `${inv.voucherNumber} updated.` };
+    },
+    [appendAudit, pushToast, role, roleMeta, supplierInvoices]
+  );
+
+  const paySupplierInvoiceDemo = useCallback(
+    (input: PaySupplierInvoiceInput): ActionResult => {
+      const allowed = role === 'finance' || role === 'admin' || role === 'ops';
+      if (!allowed) {
+        return { ok: false, message: 'Only Finance & Accounts (or CEO/Manager backup) can pay supplier invoices.' };
+      }
+      const inv = supplierInvoices.find((i) => i.id === input.invoiceId);
+      if (!inv) return { ok: false, message: 'Supplier invoice not found.' };
+      if (inv.status !== 'approved' || inv.paidAt) {
+        return { ok: false, message: 'Invoice must be approved and unpaid before disbursement.' };
+      }
+      const acc = cashAccounts.find((a) => a.id === input.cashAccountId);
+      if (!acc) return { ok: false, message: 'Select a valid payment account.' };
+      if (inv.amountKes > acc.balanceKes) {
+        return {
+          ok: false,
+          message: `${acc.name} (${formatKes(acc.balanceKes)}) has insufficient balance for ${formatKes(inv.amountKes)}.`,
+        };
+      }
+      const now = new Date().toISOString();
+      const sup = suppliers.find((s) => s.id === inv.supplierId);
+      const po = purchaseOrders.find((p) => p.id === inv.poId);
+      const ref = input.paymentReference.trim().toUpperCase();
+
+      setCashAccounts((prev) =>
+        prev.map((a) => (a.id === acc.id ? { ...a, balanceKes: a.balanceKes - inv.amountKes } : a))
+      );
+      if (sup && sup.payableBalanceKes > 0) {
+        setSuppliers((prev) =>
+          prev.map((s) =>
+            s.id === sup.id
+              ? { ...s, payableBalanceKes: Math.max(0, s.payableBalanceKes - inv.amountKes) }
+              : s
+          )
+        );
+      }
+      setSupplierInvoices((prev) =>
+        prev.map((i) =>
+          i.id === inv.id
+            ? {
+                ...i,
+                status: 'completed',
+                paidFromAccountId: acc.id,
+                paidByName: roleMeta.userName,
+                paidAt: now,
+                paymentMethod: input.paymentMethod,
+                paymentReference: ref,
+              }
+            : i
+        )
+      );
+      setCashTransactions((prev) => [
+        {
+          id: makeId('csh'),
+          txCode: `VB-CSH-2026-${String(102 + cashTransactions.length).padStart(4, '0')}`,
+          direction: 'OUT',
+          category: 'SUPPLIER_PAYMENT',
+          status: 'completed',
+          amountKes: inv.amountKes,
+          cashAccountId: acc.id,
+          counterparty: sup?.name ?? null,
+          referenceCode: ref,
+          description: `Paid ${sup?.name ?? 'Supplier'} (${inv.voucherNumber} / ${po?.poNumber ?? inv.poId})`,
+          submittedById: role,
+          submittedByName: roleMeta.userName,
+          submittedByRole: role,
+          submittedAt: now,
+          reviewedByName: roleMeta.userName,
+          reviewedAt: now,
+          createdAt: now,
+        },
+        ...prev,
+      ]);
+      setNotifications((prev) => [
+        {
+          id: makeId('ntf'),
+          targetRole: 'procurement',
+          title: `Supplier Paid: ${inv.voucherNumber}`,
+          message: `${roleMeta.userName} paid ${sup?.name ?? 'Supplier'} ${formatKes(inv.amountKes)} from ${acc.name} (${ref}).`,
+          module: 'purchases',
+          referenceType: 'supplier_invoice',
+          referenceId: inv.id,
+          isRead: false,
+          createdAt: now,
+        },
+        ...prev,
+      ]);
+      appendAudit({
+        module: 'purchases',
+        action: 'SUPPLIER_INVOICE_PAID',
+        summary: `Disbursed ${formatKes(inv.amountKes)} for ${inv.voucherNumber} from ${acc.code} (${ref}).`,
+        oldValue: `${acc.name}: ${formatKes(acc.balanceKes)}`,
+        newValue: `${acc.name}: ${formatKes(acc.balanceKes - inv.amountKes)}`,
+      });
+      pushToast({
+        tone: 'success',
+        title: `${inv.voucherNumber} Paid`,
+        description: `${formatKes(inv.amountKes)} paid from ${acc.name}.`,
+      });
+      return { ok: true, message: `${inv.voucherNumber} paid.` };
+    },
+    [
+      appendAudit,
+      cashAccounts,
+      cashTransactions.length,
+      purchaseOrders,
+      pushToast,
+      role,
+      roleMeta,
+      supplierInvoices,
+      suppliers,
+    ]
+  );
+
+  const recordCashTransactionDemo = useCallback(
+    (input: CreateCashTxInput): ActionResult => {
+      if (input.amountKes <= 0 || input.description.trim().length < 3) {
+        return { ok: false, message: 'Enter positive amount and clear description.' };
+      }
+      const acc = cashAccounts.find((a) => a.id === input.cashAccountId);
+      if (!acc) return { ok: false, message: 'Select a valid cash account.' };
+      const canPostDirect = role === 'finance' || role === 'admin';
+      const postImmediately = canPostDirect && Boolean(input.postImmediately);
+      if (postImmediately && input.direction === 'OUT' && input.amountKes > acc.balanceKes) {
+        return {
+          ok: false,
+          message: `${acc.name} (${formatKes(acc.balanceKes)}) cannot cover ${formatKes(input.amountKes)}.`,
+        };
+      }
+      const now = new Date().toISOString();
+      const txCode = `VB-CSH-2026-${String(102 + cashTransactions.length).padStart(4, '0')}`;
+      const status = postImmediately ? 'completed' : input.submitNow ? 'pending' : 'draft';
+
+      if (postImmediately) {
+        setCashAccounts((prev) =>
+          prev.map((a) =>
+            a.id === acc.id
+              ? {
+                  ...a,
+                  balanceKes:
+                    input.direction === 'IN'
+                      ? a.balanceKes + input.amountKes
+                      : a.balanceKes - input.amountKes,
+                }
+              : a
+          )
+        );
+      }
+
+      const txId = makeId('csh');
+      setCashTransactions((prev) => [
+        {
+          id: txId,
+          txCode,
+          direction: input.direction,
+          category: input.category,
+          status,
+          amountKes: input.amountKes,
+          cashAccountId: acc.id,
+          branchId: input.branchId ?? branches[0]?.id ?? null,
+          counterparty: input.counterparty ?? null,
+          referenceCode: input.referenceCode?.toUpperCase() ?? null,
+          description: input.description.trim(),
+          submittedById: role,
+          submittedByName: roleMeta.userName,
+          submittedByRole: role,
+          submittedAt: status === 'draft' ? null : now,
+          reviewedByName: postImmediately ? roleMeta.userName : null,
+          reviewedAt: postImmediately ? now : null,
+          createdAt: now,
+        },
+        ...prev,
+      ]);
+
+      if (status === 'pending') {
+        setNotifications((prev) => [
+          {
+            id: makeId('ntf'),
+            targetRole: 'finance',
+            title: `Cash ${input.direction} ${txCode} Pending`,
+            message: `${roleMeta.userName} submitted ${formatKes(input.amountKes)} for ${acc.name}.`,
+            module: 'reports',
+            referenceType: 'cash_transaction',
+            referenceId: txId,
+            isRead: false,
+            createdAt: now,
+          },
+          ...prev,
+        ]);
+      }
+
+      appendAudit({
+        module: 'reports',
+        action: postImmediately ? 'CASH_TX_POSTED' : 'CASH_TX_SUBMITTED',
+        summary: `${txCode} (${input.direction} ${formatKes(input.amountKes)}): ${input.description}.`,
+        newValue: status,
+      });
+      pushToast({
+        tone: postImmediately ? 'success' : 'info',
+        title: `${txCode} ${postImmediately ? 'Posted' : status === 'pending' ? 'Submitted' : 'Saved Draft'}`,
+        description: `${acc.name} · ${formatKes(input.amountKes)}`,
+      });
+      return { ok: true, message: txCode };
+    },
+    [appendAudit, branches, cashAccounts, cashTransactions.length, pushToast, role, roleMeta]
+  );
+
+  const submitCashTransactionDemo = useCallback(
+    (
+      id: string,
+      patch?: {
+        amountKes?: number;
+        cashAccountId?: string;
+        description?: string;
+        referenceCode?: string;
+        counterparty?: string;
+      }
+    ): ActionResult => {
+      const existing = cashTransactions.find((c) => c.id === id);
+      if (!existing) return { ok: false, message: 'Cash transaction not found.' };
+      if (existing.status !== 'draft' && existing.status !== 'rejected') {
+        return { ok: false, message: 'Only Draft or Rejected items can be submitted.' };
+      }
+      const nextAmt = patch?.amountKes ?? existing.amountKes;
+      const now = new Date().toISOString();
+      setCashTransactions((prev) =>
+        prev.map((c) =>
+          c.id === id
+            ? {
+                ...c,
+                amountKes: nextAmt,
+                cashAccountId: patch?.cashAccountId ?? c.cashAccountId,
+                description: patch?.description?.trim() ?? c.description,
+                referenceCode: patch?.referenceCode ?? c.referenceCode,
+                counterparty: patch?.counterparty ?? c.counterparty,
+                status: 'pending',
+                rejectionReason: null,
+                submittedAt: now,
+              }
+            : c
+        )
+      );
+      setNotifications((prev) => [
+        {
+          id: makeId('ntf'),
+          targetRole: 'finance',
+          title: `Cash Entry ${existing.txCode} Resubmitted`,
+          message: `${roleMeta.userName} submitted ${formatKes(nextAmt)} to Finance & Accounts.`,
+          module: 'reports',
+          referenceType: 'cash_transaction',
+          referenceId: id,
+          isRead: false,
+          createdAt: now,
+        },
+        ...prev,
+      ]);
+      return { ok: true, message: `${existing.txCode} submitted.` };
+    },
+    [cashTransactions, roleMeta]
+  );
+
+  const decideCashTransactionDemo = useCallback(
+    (id: string, decision: 'APPROVED' | 'REJECTED', rejectionReason?: string): ActionResult => {
+      if (role !== 'finance' && role !== 'admin' && role !== 'ops') {
+        return { ok: false, message: 'Only Finance & Accounts (or CEO/Manager backup) can decide.' };
+      }
+      const existing = cashTransactions.find((c) => c.id === id);
+      if (!existing || existing.status !== 'pending') {
+        return { ok: false, message: 'Entry is not pending approval.' };
+      }
+      const cleanReason = rejectionReason?.trim() ?? '';
+      if (decision === 'REJECTED' && cleanReason.length < 3) {
+        return { ok: false, message: 'Enter at least 3 characters explaining rejection.' };
+      }
+      const acc = cashAccounts.find((a) => a.id === existing.cashAccountId);
+      if (decision === 'APPROVED' && existing.direction === 'OUT' && acc && existing.amountKes > acc.balanceKes) {
+        return {
+          ok: false,
+          message: `${acc.name} balance (${formatKes(acc.balanceKes)}) cannot cover ${formatKes(existing.amountKes)}.`,
+        };
+      }
+      const now = new Date().toISOString();
+      const backupTag = role !== 'finance' ? ' [Backup Approver]' : '';
+      if (decision === 'APPROVED' && acc) {
+        setCashAccounts((prev) =>
+          prev.map((a) =>
+            a.id === acc.id
+              ? {
+                  ...a,
+                  balanceKes:
+                    existing.direction === 'IN'
+                      ? a.balanceKes + existing.amountKes
+                      : a.balanceKes - existing.amountKes,
+                }
+              : a
+          )
+        );
+      }
+      setCashTransactions((prev) =>
+        prev.map((c) =>
+          c.id === id
+            ? {
+                ...c,
+                status: decision === 'APPROVED' ? 'completed' : 'rejected',
+                reviewedByName: `${roleMeta.userName}${backupTag}`,
+                reviewedAt: now,
+                rejectionReason: decision === 'REJECTED' ? cleanReason : null,
+              }
+            : c
+        )
+      );
+      setNotifications((prev) => [
+        {
+          id: makeId('ntf'),
+          targetRole: existing.submittedByRole,
+          title:
+            decision === 'APPROVED'
+              ? `Cash Entry ${existing.txCode} Approved`
+              : `Cash Entry ${existing.txCode} Rejected`,
+          message:
+            decision === 'APPROVED'
+              ? `${roleMeta.userName}${backupTag} approved ${formatKes(existing.amountKes)}.`
+              : `Returned by ${roleMeta.userName}${backupTag}: ${cleanReason}`,
+          module: existing.submittedByRole === 'cashier' ? 'payments' : 'reports',
+          referenceType: 'cash_transaction',
+          referenceId: id,
+          isRead: false,
+          createdAt: now,
+        },
+        ...prev,
+      ]);
+      appendAudit({
+        module: 'reports',
+        action: decision === 'APPROVED' ? 'CASH_TX_APPROVED' : 'CASH_TX_REJECTED',
+        summary: `${existing.txCode} ${decision.toLowerCase()} by ${roleMeta.userName}${backupTag}.`,
+        oldValue: 'Pending',
+        newValue: decision === 'APPROVED' ? 'Completed' : 'Rejected',
+      });
+      pushToast({
+        tone: decision === 'APPROVED' ? 'success' : 'warning',
+        title: `${existing.txCode} ${decision === 'APPROVED' ? 'Approved' : 'Rejected'}`,
+        description: decision === 'APPROVED' ? formatKes(existing.amountKes) : cleanReason,
+      });
+      return { ok: true, message: existing.txCode };
+    },
+    [appendAudit, cashAccounts, cashTransactions, pushToast, role, roleMeta]
+  );
+
+  const recordClientDebtDemo = useCallback(
+    (input: CreateClientDebtInput): ActionResult => {
+      if (!roleMeta.canEditFinance) {
+        return { ok: false, message: 'Only Finance & Accounts or Admin can record client debt entries.' };
+      }
+      const cust = customers.find((c) => c.id === input.customerId);
+      if (!cust) return { ok: false, message: 'Customer not found.' };
+      if (input.amountKes <= 0) return { ok: false, message: 'Amount must exceed 0.' };
+      const now = new Date().toISOString();
+      const debtCode = `VB-DBT-2026-${String(101 + clientDebts.length).padStart(4, '0')}`;
+      setClientDebts((prev) => [
+        {
+          id: makeId('dbt'),
+          debtCode,
+          customerId: cust.id,
+          branchId: input.branchId,
+          referenceCode: input.referenceCode.trim().toUpperCase(),
+          description: input.description.trim(),
+          amountKes: input.amountKes,
+          paidKes: 0,
+          dueDate: input.dueDate,
+          status: 'pending',
+          recordedById: role,
+          recordedByName: roleMeta.userName,
+          createdAt: now,
+        },
+        ...prev,
+      ]);
+      setCustomers((prev) =>
+        prev.map((c) =>
+          c.id === cust.id ? { ...c, currentBalance: c.currentBalance + input.amountKes } : c
+        )
+      );
+      appendAudit({
+        module: 'customers',
+        action: 'CLIENT_DEBT_RECORDED',
+        summary: `Recorded ${debtCode} (${formatKes(input.amountKes)}) for ${cust.name}.`,
+      });
+      pushToast({
+        tone: 'warning',
+        title: `${debtCode} Recorded`,
+        description: `${cust.name} balance increased by ${formatKes(input.amountKes)}.`,
+      });
+      return { ok: true, message: debtCode };
+    },
+    [appendAudit, clientDebts.length, customers, pushToast, role, roleMeta]
+  );
+
+  const settleClientDebtDemo = useCallback(
+    (input: SettleClientDebtInput): ActionResult => {
+      if (!roleMeta.canEditFinance) {
+        return { ok: false, message: 'Only Finance & Accounts or Admin can settle client debt records.' };
+      }
+      const debt = clientDebts.find((d) => d.id === input.debtId);
+      if (!debt) return { ok: false, message: 'Client debt entry not found.' };
+      const rem = debt.amountKes - debt.paidKes;
+      if (input.amountKes <= 0 || input.amountKes > rem) {
+        return { ok: false, message: `Amount must be within remaining debt (${formatKes(rem)}).` };
+      }
+      const now = new Date().toISOString();
+      const receiptNumber = `VB-RCP-2026-${String(1108 + payments.length).padStart(4, '0')}`;
+      setClientDebts((prev) =>
+        prev.map((d) =>
+          d.id === debt.id
+            ? {
+                ...d,
+                paidKes: d.paidKes + input.amountKes,
+                status: d.paidKes + input.amountKes >= d.amountKes ? 'completed' : 'pending',
+              }
+            : d
+        )
+      );
+      setCustomers((prev) =>
+        prev.map((c) =>
+          c.id === input.customerId
+            ? {
+                ...c,
+                currentBalance: Math.max(0, c.currentBalance - input.amountKes),
+                overdueDays: c.currentBalance - input.amountKes <= 0 ? 0 : c.overdueDays,
+              }
+            : c
+        )
+      );
+      setPayments((prev) => [
+        {
+          id: makeId('pay'),
+          receiptNumber,
+          customerId: input.customerId,
+          amountKes: input.amountKes,
+          method: input.method.toLowerCase() as 'bank' | 'mpesa' | 'cash',
+          referenceCode: input.referenceCode.trim().toUpperCase(),
+          type: 'account_settlement',
+          recordedBy: roleMeta.userName,
+          recordedAt: now,
+          note: input.note ?? `Settled ${debt.debtCode}`,
+        },
+        ...prev,
+      ]);
+      if (input.cashAccountId) {
+        setCashAccounts((prev) =>
+          prev.map((a) =>
+            a.id === input.cashAccountId ? { ...a, balanceKes: a.balanceKes + input.amountKes } : a
+          )
+        );
+      }
+      appendAudit({
+        module: 'customers',
+        action: 'CLIENT_DEBT_SETTLED',
+        summary: `Settled ${formatKes(input.amountKes)} on ${debt.debtCode} (${receiptNumber}).`,
+      });
+      return { ok: true, message: receiptNumber };
+    },
+    [appendAudit, clientDebts, payments.length, roleMeta]
+  );
+
+  const logCustomerReminderDemo = useCallback(
+    (customerId: string, channel: 'WHATSAPP' | 'PDF_DOWNLOAD', note?: string): ActionResult => {
+      if (!roleMeta.canEditFinance) {
+        return { ok: false, message: 'Only Finance & Accounts or Admin can send payment reminders.' };
+      }
+      const cust = customers.find((c) => c.id === customerId);
+      if (!cust) return { ok: false, message: 'Customer not found.' };
+      const now = new Date().toISOString();
+      setClientDebts((prev) =>
+        prev.map((d) =>
+          d.customerId === customerId && d.status !== 'completed'
+            ? {
+                ...d,
+                lastReminderAt: now,
+                lastReminderChannel: channel,
+                lastReminderByName: roleMeta.userName,
+              }
+            : d
+        )
+      );
+      appendAudit({
+        module: 'customers',
+        action: 'PAYMENT_REMINDER_SENT',
+        summary: `Sent ${channel} payment reminder to ${cust.name} (${formatKes(cust.currentBalance)})${note ? `: ${note}` : ''}.`,
+      });
+      pushToast({
+        tone: 'success',
+        title: `Reminder Logged (${channel === 'WHATSAPP' ? 'WhatsApp' : 'PDF'})`,
+        description: `${cust.name} · Balance ${formatKes(cust.currentBalance)}`,
+      });
+      return { ok: true, message: 'Reminder logged' };
+    },
+    [appendAudit, customers, pushToast, roleMeta]
+  );
+
+  const getCustomerStatement = useCallback(
+    async (
+      customerId: string,
+      fromDate?: string,
+      toDate?: string
+    ): Promise<CustomerStatementReport> => {
+      if (sessionMode === 'live') {
+        return victoriaApi.fetchCustomerStatement(customerId, fromDate, toDate);
+      }
+      const cust = customers.find((c) => c.id === customerId);
+      const rawLines = [
+        ...orders
+          .filter((o) => o.customerId === customerId && o.status !== 'cancelled')
+          .map((o) => ({
+            id: `ord-${o.id}`,
+            date: o.createdAt,
+            type: 'INVOICE' as const,
+            reference: o.orderNumber,
+            description: `Meat order (${o.paymentMode}) · Delivery ${o.deliveryDate}`,
+            debitKes: o.totalKes,
+            creditKes: 0,
+            status: o.status.toUpperCase(),
+          })),
+        ...clientDebts
+          .filter((d) => d.customerId === customerId)
+          .map((d) => ({
+            id: `dbt-${d.id}`,
+            date: d.createdAt,
+            type: 'DEBT' as const,
+            reference: d.debtCode,
+            description: `${d.description} (${d.referenceCode} · Due ${d.dueDate})`,
+            debitKes: d.amountKes,
+            creditKes: 0,
+            status: d.status.toUpperCase(),
+          })),
+        ...payments
+          .filter((p) => p.customerId === customerId)
+          .map((p) => ({
+            id: `pay-${p.id}`,
+            date: p.recordedAt,
+            type: 'PAYMENT' as const,
+            reference: p.receiptNumber,
+            description: `${p.method.toUpperCase()} (${p.referenceCode})${p.note ? ` · ${p.note}` : ''}`,
+            debitKes: 0,
+            creditKes: p.amountKes,
+            status: 'COMPLETED',
+          })),
+      ].sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+
+      let running = 0;
+      const filtered = rawLines
+        .filter((l) => {
+          const d = l.date.slice(0, 10);
+          if (fromDate && d < fromDate) {
+            running += l.debitKes - l.creditKes;
+            return false;
+          }
+          if (toDate && d > toDate) return false;
+          return true;
+        })
+        .map((l) => {
+          running += l.debitKes - l.creditKes;
+          return { ...l, runningBalanceKes: running };
+        });
+
+      const curBal = cust?.currentBalance ?? running;
+      const ov = cust?.overdueDays ?? 0;
+      return {
+        customerId,
+        statementLines: filtered,
+        totalDebitsKes: filtered.reduce((s, l) => s + l.debitKes, 0),
+        totalCreditsKes: filtered.reduce((s, l) => s + l.creditKes, 0),
+        closingBalanceKes: curBal,
+        aging: {
+          currentKes: ov <= 0 ? Math.max(0, curBal) : 0,
+          days1to30Kes: ov >= 1 && ov <= 30 ? Math.max(0, curBal) : 0,
+          days31to60Kes: ov >= 31 && ov <= 60 ? Math.max(0, curBal) : 0,
+          over60Kes: ov > 60 ? Math.max(0, curBal) : 0,
+        },
+        openDebts: clientDebts.filter((d) => d.customerId === customerId && d.status !== 'completed'),
+      };
+    },
+    [clientDebts, customers, orders, payments, sessionMode]
+  );
+
+  const getCashFlowStatement = useCallback(
+    async (fromDate?: string, toDate?: string): Promise<CashFlowStatementReport> => {
+      if (sessionMode === 'live') {
+        return victoriaApi.fetchCashFlowStatement(fromDate, toDate);
+      }
+      const inRange = (iso: string) => {
+        const d = iso.slice(0, 10);
+        if (fromDate && d < fromDate) return false;
+        if (toDate && d > toDate) return false;
+        return true;
+      };
+      const rangePays = payments.filter((p) => inRange(p.recordedAt));
+      const rangeDailySales = butcheryDailySales.filter(
+        (s) => s.status === 'completed' && inRange(s.saleDate)
+      );
+      const rangeCashTxs = cashTransactions.filter(
+        (c) => c.status === 'completed' && inRange(c.createdAt)
+      );
+      const rangePaidInvs = supplierInvoices.filter(
+        (i) => i.status === 'completed' && Boolean(i.paidAt) && inRange(i.paidAt!)
+      );
+      const rangeExps = expenses.filter((e) => inRange(e.date));
+
+      const customerReceiptsKes = rangePays
+        .filter((p) => p.type === 'account_settlement')
+        .reduce((s, p) => s + p.amountKes, 0);
+      const posQuickSalesKes = rangePays
+        .filter((p) => p.type === 'quick_sale')
+        .reduce((s, p) => s + p.amountKes, 0);
+      const dailySalesCollectionsKes = rangeDailySales.reduce(
+        (s, d) => s + d.cashKes + d.mpesaKes + d.bankKes,
+        0
+      );
+      const otherCashInflowsKes = rangeCashTxs
+        .filter((c) => c.direction === 'IN' && c.category !== 'BUTCHERY_SALE_REMITTANCE')
+        .reduce((s, c) => s + c.amountKes, 0);
+
+      const supplierInvoicesPaidKes = rangePaidInvs.reduce((s, i) => s + i.amountKes, 0);
+      const operatingExpensesKes = rangeExps.reduce((s, e) => s + e.amountKes, 0);
+      const otherCashOutflowsKes = rangeCashTxs
+        .filter((c) => c.direction === 'OUT' && c.category !== 'SUPPLIER_PAYMENT')
+        .reduce((s, c) => s + c.amountKes, 0);
+
+      const totalInflowsKes =
+        customerReceiptsKes + posQuickSalesKes + dailySalesCollectionsKes + otherCashInflowsKes;
+      const totalOutflowsKes =
+        supplierInvoicesPaidKes + operatingExpensesKes + otherCashOutflowsKes;
+
+      const entries = [
+        ...rangePays.map((p) => ({
+          id: p.id,
+          date: p.recordedAt,
+          direction: 'IN' as const,
+          category: p.type === 'quick_sale' ? 'Quick Counter Sale' : 'Client Settlement',
+          reference: p.receiptNumber,
+          description: `${customers.find((c) => c.id === p.customerId)?.name ?? 'Client'} (${p.referenceCode})`,
+          amountKes: p.amountKes,
+        })),
+        ...rangeDailySales.map((d) => ({
+          id: d.id,
+          date: d.saleDate,
+          direction: 'IN' as const,
+          category: 'Butchery Daily Sale',
+          reference: d.saleCode,
+          description: `${branches.find((b) => b.id === d.branchId)?.name ?? 'Branch'} counter collections`,
+          amountKes: d.cashKes + d.mpesaKes + d.bankKes,
+        })),
+        ...rangeCashTxs
+          .filter(
+            (c) => c.category !== 'SUPPLIER_PAYMENT' && c.category !== 'BUTCHERY_SALE_REMITTANCE'
+          )
+          .map((c) => ({
+            id: c.id,
+            date: c.createdAt,
+            direction: c.direction,
+            category: c.category,
+            reference: c.txCode,
+            description: c.description,
+            amountKes: c.amountKes,
+          })),
+        ...rangePaidInvs.map((inv) => ({
+          id: inv.id,
+          date: inv.paidAt!,
+          direction: 'OUT' as const,
+          category: 'Supplier Payment',
+          reference: inv.voucherNumber,
+          description: `${suppliers.find((s) => s.id === inv.supplierId)?.name ?? 'Supplier'} (${inv.supplierInvoiceRef})`,
+          amountKes: inv.amountKes,
+        })),
+        ...rangeExps.map((e) => ({
+          id: e.id,
+          date: e.date,
+          direction: 'OUT' as const,
+          category: e.category,
+          reference: e.code,
+          description: e.description,
+          amountKes: e.amountKes,
+        })),
+      ].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+
+      return {
+        fromDate: fromDate ?? null,
+        toDate: toDate ?? null,
+        accounts: cashAccounts,
+        totalCashKes: cashAccounts.reduce((s, a) => s + a.balanceKes, 0),
+        totalInflowsKes,
+        totalOutflowsKes,
+        netCashFlowKes: totalInflowsKes - totalOutflowsKes,
+        breakdown: {
+          customerReceiptsKes,
+          posQuickSalesKes,
+          dailySalesCollectionsKes,
+          otherCashInflowsKes,
+          supplierInvoicesPaidKes,
+          operatingExpensesKes,
+          otherCashOutflowsKes,
+        },
+        entries,
+      };
+    },
+    [
+      branches,
+      butcheryDailySales,
+      cashAccounts,
+      cashTransactions,
+      customers,
+      expenses,
+      payments,
+      sessionMode,
+      supplierInvoices,
+      suppliers,
+    ]
+  );
+
+  const recordButcheryDailySaleDemo = useCallback(
+    (input: CreateButcheryDailySaleInput): ActionResult => {
+      const total = input.cashKes + input.mpesaKes + input.bankKes + input.creditKes;
+      if (total <= 0) return { ok: false, message: 'Daily sales total must exceed KSh 0.' };
+      const canPostDirect = role === 'finance' || role === 'admin';
+      const postImmediately = canPostDirect && !input.saveAsDraft && (input.postImmediately ?? true);
+      const status = input.saveAsDraft ? 'draft' : postImmediately ? 'completed' : 'pending';
+      const now = new Date().toISOString();
+      const saleCode = `VB-DSL-2026-${String(101 + butcheryDailySales.length).padStart(4, '0')}`;
+      setButcheryDailySales((prev) => [
+        {
+          id: makeId('dsl'),
+          saleCode,
+          saleDate: input.saleDate,
+          branchId: input.branchId,
+          status,
+          cashKes: input.cashKes,
+          mpesaKes: input.mpesaKes,
+          bankKes: input.bankKes,
+          creditKes: input.creditKes,
+          totalSalesKes: total,
+          estimatedCogsKes: input.estimatedCogsKes,
+          totalKgSold: input.totalKgSold,
+          receiptsCount: input.receiptsCount,
+          cashAccountId: input.cashAccountId ?? null,
+          notes: input.notes ?? null,
+          recordedById: role,
+          recordedByName: roleMeta.userName,
+          recordedByRole: role,
+          submittedAt: status === 'draft' ? null : now,
+          reviewedByName: postImmediately ? roleMeta.userName : null,
+          reviewedAt: postImmediately ? now : null,
+          createdAt: now,
+        },
+        ...prev,
+      ]);
+      const collections = input.cashKes + input.mpesaKes + input.bankKes;
+      if (postImmediately && input.cashAccountId && collections > 0) {
+        setCashAccounts((prev) =>
+          prev.map((a) =>
+            a.id === input.cashAccountId ? { ...a, balanceKes: a.balanceKes + collections } : a
+          )
+        );
+      }
+      appendAudit({
+        module: 'reports',
+        action: 'BUTCHERY_DAILY_SALE_RECORDED',
+        summary: `Recorded daily sale ${saleCode} (${formatKes(total)}).`,
+      });
+      pushToast({
+        tone: 'success',
+        title: `${saleCode} ${postImmediately ? 'Posted' : 'Saved'}`,
+        description: `Daily total ${formatKes(total)}`,
+      });
+      return { ok: true, message: saleCode };
+    },
+    [appendAudit, butcheryDailySales.length, pushToast, role, roleMeta]
+  );
+
+  const submitButcheryDailySaleDemo = useCallback(
+    (
+      id: string,
+      patch?: {
+        cashKes?: number;
+        mpesaKes?: number;
+        bankKes?: number;
+        creditKes?: number;
+        totalKgSold?: number;
+        receiptsCount?: number;
+        cashAccountId?: string;
+        notes?: string;
+      }
+    ): ActionResult => {
+      const s = butcheryDailySales.find((x) => x.id === id);
+      if (!s) return { ok: false, message: 'Daily sale sheet not found.' };
+      if (s.status !== 'draft' && s.status !== 'rejected') {
+        return { ok: false, message: 'Only Draft or Rejected sheets can be submitted.' };
+      }
+      const nextCash = patch?.cashKes ?? s.cashKes;
+      const nextMpesa = patch?.mpesaKes ?? s.mpesaKes;
+      const nextBank = patch?.bankKes ?? s.bankKes;
+      const nextCredit = patch?.creditKes ?? s.creditKes;
+      const nextTotal = nextCash + nextMpesa + nextBank + nextCredit;
+      if (nextTotal <= 0) return { ok: false, message: 'Daily sales total must exceed KSh 0.' };
+      const now = new Date().toISOString();
+      setButcheryDailySales((prev) =>
+        prev.map((x) =>
+          x.id === id
+            ? {
+                ...x,
+                cashKes: nextCash,
+                mpesaKes: nextMpesa,
+                bankKes: nextBank,
+                creditKes: nextCredit,
+                totalSalesKes: nextTotal,
+                totalKgSold: patch?.totalKgSold ?? x.totalKgSold,
+                receiptsCount: patch?.receiptsCount ?? x.receiptsCount,
+                cashAccountId: patch?.cashAccountId ?? x.cashAccountId,
+                notes: patch?.notes ?? x.notes,
+                status: 'pending',
+                submittedAt: now,
+                rejectionReason: null,
+              }
+            : x
+        )
+      );
+      setNotifications((prev) => [
+        {
+          id: makeId('ntf'),
+          targetRole: 'finance',
+          title: `Daily Sale ${s.saleCode} Submitted`,
+          message: `${roleMeta.userName} submitted ${formatKes(nextTotal)} daily butchery sales to Finance & Accounts.`,
+          module: 'reports',
+          referenceType: 'butchery_sale',
+          referenceId: id,
+          isRead: false,
+          createdAt: now,
+        },
+        ...prev,
+      ]);
+      return { ok: true, message: `${s.saleCode} submitted.` };
+    },
+    [butcheryDailySales, roleMeta]
+  );
+
+  const decideButcheryDailySaleDemo = useCallback(
+    (id: string, decision: 'APPROVED' | 'REJECTED', rejectionReason?: string): ActionResult => {
+      if (role !== 'finance' && role !== 'admin' && role !== 'ops') {
+        return { ok: false, message: 'Only Finance & Accounts (or CEO/Manager backup) can decide.' };
+      }
+      const s = butcheryDailySales.find((x) => x.id === id);
+      if (!s || s.status !== 'pending') return { ok: false, message: 'Not pending approval.' };
+      if (decision === 'REJECTED' && (!rejectionReason || rejectionReason.trim().length < 3)) {
+        return { ok: false, message: 'Enter rejection reason (min 3 chars).' };
+      }
+      const now = new Date().toISOString();
+      setButcheryDailySales((prev) =>
+        prev.map((x) =>
+          x.id === id
+            ? {
+                ...x,
+                status: decision === 'APPROVED' ? 'completed' : 'rejected',
+                reviewedByName: roleMeta.userName,
+                reviewedAt: now,
+                rejectionReason: decision === 'REJECTED' ? rejectionReason!.trim() : null,
+              }
+            : x
+        )
+      );
+      const col = s.cashKes + s.mpesaKes + s.bankKes;
+      if (decision === 'APPROVED' && s.cashAccountId && col > 0) {
+        setCashAccounts((prev) =>
+          prev.map((a) => (a.id === s.cashAccountId ? { ...a, balanceKes: a.balanceKes + col } : a))
+        );
+      }
+      return { ok: true, message: s.saleCode };
+    },
+    [butcheryDailySales, role, roleMeta]
+  );
+
   const value = useMemo<VictoriaStoreContextValue>(
     () => {
       const liveWrap = <TArgs extends unknown[]>(
@@ -3134,6 +5526,15 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         auditLog,
         orderGuideItems,
         coldRoomReadings,
+        stockRequisitions,
+        storeMovements,
+        notifications,
+        cashAccounts,
+        cashSummary,
+        supplierInvoices,
+        cashTransactions,
+        clientDebts,
+        butcheryDailySales,
         toasts,
         activeDocument,
         openDocument,
@@ -3342,7 +5743,8 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         ),
         resolveApproval: liveWrap(
           resolveApproval,
-          (approvalId, decision) => victoriaApi.decideApproval(approvalId, decision),
+          (approvalId, decision, rejectionReason) =>
+            victoriaApi.decideApproval(approvalId, decision, rejectionReason),
           'Approval Decision Saved'
         ),
         sendMpesaStkPush: liveWrap(
@@ -3399,6 +5801,166 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
           (input) => victoriaApi.acknowledgeColdRoomReading(input.readingId, input.triageNote),
           'HACCP Cold-Chain Excursion Acknowledged'
         ),
+        createRequisition: liveWrap(
+          createRequisitionDemo,
+          (input) => victoriaApi.createRequisition(input),
+          'Stock Requisition Saved'
+        ),
+        submitRequisition: liveWrap(
+          submitRequisitionDemo,
+          (requisitionId) => victoriaApi.submitRequisition(requisitionId),
+          'Requisition Sent to Procurement'
+        ),
+        decideRequisition: liveWrap(
+          decideRequisitionDemo,
+          (requisitionId, decision, rejectionReason) =>
+            victoriaApi.decideRequisition(requisitionId, decision, rejectionReason),
+          'Requisition Reviewed'
+        ),
+        issueToProduction: liveWrap(
+          issueToProductionDemo,
+          (input) => victoriaApi.issueToProduction(input),
+          'Supplies Issued to Production'
+        ),
+        sendFromProduction: liveWrap(
+          sendFromProductionDemo,
+          (input) => victoriaApi.sendFromProduction(input),
+          'Production Dispatch Completed'
+        ),
+        receiveStoreMovement: liveWrap(
+          receiveStoreMovementDemo,
+          (movementId, toColdRoomId, notes) =>
+            victoriaApi.receiveStoreMovement(movementId, { toColdRoomId, notes }),
+          'Transfer Receipt Confirmed'
+        ),
+        rejectStoreMovement: liveWrap(
+          rejectStoreMovementDemo,
+          (movementId, rejectionReason) =>
+            victoriaApi.rejectStoreMovement(movementId, rejectionReason),
+          'Transfer Rejected & Returned'
+        ),
+        markNotificationRead: liveWrap(
+          markNotificationReadDemo,
+          (notificationId) => victoriaApi.markNotificationRead(notificationId),
+          'Notification Marked Read'
+        ),
+        markAllNotificationsRead: liveWrap(
+          markAllNotificationsReadDemo,
+          () => victoriaApi.markAllNotificationsRead(),
+          'All Notifications Marked Read'
+        ),
+        submitPurchaseOrder: liveWrap(
+          submitPurchaseOrderDemo,
+          (input) => victoriaApi.submitPurchaseOrder(input.poId, input),
+          'LPO Submitted to Finance & Accounts'
+        ),
+        decidePurchaseOrder: liveWrap(
+          decidePurchaseOrderDemo,
+          (poId, decision, rejectionReason) =>
+            victoriaApi.decidePurchaseOrder(poId, decision, rejectionReason),
+          'LPO Decision Recorded'
+        ),
+        printApprovedPurchaseOrder: liveWrap(
+          printApprovedPurchaseOrderDemo,
+          (poId) => victoriaApi.verifyPoPrintable(poId),
+          'Approved LPO Ready to Print'
+        ),
+        sendPoToSupplier: liveWrap(
+          sendPoToSupplierDemo,
+          (poId, channel) => victoriaApi.sendPoToSupplier(poId, channel),
+          'LPO Sent to Supplier'
+        ),
+        uploadSupplierInvoice: liveWrap(
+          uploadSupplierInvoiceDemo,
+          (input) => victoriaApi.uploadSupplierInvoice(input.poId, input),
+          'Supplier Invoice Saved'
+        ),
+        submitSupplierInvoice: liveWrap(
+          submitSupplierInvoiceDemo,
+          (invoiceId) => victoriaApi.submitSupplierInvoice(invoiceId),
+          'Supplier Invoice Sent for Payment Approval'
+        ),
+        decideSupplierInvoice: liveWrap(
+          decideSupplierInvoiceDemo,
+          (invoiceId, decision, rejectionReason) =>
+            victoriaApi.decideSupplierInvoice(invoiceId, decision, rejectionReason),
+          'Payment Approval Decision Recorded'
+        ),
+        paySupplierInvoice: liveWrap(
+          paySupplierInvoiceDemo,
+          (input) =>
+            victoriaApi.paySupplierInvoice(input.invoiceId, {
+              cashAccountId: input.cashAccountId,
+              paymentMethod: input.paymentMethod,
+              paymentReference: input.paymentReference,
+              note: input.note,
+            }),
+          'Supplier Invoice Paid & Ledger Updated'
+        ),
+        recordCashTransaction: liveWrap(
+          recordCashTransactionDemo,
+          (input) => victoriaApi.recordCashTransaction(input),
+          'Cash Register Entry Saved'
+        ),
+        submitCashTransaction: liveWrap(
+          submitCashTransactionDemo,
+          (id, patch) => victoriaApi.submitCashTransaction(id, patch),
+          'Cash Entry Sent to Finance & Accounts'
+        ),
+        decideCashTransaction: liveWrap(
+          decideCashTransactionDemo,
+          (id, decision, rejectionReason) =>
+            victoriaApi.decideCashTransaction(id, decision, rejectionReason),
+          'Money In / Out Decision Recorded'
+        ),
+        recordClientDebt: liveWrap(
+          recordClientDebtDemo,
+          (input) =>
+            victoriaApi.recordClientDebt(input.customerId, {
+              branchId: input.branchId,
+              referenceCode: input.referenceCode,
+              description: input.description,
+              amountKes: input.amountKes,
+              dueDate: input.dueDate,
+            }),
+          'Client Debt Recorded'
+        ),
+        settleClientDebt: liveWrap(
+          settleClientDebtDemo,
+          (input) =>
+            victoriaApi.settleClientDebt(input.customerId, input.debtId, {
+              amountKes: input.amountKes,
+              cashAccountId: input.cashAccountId,
+              method: input.method,
+              referenceCode: input.referenceCode,
+              note: input.note,
+            }),
+          'Client Debt Settlement Recorded'
+        ),
+        getCustomerStatement,
+        logCustomerReminder: liveWrap(
+          logCustomerReminderDemo,
+          (customerId, channel, note) =>
+            victoriaApi.logCustomerReminder(customerId, channel, note),
+          'Payment Reminder Logged'
+        ),
+        getCashFlowStatement,
+        recordButcheryDailySale: liveWrap(
+          recordButcheryDailySaleDemo,
+          (input) => victoriaApi.recordButcheryDailySale(input),
+          'Butchery Daily Sale Saved'
+        ),
+        submitButcheryDailySale: liveWrap(
+          submitButcheryDailySaleDemo,
+          (id, patch) => victoriaApi.submitButcheryDailySale(id, patch),
+          'Daily Sale Submitted for Review'
+        ),
+        decideButcheryDailySale: liveWrap(
+          decideButcheryDailySaleDemo,
+          (id, decision, rejectionReason) =>
+            victoriaApi.decideButcheryDailySale(id, decision, rejectionReason),
+          'Daily Sale Decision Recorded'
+        ),
         resetDemoData,
       };
     },
@@ -3415,21 +5977,34 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       assignDispatch,
       auditLog,
       branches,
+      butcheryDailySales,
+      cashAccounts,
+      cashSummary,
+      cashTransactions,
       changeOwnPassword,
+      clientDebts,
       closeDocument,
       coldRoomReadings,
       coldRooms,
       createOrder,
       createPurchaseOrder,
       createQuickSale,
+      createRequisitionDemo,
       customers,
+      decideButcheryDailySaleDemo,
+      decideCashTransactionDemo,
+      decidePurchaseOrderDemo,
+      decideRequisitionDemo,
+      decideSupplierInvoiceDemo,
       deliveries,
       dismissToast,
       expenses,
       getAvailableStockKg,
       getBranch,
+      getCashFlowStatement,
       getColdRoom,
       getCustomer,
+      getCustomerStatement,
       getOrder,
       getProduct,
       getSupplier,
@@ -3442,24 +6017,35 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       isLoginModalOpen,
       isSwitchingRole,
       isSyncingApi,
+      issueToProductionDemo,
       liveUser,
       lockScreen,
+      logCustomerReminderDemo,
       loginToLiveServer,
       logoutToDemo,
+      markAllNotificationsReadDemo,
+      markNotificationReadDemo,
       matchMpesaC2bDemo,
       mpesaC2bInbox,
       mpesaRequests,
+      notifications,
       openDocument,
       orderGuideItems,
       orders,
       paySupplierBalance,
+      paySupplierInvoiceDemo,
       payments,
       pnlSummary,
       processingRuns,
+      printApprovedPurchaseOrderDemo,
       products,
       purchaseOrders,
       pushToast,
       queryMpesaStkStatusDemo,
+      receiveStoreMovementDemo,
+      recordButcheryDailySaleDemo,
+      recordCashTransactionDemo,
+      recordClientDebtDemo,
       recordExpense,
       recordGoodsReceived,
       recordOrderCatchWeightDemo,
@@ -3468,6 +6054,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       recordWastage,
       reconcileStockBatch,
       refreshLiveData,
+      rejectStoreMovementDemo,
       resetDemoData,
       resetUserPassword,
       resolveApproval,
@@ -3475,14 +6062,25 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       roleMeta,
       runLiveMutation,
       saveCustomerOrderGuideDemo,
+      sendFromProductionDemo,
       sendMpesaStkPushDemo,
       sessionMode,
       setActiveModule,
       setRole,
+      settleClientDebtDemo,
       simulateIncomingMpesaC2bDemo,
       simulateMpesaCallbackDemo,
       staffUsers,
       stockBatches,
+      stockRequisitions,
+      storeMovements,
+      submitButcheryDailySaleDemo,
+      submitCashTransactionDemo,
+      submitPurchaseOrderDemo,
+      submitRequisitionDemo,
+      submitSupplierInvoiceDemo,
+      sendPoToSupplierDemo,
+      supplierInvoices,
       suppliers,
       theme,
       toasts,
@@ -3494,6 +6092,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       updateDeliveryStatus,
       updateOwnPin,
       updateProductPrices,
+      uploadSupplierInvoiceDemo,
       wastageAdjustments,
     ]
   );

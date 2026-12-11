@@ -6,10 +6,14 @@ export interface RoleCapabilities {
   canEditStockAndOrders: boolean;
   canEditPurchases: boolean;
   canApprovePOOver250k: boolean;
+  canApproveLpoAndPayment: boolean;
   canApproveCreditOverride: boolean;
   canApproveWastageOver15kg: boolean;
   canManageUsers: boolean;
   canRecordPayments: boolean;
+  canManageStore: boolean;
+  canReceiveSupplierStock: boolean;
+  canManageProduction: boolean;
 }
 
 export const ROLE_CAPABILITIES: Record<Role, RoleCapabilities> = {
@@ -19,10 +23,14 @@ export const ROLE_CAPABILITIES: Record<Role, RoleCapabilities> = {
     canEditStockAndOrders: true,
     canEditPurchases: true,
     canApprovePOOver250k: true,
+    canApproveLpoAndPayment: true,
     canApproveCreditOverride: true,
     canApproveWastageOver15kg: true,
     canManageUsers: true,
     canRecordPayments: true,
+    canManageStore: true,
+    canReceiveSupplierStock: true,
+    canManageProduction: true,
   },
   OPS: {
     canViewCompanyProfit: false,
@@ -30,10 +38,14 @@ export const ROLE_CAPABILITIES: Record<Role, RoleCapabilities> = {
     canEditStockAndOrders: true,
     canEditPurchases: true,
     canApprovePOOver250k: false,
+    canApproveLpoAndPayment: true,
     canApproveCreditOverride: false,
     canApproveWastageOver15kg: false,
     canManageUsers: false,
     canRecordPayments: false,
+    canManageStore: true,
+    canReceiveSupplierStock: true,
+    canManageProduction: true,
   },
   FINANCE: {
     canViewCompanyProfit: true,
@@ -41,10 +53,14 @@ export const ROLE_CAPABILITIES: Record<Role, RoleCapabilities> = {
     canEditStockAndOrders: false,
     canEditPurchases: false,
     canApprovePOOver250k: true,
+    canApproveLpoAndPayment: true,
     canApproveCreditOverride: true,
     canApproveWastageOver15kg: true,
     canManageUsers: false,
     canRecordPayments: true,
+    canManageStore: false,
+    canReceiveSupplierStock: false,
+    canManageProduction: false,
   },
   PROCUREMENT: {
     canViewCompanyProfit: false,
@@ -52,10 +68,14 @@ export const ROLE_CAPABILITIES: Record<Role, RoleCapabilities> = {
     canEditStockAndOrders: false,
     canEditPurchases: true,
     canApprovePOOver250k: false,
+    canApproveLpoAndPayment: false,
     canApproveCreditOverride: false,
     canApproveWastageOver15kg: false,
     canManageUsers: false,
     canRecordPayments: false,
+    canManageStore: false,
+    canReceiveSupplierStock: false,
+    canManageProduction: false,
   },
   CASHIER: {
     canViewCompanyProfit: false,
@@ -63,14 +83,47 @@ export const ROLE_CAPABILITIES: Record<Role, RoleCapabilities> = {
     canEditStockAndOrders: false,
     canEditPurchases: false,
     canApprovePOOver250k: false,
+    canApproveLpoAndPayment: false,
     canApproveCreditOverride: false,
     canApproveWastageOver15kg: false,
     canManageUsers: false,
     canRecordPayments: true,
+    canManageStore: false,
+    canReceiveSupplierStock: false,
+    canManageProduction: false,
+  },
+  STORE: {
+    canViewCompanyProfit: false,
+    canEditFinance: false,
+    canEditStockAndOrders: true,
+    canEditPurchases: false,
+    canApprovePOOver250k: false,
+    canApproveLpoAndPayment: false,
+    canApproveCreditOverride: false,
+    canApproveWastageOver15kg: false,
+    canManageUsers: false,
+    canRecordPayments: false,
+    canManageStore: true,
+    canReceiveSupplierStock: true,
+    canManageProduction: false,
+  },
+  PRODUCTION: {
+    canViewCompanyProfit: false,
+    canEditFinance: false,
+    canEditStockAndOrders: false,
+    canEditPurchases: false,
+    canApprovePOOver250k: false,
+    canApproveLpoAndPayment: false,
+    canApproveCreditOverride: false,
+    canApproveWastageOver15kg: false,
+    canManageUsers: false,
+    canRecordPayments: false,
+    canManageStore: false,
+    canReceiveSupplierStock: false,
+    canManageProduction: true,
   },
 };
 
 export function hasCapability(role: Role, cap: keyof RoleCapabilities): boolean {
   return ROLE_CAPABILITIES[role]?.[cap] ?? false;
 }
-

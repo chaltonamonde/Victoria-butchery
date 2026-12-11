@@ -2,26 +2,46 @@ import {
   BookmarkCheck,
   Building2,
   CheckCircle2,
+  Download,
   Edit3,
+  FileText,
   Lock,
+  MessageCircle,
   Plus,
   Search,
   ShieldAlert,
   Tag,
   Trash2,
+  Wallet,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useVictoriaStore } from '../../store/storeContext';
-import type { Customer, CustomerTier, Product } from '../../types/domain';
-import { formatKes, formatKg, resolveOptionId, TIER_LABELS } from '../../utils/formatters';
+import type { ClientDebt, Customer, CustomerTier, Product } from '../../types/domain';
+import {
+  DOC_STATUS_META,
+  formatKes,
+  formatKg,
+  formatNairobiTime,
+  resolveOptionId,
+  TIER_LABELS,
+} from '../../utils/formatters';
 import { EmptyState, ModalShell, StatusPill } from '../ui/MotionPrimitives';
 import { CatalogProductModal } from './CatalogProductModal';
+
+function formatWhatsAppPhone(phone: string): string {
+  const digits = phone.replace(/\D+/g, '');
+  if (digits.startsWith('0') && digits.length >= 10) return `254${digits.slice(1)}`;
+  if (digits.startsWith('7') || digits.startsWith('1')) return `254${digits}`;
+  return digits;
+}
 
 export function CustomersCreditModule() {
   const {
     role,
     roleMeta,
     customers,
+    clientDebts,
+    cashAccounts,
     orderGuideItems,
     products,
     branches,
@@ -30,11 +50,33 @@ export function CustomersCreditModule() {
     addCustomer,
     updateCustomerCreditLimit,
     saveCustomerOrderGuide,
+    recordClientDebt,
+    settleClientDebt,
+    logCustomerReminder,
+    openDocument,
   } = useVictoriaStore();
 
   const [tierFilter, setTierFilter] = useState<'all' | CustomerTier>('all');
   const [search, setSearch] = useState('');
   const [showPriceMatrix, setShowPriceMatrix] = useState(false);
+
+  const [debtTarget, setDebtTarget] = useState<Customer | null>(null);
+  const [debtRef, setDebtRef] = useState('');
+  const [debtDesc, setDebtDesc] = useState('');
+  const [debtAmount, setDebtAmount] = useState(0);
+  const [debtDueDate, setDebtDueDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [debtBranchId, setDebtBranchId] = useState('');
+  const [debtError, setDebtError] = useState<string | null>(null);
+  const [debtBusy, setDebtBusy] = useState(false);
+
+  const [settleTarget, setSettleTarget] = useState<ClientDebt | null>(null);
+  const [settleAmount, setSettleAmount] = useState(0);
+  const [settleAccId, setSettleAccId] = useState('');
+  const [settleMethod, setSettleMethod] = useState<'BANK' | 'MPESA' | 'CASH'>('BANK');
+  const [settleRef, setSettleRef] = useState('');
+  const [settleError, setSettleError] = useState<string | null>(null);
+  const [settleBusy, setSettleBusy] = useState(false);
+  const [showAllDebts, setShowAllDebts] = useState(false);
 
   const [addOpen, setAddOpen] = useState(false);
   const [limitTarget, setLimitTarget] = useState<Customer | null>(null);
@@ -495,28 +537,96 @@ export function CustomersCreditModule() {
                   <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
+                      onClick={() => openDocument({ kind: 'client_statement', customerId: c.id })}
+                      className="px-2.5 py-1 rounded-full vb-btn-secondary text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <FileText className="w-3 h-3" />
+                      Statement
+                    </button>
+
+                    <button
+                      type="button"
                       onClick={() => openGuideModal(c)}
-                      className="px-3 py-1 rounded-full vb-btn-secondary text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                      className="px-2.5 py-1 rounded-full vb-btn-secondary text-[11px] inline-flex items-center gap-1 cursor-pointer"
                     >
                       <BookmarkCheck className="w-3 h-3" />
                       Saved Cuts ({orderGuideItems.filter((g) => g.customerId === c.id).length})
                     </button>
 
                     {canEditLimits && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setLimitError(null);
-                          setClearOverdue(false);
-                          setNewLimit(c.creditLimit);
-                          setLimitTarget(c);
-                        }}
-                        className="px-3 py-1 rounded-lg border font-semibold inline-flex items-center gap-1 cursor-pointer"
-                        style={{ borderColor: 'var(--vb-line-gold)', color: 'var(--vb-gold)' }}
-                      >
-                        <Edit3 className="w-3 h-3" />
-                        Adjust Limit
-                      </button>
+                      <>
+                        {c.currentBalance > 0 && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const waNum = formatWhatsAppPhone(c.phone);
+                                const msg = `Hello ${c.name}, kindly settle your Victoria Butcheries Limited unpaid balance of ${formatKes(c.currentBalance)}${c.overdueDays > 0 ? ` (${c.overdueDays} days overdue)` : ''}. M-Pesa Paybill: 522533, Account: ${c.code}. Thank you.`;
+                                void logCustomerReminder(c.id, 'WHATSAPP');
+                                window.open(
+                                  `https://wa.me/${waNum}?text=${encodeURIComponent(msg)}`,
+                                  '_blank',
+                                  'noopener,noreferrer'
+                                );
+                              }}
+                              className="px-2.5 py-1 rounded-lg border font-semibold inline-flex items-center gap-1 cursor-pointer"
+                              style={{
+                                borderColor: 'rgba(20, 122, 80, 0.45)',
+                                backgroundColor: 'var(--vb-success-soft)',
+                                color: 'var(--vb-success)',
+                              }}
+                            >
+                              <MessageCircle className="w-3 h-3" />
+                              WhatsApp
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void logCustomerReminder(c.id, 'PDF_DOWNLOAD');
+                                openDocument({ kind: 'payment_reminder', customerId: c.id });
+                              }}
+                              className="px-2.5 py-1 rounded-lg border font-semibold inline-flex items-center gap-1 cursor-pointer"
+                              style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-text)' }}
+                            >
+                              <Download className="w-3 h-3" />
+                              Reminder PDF
+                            </button>
+                          </>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDebtError(null);
+                            setDebtRef('');
+                            setDebtDesc('');
+                            setDebtAmount(0);
+                            setDebtDueDate(new Date().toISOString().slice(0, 10));
+                            setDebtBranchId(c.branchId || branches[0]?.id || '');
+                            setDebtTarget(c);
+                          }}
+                          className="px-2.5 py-1 rounded-lg border font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-text-muted)' }}
+                        >
+                          <Plus className="w-3 h-3" />
+                          Record Debt
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setLimitError(null);
+                            setClearOverdue(false);
+                            setNewLimit(c.creditLimit);
+                            setLimitTarget(c);
+                          }}
+                          className="px-2.5 py-1 rounded-lg border font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          style={{ borderColor: 'var(--vb-line-gold)', color: 'var(--vb-gold)' }}
+                        >
+                          <Edit3 className="w-3 h-3" />
+                          Limit
+                        </button>
+                      </>
                     )}
                   </div>
                 </div>
@@ -524,6 +634,103 @@ export function CustomersCreditModule() {
             );
           })}
         </div>
+      )}
+
+      {/* Client Debt & Unpaid Bills Tracker (Finance & Accounts / Admin) */}
+      {canEditLimits && (
+        <section className="vb-card rounded-2xl p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="font-display text-lg font-semibold">
+                Client Debts &amp; Unpaid Bills Tracker
+              </h3>
+              <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+                Record manual debt items, settle unpaid bills per client, and monitor WhatsApp/PDF reminder history.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowAllDebts((p) => !p)}
+                className="px-3 py-1.5 rounded-full text-xs vb-btn-secondary cursor-pointer"
+              >
+                {showAllDebts ? 'Show Unpaid Only' : 'Show Settled + Unpaid'}
+              </button>
+              <StatusPill
+                label={`${clientDebts.filter((d) => d.status !== 'completed').length} unpaid`}
+                tone={clientDebts.some((d) => d.status !== 'completed') ? 'warning' : 'success'}
+              />
+            </div>
+          </div>
+
+          {clientDebts.filter((d) => showAllDebts || d.status !== 'completed').length === 0 ? (
+            <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+              No manual client debt bills open. Use &quot;Record Debt&quot; on any client card to log an unpaid bill or opening arrears item.
+            </p>
+          ) : (
+            <div className="space-y-2.5">
+              {clientDebts
+                .filter((d) => showAllDebts || d.status !== 'completed')
+                .map((d) => {
+                  const cust = customers.find((c) => c.id === d.customerId);
+                  const dMeta = DOC_STATUS_META[d.status];
+                  const remaining = Math.max(0, d.amountKes - d.paidKes);
+                  return (
+                    <div
+                      key={d.id}
+                      className="vb-card-solid rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs"
+                    >
+                      <div className="space-y-0.5 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono font-bold">{d.debtCode}</span>
+                          <StatusPill label={d.status === 'completed' ? 'Settled' : dMeta.label} tone={d.status === 'completed' ? 'success' : 'warning'} />
+                          <span className="font-semibold">{cust?.name ?? d.customerId}</span>
+                        </div>
+                        <p style={{ color: 'var(--vb-text-muted)' }}>
+                          Ref: {d.referenceCode} · Due {d.dueDate} · {d.description}
+                        </p>
+                        {d.lastReminderAt && (
+                          <p style={{ color: 'var(--vb-text-soft)' }}>
+                            Last Reminder ({d.lastReminderChannel}): {formatNairobiTime(d.lastReminderAt)} by{' '}
+                            {d.lastReminderByName}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div className="text-right mr-1">
+                          <span className="block font-display text-base font-bold tabular-nums" style={{ color: remaining > 0 ? 'var(--vb-danger)' : 'var(--vb-success)' }}>
+                            {formatKes(remaining)} unpaid
+                          </span>
+                          <span className="text-[11px]" style={{ color: 'var(--vb-text-soft)' }}>
+                            of {formatKes(d.amountKes)}
+                          </span>
+                        </div>
+
+                        {d.status !== 'completed' && remaining > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSettleError(null);
+                              setSettleAmount(remaining);
+                              setSettleAccId(cashAccounts[0]?.id ?? '');
+                              setSettleMethod('BANK');
+                              setSettleRef('');
+                              setSettleTarget(d);
+                            }}
+                            className="px-3 py-1.5 text-xs vb-btn-primary inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Wallet className="w-3.5 h-3.5" />
+                            Settle Debt
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+            </div>
+          )}
+        </section>
       )}
 
       {/* Adjust Credit Limit Modal (Finance / Admin) */}
@@ -952,6 +1159,218 @@ export function CustomersCreditModule() {
             </div>
           </form>
         )}
+      </ModalShell>
+
+      {/* Record Client Debt Modal */}
+      <ModalShell
+        open={Boolean(debtTarget)}
+        onClose={() => setDebtTarget(null)}
+        title={`Record Client Debt — ${debtTarget?.name ?? ''}`}
+        subtitle="Adds a tracked unpaid bill / debt balance to this customer and writes a ledger charge."
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!debtTarget || debtBusy) return;
+            setDebtError(null);
+            if (!debtRef.trim() || !debtDesc.trim() || debtAmount <= 0) {
+              setDebtError('Enter reference code, description, and positive debt amount.');
+              return;
+            }
+            setDebtBusy(true);
+            try {
+              const res = await recordClientDebt({
+                customerId: debtTarget.id,
+                branchId: debtBranchId || branches[0]?.id || '',
+                referenceCode: debtRef.trim(),
+                description: debtDesc.trim(),
+                amountKes: debtAmount,
+                dueDate: debtDueDate,
+              });
+              if (!res.ok) {
+                setDebtError(res.message);
+                return;
+              }
+              setDebtTarget(null);
+            } finally {
+              setDebtBusy(false);
+            }
+          }}
+          className="space-y-4"
+        >
+          {debtError && (
+            <div className="p-3 rounded-xl border text-xs" style={{ backgroundColor: 'var(--vb-danger-soft)', borderColor: 'var(--vb-danger)', color: 'var(--vb-danger)' }}>
+              {debtError}
+            </div>
+          )}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold mb-1">Invoice / Debt Reference</label>
+              <input
+                type="text"
+                required
+                value={debtRef}
+                onChange={(e) => setDebtRef(e.target.value)}
+                placeholder="e.g. OB-INV-219"
+                className="w-full vb-input text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1">Debt Amount (KSh)</label>
+              <input
+                type="number"
+                min={1}
+                required
+                value={debtAmount}
+                onChange={(e) => setDebtAmount(Number(e.target.value))}
+                className="w-full vb-input text-sm tabular-nums"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1">Due Date</label>
+              <input
+                type="date"
+                required
+                value={debtDueDate}
+                onChange={(e) => setDebtDueDate(e.target.value)}
+                className="w-full vb-input text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1">Branch</label>
+              <select
+                value={debtBranchId || branches[0]?.id || ''}
+                onChange={(e) => setDebtBranchId(e.target.value)}
+                className="w-full vb-input text-sm"
+              >
+                {branches.map((b) => (
+                  <option key={b.id} value={b.id}>{b.name}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold mb-1">Particulars / Description</label>
+            <input
+              type="text"
+              required
+              value={debtDesc}
+              onChange={(e) => setDebtDesc(e.target.value)}
+              placeholder="e.g. Carried forward beef supply balance"
+              className="w-full vb-input text-sm"
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setDebtTarget(null)} className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer">
+              Cancel
+            </button>
+            <button type="submit" disabled={debtBusy} className="px-5 py-2 text-xs vb-btn-primary cursor-pointer disabled:opacity-50">
+              {debtBusy ? 'Recording...' : 'Record Debt'}
+            </button>
+          </div>
+        </form>
+      </ModalShell>
+
+      {/* Settle Client Debt Modal */}
+      <ModalShell
+        open={Boolean(settleTarget)}
+        onClose={() => setSettleTarget(null)}
+        title={`Settle Debt — ${settleTarget?.debtCode ?? ''}`}
+        subtitle="Logs payment receipt, reduces unpaid debt & client balance, and optionally credits a Cash Account."
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!settleTarget || settleBusy) return;
+            setSettleError(null);
+            if (settleAmount <= 0 || settleRef.trim().length < 2) {
+              setSettleError('Enter positive payment amount and reference code.');
+              return;
+            }
+            setSettleBusy(true);
+            try {
+              const res = await settleClientDebt({
+                customerId: settleTarget.customerId,
+                debtId: settleTarget.id,
+                amountKes: settleAmount,
+                cashAccountId: settleAccId || undefined,
+                method: settleMethod,
+                referenceCode: settleRef.trim(),
+              });
+              if (!res.ok) {
+                setSettleError(res.message);
+                return;
+              }
+              setSettleTarget(null);
+            } finally {
+              setSettleBusy(false);
+            }
+          }}
+          className="space-y-4"
+        >
+          {settleError && (
+            <div className="p-3 rounded-xl border text-xs" style={{ backgroundColor: 'var(--vb-danger-soft)', borderColor: 'var(--vb-danger)', color: 'var(--vb-danger)' }}>
+              {settleError}
+            </div>
+          )}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold mb-1">Amount Paid (KSh)</label>
+              <input
+                type="number"
+                min={1}
+                required
+                value={settleAmount}
+                onChange={(e) => setSettleAmount(Number(e.target.value))}
+                className="w-full vb-input text-sm tabular-nums"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1">Payment Method</label>
+              <select
+                value={settleMethod}
+                onChange={(e) => setSettleMethod(e.target.value as 'BANK' | 'MPESA' | 'CASH')}
+                className="w-full vb-input text-sm"
+              >
+                <option value="BANK">Bank EFT / RTGS</option>
+                <option value="MPESA">M-Pesa Paybill</option>
+                <option value="CASH">Cash</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1">Receipt / M-Pesa Ref</label>
+              <input
+                type="text"
+                required
+                value={settleRef}
+                onChange={(e) => setSettleRef(e.target.value)}
+                placeholder="e.g. KCB-99214"
+                className="w-full vb-input text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1">Credit Account (Optional)</label>
+              <select
+                value={settleAccId}
+                onChange={(e) => setSettleAccId(e.target.value)}
+                className="w-full vb-input text-sm"
+              >
+                <option value="">— No Direct Cash Account Deposit —</option>
+                {cashAccounts.map((a) => (
+                  <option key={a.id} value={a.id}>{a.name}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setSettleTarget(null)} className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer">
+              Cancel
+            </button>
+            <button type="submit" disabled={settleBusy} className="px-5 py-2 text-xs vb-btn-primary cursor-pointer disabled:opacity-50">
+              {settleBusy ? 'Posting...' : 'Record Settlement'}
+            </button>
+          </div>
+        </form>
       </ModalShell>
     </div>
   );

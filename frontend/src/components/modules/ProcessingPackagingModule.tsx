@@ -1,9 +1,29 @@
 import { motion } from 'framer-motion';
-import { Layers, Plus, Scissors, Sparkles, Trash2 } from 'lucide-react';
+import {
+  ArrowRightLeft,
+  CheckCircle2,
+  Layers,
+  PackageCheck,
+  Plus,
+  Scissors,
+  Send,
+  Sparkles,
+  Store,
+  Trash2,
+  XCircle,
+} from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useVictoriaStore } from '../../store/storeContext';
-import { formatKes, formatKg, formatNairobiTime, resolveOptionId } from '../../utils/formatters';
-import { ModalShell, StatusPill } from '../ui/MotionPrimitives';
+import type { StockBatch, StoreMovement } from '../../types/domain';
+import {
+  DOC_STATUS_META,
+  MOVEMENT_TYPE_LABELS,
+  formatKes,
+  formatKg,
+  formatNairobiTime,
+  resolveOptionId,
+} from '../../utils/formatters';
+import { EmptyState, ModalShell, StatusPill } from '../ui/MotionPrimitives';
 
 function YieldRing({ yieldPct, trimPct }: { yieldPct: number; trimPct: number }) {
   const r = 42;
@@ -58,25 +78,52 @@ function YieldRing({ yieldPct, trimPct }: { yieldPct: number; trimPct: number })
 
 export function ProcessingPackagingModule() {
   const {
+    role,
     roleMeta,
+    branches,
+    orders,
     stockBatches,
     products,
     coldRooms,
     processingRuns,
+    storeMovements,
     getProduct,
+    getBranch,
+    getCustomer,
     getColdRoom,
     recordProcessingRun,
+    receiveStoreMovement,
+    rejectStoreMovement,
+    sendFromProduction,
   } = useVictoriaStore();
 
+  const canManageProd = roleMeta.canManageProduction ?? roleMeta.canEditStockAndOrders;
   const [modalOpen, setModalOpen] = useState(false);
+
+  const pendingIncomingSupplies = useMemo(
+    () =>
+      storeMovements.filter(
+        (m) => m.movementType === 'STORE_TO_PRODUCTION' && m.status === 'pending'
+      ),
+    [storeMovements]
+  );
+
+  const productionFloorBatches = useMemo(
+    () =>
+      stockBatches.filter(
+        (b) => b.locationStage === 'PRODUCTION' && b.remainingKg - b.reservedKg > 0
+      ),
+    [stockBatches]
+  );
 
   const rawBatches = useMemo(
     () =>
       stockBatches.filter((b) => {
         const p = getProduct(b.productId);
-        return p?.isRawInput && b.remainingKg - b.reservedKg > 0;
+        if (!p?.isRawInput || b.remainingKg - b.reservedKg <= 0) return false;
+        return role === 'production' ? b.locationStage === 'PRODUCTION' : true;
       }),
-    [getProduct, stockBatches]
+    [getProduct, role, stockBatches]
   );
 
   const cutProducts = useMemo(() => products.filter((p) => !p.isRawInput), [products]);
@@ -95,6 +142,41 @@ export function ProcessingPackagingModule() {
   ]);
   const [formError, setFormError] = useState<string | null>(null);
   const [runBusy, setRunBusy] = useState(false);
+  const [keepInProduction, setKeepInProduction] = useState(true);
+
+  const [sendBatch, setSendBatch] = useState<StockBatch | null>(null);
+  const [sendDestination, setSendDestination] = useState<'STORE' | 'BUTCHERY' | 'ORDER'>('STORE');
+  const [sendQtyKg, setSendQtyKg] = useState(20);
+  const [sendColdRoomId, setSendColdRoomId] = useState('');
+  const [sendBranchId, setSendBranchId] = useState('');
+  const [sendOrderId, setSendOrderId] = useState('');
+  const [sendNotes, setSendNotes] = useState('');
+  const [sendError, setSendError] = useState<string | null>(null);
+  const [sendBusy, setSendBusy] = useState(false);
+
+  const [rejectMovement, setRejectMovement] = useState<StoreMovement | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
+  const [rejectError, setRejectError] = useState<string | null>(null);
+  const [rejectBusy, setRejectBusy] = useState(false);
+  const [movActionBusyId, setMovActionBusyId] = useState<string | null>(null);
+
+  const packableOrders = useMemo(
+    () =>
+      orders.filter(
+        (o) =>
+          o.status !== 'delivered' &&
+          o.status !== 'cancelled' &&
+          o.status !== 'pending_credit_override'
+      ),
+    [orders]
+  );
+  const butcheryBranches = useMemo(
+    () => branches.filter((b) => !b.isCentralPlant),
+    [branches]
+  );
+  const effectiveSendColdRoomId = resolveOptionId(sendColdRoomId, coldRooms);
+  const effectiveSendBranchId = resolveOptionId(sendBranchId, butcheryBranches.length ? butcheryBranches : branches);
+  const effectiveSendOrderId = resolveOptionId(sendOrderId, packableOrders);
 
   const effectiveColdRoomId = resolveOptionId(targetColdRoomId, coldRooms);
   const resolvedOutputs = useMemo(
@@ -132,6 +214,7 @@ export function ProcessingPackagingModule() {
         inputBatchId: activeRawBatch.id,
         inputWeightKg,
         targetColdRoomId: effectiveColdRoomId,
+        keepInProduction: role === 'production' ? true : keepInProduction,
         trimWasteKg,
         notes,
         outputs: resolvedOutputs,
@@ -144,6 +227,54 @@ export function ProcessingPackagingModule() {
       setNotes('');
     } finally {
       setRunBusy(false);
+    }
+  };
+
+  const handleSendSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!sendBatch || sendBusy) return;
+    setSendError(null);
+    setSendBusy(true);
+    try {
+      const res = await sendFromProduction({
+        batchId: sendBatch.id,
+        quantityKg: sendQtyKg,
+        destination: sendDestination,
+        toColdRoomId: sendDestination === 'STORE' ? effectiveSendColdRoomId : undefined,
+        targetBranchId: sendDestination === 'BUTCHERY' ? effectiveSendBranchId : undefined,
+        targetOrderId: sendDestination === 'ORDER' ? effectiveSendOrderId : undefined,
+        notes: sendNotes,
+      });
+      if (!res.ok) {
+        setSendError(res.message);
+        return;
+      }
+      setSendBatch(null);
+      setSendNotes('');
+    } finally {
+      setSendBusy(false);
+    }
+  };
+
+  const handleRejectSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!rejectMovement || rejectBusy) return;
+    setRejectError(null);
+    if (rejectReason.trim().length < 3) {
+      setRejectError('Enter a clear rejection reason (min 3 characters).');
+      return;
+    }
+    setRejectBusy(true);
+    try {
+      const res = await rejectStoreMovement(rejectMovement.id, rejectReason.trim());
+      if (!res.ok) {
+        setRejectError(res.message);
+        return;
+      }
+      setRejectMovement(null);
+      setRejectReason('');
+    } finally {
+      setRejectBusy(false);
     }
   };
 
@@ -173,14 +304,19 @@ export function ProcessingPackagingModule() {
         </div>
 
         <div className="flex items-center gap-3 shrink-0">
-          {!roleMeta.canEditStockAndOrders && (
+          {!canManageProd && (
             <StatusPill label="View-Only for Role" tone="info" />
           )}
           <button
             type="button"
-            disabled={!roleMeta.canEditStockAndOrders}
+            disabled={!canManageProd || rawBatches.length === 0}
             onClick={() => {
               setFormError(null);
+              if (rawBatches[0]) {
+                const free = Math.max(1, Number((rawBatches[0].remainingKg - rawBatches[0].reservedKg).toFixed(2)));
+                setInputBatchId(rawBatches[0].id);
+                setInputWeightKg(Math.min(300, free));
+              }
               setModalOpen(true);
             }}
             className="px-4 py-2.5 text-xs vb-btn-primary inline-flex items-center gap-2 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
@@ -190,6 +326,148 @@ export function ProcessingPackagingModule() {
           </button>
         </div>
       </section>
+
+      {/* Incoming Store Supplies & Active Production Floor Stock */}
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+        <section className="vb-card rounded-[20px] p-5 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <PackageCheck className="w-4 h-4" style={{ color: 'var(--vb-accent-strong)' }} />
+              <h3 className="text-[15px] font-bold tracking-tight">
+                Incoming Supplies Issued From Store
+              </h3>
+            </div>
+            <StatusPill
+              label={`${pendingIncomingSupplies.length} waiting`}
+              tone={pendingIncomingSupplies.length > 0 ? 'warning' : 'success'}
+            />
+          </div>
+          {pendingIncomingSupplies.length === 0 ? (
+            <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+              No supplies awaiting Production confirmation right now.
+            </p>
+          ) : (
+            <div className="space-y-2.5">
+              {pendingIncomingSupplies.map((mov) => {
+                const prod = getProduct(mov.productId);
+                return (
+                  <div key={mov.id} className="vb-card-solid p-3.5 space-y-2.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="font-mono font-bold">{mov.movementCode}</span> ·{' '}
+                        <strong>{prod?.name}</strong> ({formatKg(mov.quantityKg)})
+                        <p style={{ color: 'var(--vb-text-muted)' }}>
+                          Issued by {mov.createdByName} · {mov.notes || 'From Store cold room'}
+                        </p>
+                      </div>
+                      <StatusPill label="Pending Receipt" tone="warning" />
+                    </div>
+                    {canManageProd && (
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          disabled={movActionBusyId === mov.id}
+                          onClick={async () => {
+                            setMovActionBusyId(mov.id);
+                            try {
+                              await receiveStoreMovement(mov.id);
+                            } finally {
+                              setMovActionBusyId(null);
+                            }
+                          }}
+                          className="px-3 py-1.5 text-xs vb-btn-primary inline-flex items-center gap-1 cursor-pointer disabled:opacity-45"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          Confirm Receipt
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRejectReason('');
+                            setRejectError(null);
+                            setRejectMovement(mov);
+                          }}
+                          className="px-3 py-1.5 text-xs rounded-full border font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          style={{
+                            borderColor: 'var(--vb-danger)',
+                            color: 'var(--vb-danger)',
+                            backgroundColor: 'var(--vb-danger-soft)',
+                          }}
+                        >
+                          <XCircle className="w-3.5 h-3.5" />
+                          Reject
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        <section className="vb-card rounded-[20px] p-5 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Store className="w-4 h-4" style={{ color: 'var(--vb-gold)' }} />
+              <h3 className="text-[15px] font-bold tracking-tight">
+                Production Floor Batches &amp; Outward Dispatch
+              </h3>
+            </div>
+            <StatusPill label={`${productionFloorBatches.length} active`} tone="gold" />
+          </div>
+          {productionFloorBatches.length === 0 ? (
+            <EmptyState
+              icon={Scissors}
+              title="No stock currently on Production floor"
+              description="Confirm incoming Store supplies or log a cutting run to prepare cuts for Butcheries, Orders, or Store return."
+            />
+          ) : (
+            <div className="space-y-2.5">
+              {productionFloorBatches.map((batch) => {
+                const prod = getProduct(batch.productId);
+                const freeKg = Math.max(0, batch.remainingKg - batch.reservedKg);
+                return (
+                  <div
+                    key={batch.id}
+                    className="vb-card-solid p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono font-bold">{batch.batchCode}</span>
+                        <StatusPill
+                          label={prod?.isRawInput ? 'Raw Supply' : 'Processed Cut'}
+                          tone={prod?.isRawInput ? 'info' : 'success'}
+                        />
+                      </div>
+                      <p className="font-semibold mt-0.5">{prod?.name}</p>
+                      <p style={{ color: 'var(--vb-text-muted)' }}>
+                        Free on floor: <strong>{formatKg(freeKg)}</strong> · Expiry {batch.expiryDate}
+                      </p>
+                    </div>
+                    {canManageProd && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSendBatch(batch);
+                          setSendDestination(prod?.isRawInput ? 'STORE' : 'BUTCHERY');
+                          setSendQtyKg(Math.min(25, freeKg));
+                          setSendNotes('');
+                          setSendError(null);
+                        }}
+                        className="px-3.5 py-2 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        Send Products
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      </div>
 
       {/* Processing Runs History */}
       <div className="space-y-4">
@@ -218,14 +496,16 @@ export function ProcessingPackagingModule() {
                   </p>
                 </div>
 
-                <div className="text-left md:text-right">
-                  <p className="text-[11px] uppercase tracking-wider" style={{ color: 'var(--vb-text-soft)' }}>
-                    Raw Batch Cost Absorbed
-                  </p>
-                  <p className="font-display text-xl font-bold tabular-nums" style={{ color: 'var(--vb-gold)' }}>
-                    {formatKes(run.inputCostTotalKes)}
-                  </p>
-                </div>
+                {roleMeta.canViewCompanyProfit && (
+                  <div className="text-left md:text-right">
+                    <p className="text-[11px] uppercase tracking-wider" style={{ color: 'var(--vb-text-soft)' }}>
+                      Raw Batch Cost Absorbed
+                    </p>
+                    <p className="font-display text-xl font-bold tabular-nums" style={{ color: 'var(--vb-gold)' }}>
+                      {formatKes(run.inputCostTotalKes)}
+                    </p>
+                  </div>
+                )}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -253,9 +533,11 @@ export function ProcessingPackagingModule() {
                         <p style={{ color: 'var(--vb-text-muted)' }}>
                           {formatKg(out.outputWeightKg)} · {out.trayCount} packed units
                         </p>
-                        <p className="font-semibold tabular-nums mt-0.5" style={{ color: 'var(--vb-gold)' }}>
-                          Cost: {formatKes(out.allocatedCostPerKg, 2)}/kg
-                        </p>
+                        {roleMeta.canViewCompanyProfit && (
+                          <p className="font-semibold tabular-nums mt-0.5" style={{ color: 'var(--vb-gold)' }}>
+                            Cost: {formatKes(out.allocatedCostPerKg, 2)}/kg
+                          </p>
+                        )}
                       </div>
                     </div>
                   );
@@ -498,13 +780,26 @@ export function ProcessingPackagingModule() {
                 {formatKg(liveMetrics.shrinkKg)}
               </p>
             </div>
-            <div>
-              <span style={{ color: 'var(--vb-text-muted)' }}>Cost Allocated</span>
-              <p className="font-bold tabular-nums" style={{ color: 'var(--vb-gold)' }}>
-                {formatKes(liveMetrics.rawCostKes)}
-              </p>
-            </div>
+            {roleMeta.canViewCompanyProfit && (
+              <div>
+                <span style={{ color: 'var(--vb-text-muted)' }}>Cost Allocated</span>
+                <p className="font-bold tabular-nums" style={{ color: 'var(--vb-gold)' }}>
+                  {formatKes(liveMetrics.rawCostKes)}
+                </p>
+              </div>
+            )}
           </div>
+
+          {role !== 'production' && (
+            <label className="flex items-center gap-2 text-xs font-semibold cursor-pointer">
+              <input
+                type="checkbox"
+                checked={keepInProduction}
+                onChange={(e) => setKeepInProduction(e.target.checked)}
+              />
+              Hold finished cuts on Production floor first (then dispatch to Butcheries, Orders, or Store)
+            </label>
+          )}
 
           <div>
             <label className="block text-xs font-semibold mb-1">Shift / Hygiene Notes</label>
@@ -537,6 +832,239 @@ export function ProcessingPackagingModule() {
             >
               <Sparkles className="w-3.5 h-3.5" />
               {runBusy ? 'Saving...' : 'Complete & Stock Cuts'}
+            </button>
+          </div>
+        </form>
+      </ModalShell>
+      {/* Recent Production Movement Log */}
+      <section className="vb-card rounded-[20px] p-5 space-y-3">
+        <div className="flex items-center gap-2">
+          <ArrowRightLeft className="w-4 h-4" style={{ color: 'var(--vb-gold)' }} />
+          <h3 className="text-[15px] font-bold tracking-tight">
+            Production Supplies &amp; Dispatch History
+          </h3>
+        </div>
+        <div className="space-y-2">
+          {storeMovements
+            .filter((m) => m.movementType !== 'SUPPLIER_TO_STORE')
+            .slice(0, 10)
+            .map((mov) => {
+              const prod = getProduct(mov.productId);
+              const meta = DOC_STATUS_META[mov.status];
+              return (
+                <div
+                  key={mov.id}
+                  className="vb-card-solid p-3 flex flex-wrap items-center justify-between gap-2 text-xs"
+                >
+                  <div>
+                    <p className="font-semibold">
+                      <span className="font-mono">{mov.movementCode}</span> ·{' '}
+                      {MOVEMENT_TYPE_LABELS[mov.movementType]} · {prod?.name} ({formatKg(mov.quantityKg)})
+                    </p>
+                    <p style={{ color: 'var(--vb-text-muted)' }}>
+                      {mov.createdByName} ({formatNairobiTime(mov.createdAt)})
+                      {mov.receivedByName ? ` · Handled by ${mov.receivedByName}` : ''}
+                      {mov.rejectionReason ? ` · Rejected: ${mov.rejectionReason}` : ''}
+                    </p>
+                  </div>
+                  <StatusPill label={meta.label} tone={meta.tone} />
+                </div>
+              );
+            })}
+        </div>
+      </section>
+
+      {/* Send Products from Production Modal */}
+      <ModalShell
+        open={Boolean(sendBatch)}
+        onClose={() => setSendBatch(null)}
+        title={`Send Products · ${sendBatch?.batchCode ?? ''}`}
+        subtitle="Dispatch finished cuts to Butcheries, Customer Orders, or return to Store cold room for storage."
+        maxWidthClass="max-w-lg"
+      >
+        {sendBatch && (
+          <form onSubmit={handleSendSubmit} className="space-y-4">
+            {sendError && (
+              <div
+                className="p-3 rounded-xl border text-xs"
+                style={{
+                  backgroundColor: 'var(--vb-danger-soft)',
+                  borderColor: 'var(--vb-danger)',
+                  color: 'var(--vb-danger)',
+                }}
+              >
+                {sendError}
+              </div>
+            )}
+            <div className="grid grid-cols-3 gap-2">
+              {(['BUTCHERY', 'ORDER', 'STORE'] as const).map((dest) => (
+                <button
+                  key={dest}
+                  type="button"
+                  onClick={() => setSendDestination(dest)}
+                  className="py-2 px-3 rounded-xl border text-xs font-semibold cursor-pointer"
+                  style={
+                    sendDestination === dest
+                      ? {
+                        backgroundColor: 'var(--vb-accent-strong)',
+                        borderColor: 'var(--vb-accent-strong)',
+                        color: '#fff',
+                      }
+                      : {
+                        backgroundColor: 'var(--vb-bg-elevated)',
+                        borderColor: 'var(--vb-line)',
+                        color: 'var(--vb-text)',
+                      }
+                  }
+                >
+                  {dest === 'BUTCHERY' ? 'To Butchery' : dest === 'ORDER' ? 'To Order' : 'Return to Store'}
+                </button>
+              ))}
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold mb-1">
+                Quantity to Send (kg · max {formatKg(sendBatch.remainingKg - sendBatch.reservedKg)})
+              </label>
+              <input
+                type="number"
+                min={0.5}
+                step="0.5"
+                value={sendQtyKg}
+                onChange={(e) => setSendQtyKg(Number(e.target.value))}
+                className="w-full vb-input text-sm tabular-nums"
+              />
+            </div>
+
+            {sendDestination === 'STORE' && (
+              <div>
+                <label className="block text-xs font-semibold mb-1">Destination Store Cold Room</label>
+                <select
+                  value={effectiveSendColdRoomId}
+                  onChange={(e) => setSendColdRoomId(e.target.value)}
+                  className="w-full vb-input text-sm"
+                >
+                  {coldRooms.map((cr) => (
+                    <option key={cr.id} value={cr.id}>
+                      {cr.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {sendDestination === 'BUTCHERY' && (
+              <div>
+                <label className="block text-xs font-semibold mb-1">Destination Butchery Branch</label>
+                <select
+                  value={effectiveSendBranchId}
+                  onChange={(e) => setSendBranchId(e.target.value)}
+                  className="w-full vb-input text-sm"
+                >
+                  {(butcheryBranches.length ? butcheryBranches : branches).map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {sendDestination === 'ORDER' && (
+              <div>
+                <label className="block text-xs font-semibold mb-1">Destination Customer Order</label>
+                <select
+                  value={effectiveSendOrderId}
+                  onChange={(e) => setSendOrderId(e.target.value)}
+                  className="w-full vb-input text-sm"
+                >
+                  {packableOrders.map((ord) => (
+                    <option key={ord.id} value={ord.id}>
+                      {ord.orderNumber} — {getCustomer(ord.customerId)?.name ?? 'Customer'} ({getBranch(ord.branchId)?.code})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs font-semibold mb-1">Dispatch / Storage Notes</label>
+              <input
+                type="text"
+                value={sendNotes}
+                onChange={(e) => setSendNotes(e.target.value)}
+                placeholder="Optional packing crate or cold-room handling note"
+                className="w-full vb-input text-sm"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setSendBatch(null)}
+                className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={sendBusy}
+                className="px-5 py-2 text-xs vb-btn-primary cursor-pointer disabled:opacity-50"
+              >
+                {sendBusy ? 'Sending...' : 'Confirm Dispatch'}
+              </button>
+            </div>
+          </form>
+        )}
+      </ModalShell>
+
+      {/* Reject Supplies Issued From Store Modal */}
+      <ModalShell
+        open={Boolean(rejectMovement)}
+        onClose={() => setRejectMovement(null)}
+        title={`Reject Store Supply · ${rejectMovement?.movementCode ?? ''}`}
+        subtitle="Provide a clear reason to release the reservation and notify Store."
+        maxWidthClass="max-w-md"
+      >
+        <form onSubmit={handleRejectSubmit} className="space-y-4">
+          {rejectError && (
+            <div
+              className="p-3 rounded-xl border text-xs"
+              style={{
+                backgroundColor: 'var(--vb-danger-soft)',
+                borderColor: 'var(--vb-danger)',
+                color: 'var(--vb-danger)',
+              }}
+            >
+              {rejectError}
+            </div>
+          )}
+          <div>
+            <label className="block text-xs font-semibold mb-1">Rejection Reason (Required)</label>
+            <textarea
+              rows={3}
+              required
+              value={rejectReason}
+              onChange={(e) => setRejectReason(e.target.value)}
+              placeholder="e.g. Carcass weight discrepancy or temperature out of spec"
+              className="w-full vb-input text-sm"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setRejectMovement(null)}
+              className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={rejectBusy}
+              className="px-5 py-2 text-xs rounded-full font-semibold cursor-pointer disabled:opacity-50"
+              style={{ backgroundColor: 'var(--vb-danger)', color: '#fff' }}
+            >
+              {rejectBusy ? 'Returning...' : 'Reject & Return to Store'}
             </button>
           </div>
         </form>

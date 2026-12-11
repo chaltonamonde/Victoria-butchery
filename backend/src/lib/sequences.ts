@@ -80,6 +80,61 @@ export async function nextSupplierCode(tx: Prisma.TransactionClient): Promise<st
   return `SUP-${String(n).padStart(3, '0')}`;
 }
 
+export async function nextRequisitionNumber(tx: Prisma.TransactionClient): Promise<string> {
+  const n = await nextSeqVal(tx, 'seq_requisition_number', 100, () => tx.stockRequisition.count());
+  return `VB-REQ-2026-${String(n).padStart(4, '0')}`;
+}
+
+export async function nextMovementCode(tx: Prisma.TransactionClient): Promise<string> {
+  const n = await nextSeqVal(tx, 'seq_movement_number', 100, () => tx.storeMovement.count());
+  return `VB-MOV-2026-${String(n).padStart(4, '0')}`;
+}
+
+export async function nextProductionBatchCode(tx: Prisma.TransactionClient): Promise<string> {
+  const n = await nextSeqVal(tx, 'seq_production_batch', 100, () => tx.stockBatch.count());
+  return `PRD-2026-${String(n).padStart(4, '0')}`;
+}
+
+export async function nextSupplierInvoiceVoucher(tx: Prisma.TransactionClient): Promise<string> {
+  const n = await nextSeqVal(
+    tx,
+    'seq_supplier_invoice',
+    100,
+    () => (typeof tx.supplierInvoice?.count === 'function' ? tx.supplierInvoice.count() : Promise.resolve(0))
+  );
+  return `VB-SINV-2026-${String(n).padStart(4, '0')}`;
+}
+
+export async function nextCashTxCode(tx: Prisma.TransactionClient): Promise<string> {
+  const n = await nextSeqVal(
+    tx,
+    'seq_cash_tx',
+    100,
+    () => (typeof tx.cashTransaction?.count === 'function' ? tx.cashTransaction.count() : Promise.resolve(0))
+  );
+  return `VB-CSH-2026-${String(n).padStart(4, '0')}`;
+}
+
+export async function nextClientDebtCode(tx: Prisma.TransactionClient): Promise<string> {
+  const n = await nextSeqVal(
+    tx,
+    'seq_client_debt',
+    100,
+    () => (typeof tx.clientDebt?.count === 'function' ? tx.clientDebt.count() : Promise.resolve(0))
+  );
+  return `VB-DBT-2026-${String(n).padStart(4, '0')}`;
+}
+
+export async function nextButcherySaleCode(tx: Prisma.TransactionClient): Promise<string> {
+  const n = await nextSeqVal(
+    tx,
+    'seq_butchery_sale',
+    100,
+    () => (typeof tx.butcheryDailySale?.count === 'function' ? tx.butcheryDailySale.count() : Promise.resolve(0))
+  );
+  return `VB-DSL-2026-${String(n).padStart(4, '0')}`;
+}
+
 /**
  * Locks relevant StockBatch rows FOR UPDATE in PostgreSQL transactions so
  * concurrent orders/wastage/processing cannot over-reserve or negative-deduct stock.

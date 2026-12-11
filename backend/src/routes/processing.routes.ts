@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { writeAuditLog } from '../lib/audit.js';
 import { calculateProcessingAllocation } from '../lib/domainRules.js';
 import { prisma } from '../lib/prisma.js';
+import { hasCapability } from '../lib/rbac.js';
 import { lockBatchesForUpdate, nextProcessingRunCode } from '../lib/sequences.js';
 import { requireAuth, requireRoles } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
@@ -16,7 +17,8 @@ processingRouter.use(requireAuth);
 const createRunSchema = z.object({
   inputBatchId: z.string().min(1),
   inputWeightKg: z.number().positive(),
-  targetColdRoomId: z.string().min(1),
+  targetColdRoomId: z.string().min(1).optional(),
+  keepInProduction: z.boolean().optional(),
   trimWasteKg: z.number().min(0),
   notes: z.string().max(400).optional(),
   outputs: z
@@ -32,7 +34,7 @@ const createRunSchema = z.object({
 
 processingRouter.get(
   '/runs',
-  requireRoles(Role.ADMIN, Role.OPS),
+  requireRoles(Role.ADMIN, Role.OPS, Role.PRODUCTION),
   async (_req, res, next) => {
   try {
     const runs = await prisma.processingRun.findMany({
@@ -51,7 +53,7 @@ processingRouter.get(
 
 processingRouter.post(
   '/runs',
-  requireRoles(Role.ADMIN, Role.OPS),
+  requireRoles(Role.ADMIN, Role.OPS, Role.PRODUCTION),
   validateBody(createRunSchema),
   async (req, res, next) => {
     try {
@@ -63,6 +65,13 @@ processingRouter.post(
         const rawBatch = await tx.stockBatch.findUniqueOrThrow({
           where: { id: input.inputBatchId },
         });
+        if (actor.role === Role.PRODUCTION && rawBatch.locationStage !== 'PRODUCTION') {
+          throw new AppError(
+            403,
+            'SUPPLIES_NOT_ISSUED_TO_PRODUCTION',
+            'Production can only process supplies issued and received from Store.'
+          );
+        }
         const available = Number(rawBatch.remainingKg) - Number(rawBatch.reservedKg);
         if (input.inputWeightKg > available) {
           throw new AppError(
@@ -106,12 +115,15 @@ processingRouter.post(
         });
 
         const runCode = await nextProcessingRunCode(tx);
+        const destColdRoomId = input.targetColdRoomId ?? rawBatch.coldRoomId;
+        const outputStage =
+          actor.role === Role.PRODUCTION || input.keepInProduction ? 'PRODUCTION' : 'STORE';
 
         const run = await tx.processingRun.create({
           data: {
             runCode,
             operatorName: actor.name,
-            coldRoomId: input.targetColdRoomId,
+            coldRoomId: destColdRoomId,
             inputBatchId: rawBatch.id,
             inputProductId: rawBatch.productId,
             inputWeightKg: input.inputWeightKg,
@@ -128,7 +140,7 @@ processingRouter.post(
         });
 
         const targetRoom = await tx.coldRoom.findUniqueOrThrow({
-          where: { id: input.targetColdRoomId },
+          where: { id: destColdRoomId },
         });
 
         const expiry = new Date(Date.now() + 9 * 24 * 60 * 60 * 1000);
@@ -147,6 +159,7 @@ processingRouter.post(
               receivedDate: new Date(),
               expiryDate: expiry,
               sourceType: 'processing',
+              locationStage: outputStage,
               qualityGrade: rawBatch.qualityGrade,
             },
           });
@@ -160,10 +173,19 @@ processingRouter.post(
           action: 'PROCESSING_RUN_COMPLETED',
           summary: `${runCode}: ${input.inputWeightKg} kg -> ${allocation.totalOutputKg} kg (${allocation.yieldPercent}% yield).`,
           oldValue: `${rawBatch.batchCode} -${input.inputWeightKg} kg`,
-          newValue: `${allocation.allocatedOutputs.length} cut batches stocked`,
+          newValue: `${allocation.allocatedOutputs.length} cut batches (${outputStage})`,
         });
 
-        return run;
+        const canSeeCosts = hasCapability(actor.role, 'canViewCompanyProfit');
+        return {
+          ...run,
+          inputCostTotalKes: canSeeCosts ? run.inputCostTotalKes : 0,
+          outputs: run.outputs.map((o) => ({
+            ...o,
+            allocatedCostPerKg: canSeeCosts ? o.allocatedCostPerKg : 0,
+            allocatedTotalKes: canSeeCosts ? o.allocatedTotalKes : 0,
+          })),
+        };
       });
 
       res.status(201).json({ run: createdRun });

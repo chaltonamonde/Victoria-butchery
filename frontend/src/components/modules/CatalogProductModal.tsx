@@ -56,7 +56,7 @@ export function CatalogProductModal({ product, onClose }: CatalogProductModalPro
     setFormError(null);
 
     if (!roleMeta.canEditFinance) {
-      setFormError('Only Owner / Admin or Finance Manager can edit catalog cuts and pricing.');
+      setFormError('Only CEO / Admin or Finance & Accounts can edit catalog cuts and pricing.');
       return;
     }
 

@@ -304,6 +304,9 @@ vi.mock('../src/lib/prisma.js', () => {
       expenseRecord: { findMany: vi.fn(async () => []) },
       customerOrderGuideItem: { findMany: vi.fn(async () => []) },
       coldRoomReading: { findMany: vi.fn(async () => []) },
+      stockRequisition: { findMany: vi.fn(async () => []) },
+      storeMovement: { findMany: vi.fn(async () => []) },
+      roleNotification: { findMany: vi.fn(async () => []) },
     },
   };
 });

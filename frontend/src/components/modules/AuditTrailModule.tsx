@@ -121,7 +121,7 @@ export function AuditTrailModule() {
           <option value="all">All Roles</option>
           <option value="admin">Admin</option>
           <option value="ops">Ops Manager</option>
-          <option value="finance">Finance Manager</option>
+          <option value="finance">Finance &amp; Accounts</option>
           <option value="procurement">Procurement</option>
           <option value="cashier">Cashier</option>
         </select>

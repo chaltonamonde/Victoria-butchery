@@ -40,11 +40,12 @@ const acknowledgeReadingSchema = z.object({
 
 stockRouter.get(
   '/batches',
-  requireRoles(Role.ADMIN, Role.OPS, Role.FINANCE, Role.PROCUREMENT),
+  requireRoles(Role.ADMIN, Role.OPS, Role.FINANCE, Role.PROCUREMENT, Role.STORE, Role.PRODUCTION),
   async (req, res, next) => {
   try {
     const canSeeCosts = hasCapability(req.user!.role, 'canViewCompanyProfit');
-    const canSeeWastage = req.user!.role !== Role.PROCUREMENT;
+    const canSeeWastage =
+      req.user!.role !== Role.PROCUREMENT && req.user!.role !== Role.PRODUCTION;
     const [batches, coldRooms, wastages, coldRoomReadings] = await Promise.all([
       prisma.stockBatch.findMany({
         orderBy: { expiryDate: 'asc' },

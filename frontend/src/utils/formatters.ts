@@ -1,10 +1,12 @@
 import type {
   CustomerTier,
   DeliveryStatus,
+  DocumentStatus,
   ExpenseCategory,
   OrderStatus,
   ProductCategory,
   PurchaseOrderStatus,
+  StoreMovementType,
 } from '../types/domain';
 
 export function formatKes(amount: number, decimals = 0): string {
@@ -72,7 +74,7 @@ export const PO_STATUS_META: Record<
   PurchaseOrderStatus,
   { label: string; tone: 'success' | 'warning' | 'danger' | 'info' | 'gold' }
 > = {
-  pending_finance_approval: { label: 'Pending Finance (>KSh 250k)', tone: 'warning' },
+  pending_finance_approval: { label: 'Pending Finance Approval', tone: 'warning' },
   approved: { label: 'Approved for Delivery', tone: 'gold' },
   partially_received: { label: 'Partially Received', tone: 'info' },
   received: { label: 'Received (GRN Logged)', tone: 'success' },
@@ -132,4 +134,23 @@ export function exportRowsToCsv(
   document.body.removeChild(link);
   URL.revokeObjectURL(url);
 }
+
+export const DOC_STATUS_META: Record<
+  DocumentStatus,
+  { label: string; tone: 'success' | 'warning' | 'danger' | 'info' | 'gold' }
+> = {
+  draft: { label: 'Draft', tone: 'info' },
+  pending: { label: 'Pending', tone: 'warning' },
+  approved: { label: 'Approved', tone: 'success' },
+  rejected: { label: 'Rejected', tone: 'danger' },
+  completed: { label: 'Completed', tone: 'gold' },
+};
+
+export const MOVEMENT_TYPE_LABELS: Record<StoreMovementType, string> = {
+  SUPPLIER_TO_STORE: 'Supplier → Store (GRN)',
+  STORE_TO_PRODUCTION: 'Store → Production',
+  PRODUCTION_TO_STORE: 'Production → Store Return',
+  PRODUCTION_TO_BUTCHERY: 'Production → Butchery',
+  PRODUCTION_TO_ORDER: 'Production → Customer Order',
+};
 

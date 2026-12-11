@@ -2,10 +2,12 @@ import {
   ApprovalStatus,
   ApprovalType,
   CustomerTier,
+  DocumentStatus,
   OrderStatus,
   PaymentMode,
   PurchaseOrderStatus,
   Role,
+  StoreMovementType,
   TaxCategory,
 } from '@prisma/client';
 import request from 'supertest';
@@ -102,6 +104,21 @@ const dbState = {
     remainingKg: 200,
     reservedKg: 0,
     unitCostPerKg: 890,
+    locationStage: 'STORE' as 'STORE' | 'PRODUCTION',
+    qualityGrade: 'Prime A',
+    expiryDate: new Date('2026-12-16'),
+  },
+  prodBatch: {
+    id: 'bat-prod-1',
+    batchCode: 'PRD-2026-0100',
+    productId: 'prd-ribeye',
+    branchId: 'br-1',
+    coldRoomId: 'cr-1',
+    remainingKg: 60,
+    reservedKg: 0,
+    unitCostPerKg: 890,
+    locationStage: 'PRODUCTION' as 'STORE' | 'PRODUCTION',
+    qualityGrade: 'Prime A',
     expiryDate: new Date('2026-12-16'),
   },
   order: {
@@ -161,10 +178,20 @@ const dbState = {
     supplierId: 'sup-1',
     destinationBranchId: 'br-1',
     status: PurchaseOrderStatus.APPROVED as PurchaseOrderStatus,
+    docStatus: DocumentStatus.APPROVED as DocumentStatus,
+    rejectionReason: null as string | null,
+    sentToSupplierAt: null as Date | null,
+    sentToSupplierBy: null as string | null,
+    supplierDispatchChannel: null as string | null,
+    approvedByName: 'Grace Wanjiku' as string | null,
     items: [
       { id: 'poi-1', productId: 'prd-ribeye', orderedKg: 100, receivedKg: 0, unitCostPerKg: 495 },
     ],
   },
+  cashAccounts: [
+    { id: 'acc-1', code: 'BANK-KCB', name: 'KCB Corporate', accountType: 'BANK', balanceKes: 500000, active: true },
+    { id: 'acc-2', code: 'CASH-MAIN', name: 'Cash Safe', accountType: 'CASH', balanceKes: 100000, active: true },
+  ],
   approval: {
     id: 'apr-po-1',
     type: ApprovalType.PO_OVER_250K as ApprovalType,
@@ -176,10 +203,17 @@ const dbState = {
   createdOrders: [] as unknown[],
   createdApprovals: [] as unknown[],
   createdWastages: [] as unknown[],
-  createdPos: [] as unknown[],
+  createdPos: [] as Array<Record<string, unknown>>,
+  createdInvoices: [] as Array<Record<string, unknown>>,
+  createdCashTxs: [] as Array<Record<string, unknown>>,
+  createdClientDebts: [] as Array<Record<string, unknown>>,
+  createdDailySales: [] as Array<Record<string, unknown>>,
   createdBatches: [] as unknown[],
   createdPayments: [] as unknown[],
   createdLedger: [] as unknown[],
+  createdRequisitions: [] as Array<Record<string, unknown>>,
+  createdMovements: [] as Array<Record<string, unknown>>,
+  createdNotifications: [] as Array<Record<string, unknown>>,
   auditEntries: [] as unknown[],
 };
 
@@ -208,6 +242,13 @@ const txMock = {
     upsert: vi.fn(async ({ create }: { create: Record<string, unknown> }) => create),
   },
   coldRoom: {
+    findFirst: vi.fn(async ({ where }: { where: { branchId: string } }) =>
+      where.branchId === 'br-2' ? dbState.coldRoom2 : dbState.coldRoom
+    ),
+    create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => ({
+      id: 'cr-new',
+      ...data,
+    })),
     findUniqueOrThrow: vi.fn(async ({ where }: { where: { id: string } }) =>
       where.id === 'cr-2' ? dbState.coldRoom2 : dbState.coldRoom
     ),
@@ -258,20 +299,32 @@ const txMock = {
     }),
   },
   stockBatch: {
-    findMany: vi.fn(async () => [dbState.batch]),
-    findUniqueOrThrow: vi.fn(async () => ({
-      ...dbState.batch,
-      product: dbState.product,
-      coldRoom: dbState.coldRoom,
-    })),
-    update: vi.fn(async ({ data }: { data: Partial<typeof dbState.batch> }) => {
-      Object.assign(dbState.batch, data);
-      return dbState.batch;
+    findMany: vi.fn(async ({ where }: { where?: { productId?: string; locationStage?: string } } = {}) => {
+      const list = [dbState.batch, dbState.prodBatch].filter(
+        (b) =>
+          (!where?.productId || b.productId === where.productId) &&
+          (!where?.locationStage || b.locationStage === where.locationStage)
+      );
+      return list;
+    }),
+    findUniqueOrThrow: vi.fn(async ({ where }: { where?: { id?: string } } = {}) => {
+      const b = where?.id === 'bat-prod-1' ? dbState.prodBatch : dbState.batch;
+      return {
+        ...b,
+        product: dbState.product,
+        coldRoom: dbState.coldRoom,
+      };
+    }),
+    update: vi.fn(async ({ where, data }: { where?: { id?: string }; data: Partial<typeof dbState.batch> }) => {
+      const target = where?.id === 'bat-prod-1' ? dbState.prodBatch : dbState.batch;
+      Object.assign(target, data);
+      return target;
     }),
     create: vi.fn(async ({ data }: { data: unknown }) => {
       dbState.createdBatches.push(data);
       return data;
     }),
+    count: vi.fn(async () => 2),
   },
   order: {
     count: vi.fn(async () => 0),
@@ -317,16 +370,40 @@ const txMock = {
     }),
   },
   purchaseOrder: {
-    count: vi.fn(async () => 0),
-    findUniqueOrThrow: vi.fn(async () => ({ ...dbState.po, supplier: dbState.supplier })),
+    count: vi.fn(async () => dbState.createdPos.length),
+    findMany: vi.fn(async () =>
+      dbState.createdPos.filter(
+        (p) =>
+          p.status === PurchaseOrderStatus.PENDING_FINANCE_APPROVAL ||
+          p.status === PurchaseOrderStatus.APPROVED ||
+          p.status === PurchaseOrderStatus.PARTIALLY_RECEIVED
+      )
+    ),
+    findUniqueOrThrow: vi.fn(async ({ where }: { where: { id: string } }) => {
+      const createdMatch = dbState.createdPos.find((p) => p.id === where.id);
+      const base = createdMatch ?? dbState.po;
+      return {
+        ...base,
+        supplier: dbState.supplier,
+        destinationBranch: { id: 'br-1', code: 'NKR-HQ', name: 'Nakuru HQ', city: 'Nakuru' },
+      };
+    }),
     create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
-      const created = { id: 'po-new', ...data };
+      const id = `po-${dbState.createdPos.length + 2}`;
+      const itemsRaw = (data.items as { create?: unknown[] } | undefined)?.create ?? [];
+      const created = {
+        id,
+        ...data,
+        items: itemsRaw.map((it, idx) => ({ id: `poi-${idx + 2}`, ...(it as object) })),
+      };
       dbState.createdPos.push(created);
       return created;
     }),
-    update: vi.fn(async ({ data }: { data: Partial<typeof dbState.po> }) => {
-      Object.assign(dbState.po, data);
-      return dbState.po;
+    update: vi.fn(async ({ where, data }: { where?: { id: string }; data: Partial<typeof dbState.po> }) => {
+      const target =
+        (where?.id ? dbState.createdPos.find((p) => p.id === where.id) : undefined) ?? dbState.po;
+      Object.assign(target, data);
+      return target;
     }),
   },
   purchaseOrderItem: {
@@ -359,6 +436,14 @@ const txMock = {
       Object.assign(dbState.approval, data);
       return dbState.approval;
     }),
+    updateMany: vi.fn(async ({ where, data }: { where: { referenceId?: string }; data: Record<string, unknown> }) => {
+      for (const a of dbState.createdApprovals as Array<Record<string, unknown>>) {
+        if (!where.referenceId || a.referenceId === where.referenceId) {
+          Object.assign(a, data);
+        }
+      }
+      return { count: 1 };
+    }),
   },
   financialLedgerEntry: {
     create: vi.fn(async ({ data }: { data: unknown }) => {
@@ -370,6 +455,170 @@ const txMock = {
     create: vi.fn(async ({ data }: { data: unknown }) => {
       dbState.auditEntries.push(data);
       return data;
+    }),
+  },
+  branch: {
+    findUniqueOrThrow: vi.fn(async ({ where }: { where: { id: string } }) => ({
+      id: where.id,
+      code: where.id === 'br-2' ? 'NKR-RTL' : 'NKR-HQ',
+      name: where.id === 'br-2' ? 'Nakuru Flagship Butchery' : 'Nakuru Central Plant',
+      city: 'Nakuru',
+    })),
+  },
+  stockRequisition: {
+    count: vi.fn(async () => dbState.createdRequisitions.length),
+    findUniqueOrThrow: vi.fn(async ({ where }: { where: { id: string } }) => {
+      const found = dbState.createdRequisitions.find((r) => r.id === where.id);
+      if (!found) throw new Error('Requisition not found');
+      return found;
+    }),
+    create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+      const row = { id: `req-${dbState.createdRequisitions.length + 1}`, ...data };
+      dbState.createdRequisitions.push(row);
+      return row;
+    }),
+    update: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+      const found = dbState.createdRequisitions.find((r) => r.id === where.id)!;
+      Object.assign(found, data);
+      return found;
+    }),
+    updateMany: vi.fn(async ({ where, data }: { where: { id?: string }; data: Record<string, unknown> }) => {
+      const found = dbState.createdRequisitions.find((r) => r.id === where.id);
+      if (found) Object.assign(found, data);
+      return { count: found ? 1 : 0 };
+    }),
+  },
+  cashAccount: {
+    findMany: vi.fn(async () => dbState.cashAccounts),
+    findUnique: vi.fn(async ({ where }: { where: { id: string } }) =>
+      dbState.cashAccounts.find((a) => a.id === where.id) ?? null
+    ),
+    update: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+      const acc = dbState.cashAccounts.find((a) => a.id === where.id)!;
+      Object.assign(acc, data);
+      return acc;
+    }),
+  },
+  cashTransaction: {
+    count: vi.fn(async () => dbState.createdCashTxs.length),
+    findMany: vi.fn(async () => dbState.createdCashTxs),
+    findUniqueOrThrow: vi.fn(async ({ where }: { where: { id: string } }) => {
+      const found = dbState.createdCashTxs.find((c) => c.id === where.id);
+      if (!found) throw new Error('CashTransaction not found');
+      const cashAccount =
+        dbState.cashAccounts.find((a) => a.id === found.cashAccountId) ?? dbState.cashAccounts[0];
+      return { ...found, cashAccount };
+    }),
+    create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+      const row = {
+        id: `csh-${dbState.createdCashTxs.length + 1}`,
+        createdAt: new Date(),
+        ...data,
+      };
+      dbState.createdCashTxs.push(row);
+      return row;
+    }),
+    update: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+      const found = dbState.createdCashTxs.find((c) => c.id === where.id)!;
+      Object.assign(found, data);
+      return found;
+    }),
+  },
+  clientDebt: {
+    count: vi.fn(async () => dbState.createdClientDebts.length),
+    findMany: vi.fn(async () => dbState.createdClientDebts),
+    findUniqueOrThrow: vi.fn(async ({ where }: { where: { id: string } }) => {
+      const found = dbState.createdClientDebts.find((d) => d.id === where.id);
+      if (!found) throw new Error('ClientDebt not found');
+      return found;
+    }),
+    create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+      const row = {
+        id: `dbt-${dbState.createdClientDebts.length + 1}`,
+        createdAt: new Date(),
+        ...data,
+      };
+      dbState.createdClientDebts.push(row);
+      return row;
+    }),
+    update: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+      const found = dbState.createdClientDebts.find((d) => d.id === where.id)!;
+      Object.assign(found, data);
+      return found;
+    }),
+    updateMany: vi.fn(async ({ where, data }: { where: { customerId?: string }; data: Record<string, unknown> }) => {
+      for (const d of dbState.createdClientDebts) {
+        if (!where.customerId || d.customerId === where.customerId) Object.assign(d, data);
+      }
+      return { count: dbState.createdClientDebts.length };
+    }),
+  },
+  butcheryDailySale: {
+    count: vi.fn(async () => dbState.createdDailySales.length),
+    findMany: vi.fn(async () => dbState.createdDailySales),
+    findUniqueOrThrow: vi.fn(async ({ where }: { where: { id: string } }) => {
+      const found = dbState.createdDailySales.find((s) => s.id === where.id);
+      if (!found) throw new Error('ButcheryDailySale not found');
+      return { ...found, branch: { id: 'br-1', name: 'Nakuru Central Plant' } };
+    }),
+    create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+      const row = {
+        id: `dsl-${dbState.createdDailySales.length + 1}`,
+        createdAt: new Date(),
+        ...data,
+      };
+      dbState.createdDailySales.push(row);
+      return row;
+    }),
+    update: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+      const found = dbState.createdDailySales.find((s) => s.id === where.id)!;
+      Object.assign(found, data);
+      return found;
+    }),
+  },
+  supplierInvoice: {
+    count: vi.fn(async () => dbState.createdInvoices.length),
+    findMany: vi.fn(async () => dbState.createdInvoices),
+    findUniqueOrThrow: vi.fn(async ({ where }: { where: { id: string } }) => {
+      const found = dbState.createdInvoices.find((i) => i.id === where.id);
+      if (!found) throw new Error('Invoice not found');
+      const po = dbState.createdPos.find((p) => p.id === found.poId) ?? dbState.po;
+      return { ...found, po, supplier: dbState.supplier };
+    }),
+    create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+      const row = { id: `sinv-${dbState.createdInvoices.length + 1}`, ...data };
+      dbState.createdInvoices.push(row);
+      return row;
+    }),
+    update: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+      const found = dbState.createdInvoices.find((i) => i.id === where.id)!;
+      Object.assign(found, data);
+      return found;
+    }),
+  },
+  storeMovement: {
+    count: vi.fn(async () => dbState.createdMovements.length),
+    findUniqueOrThrow: vi.fn(async ({ where }: { where: { id: string } }) => {
+      const found = dbState.createdMovements.find((m) => m.id === where.id);
+      if (!found) throw new Error('Movement not found');
+      return found;
+    }),
+    create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+      const row = { id: `mov-${dbState.createdMovements.length + 1}`, ...data };
+      dbState.createdMovements.push(row);
+      return row;
+    }),
+    update: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+      const found = dbState.createdMovements.find((m) => m.id === where.id)!;
+      Object.assign(found, data);
+      return found;
+    }),
+  },
+  roleNotification: {
+    create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+      const row = { id: `notif-${dbState.createdNotifications.length + 1}`, isRead: false, ...data };
+      dbState.createdNotifications.push(row);
+      return row;
     }),
   },
 };
@@ -399,8 +648,70 @@ vi.mock('../src/lib/prisma.js', () => ({
     },
     order: { findMany: vi.fn(async () => []) },
     expenseRecord: { findMany: vi.fn(async () => []) },
-    customer: { findMany: vi.fn(async () => []) },
+    customer: {
+      findMany: vi.fn(async () => []),
+      findUniqueOrThrow: vi.fn(async () => ({
+        ...dbState.customer,
+        branch: { name: 'Nakuru Central HQ' },
+      })),
+    },
     supplier: { findMany: vi.fn(async () => []) },
+    purchaseOrder: {
+      findUniqueOrThrow: vi.fn(async ({ where }: { where: { id: string } }) => {
+        const createdMatch = dbState.createdPos.find((p) => p.id === where.id);
+        const base = createdMatch ?? dbState.po;
+        return {
+          ...base,
+          supplier: dbState.supplier,
+          destinationBranch: { id: 'br-1', code: 'NKR-HQ', name: 'Nakuru HQ', city: 'Nakuru' },
+        };
+      }),
+    },
+    branch: { findMany: vi.fn(async () => []) },
+    wastageAdjustment: { findMany: vi.fn(async () => []) },
+    financialLedgerEntry: { findMany: vi.fn(async () => []) },
+    paymentRecord: {
+      findMany: vi.fn(async () =>
+        (dbState.createdPayments as Array<Record<string, unknown>>).map((p) => ({
+          ...p,
+          recordedAt: (p.recordedAt as Date | undefined) ?? new Date(),
+          customer: { name: dbState.customer.name },
+        }))
+      ),
+    },
+    cashAccount: {
+      findMany: vi.fn(async () => dbState.cashAccounts),
+    },
+    cashTransaction: {
+      findMany: vi.fn(async () =>
+        dbState.createdCashTxs.map((c) => ({
+          ...c,
+          cashAccount:
+            dbState.cashAccounts.find((a) => a.id === c.cashAccountId) ?? dbState.cashAccounts[0],
+        }))
+      ),
+    },
+    clientDebt: {
+      findMany: vi.fn(async () => dbState.createdClientDebts),
+    },
+    butcheryDailySale: {
+      findMany: vi.fn(async () =>
+        dbState.createdDailySales.map((d) => ({
+          ...d,
+          branch: { name: 'Nakuru Central Plant' },
+        }))
+      ),
+    },
+    supplierInvoice: {
+      findMany: vi.fn(async () =>
+        dbState.createdInvoices.map((i) => ({ ...i, supplier: dbState.supplier }))
+      ),
+      findUniqueOrThrow: vi.fn(async ({ where }: { where: { id: string } }) => {
+        const found = dbState.createdInvoices.find((i) => i.id === where.id);
+        if (!found) throw new Error('Invoice not found');
+        return found;
+      }),
+    },
   },
 }));
 
@@ -451,8 +762,12 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
     dbState.customer.overdueDays = 5;
     dbState.batch.remainingKg = 200;
     dbState.batch.reservedKg = 0;
+    dbState.batch.locationStage = 'STORE';
     dbState.batch.coldRoomId = 'cr-1';
     dbState.batch.branchId = 'br-1';
+    dbState.prodBatch.remainingKg = 60;
+    dbState.prodBatch.reservedKg = 0;
+    dbState.prodBatch.locationStage = 'PRODUCTION';
     dbState.coldRoom.currentTempC = 1.8;
     dbState.coldRoom.targetTempC = 1.5;
     dbState.coldRoom.status = 'optimal';
@@ -469,14 +784,29 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
     dbState.readings = [];
     dbState.supplier.payableBalanceKes = 100000;
     dbState.po.status = PurchaseOrderStatus.APPROVED;
+    dbState.po.docStatus = DocumentStatus.APPROVED;
+    dbState.po.rejectionReason = null;
+    dbState.po.sentToSupplierAt = null;
+    dbState.po.sentToSupplierBy = null;
+    dbState.po.supplierDispatchChannel = null;
+    dbState.po.approvedByName = 'Grace Wanjiku';
     dbState.approval.status = ApprovalStatus.PENDING;
     dbState.createdOrders = [];
     dbState.createdApprovals = [];
     dbState.createdWastages = [];
     dbState.createdPos = [];
+    dbState.createdInvoices = [];
+    dbState.createdCashTxs = [];
+    dbState.createdClientDebts = [];
+    dbState.createdDailySales = [];
+    dbState.cashAccounts[0].balanceKes = 500000;
+    dbState.cashAccounts[1].balanceKes = 100000;
     dbState.createdBatches = [];
     dbState.createdPayments = [];
     dbState.createdLedger = [];
+    dbState.createdRequisitions = [];
+    dbState.createdMovements = [];
+    dbState.createdNotifications = [];
     dbState.auditEntries = [];
     mockSessions.clear();
   });
@@ -619,12 +949,12 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
     expect(poRes.body.purchaseOrder.status).toBe('PENDING_FINANCE_APPROVAL');
     expect(dbState.createdApprovals).toHaveLength(1);
 
-    // Ops Manager cannot approve >250k PO (403)
-    const opsTry = await request(app)
+    // Store cannot approve LPOs (403); Finance approves
+    const storeTry = await request(app)
       .post('/api/approvals/apr-po-1/decision')
-      .set(authHeadersFor(Role.OPS))
+      .set(authHeadersFor(Role.STORE))
       .send({ decision: 'APPROVED' });
-    expect(opsTry.status).toBe(403);
+    expect(storeTry.status).toBe(403);
 
     // Finance approves
     const finApprove = await request(app)
@@ -633,11 +963,26 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
       .send({ decision: 'APPROVED' });
     expect(finApprove.status).toBe(200);
 
-    // Procurement records GRN -> increases stock & supplier payable
+    // Store records GRN (Procurement blocked from physical dock receiving) -> increases stock, logs SUPPLIER_TO_STORE movement & payable
     dbState.po.status = PurchaseOrderStatus.APPROVED;
-    const grnRes = await request(app)
+    const procGrnBlocked = await request(app)
       .post('/api/purchases/grn')
       .set(procAuth)
+      .send({
+        poId: 'po-1',
+        coldRoomId: 'cr-1',
+        receivedWeightKg: 100,
+        tempAtIntakeC: 1.5,
+        qualityGrade: 'Prime A',
+        qualityPassed: true,
+        expiryDate: '2026-12-20',
+      });
+    expect(procGrnBlocked.status).toBe(403);
+
+    const storeAuth = authHeadersFor(Role.STORE);
+    const grnRes = await request(app)
+      .post('/api/purchases/grn')
+      .set(storeAuth)
       .send({
         poId: 'po-1',
         coldRoomId: 'cr-1',
@@ -651,6 +996,12 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
     expect(grnRes.status).toBe(201);
     expect(dbState.createdBatches).toHaveLength(1);
     expect(dbState.supplier.payableBalanceKes).toBe(149500);
+    expect(
+      dbState.createdMovements.some((m) => m.movementType === StoreMovementType.SUPPLIER_TO_STORE)
+    ).toBe(true);
+    expect(
+      dbState.createdNotifications.some((n) => n.targetRole === Role.PROCUREMENT)
+    ).toBe(true);
   });
 
   it('blocks Procurement from wastage/processing mutations, routes Ops wastage checks, and blocks Cashier from credit edits', async () => {
@@ -1036,6 +1387,604 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
     expect(ackRes.status).toBe(200);
     expect(ackRes.body.reading.acknowledgedByName).toBe('OPS User');
     expect(ackRes.body.reading.triageNote).toContain('door seal');
+  });
+
+  it('Stage 1 Store workflow: requisitions to Procurement, rejection reason loop, Store->Production->Store/Butchery/Order movements & RBAC', async () => {
+    const storeAuth = authHeadersFor(Role.STORE);
+    const prodAuth = authHeadersFor(Role.PRODUCTION);
+    const procAuth = authHeadersFor(Role.PROCUREMENT);
+
+    // 1. Server RBAC separation: Store cannot create POs or customer orders; Production cannot issue Store supplies
+    const storePoBlocked = await request(app)
+      .post('/api/purchases/orders')
+      .set(storeAuth)
+      .send({
+        supplierId: 'sup-1',
+        destinationBranchId: 'br-1',
+        expectedDate: '2026-12-12',
+        items: [{ productId: 'prd-ribeye', orderedKg: 100, unitCostPerKg: 495 }],
+      });
+    expect(storePoBlocked.status).toBe(403);
+
+    const storeOrderBlocked = await request(app)
+      .post('/api/orders')
+      .set(storeAuth)
+      .send({
+        customerId: 'cust-1',
+        branchId: 'br-1',
+        deliveryDate: '2026-12-12',
+        paymentMode: 'CASH',
+        lines: [{ productId: 'prd-ribeye', quantityUnits: 5 }],
+      });
+    expect(storeOrderBlocked.status).toBe(403);
+
+    const prodIssueBlocked = await request(app)
+      .post('/api/store/movements/issue-to-production')
+      .set(prodAuth)
+      .send({ batchId: 'bat-1', quantityKg: 20 });
+    expect(prodIssueBlocked.status).toBe(403);
+
+    // Production cannot run processing on unissued STORE batches
+    const prodRunStoreBlocked = await request(app)
+      .post('/api/processing/runs')
+      .set(prodAuth)
+      .send({
+        inputBatchId: 'bat-1',
+        inputWeightKg: 50,
+        trimWasteKg: 5,
+        outputs: [{ productId: 'prd-ribeye', outputWeightKg: 42, trayCount: 42 }],
+      });
+    expect(prodRunStoreBlocked.status).toBe(403);
+
+    // 2. Store drafts & submits Stock Requisition -> straight to Procurement with notification + rejection reason enforcement
+    const draftReq = await request(app)
+      .post('/api/store/requisitions')
+      .set(storeAuth)
+      .send({
+        title: 'Weekend Beef Ribeye Replenishment',
+        targetBranchId: 'br-1',
+        submitNow: false,
+        items: [{ productId: 'prd-ribeye', requestedKg: 350, purpose: 'Low chiller reserve' }],
+      });
+    expect(draftReq.status).toBe(201);
+    expect(draftReq.body.requisition.status).toBe(DocumentStatus.DRAFT);
+
+    const reqId = draftReq.body.requisition.id as string;
+    const submitRes = await request(app)
+      .patch(`/api/store/requisitions/${reqId}/submit`)
+      .set(storeAuth)
+      .send({});
+    expect(submitRes.status).toBe(200);
+    expect(submitRes.body.requisition.status).toBe(DocumentStatus.PENDING);
+    expect(dbState.createdNotifications.some((n) => n.targetRole === Role.PROCUREMENT)).toBe(true);
+
+    // Reject without reason fails (400); reject with reason returns to Store
+    const rejectMissingReason = await request(app)
+      .post(`/api/store/requisitions/${reqId}/decision`)
+      .set(procAuth)
+      .send({ decision: 'REJECTED' });
+    expect(rejectMissingReason.status).toBe(400);
+
+    const rejected = await request(app)
+      .post(`/api/store/requisitions/${reqId}/decision`)
+      .set(procAuth)
+      .send({ decision: 'REJECTED', rejectionReason: 'Combine with Tuesday lamb order' });
+    expect(rejected.status).toBe(200);
+    expect(rejected.body.requisition.status).toBe(DocumentStatus.REJECTED);
+    expect(rejected.body.requisition.rejectionReason).toContain('Tuesday lamb order');
+    expect(dbState.createdNotifications.some((n) => n.targetRole === Role.STORE)).toBe(true);
+
+    // Store resubmits and Procurement approves
+    await request(app).patch(`/api/store/requisitions/${reqId}/submit`).set(storeAuth).send({});
+    const approvedReq = await request(app)
+      .post(`/api/store/requisitions/${reqId}/decision`)
+      .set(procAuth)
+      .send({ decision: 'APPROVED' });
+    expect(approvedReq.status).toBe(200);
+    expect(approvedReq.body.requisition.status).toBe(DocumentStatus.APPROVED);
+
+    // 3. Store issues 50 kg to Production -> rejects return releases reservation -> second issue confirmed by Production
+    const issue1 = await request(app)
+      .post('/api/store/movements/issue-to-production')
+      .set(storeAuth)
+      .send({ batchId: 'bat-1', quantityKg: 50, notes: 'Morning trim shift' });
+    expect(issue1.status).toBe(201);
+    expect(issue1.body.movement.status).toBe(DocumentStatus.PENDING);
+    expect(dbState.batch.reservedKg).toBe(50);
+
+    const rejectMissingMovReason = await request(app)
+      .post(`/api/store/movements/${issue1.body.movement.id}/reject`)
+      .set(prodAuth)
+      .send({ rejectionReason: 'a' });
+    expect(rejectMissingMovReason.status).toBe(400);
+
+    const rejectedMov = await request(app)
+      .post(`/api/store/movements/${issue1.body.movement.id}/reject`)
+      .set(prodAuth)
+      .send({ rejectionReason: 'Wrong primal cut issued' });
+    expect(rejectedMov.status).toBe(200);
+    expect(rejectedMov.body.movement.status).toBe(DocumentStatus.REJECTED);
+    expect(dbState.batch.reservedKg).toBe(0);
+
+    const issue2 = await request(app)
+      .post('/api/store/movements/issue-to-production')
+      .set(storeAuth)
+      .send({ batchId: 'bat-1', quantityKg: 40 });
+    expect(issue2.status).toBe(201);
+    expect(dbState.batch.reservedKg).toBe(40);
+
+    const receivedProd = await request(app)
+      .post(`/api/store/movements/${issue2.body.movement.id}/receive`)
+      .set(prodAuth)
+      .send({});
+    expect(receivedProd.status).toBe(200);
+    expect(receivedProd.body.movement.status).toBe(DocumentStatus.COMPLETED);
+    expect(dbState.batch.remainingKg).toBe(160);
+    expect(dbState.batch.reservedKg).toBe(0);
+
+    // 4. Production sends finished outputs: back to Store (pending intake -> Store receives), to Butchery, and to Customer Order
+    const returnToStore = await request(app)
+      .post('/api/store/movements/from-production')
+      .set(prodAuth)
+      .send({ batchId: 'bat-prod-1', quantityKg: 20, destination: 'STORE', toColdRoomId: 'cr-1' });
+    expect(returnToStore.status).toBe(201);
+    expect(returnToStore.body.movement.status).toBe(DocumentStatus.PENDING);
+    expect(dbState.prodBatch.reservedKg).toBe(20);
+
+    const storeAcceptReturn = await request(app)
+      .post(`/api/store/movements/${returnToStore.body.movement.id}/receive`)
+      .set(storeAuth)
+      .send({ toColdRoomId: 'cr-2' });
+    expect(storeAcceptReturn.status).toBe(200);
+    expect(storeAcceptReturn.body.movement.status).toBe(DocumentStatus.COMPLETED);
+    expect(dbState.prodBatch.remainingKg).toBe(40);
+    expect(dbState.prodBatch.reservedKg).toBe(0);
+
+    const sendButchery = await request(app)
+      .post('/api/store/movements/from-production')
+      .set(prodAuth)
+      .send({ batchId: 'bat-prod-1', quantityKg: 15, destination: 'BUTCHERY', targetBranchId: 'br-2' });
+    expect(sendButchery.status).toBe(201);
+    expect(sendButchery.body.movement.status).toBe(DocumentStatus.COMPLETED);
+    expect(dbState.prodBatch.remainingKg).toBe(25);
+
+    const sendOrder = await request(app)
+      .post('/api/store/movements/from-production')
+      .set(prodAuth)
+      .send({ batchId: 'bat-prod-1', quantityKg: 10, destination: 'ORDER', targetOrderId: 'ord-1' });
+    expect(sendOrder.status).toBe(201);
+    expect(sendOrder.body.movement.status).toBe(DocumentStatus.COMPLETED);
+    expect(dbState.prodBatch.remainingKg).toBe(15);
+    expect(dbState.order.status).toBe(OrderStatus.PACKING);
+  });
+
+  it('Stage 2 Procurement workflow: cash headroom guard, Finance-first + backup approvals, LPO print/send lock, and supplier invoice uploads', async () => {
+    const procAuth = authHeadersFor(Role.PROCUREMENT);
+    const finAuth = authHeadersFor(Role.FINANCE);
+    const opsAuth = authHeadersFor(Role.OPS);
+    const storeAuth = authHeadersFor(Role.STORE);
+
+    // 1. Over-cash LPO blocked (500k + 100k = 600k available; 650k LPO -> 409 INSUFFICIENT_ACCOUNT_CASH)
+    const tooBigPo = await request(app)
+      .post('/api/purchases/orders')
+      .set(procAuth)
+      .send({
+        supplierId: 'sup-1',
+        destinationBranchId: 'br-1',
+        expectedDate: '2026-12-15',
+        items: [{ productId: 'prd-ribeye', orderedKg: 1300, unitCostPerKg: 500 }],
+      });
+    expect(tooBigPo.status).toBe(409);
+    expect(tooBigPo.body.error.code).toBe('INSUFFICIENT_ACCOUNT_CASH');
+
+    // 2. Save Draft LPO -> Blocked from Printing, Sending & Receiving while DRAFT
+    const draftPoRes = await request(app)
+      .post('/api/purchases/orders')
+      .set(procAuth)
+      .send({
+        supplierId: 'sup-1',
+        destinationBranchId: 'br-1',
+        expectedDate: '2026-12-15',
+        saveAsDraft: true,
+        items: [{ productId: 'prd-ribeye', orderedKg: 200, unitCostPerKg: 500 }],
+      });
+    expect(draftPoRes.status).toBe(201);
+    const poId = draftPoRes.body.purchaseOrder.id;
+    expect(draftPoRes.body.purchaseOrder.docStatus).toBe(DocumentStatus.DRAFT);
+
+    const blockedPrintDraft = await request(app)
+      .get(`/api/purchases/orders/${poId}/printable`)
+      .set(procAuth);
+    expect(blockedPrintDraft.status).toBe(403);
+    expect(blockedPrintDraft.body.error.code).toBe('LPO_NOT_APPROVED');
+
+    const blockedSendDraft = await request(app)
+      .post(`/api/purchases/orders/${poId}/send-to-supplier`)
+      .set(procAuth)
+      .send({ channel: 'WhatsApp' });
+    expect(blockedSendDraft.status).toBe(403);
+
+    // 3. Submit LPO to Finance -> Reject without reason 400 -> Reject with reason -> Edit & Resubmit -> Manager backup approve
+    const submittedPo = await request(app)
+      .patch(`/api/purchases/orders/${poId}/submit`)
+      .set(procAuth)
+      .send({});
+    expect(submittedPo.status).toBe(200);
+    expect(submittedPo.body.purchaseOrder.docStatus).toBe(DocumentStatus.PENDING);
+    expect(dbState.createdNotifications.some((n) => n.targetRole === Role.FINANCE)).toBe(true);
+
+    const badReject = await request(app)
+      .post(`/api/purchases/orders/${poId}/decision`)
+      .set(finAuth)
+      .send({ decision: 'REJECTED', rejectionReason: 'no' });
+    expect(badReject.status).toBe(400);
+
+    const rejectedPo = await request(app)
+      .post(`/api/purchases/orders/${poId}/decision`)
+      .set(finAuth)
+      .send({ decision: 'REJECTED', rejectionReason: 'Negotiate KES 480/kg rate' });
+    expect(rejectedPo.status).toBe(200);
+    expect(rejectedPo.body.purchaseOrder.docStatus).toBe(DocumentStatus.REJECTED);
+    expect(rejectedPo.body.purchaseOrder.rejectionReason).toContain('Negotiate KES 480/kg');
+
+    // Resubmit adjusted LPO -> Ops Manager acts as backup approver when Finance is away
+    const resubmitted = await request(app)
+      .patch(`/api/purchases/orders/${poId}/submit`)
+      .set(procAuth)
+      .send({ items: [{ productId: 'prd-ribeye', orderedKg: 200, unitCostPerKg: 480 }] });
+    expect(resubmitted.status).toBe(200);
+    expect(resubmitted.body.purchaseOrder.docStatus).toBe(DocumentStatus.PENDING);
+
+    const backupApprove = await request(app)
+      .post(`/api/purchases/orders/${poId}/decision`)
+      .set(opsAuth)
+      .send({ decision: 'APPROVED' });
+    expect(backupApprove.status).toBe(200);
+    expect(backupApprove.body.purchaseOrder.docStatus).toBe(DocumentStatus.APPROVED);
+    expect(backupApprove.body.purchaseOrder.status).toBe(PurchaseOrderStatus.APPROVED);
+
+    // 4. Print & Send unlocked now -> Send notifies STORE
+    const okPrint = await request(app)
+      .get(`/api/purchases/orders/${poId}/printable`)
+      .set(procAuth);
+    expect(okPrint.status).toBe(200);
+
+    const sentRes = await request(app)
+      .post(`/api/purchases/orders/${poId}/send-to-supplier`)
+      .set(procAuth)
+      .send({ channel: 'Email' });
+    expect(sentRes.status).toBe(200);
+    expect(sentRes.body.purchaseOrder.supplierDispatchChannel).toBe('Email');
+    expect(dbState.createdNotifications.some((n) => n.targetRole === Role.STORE)).toBe(true);
+
+    // 5. Procurement uploads supplier invoice BEFORE delivery (payment & delivery tracked separately!)
+    const invUpload = await request(app)
+      .post(`/api/purchases/orders/${poId}/invoices`)
+      .set(procAuth)
+      .send({
+        supplierInvoiceRef: 'INV-MRL-7741',
+        amountKes: 96000,
+        invoiceDate: '2026-12-11',
+        dueDate: '2026-12-25',
+        submitNow: true,
+        fileName: 'marula-inv.pdf',
+        mimeType: 'application/pdf',
+        fileSizeBytes: 12,
+        fileDataBase64: Buffer.from('PDF-TEST-123').toString('base64'),
+      });
+    expect(invUpload.status).toBe(201);
+    const invId = invUpload.body.invoice.id;
+    expect(invUpload.body.invoice.status).toBe(DocumentStatus.PENDING);
+
+    // Store cannot approve invoice payments (403); Finance approves payment
+    const storeInvTry = await request(app)
+      .post(`/api/purchases/invoices/${invId}/decision`)
+      .set(storeAuth)
+      .send({ decision: 'APPROVED' });
+    expect(storeInvTry.status).toBe(403);
+
+    const finInvApprove = await request(app)
+      .post(`/api/purchases/invoices/${invId}/decision`)
+      .set(finAuth)
+      .send({ decision: 'APPROVED' });
+    expect(finInvApprove.status).toBe(200);
+    expect(finInvApprove.body.invoice.status).toBe(DocumentStatus.APPROVED);
+  });
+
+  it('Stage 3 Finance & Accounts workflow: pays approved invoice from CashAccount, decides Money In/Out, tracks client debt/statement/reminder, records daily sales & cash flow', async () => {
+    const finAuth = authHeadersFor(Role.FINANCE);
+    const opsAuth = authHeadersFor(Role.OPS);
+    const cashierAuth = authHeadersFor(Role.CASHIER);
+    const procAuth = authHeadersFor(Role.PROCUREMENT);
+
+    // 1. Setup approved supplier invoice via Stage 2 endpoint
+    const poRes = await request(app)
+      .post('/api/purchases/orders')
+      .set(procAuth)
+      .send({
+        supplierId: 'sup-1',
+        destinationBranchId: 'br-1',
+        expectedDate: '2026-12-12',
+        saveAsDraft: false,
+        items: [{ productId: 'prd-ribeye', orderedKg: 100, unitCostPerKg: 500 }],
+      });
+    expect(poRes.status).toBe(201);
+    const poId = poRes.body.purchaseOrder.id;
+
+    await request(app)
+      .post(`/api/purchases/orders/${poId}/decision`)
+      .set(finAuth)
+      .send({ decision: 'APPROVED' });
+
+    const invRes = await request(app)
+      .post(`/api/purchases/orders/${poId}/invoices`)
+      .set(procAuth)
+      .send({
+        supplierInvoiceRef: 'ABT-INV-S3',
+        amountKes: 50000,
+        invoiceDate: '2026-12-11',
+        submitNow: true,
+      });
+    const invId = invRes.body.invoice.id;
+
+    // Attempting payment before Finance approves invoice -> 409
+    const payBeforeApprove = await request(app)
+      .post(`/api/purchases/invoices/${invId}/pay`)
+      .set(finAuth)
+      .send({
+        cashAccountId: 'acc-1',
+        paymentMethod: 'BANK',
+        paymentReference: 'KCB-EARLY-01',
+      });
+    expect(payBeforeApprove.status).toBe(409);
+
+    await request(app)
+      .post(`/api/purchases/invoices/${invId}/decision`)
+      .set(finAuth)
+      .send({ decision: 'APPROVED' });
+
+    // Finance pays approved invoice from KCB Bank (500k -> 450k)
+    const payInvRes = await request(app)
+      .post(`/api/purchases/invoices/${invId}/pay`)
+      .set(finAuth)
+      .send({
+        cashAccountId: 'acc-1',
+        paymentMethod: 'BANK',
+        paymentReference: 'KCB-EFT-8821',
+      });
+    expect(payInvRes.status).toBe(201);
+    expect(payInvRes.body.invoice.status).toBe(DocumentStatus.COMPLETED);
+    expect(dbState.cashAccounts[0].balanceKes).toBe(450000);
+    expect(dbState.supplier.payableBalanceKes).toBe(50000);
+
+    // 2. Money In / Out workflow: Cashier submits Money Out -> Finance rejects empty fails -> rejects with reason -> resubmitted -> OPS backup approves
+    const cashierCashOut = await request(app)
+      .post('/api/finance/cash-transactions')
+      .set(cashierAuth)
+      .send({
+        direction: 'OUT',
+        category: 'PETTY_CASH',
+        cashAccountId: 'acc-2',
+        amountKes: 15000,
+        description: 'Packaging bags & ice blocks',
+        submitNow: true,
+      });
+    expect(cashierCashOut.status).toBe(201);
+    const txId = cashierCashOut.body.cashTransaction.id;
+    expect(cashierCashOut.body.cashTransaction.status).toBe(DocumentStatus.PENDING);
+
+    // Reject without reason -> 400
+    const rejectEmpty = await request(app)
+      .post(`/api/finance/cash-transactions/${txId}/decision`)
+      .set(finAuth)
+      .send({ decision: 'REJECTED', rejectionReason: '' });
+    expect(rejectEmpty.status).toBe(400);
+
+    const rejectOk = await request(app)
+      .post(`/api/finance/cash-transactions/${txId}/decision`)
+      .set(finAuth)
+      .send({ decision: 'REJECTED', rejectionReason: 'Attach ETR slip ref' });
+    expect(rejectOk.status).toBe(200);
+    expect(rejectOk.body.cashTransaction.status).toBe(DocumentStatus.REJECTED);
+
+    const resubmitTx = await request(app)
+      .patch(`/api/finance/cash-transactions/${txId}/submit`)
+      .set(cashierAuth)
+      .send({});
+    expect(resubmitTx.status).toBe(200);
+    expect(resubmitTx.body.cashTransaction.status).toBe(DocumentStatus.PENDING);
+
+    const opsApproveTx = await request(app)
+      .post(`/api/finance/cash-transactions/${txId}/decision`)
+      .set(opsAuth)
+      .send({ decision: 'APPROVED' });
+    expect(opsApproveTx.status).toBe(200);
+    expect(opsApproveTx.body.cashTransaction.status).toBe(DocumentStatus.COMPLETED);
+    expect(dbState.cashAccounts[1].balanceKes).toBe(85000);
+
+    // 3. Client Debt + Settlement + Statement + WhatsApp Reminder
+    const debtRes = await request(app)
+      .post('/api/finance/customers/cust-1/debts')
+      .set(finAuth)
+      .send({
+        branchId: 'br-1',
+        referenceCode: 'OB-INV-109',
+        description: 'Unpaid corporate hotel meat delivery',
+        amountKes: 40000,
+        dueDate: '2026-12-01',
+      });
+    expect(debtRes.status).toBe(201);
+    const debtId = debtRes.body.debt.id;
+    expect(dbState.customer.currentBalanceKes).toBe(340000);
+
+    const settleDebtRes = await request(app)
+      .post(`/api/finance/customers/cust-1/debts/${debtId}/settle`)
+      .set(finAuth)
+      .send({
+        amountKes: 40000,
+        cashAccountId: 'acc-1',
+        method: 'BANK',
+        referenceCode: 'KCB-REC-401',
+      });
+    expect(settleDebtRes.status).toBe(201);
+    expect(settleDebtRes.body.debt.status).toBe(DocumentStatus.COMPLETED);
+    expect(dbState.cashAccounts[0].balanceKes).toBe(490000);
+
+    const statementRes = await request(app)
+      .get('/api/finance/customers/cust-1/statement')
+      .set(finAuth);
+    expect(statementRes.status).toBe(200);
+    expect(statementRes.body.statementLines.length).toBeGreaterThanOrEqual(2);
+
+    const remindRes = await request(app)
+      .post('/api/finance/customers/cust-1/reminder')
+      .set(finAuth)
+      .send({ channel: 'WHATSAPP' });
+    expect(remindRes.status).toBe(200);
+
+    // 4. Finance records Butchery Daily Sale + checks Cash Flow & P&L
+    const dailySaleRes = await request(app)
+      .post('/api/finance/butchery-sales')
+      .set(finAuth)
+      .send({
+        branchId: 'br-1',
+        saleDate: '2026-12-11',
+        cashKes: 45000,
+        mpesaKes: 80000,
+        bankKes: 0,
+        creditKes: 15000,
+        estimatedCogsKes: 98000,
+        totalKgSold: 190,
+        receiptsCount: 34,
+        cashAccountId: 'acc-2',
+        notes: 'Nakuru HQ retail counter day total',
+      });
+    expect(dailySaleRes.status).toBe(201);
+    expect(dailySaleRes.body.butcherySale.status).toBe(DocumentStatus.COMPLETED);
+    // Cash + M-Pesa (125k) added to Cash Safe (85k -> 210k)
+    expect(dbState.cashAccounts[1].balanceKes).toBe(210000);
+
+    const cashFlowRes = await request(app)
+      .get('/api/finance/cash-flow')
+      .set(finAuth);
+    expect(cashFlowRes.status).toBe(200);
+    expect(cashFlowRes.body.totalInflowsKes).toBeGreaterThanOrEqual(165000);
+    expect(cashFlowRes.body.totalOutflowsKes).toBeGreaterThanOrEqual(65000);
+
+    // Cashier blocked from company Cash Flow Statement (403)
+    const cashierCashFlowTry = await request(app)
+      .get('/api/finance/cash-flow')
+      .set(cashierAuth);
+    expect(cashierCashFlowTry.status).toBe(403);
+
+    const pnlRes = await request(app).get('/api/reports/pnl').set(finAuth);
+    expect(pnlRes.status).toBe(200);
+    expect(pnlRes.body.butcheryDailySalesRevenueKes).toBe(140000);
+    expect(pnlRes.body.dailySalesSeries.length).toBeGreaterThanOrEqual(1);
+    expect(pnlRes.body.monthlySalesSeries.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('Stage 4 Cashier workflow: exposes masked destination accounts without balances, tracks Cashier daily sales & Money In/Out Draft->Pending->Reject->Resubmit->Approve loop', async () => {
+    const cashierAuth = authHeadersFor(Role.CASHIER);
+    const finAuth = authHeadersFor(Role.FINANCE);
+
+    // 1. Cashier overview masks CashAccount balances & cashSummary while providing account targets
+    const overview = await request(app).get('/api/finance/overview').set(cashierAuth);
+    expect(overview.status).toBe(200);
+    expect(overview.body.cashSummary).toBeNull();
+    expect(overview.body.cashAccounts.length).toBe(2);
+    expect(overview.body.cashAccounts.every((a: { balanceKes: number }) => a.balanceKes === 0)).toBe(true);
+
+    // 2. Cashier drafts & submits Butchery Daily Sale -> Finance rejects w/ reason -> Cashier revises & resubmits -> Finance approves
+    const draftSale = await request(app)
+      .post('/api/finance/butchery-sales')
+      .set(cashierAuth)
+      .send({
+        branchId: 'br-2',
+        saleDate: '2026-12-11',
+        cashKes: 20000,
+        mpesaKes: 30000,
+        bankKes: 0,
+        creditKes: 0,
+        totalKgSold: 80,
+        receiptsCount: 15,
+        cashAccountId: 'acc-2',
+        notes: 'Afternoon shift draft',
+        saveAsDraft: true,
+      });
+    expect(draftSale.status).toBe(201);
+    const saleId = draftSale.body.butcherySale.id;
+    expect(draftSale.body.butcherySale.status).toBe(DocumentStatus.DRAFT);
+
+    const submitSale = await request(app)
+      .patch(`/api/finance/butchery-sales/${saleId}/submit`)
+      .set(cashierAuth)
+      .send({});
+    expect(submitSale.status).toBe(200);
+    expect(submitSale.body.butcherySale.status).toBe(DocumentStatus.PENDING);
+
+    // Cashier blocked from approving own daily sale (403)
+    const selfApprove = await request(app)
+      .post(`/api/finance/butchery-sales/${saleId}/decision`)
+      .set(cashierAuth)
+      .send({ decision: 'APPROVED' });
+    expect(selfApprove.status).toBe(403);
+
+    // Finance rejects w/ mandatory reason
+    const rejSale = await request(app)
+      .post(`/api/finance/butchery-sales/${saleId}/decision`)
+      .set(finAuth)
+      .send({ decision: 'REJECTED', rejectionReason: 'Add missing M-Pesa Kes 5,000 slip' });
+    expect(rejSale.status).toBe(200);
+    expect(rejSale.body.butcherySale.status).toBe(DocumentStatus.REJECTED);
+
+    // Cashier revises amount on resubmit -> Finance approves -> Cash Safe increases by revised total (55,000)
+    const resubmitRevised = await request(app)
+      .patch(`/api/finance/butchery-sales/${saleId}/submit`)
+      .set(cashierAuth)
+      .send({ mpesaKes: 35000, notes: 'Corrected M-Pesa total included' });
+    expect(resubmitRevised.status).toBe(200);
+    expect(resubmitRevised.body.butcherySale.status).toBe(DocumentStatus.PENDING);
+    expect(Number(resubmitRevised.body.butcherySale.totalSalesKes)).toBe(55000);
+
+    const finApproveSale = await request(app)
+      .post(`/api/finance/butchery-sales/${saleId}/decision`)
+      .set(finAuth)
+      .send({ decision: 'APPROVED' });
+    expect(finApproveSale.status).toBe(200);
+    expect(finApproveSale.body.butcherySale.status).toBe(DocumentStatus.COMPLETED);
+    expect(dbState.cashAccounts[1].balanceKes).toBe(155000);
+
+    // 3. Cashier creates Draft Money In -> submits revised amount -> Finance approves
+    const draftIn = await request(app)
+      .post('/api/finance/cash-transactions')
+      .set(cashierAuth)
+      .send({
+        direction: 'IN',
+        category: 'FLOAT_TOPUP',
+        cashAccountId: 'acc-2',
+        amountKes: 10000,
+        description: 'Morning change float deposit',
+        submitNow: false,
+      });
+    expect(draftIn.status).toBe(201);
+    const txId = draftIn.body.cashTransaction.id;
+    expect(draftIn.body.cashTransaction.status).toBe(DocumentStatus.DRAFT);
+
+    const submitTxRevised = await request(app)
+      .patch(`/api/finance/cash-transactions/${txId}/submit`)
+      .set(cashierAuth)
+      .send({ amountKes: 12000, description: 'Adjusted change float deposit' });
+    expect(submitTxRevised.status).toBe(200);
+    expect(submitTxRevised.body.cashTransaction.status).toBe(DocumentStatus.PENDING);
+
+    const approveTx = await request(app)
+      .post(`/api/finance/cash-transactions/${txId}/decision`)
+      .set(finAuth)
+      .send({ decision: 'APPROVED' });
+    expect(approveTx.status).toBe(200);
+    expect(approveTx.body.cashTransaction.status).toBe(DocumentStatus.COMPLETED);
+    expect(dbState.cashAccounts[1].balanceKes).toBe(167000);
   });
 });
 
