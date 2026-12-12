@@ -30,8 +30,6 @@ export function BrandedDocumentModal() {
     stockBatches,
     stockRequisitions,
     clientDebts,
-    coldRooms,
-    coldRoomReadings,
     processingRuns,
     expenses,
     customers,
@@ -206,7 +204,6 @@ export function BrandedDocumentModal() {
                   {activeDocument.kind === 'purchase_order' && 'Purchase Order'}
                   {activeDocument.kind === 'delivery_note' && 'Delivery Note'}
                   {activeDocument.kind === 'daily_summary' && 'Daily Executive Summary'}
-                  {activeDocument.kind === 'haccp_cold_chain' && 'HACCP Cold-Chain Log'}
                   {activeDocument.kind === 'stock_sheet' && 'Store Stock Sheet'}
                   {activeDocument.kind === 'requisition' && 'Store Stock Requisition'}
                 </span>
@@ -580,8 +577,7 @@ export function BrandedDocumentModal() {
                       </p>
                       <p className="font-mono text-sm font-bold mt-0.5">{dsp.dispatchNumber}</p>
                       <p className="text-[#5c4d4f]">
-                        Vehicle: <strong>{dsp.vehicleReg}</strong> · Box Temp:{' '}
-                        <strong>+{dsp.coldBoxTempC}°C</strong>
+                        Vehicle: <strong>{dsp.vehicleReg}</strong>
                       </p>
                       <p className="text-[#5c4d4f]">
                         Driver: {dsp.driverName} ({dsp.driverPhone})
@@ -593,7 +589,7 @@ export function BrandedDocumentModal() {
                     <table className="w-full border-collapse border border-[#e6d6d7] bg-white">
                       <thead>
                         <tr className="bg-[#f9efef] text-[10px] uppercase tracking-wider">
-                          <th className="py-2.5 px-3 text-left border-b border-[#e6d6d7]">Cut / Pack Description</th>
+                          <th className="py-2.5 px-3 text-left border-b border-[#e6d6d7]">Product Description</th>
                           <th className="py-2.5 px-3 text-right border-b border-[#e6d6d7]">Units</th>
                           <th className="py-2.5 px-3 text-right border-b border-[#e6d6d7]">Net Weight</th>
                         </tr>
@@ -624,7 +620,7 @@ export function BrandedDocumentModal() {
                       </p>
                       <div className="h-8 border-b border-dashed border-[#8e7c7e] mt-3" />
                       <p className="text-[10px] text-[#5c4d4f] mt-1">
-                        Cold-Chain Verified &amp; Seal Inspected
+                        Dispatch Verified &amp; Seal Inspected
                       </p>
                     </div>
                     <div className="p-4 rounded-xl border border-[#e6d6d7] bg-white">
@@ -666,7 +662,7 @@ export function BrandedDocumentModal() {
                     {[
                       { label: 'Order Book Value', val: formatKes(totalSales) },
                       { label: 'Cash/M-Pesa Collected', val: formatKes(totalCollections) },
-                      { label: 'Cold Stock On Hand', val: formatKg(totalStockKg, 0) },
+                      { label: 'Store Stock On Hand', val: formatKg(totalStockKg, 0) },
                       { label: 'Stock Valuation', val: formatKes(totalStockVal) },
                     ].map((k) => (
                       <div key={k.label} className="p-3 rounded-xl border border-[#e6d6d7] bg-white">
@@ -702,7 +698,7 @@ export function BrandedDocumentModal() {
                         Plant &amp; Dispatch Summary
                       </h4>
                       <div className="flex justify-between">
-                        <span>Processing Runs</span>
+                        <span>Production Runs</span>
                         <strong>{processingRuns.length} completed</strong>
                       </div>
                       <div className="flex justify-between">
@@ -715,62 +711,6 @@ export function BrandedDocumentModal() {
                       </div>
                     </div>
                   </div>
-                </div>
-              );
-            })()}
-
-            {/* 6. HACCP COLD-CHAIN COMPLIANCE REPORT */}
-            {activeDocument.kind === 'haccp_cold_chain' && (() => {
-              const excursionCount = coldRoomReadings.filter((r) => r.isExcursion).length;
-              const unackedCount = coldRoomReadings.filter((r) => r.isExcursion && !r.acknowledgedAt).length;
-              return (
-                <div className="space-y-4">
-                  <div className="grid grid-cols-3 gap-3">
-                    <div className="p-3 rounded-xl border border-[#e6d6d7] bg-white">
-                      <p className="text-[10px] uppercase tracking-wider text-[#5c4d4f]">Active Chambers</p>
-                      <p className="font-display text-lg font-bold text-[#b30d15] mt-1">{coldRooms.length}</p>
-                    </div>
-                    <div className="p-3 rounded-xl border border-[#e6d6d7] bg-white">
-                      <p className="text-[10px] uppercase tracking-wider text-[#5c4d4f]">Excursions Logged</p>
-                      <p className="font-display text-lg font-bold text-[#b30d15] mt-1">{excursionCount}</p>
-                    </div>
-                    <div className="p-3 rounded-xl border border-[#e6d6d7] bg-white">
-                      <p className="text-[10px] uppercase tracking-wider text-[#5c4d4f]">Pending Triage</p>
-                      <p className="font-display text-lg font-bold text-[#b30d15] mt-1">{unackedCount}</p>
-                    </div>
-                  </div>
-
-                  <table className="w-full border-collapse border border-[#e6d6d7] bg-white">
-                    <thead>
-                      <tr className="bg-[#f9efef] text-[#141214] text-[10px] uppercase tracking-wider">
-                        <th className="py-2 px-3 text-left border-b border-[#e6d6d7]">Time (EAT)</th>
-                        <th className="py-2 px-3 text-left border-b border-[#e6d6d7]">Chamber</th>
-                        <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Reading / Target</th>
-                        <th className="py-2 px-3 text-center border-b border-[#e6d6d7]">Band (±2.5°C)</th>
-                        <th className="py-2 px-3 text-left border-b border-[#e6d6d7]">Corrective Action</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {coldRoomReadings.slice(0, 20).map((r) => {
-                        const room = getColdRoom(r.coldRoomId);
-                        return (
-                          <tr key={r.id} className="border-b border-[#f1e4e5]">
-                            <td className="py-2 px-3 font-mono text-[10px]">{formatNairobiTime(r.recordedAt)}</td>
-                            <td className="py-2 px-3 font-semibold">{room?.name ?? r.coldRoomId}</td>
-                            <td className="py-2 px-3 text-right tabular-nums">
-                              {r.tempC}°C / {r.targetTempC}°C
-                            </td>
-                            <td className="py-2 px-3 text-center font-semibold">
-                              {r.isExcursion ? 'EXCURSION' : 'SAFE'}
-                            </td>
-                            <td className="py-2 px-3 text-[11px]">
-                              {r.triageNote ? `${r.triageNote} (${r.acknowledgedBy})` : r.isExcursion ? 'Awaiting Ops review' : '—'}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
                 </div>
               );
             })()}
@@ -796,7 +736,7 @@ export function BrandedDocumentModal() {
                       <p className="font-display text-lg font-bold text-[#b30d15] mt-1">{storeBatches.length}</p>
                     </div>
                     <div className="p-3 rounded-xl border border-[#e6d6d7] bg-white">
-                      <p className="text-[10px] uppercase tracking-wider text-[#5c4d4f]">Total Cold-Room Stock</p>
+                      <p className="text-[10px] uppercase tracking-wider text-[#5c4d4f]">Total Store Stock</p>
                       <p className="font-display text-lg font-bold text-[#141214] mt-1">{formatKg(totalKg)}</p>
                     </div>
                     <div className="p-3 rounded-xl border border-[#e6d6d7] bg-white">
@@ -809,8 +749,8 @@ export function BrandedDocumentModal() {
                     <thead>
                       <tr className="bg-[#f9efef] text-[#141214] text-[10px] uppercase tracking-wider">
                         <th className="py-2 px-3 text-left border-b border-[#e6d6d7]">Batch Code</th>
-                        <th className="py-2 px-3 text-left border-b border-[#e6d6d7]">Product / Cut</th>
-                        <th className="py-2 px-3 text-left border-b border-[#e6d6d7]">Cold Room</th>
+                        <th className="py-2 px-3 text-left border-b border-[#e6d6d7]">Product</th>
+                        <th className="py-2 px-3 text-left border-b border-[#e6d6d7]">Storage Bay</th>
                         <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Remaining</th>
                         <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Reserved</th>
                         <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Free</th>

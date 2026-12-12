@@ -3,18 +3,14 @@ import {
   ArrowRightLeft,
   CheckCircle2,
   ClipboardList,
-  Download,
-  FileText,
   Flame,
   PackageCheck,
   Plus,
   Printer,
   Search,
   Send,
-  ShieldAlert,
   SlidersHorizontal,
   Snowflake,
-  Thermometer,
   Trash2,
   Truck,
   XCircle,
@@ -22,8 +18,6 @@ import {
 import { useMemo, useState } from 'react';
 import { useVictoriaStore } from '../../store/storeContext';
 import type {
-  ColdRoom,
-  ColdRoomReading,
   Product,
   ProductCategory,
   PurchaseOrder,
@@ -37,7 +31,6 @@ import {
   MOVEMENT_TYPE_LABELS,
   PO_STATUS_META,
   daysUntil,
-  exportRowsToCsv,
   formatKes,
   formatKg,
   formatNairobiTime,
@@ -45,7 +38,6 @@ import {
 } from '../../utils/formatters';
 import { MeatCategoryIcon } from '../brand/VictoriaCrest';
 import {
-  ColdRoomSparkline,
   EmptyState,
   ModalShell,
   StatusPill,
@@ -58,7 +50,6 @@ export function StockColdRoomsModule() {
     roleMeta,
     branches,
     coldRooms,
-    coldRoomReadings,
     products,
     stockBatches,
     purchaseOrders,
@@ -73,8 +64,6 @@ export function StockColdRoomsModule() {
     getAvailableStockKg,
     recordWastage,
     recordGoodsReceived,
-    updateColdRoomTelemetry,
-    acknowledgeColdRoomReading,
     reconcileStockBatch,
     createRequisition,
     submitRequisition,
@@ -94,11 +83,6 @@ export function StockColdRoomsModule() {
   const [search, setSearch] = useState('');
   const [wastageOpen, setWastageOpen] = useState(false);
   const [catalogModal, setCatalogModal] = useState<{ product: Product | null } | null>(null);
-  const [telemetryRoom, setTelemetryRoom] = useState<ColdRoom | null>(null);
-  const [tempCurrentC, setTempCurrentC] = useState(1.8);
-  const [tempTargetC, setTempTargetC] = useState(1.5);
-  const [humidityPct, setHumidityPct] = useState(84);
-  const [telemetryError, setTelemetryError] = useState<string | null>(null);
 
   const [reconcileBatch, setReconcileBatch] = useState<StockBatch | null>(null);
   const [destRoomId, setDestRoomId] = useState('');
@@ -111,12 +95,7 @@ export function StockColdRoomsModule() {
   const [reason, setReason] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
 
-  const [triageTarget, setTriageTarget] = useState<ColdRoomReading | null>(null);
-  const [triageNote, setTriageNote] = useState('');
-  const [triageError, setTriageError] = useState<string | null>(null);
-  const [triageBusy, setTriageBusy] = useState(false);
   const [wastageBusy, setWastageBusy] = useState(false);
-  const [telemetryBusy, setTelemetryBusy] = useState(false);
   const [reconcileBusy, setReconcileBusy] = useState(false);
 
   // Store Supplier GRN intake vs approved LPO
@@ -124,7 +103,6 @@ export function StockColdRoomsModule() {
   const [grnPoItemId, setGrnPoItemId] = useState('');
   const [grnColdRoomId, setGrnColdRoomId] = useState('');
   const [grnWeightKg, setGrnWeightKg] = useState(250);
-  const [grnTempC, setGrnTempC] = useState(1.6);
   const [grnQualityGrade, setGrnQualityGrade] = useState<'Prime A' | 'Choice B' | 'Standard'>('Prime A');
   const [grnQualityPassed, setGrnQualityPassed] = useState(true);
   const [grnExpiryDate, setGrnExpiryDate] = useState('2026-12-22');
@@ -160,69 +138,9 @@ export function StockColdRoomsModule() {
   const [rejectError, setRejectError] = useState<string | null>(null);
   const [rejectBusy, setRejectBusy] = useState(false);
 
-  // Store check-in cold room override per pending return
+  // Store check-in storage location override per pending return
   const [returnColdRoomByMovId, setReturnColdRoomByMovId] = useState<Record<string, string>>({});
   const [actionBusyId, setActionBusyId] = useState<string | null>(null);
-
-  const openExcursions = useMemo(
-    () => coldRoomReadings.filter((r) => r.isExcursion && !r.acknowledgedAt),
-    [coldRoomReadings]
-  );
-
-  const handleExportHaccpCsv = () => {
-    exportRowsToCsv(
-      'victoria-butchery-haccp-cold-chain.csv',
-      [
-        'Recorded At',
-        'Cold Room',
-        'Temp (C)',
-        'Target (C)',
-        'Deviation (C)',
-        'Humidity (%)',
-        'Status',
-        'Recorded By',
-        'Acknowledged By',
-        'Triage Note',
-      ],
-      coldRoomReadings.map((r) => {
-        const room = getColdRoom(r.coldRoomId);
-        const delta = Number((r.tempC - r.targetTempC).toFixed(1));
-        return [
-          formatNairobiTime(r.recordedAt),
-          room?.name ?? r.coldRoomId,
-          r.tempC,
-          r.targetTempC,
-          delta > 0 ? `+${delta}` : String(delta),
-          r.humidityPct,
-          r.isExcursion ? 'EXCURSION' : 'SAFE_BAND',
-          r.recordedBy,
-          r.acknowledgedBy ?? '',
-          r.triageNote ?? '',
-        ];
-      })
-    );
-  };
-
-  const handleTriageSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!triageTarget || triageBusy) return;
-    setTriageError(null);
-    setTriageBusy(true);
-    try {
-      const res = await acknowledgeColdRoomReading({
-        readingId: triageTarget.id,
-        triageNote,
-      });
-      if (!res.ok) {
-        setTriageError(res.message);
-        return;
-      }
-      setTriageTarget(null);
-      setTriageNote('');
-    } finally {
-      setTriageBusy(false);
-    }
-  };
 
   const freeBatches = useMemo(
     () =>
@@ -288,7 +206,7 @@ export function StockColdRoomsModule() {
     if (!grnPo || grnBusy) return;
     setGrnError(null);
     if (!effectiveGrnColdRoomId) {
-      setGrnError('Select the destination Store cold room.');
+      setGrnError('Select the destination storage bay.');
       return;
     }
     if (grnWeightKg <= 0) {
@@ -302,7 +220,7 @@ export function StockColdRoomsModule() {
         poItemId: grnPoItemId || grnPo.items[0]?.id,
         coldRoomId: effectiveGrnColdRoomId,
         receivedWeightKg: grnWeightKg,
-        tempAtIntakeC: grnTempC,
+        tempAtIntakeC: 1.6,
         qualityGrade: grnQualityGrade,
         qualityPassed: grnQualityPassed,
         expiryDate: grnExpiryDate,
@@ -322,7 +240,7 @@ export function StockColdRoomsModule() {
     if (issueBusy) return;
     setIssueError(null);
     if (!effectiveIssueBatchId) {
-      setIssueError('Select an available Store cold-room batch.');
+      setIssueError('Select an available Store stock batch.');
       return;
     }
     setIssueBusy(true);
@@ -428,44 +346,6 @@ export function StockColdRoomsModule() {
     }
   };
 
-  const openTelemetryModal = (room: ColdRoom) => {
-    setTelemetryError(null);
-    setTempCurrentC(room.currentTempC);
-    setTempTargetC(room.targetTempC);
-    setHumidityPct(room.humidityPct);
-    setTelemetryRoom(room);
-  };
-
-  const handleTelemetrySubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!telemetryRoom || telemetryBusy) return;
-    setTelemetryError(null);
-    if (tempCurrentC < -25 || tempCurrentC > 15 || tempTargetC < -25 || tempTargetC > 15) {
-      setTelemetryError('Temperatures must be between -25°C and +15°C.');
-      return;
-    }
-    if (humidityPct < 30 || humidityPct > 100) {
-      setTelemetryError('Relative humidity must be between 30% and 100%.');
-      return;
-    }
-    setTelemetryBusy(true);
-    try {
-      const res = await updateColdRoomTelemetry({
-        coldRoomId: telemetryRoom.id,
-        currentTempC: tempCurrentC,
-        targetTempC: tempTargetC,
-        humidityPct,
-      });
-      if (!res.ok) {
-        setTelemetryError(res.message);
-        return;
-      }
-      setTelemetryRoom(null);
-    } finally {
-      setTelemetryBusy(false);
-    }
-  };
-
   const openReconcileModal = (batch: StockBatch) => {
     setReconcileError(null);
     setDestRoomId(batch.coldRoomId);
@@ -515,155 +395,43 @@ export function StockColdRoomsModule() {
 
   return (
     <div className="vb-stock-screen space-y-6">
-      {/* HACCP Excursion Triage Strip */}
-      {(openExcursions.length > 0 || coldRooms.some((c) => c.status === 'attention')) && (
-        <section
-          className="rounded-[20px] p-4 border flex flex-wrap items-center justify-between gap-3"
-          style={{
-            backgroundColor: 'var(--vb-danger-soft)',
-            borderColor: 'var(--vb-danger)',
-            color: 'var(--vb-danger)',
-          }}
-        >
-          <div className="flex items-start gap-2.5 text-xs">
-            <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
-            <div>
-              <p className="font-bold">
-                ▲ Fridge Temperature Alert:{' '}
-                {openExcursions.length > 0
-                  ? `${openExcursions.length} reading(s) outside safe range (±2.5°C)`
-                  : 'Dispatch fridge temperature needs attention'}
-              </p>
-              <p className="opacity-90 mt-0.5">
-                {openExcursions.length > 0
-                  ? `${getColdRoom(openExcursions[0].coldRoomId)?.name ?? 'Fridge'} reached ${
-                      openExcursions[0].tempC
-                    }°C (target ${openExcursions[0].targetTempC}°C). Check door seals and mark checked below.`
-                  : 'Watch this fridge temperature closely while loading trucks.'}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {openExcursions.length > 0 && roleMeta.canEditStockAndOrders && (
-              <button
-                type="button"
-                onClick={() => {
-                  setTriageError(null);
-                  setTriageNote('');
-                  setTriageTarget(openExcursions[0]);
-                }}
-                className="px-3.5 py-1.5 rounded-full text-xs font-bold cursor-pointer bg-white border"
-                style={{ borderColor: 'var(--vb-danger)', color: 'var(--vb-danger)' }}
-              >
-                Mark Checked
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => openDocument({ kind: 'haccp_cold_chain' })}
-              className="px-3 py-1.5 text-xs vb-btn-secondary inline-flex items-center gap-1 cursor-pointer"
-            >
-              <FileText className="w-3.5 h-3.5" />
-              Temp Report PDF
-            </button>
-          </div>
-        </section>
-      )}
-
-      {/* Cold Rooms Telemetry Grid */}
+      {/* Store Storage Areas Filter Bar */}
       <section className="vb-stock-rooms-grid grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
         {coldRooms.map((cr) => {
-          const usedKg = stockBatches
-            .filter((b) => b.coldRoomId === cr.id)
-            .reduce((s, b) => s + b.remainingKg, 0);
+          const roomBatches = stockBatches.filter(
+            (b) => b.coldRoomId === cr.id && b.locationStage !== 'PRODUCTION' && b.remainingKg > 0
+          );
+          const usedKg = roomBatches.reduce((s, b) => s + b.remainingKg, 0);
           const pct = Math.min(100, Math.round((usedKg / cr.capacityKg) * 100));
-          const isOptimal = cr.status === 'optimal';
           const isSelected = coldRoomFilter === cr.id;
-          const roomReadings = coldRoomReadings.filter((r) => r.coldRoomId === cr.id);
-          const hasOpenExcursion = roomReadings.some((r) => r.isExcursion && !r.acknowledgedAt);
 
           return (
-            <div
+            <button
               key={cr.id}
-              className="vb-card vb-card-interactive rounded-[20px] p-4 border flex flex-col justify-between"
+              type="button"
+              onClick={() => setColdRoomFilter(isSelected ? 'all' : cr.id)}
+              className="vb-card vb-card-interactive rounded-[20px] p-4 border text-left w-full cursor-pointer flex flex-col justify-between gap-2"
               style={{
-                borderColor: isSelected
-                  ? 'var(--vb-accent-strong)'
-                  : hasOpenExcursion
-                    ? 'var(--vb-danger)'
-                    : isOptimal
-                      ? 'var(--vb-line)'
-                      : 'var(--vb-warning)',
+                borderColor: isSelected ? 'var(--vb-accent-strong)' : 'var(--vb-line)',
+                boxShadow: isSelected ? '0 0 0 2px var(--vb-accent-soft)' : undefined,
               }}
             >
-              <button
-                type="button"
-                onClick={() => setColdRoomFilter(isSelected ? 'all' : cr.id)}
-                className="text-left w-full cursor-pointer"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <span className="text-xs font-bold leading-snug">{cr.name}</span>
-                  <Thermometer
-                    className="w-4 h-4 shrink-0"
-                    strokeWidth={1.65}
-                    style={{
-                      color: hasOpenExcursion
-                        ? 'var(--vb-danger)'
-                        : isOptimal
-                          ? 'var(--vb-success)'
-                          : 'var(--vb-warning)',
-                    }}
-                  />
-                </div>
-                <p
-                  className="text-2xl font-bold mt-2 tabular-nums tracking-tight"
-                  style={{
-                    color: hasOpenExcursion
-                      ? 'var(--vb-danger)'
-                      : isOptimal
-                        ? 'var(--vb-success)'
-                        : 'var(--vb-warning)',
-                  }}
-                >
-                  {cr.currentTempC > 0 ? `+${cr.currentTempC}` : cr.currentTempC}°C
-                  {(!isOptimal || hasOpenExcursion) && (
-                    <span className="ml-1 text-sm align-middle" title="Attention / Excursion">
-                      ▲
-                    </span>
-                  )}
-                </p>
-                <ColdRoomSparkline
-                  targetTempC={cr.targetTempC}
-                  currentTempC={cr.currentTempC}
-                  isOptimal={isOptimal && !hasOpenExcursion}
-                  readings={roomReadings}
+              <div className="flex items-start justify-between gap-2">
+                <span className="text-xs font-bold leading-snug">{cr.name}</span>
+                <Snowflake
+                  className="w-4 h-4 shrink-0"
+                  strokeWidth={1.65}
+                  style={{ color: isSelected ? 'var(--vb-accent-strong)' : 'var(--vb-gold)' }}
                 />
-                <div className="flex justify-between text-[11px] font-medium mt-1" style={{ color: 'var(--vb-text-muted)' }}>
-                  <span>{formatKg(usedKg, 0)}</span>
-                  <span>{pct}% full · {cr.humidityPct}% RH</span>
-                </div>
-              </button>
-
-              <div
-                className="flex flex-wrap items-center justify-between text-[11px] mt-2.5 pt-2.5 border-t gap-2"
-                style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-text-soft)' }}
-              >
-                <span>
-                  Target {cr.targetTempC > 0 ? `+${cr.targetTempC}` : cr.targetTempC}°C
-                </span>
-                {roleMeta.canEditStockAndOrders && (
-                  <button
-                    type="button"
-                    onClick={() => openTelemetryModal(cr)}
-                    className="px-2.5 py-1 rounded-full vb-btn-secondary text-[11px] inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    <SlidersHorizontal className="w-3 h-3" />
-                    Log Reading
-                  </button>
-                )}
               </div>
-            </div>
+              <p className="text-2xl font-bold tabular-nums tracking-tight">
+                {formatKg(usedKg, 0)}
+              </p>
+              <div className="flex justify-between text-[11px] font-medium" style={{ color: 'var(--vb-text-muted)' }}>
+                <span>{roomBatches.length} batch(es)</span>
+                <span>{pct}% occupied</span>
+              </div>
+            </button>
           );
         })}
       </section>
@@ -736,7 +504,7 @@ export function StockColdRoomsModule() {
                     {formatKg(catTotalKg, 0)}
                   </p>
                   <p className="text-[11px] text-white/85">
-                    {active ? 'Showing filtered batches (click to clear)' : 'Click to filter cold-room batches'}
+                    {active ? 'Showing filtered batches (click to clear)' : 'Click to filter store batches'}
                   </p>
                 </div>
               </div>
@@ -881,9 +649,9 @@ export function StockColdRoomsModule() {
                               po.items.find((i) => (i.receivedKg ?? 0) < i.orderedKg) ?? po.items[0];
                             const remKg = nextItem
                               ? Math.max(
-                                  1,
-                                  Number((nextItem.orderedKg - (nextItem.receivedKg ?? 0)).toFixed(2))
-                                )
+                                1,
+                                Number((nextItem.orderedKg - (nextItem.receivedKg ?? 0)).toFixed(2))
+                              )
                               : 200;
                             setGrnPoItemId(nextItem?.id ?? '');
                             setGrnWeightKg(remKg);
@@ -920,7 +688,7 @@ export function StockColdRoomsModule() {
             </div>
             {pendingReturnsFromProduction.length === 0 ? (
               <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
-                No packed cuts or finished goods currently awaiting cold-room storage from Production.
+                No finished products currently awaiting Store storage from Production.
               </p>
             ) : (
               <div className="space-y-2.5">
@@ -938,7 +706,7 @@ export function StockColdRoomsModule() {
                           <span className="font-mono font-bold">{mov.movementCode}</span> ·{' '}
                           <strong>{prod?.name}</strong> ({formatKg(mov.quantityKg)})
                           <p style={{ color: 'var(--vb-text-muted)' }}>
-                            Sent by {mov.createdByName} · {mov.notes || 'Ready for cold storage'}
+                            Sent by {mov.createdByName} · {mov.notes || 'Ready for Store check-in'}
                           </p>
                         </div>
                         <StatusPill label="Pending Check-In" tone="warning" />
@@ -1015,7 +783,7 @@ export function StockColdRoomsModule() {
         <EmptyState
           icon={Snowflake}
           title="No batches match this filter"
-          description="Clear category or cold-room filters to view all active Nakuru and branch inventory batches."
+          description="Clear category or storage bay filters to view all active Nakuru and branch inventory batches."
         />
       ) : (
         <section className="vb-card rounded-[20px] overflow-hidden">
@@ -1029,8 +797,8 @@ export function StockColdRoomsModule() {
                     color: 'var(--vb-text-soft)',
                   }}
                 >
-                  <th className="py-3.5 px-4">Batch &amp; Cut</th>
-                  <th className="py-3.5 px-4">Cold Room</th>
+                  <th className="py-3.5 px-4">Batch &amp; Product</th>
+                  <th className="py-3.5 px-4">Storage Bay</th>
                   <th className="py-3.5 px-4">Grade</th>
                   <th className="py-3.5 px-4 text-right">Remaining</th>
                   <th className="py-3.5 px-4 text-right">Reserved</th>
@@ -1136,91 +904,6 @@ export function StockColdRoomsModule() {
         </section>
       )}
 
-      {/* HACCP Cold-Chain Compliance Log */}
-      <section className="vb-card rounded-[20px] p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <div className="flex items-center gap-2">
-              <Thermometer className="w-4 h-4" style={{ color: 'var(--vb-accent-strong)' }} />
-              <h3 className="text-[15px] font-bold tracking-tight">
-                Fridge Temperature Checks (±2.5°C Safe Range)
-              </h3>
-            </div>
-            <p className="text-xs mt-0.5" style={{ color: 'var(--vb-text-muted)' }}>
-              Each fridge should stay inside the ±2.5°C green band. Any alert needs Ops or Admin sign-off.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={handleExportHaccpCsv}
-              className="px-3.5 py-1.5 text-xs vb-btn-secondary inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" />
-              Download Temp CSV
-            </button>
-            <button
-              type="button"
-              onClick={() => openDocument({ kind: 'haccp_cold_chain' })}
-              className="px-3.5 py-1.5 text-xs vb-btn-secondary inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <FileText className="w-3.5 h-3.5" />
-              Print Temp Report
-            </button>
-          </div>
-        </div>
-
-        <div className="space-y-2">
-          {coldRoomReadings.slice(0, 8).map((r) => {
-            const room = getColdRoom(r.coldRoomId);
-            const delta = Number((r.tempC - r.targetTempC).toFixed(1));
-            return (
-              <div
-                key={r.id}
-                className="vb-card-solid p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs"
-              >
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-bold">{room?.name ?? r.coldRoomId}</span>
-                    <StatusPill
-                      label={r.isExcursion ? `▲ TEMP ALERT (${delta > 0 ? `+${delta}` : delta}°C)` : `● SAFE TEMP`}
-                      tone={r.isExcursion ? (r.acknowledgedAt ? 'warning' : 'danger') : 'success'}
-                    />
-                    <span className="font-mono font-bold tabular-nums">
-                      {r.tempC > 0 ? `+${r.tempC}` : r.tempC}°C
-                    </span>
-                    <span style={{ color: 'var(--vb-text-soft)' }}>
-                      (Target {r.targetTempC > 0 ? `+${r.targetTempC}` : r.targetTempC}°C · {r.humidityPct}% RH)
-                    </span>
-                  </div>
-                  <p className="mt-1" style={{ color: 'var(--vb-text-muted)' }}>
-                    Logged by {r.recordedBy} · {formatNairobiTime(r.recordedAt)}
-                    {r.triageNote ? ` · Action: "${r.triageNote}" (${r.acknowledgedBy})` : ''}
-                  </p>
-                </div>
-
-                {r.isExcursion && !r.acknowledgedAt && roleMeta.canEditStockAndOrders ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setTriageError(null);
-                      setTriageNote('');
-                      setTriageTarget(r);
-                    }}
-                    className="px-3 py-1.5 rounded-full vb-btn-secondary text-[11px] inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    Mark Checked
-                  </button>
-                ) : r.acknowledgedAt ? (
-                  <StatusPill label={`Checked · ${r.acknowledgedBy}`} tone="neutral" />
-                ) : null}
-              </div>
-            );
-          })}
-        </div>
-      </section>
-
       {/* Store Stock Requisitions */}
       <section className="vb-card rounded-[20px] p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1257,7 +940,7 @@ export function StockColdRoomsModule() {
           <EmptyState
             icon={ClipboardList}
             title="No requisitions created yet"
-            description="Create a Store stock requisition whenever cold-room balances run low."
+            description="Create a Store stock requisition whenever Store balances run low."
           />
         ) : (
           <div className="space-y-3">
@@ -1441,7 +1124,7 @@ export function StockColdRoomsModule() {
           <div className="flex items-center gap-2">
             <Flame className="w-4 h-4" style={{ color: 'var(--vb-warning)' }} />
             <h3 className="text-[15px] font-bold tracking-tight">
-              Wastage &amp; Cold-Room Adjustments Log
+              Wastage &amp; Stock Adjustments Log
             </h3>
           </div>
           <span className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
@@ -1508,7 +1191,7 @@ export function StockColdRoomsModule() {
           )}
 
           <div>
-            <label className="block text-xs font-semibold mb-1">Select Cold-Room Batch</label>
+            <label className="block text-xs font-semibold mb-1">Select Store Stock Batch</label>
             <select
               value={effectiveBatchId}
               onChange={(e) => setBatchId(e.target.value)}
@@ -1587,90 +1270,6 @@ export function StockColdRoomsModule() {
         />
       )}
 
-      {/* Cold Room Telemetry Modal */}
-      <ModalShell
-        open={Boolean(telemetryRoom)}
-        onClose={() => setTelemetryRoom(null)}
-        title={`Log Cold-Room Sensor Reading · ${telemetryRoom?.name ?? ''}`}
-        subtitle="Drift above 2.5°C from target automatically triggers an Attention cold-chain alert."
-      >
-        <form onSubmit={handleTelemetrySubmit} className="space-y-4">
-          {telemetryError && (
-            <div
-              className="p-3 rounded-xl border text-xs"
-              style={{
-                backgroundColor: 'var(--vb-danger-soft)',
-                borderColor: 'var(--vb-danger)',
-                color: 'var(--vb-danger)',
-              }}
-            >
-              {telemetryError}
-            </div>
-          )}
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div>
-              <label className="block text-xs font-semibold mb-1">Current Temp (°C)</label>
-              <input
-                type="number"
-                step={0.1}
-                min={-25}
-                max={15}
-                required
-                value={tempCurrentC}
-                onChange={(e) => setTempCurrentC(Number(e.target.value))}
-                className="w-full vb-input text-sm tabular-nums"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold mb-1">Target Setpoint (°C)</label>
-              <input
-                type="number"
-                step={0.1}
-                min={-25}
-                max={15}
-                required
-                value={tempTargetC}
-                onChange={(e) => setTempTargetC(Number(e.target.value))}
-                className="w-full vb-input text-sm tabular-nums"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold mb-1">Humidity (% RH)</label>
-              <input
-                type="number"
-                step={1}
-                min={30}
-                max={100}
-                required
-                value={humidityPct}
-                onChange={(e) => setHumidityPct(Number(e.target.value))}
-                className="w-full vb-input text-sm tabular-nums"
-              />
-            </div>
-          </div>
-
-          <div className="flex justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={() => setTelemetryRoom(null)}
-              className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={telemetryBusy}
-              className="px-5 py-2 text-xs vb-btn-primary cursor-pointer disabled:opacity-50"
-            >
-              {telemetryBusy ? 'Saving...' : 'Save Sensor Reading'}
-            </button>
-          </div>
-        </form>
-      </ModalShell>
-
       {/* Physical Stock Take / Batch Transfer Modal */}
       <ModalShell
         open={Boolean(reconcileBatch)}
@@ -1697,7 +1296,7 @@ export function StockColdRoomsModule() {
           )}
 
           <div>
-            <label className="block text-xs font-semibold mb-1">Cold Room Location</label>
+            <label className="block text-xs font-semibold mb-1">Storage Location</label>
             <select
               value={destRoomId}
               onChange={(e) => setDestRoomId(e.target.value)}
@@ -1738,7 +1337,7 @@ export function StockColdRoomsModule() {
               required
               value={reconcileReason}
               onChange={(e) => setReconcileReason(e.target.value)}
-              placeholder="e.g. Evening physical stock count & transfer to dispatch chiller"
+              placeholder="e.g. Evening physical stock count & transfer to dispatch bay"
               className="w-full vb-input text-sm"
             />
           </div>
@@ -1762,73 +1361,12 @@ export function StockColdRoomsModule() {
         </form>
       </ModalShell>
 
-      {/* Acknowledge Cold-Chain Excursion Modal */}
-      <ModalShell
-        open={Boolean(triageTarget)}
-        onClose={() => setTriageTarget(null)}
-        title={`Check Fridge Temp Alert · ${triageTarget ? (getColdRoom(triageTarget.coldRoomId)?.name ?? '') : ''}`}
-        subtitle="Write down what you fixed so other staff know the fridge was checked."
-        maxWidthClass="max-w-md"
-      >
-        <form onSubmit={handleTriageSubmit} className="space-y-4">
-          {triageError && (
-            <div
-              className="p-3 rounded-xl border text-xs"
-              style={{
-                backgroundColor: 'var(--vb-danger-soft)',
-                borderColor: 'var(--vb-danger)',
-                color: 'var(--vb-danger)',
-              }}
-            >
-              {triageError}
-            </div>
-          )}
-
-          {triageTarget && (
-            <div className="vb-card-solid p-3 text-xs space-y-1">
-              <p>
-                Peak Reading: <strong style={{ color: 'var(--vb-danger)' }}>{triageTarget.tempC}°C</strong>{' '}
-                (Target {triageTarget.targetTempC}°C)
-              </p>
-              <p style={{ color: 'var(--vb-text-muted)' }}>
-                Logged {formatNairobiTime(triageTarget.recordedAt)} by {triageTarget.recordedBy}
-              </p>
-            </div>
-          )}
-
-          <div>
-            <label className="block text-xs font-semibold mb-1">What Was Fixed?</label>
-            <input
-              type="text"
-              required
-              value={triageNote}
-              onChange={(e) => setTriageNote(e.target.value)}
-              placeholder="e.g. Closed loading bay curtain, verified compressor defrost cycle"
-              className="w-full vb-input text-sm"
-            />
-          </div>
-
-          <div className="flex justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={() => setTriageTarget(null)}
-              className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer"
-            >
-              Cancel
-            </button>
-            <button type="submit" disabled={triageBusy} className="px-5 py-2 text-xs vb-btn-primary cursor-pointer disabled:opacity-50">
-              {triageBusy ? 'Saving...' : 'Save Check'}
-            </button>
-          </div>
-        </form>
-      </ModalShell>
-
       {/* Store Receive Supplier Stock vs LPO (GRN) Modal */}
       <ModalShell
         open={Boolean(grnPo)}
         onClose={() => setGrnPo(null)}
         title={`Store Intake vs LPO · ${grnPo?.poNumber ?? ''}`}
-        subtitle="Check delivered meat against the approved LPO, enter weighed intake kg & temperature, and store into cold room."
+        subtitle="Check delivered stock against the approved LPO, enter weighed intake kg, and store in inventory."
       >
         {grnPo && (
           <form onSubmit={handleGrnSubmit} className="space-y-4">
@@ -1872,7 +1410,7 @@ export function StockColdRoomsModule() {
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-semibold mb-1">Destination Cold Room</label>
+                <label className="block text-xs font-semibold mb-1">Destination Storage Bay</label>
                 <select
                   value={effectiveGrnColdRoomId}
                   onChange={(e) => setGrnColdRoomId(e.target.value)}
@@ -1897,16 +1435,6 @@ export function StockColdRoomsModule() {
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold mb-1">Intake Core Temp (°C)</label>
-                <input
-                  type="number"
-                  step="0.1"
-                  value={grnTempC}
-                  onChange={(e) => setGrnTempC(Number(e.target.value))}
-                  className="w-full vb-input text-sm tabular-nums"
-                />
-              </div>
-              <div>
                 <label className="block text-xs font-semibold mb-1">Inspection Grade</label>
                 <select
                   value={grnQualityGrade}
@@ -1920,7 +1448,7 @@ export function StockColdRoomsModule() {
                   <option value="Standard">Standard</option>
                 </select>
               </div>
-              <div>
+              <div className="sm:col-span-2">
                 <label className="block text-xs font-semibold mb-1">Batch Expiry Date</label>
                 <input
                   type="date"
@@ -1937,7 +1465,7 @@ export function StockColdRoomsModule() {
                 checked={grnQualityPassed}
                 onChange={(e) => setGrnQualityPassed(e.target.checked)}
               />
-              Veterinary seal, cold-chain temp (&lt;= 4.0°C) &amp; carcass quality passed inspection
+              Veterinary seal &amp; stock quality passed inspection
             </label>
 
             <div className="flex justify-end gap-2 pt-2">
@@ -1965,7 +1493,7 @@ export function StockColdRoomsModule() {
         open={issueModalOpen}
         onClose={() => setIssueModalOpen(false)}
         title="Issue Supplies From Store to Production"
-        subtitle="Select the Store cold-room batch and weight to release to Production. Production will confirm receipt."
+        subtitle="Select the Store batch and weight to release to Production. Production will confirm receipt."
         maxWidthClass="max-w-lg"
       >
         <form onSubmit={handleIssueSubmit} className="space-y-4">
@@ -1982,7 +1510,7 @@ export function StockColdRoomsModule() {
             </div>
           )}
           <div>
-            <label className="block text-xs font-semibold mb-1">Store Cold-Room Batch</label>
+            <label className="block text-xs font-semibold mb-1">Store Stock Batch</label>
             <select
               value={effectiveIssueBatchId}
               onChange={(e) => setIssueBatchId(e.target.value)}
@@ -2012,7 +1540,7 @@ export function StockColdRoomsModule() {
               type="text"
               value={issueNotes}
               onChange={(e) => setIssueNotes(e.target.value)}
-              placeholder="e.g. Morning cutting line shift — steak & mince allocation"
+              placeholder="e.g. Morning Production shift allocation"
               className="w-full vb-input text-sm"
             />
           </div>

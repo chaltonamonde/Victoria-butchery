@@ -5,7 +5,6 @@ import {
   Phone,
   PlugZap,
   Plus,
-  ThermometerSnowflake,
   Truck,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
@@ -50,7 +49,6 @@ export function DeliveriesModule() {
   const [vehicleReg, setVehicleReg] = useState('KDP 618L (3T Reefer)');
   const [driverName, setDriverName] = useState('Peter Kamau');
   const [driverPhone, setDriverPhone] = useState('+254 722 908 114');
-  const [coldBoxTempC, setColdBoxTempC] = useState(1.5);
   const [etaText, setEtaText] = useState('14:30 EAT Today');
   const [notes, setNotes] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
@@ -82,7 +80,7 @@ export function DeliveriesModule() {
         vehicleReg,
         driverName,
         driverPhone,
-        coldBoxTempC,
+        coldBoxTempC: 1.5,
         etaText,
         notes,
       });
@@ -137,7 +135,7 @@ export function DeliveriesModule() {
               <StatusPill label="GPS Ready" tone="gold" />
             </div>
             <p className="text-xs mt-1 max-w-2xl" style={{ color: 'var(--vb-text-muted)' }}>
-              Assign a refrigerated truck, record truck fridge temperature, print Delivery Notes, and
+              Assign a delivery truck, print Delivery Notes, and
               mark delivered once the customer signs.
             </p>
           </div>
@@ -211,19 +209,11 @@ export function DeliveriesModule() {
                   </div>
 
                   <div className="text-right shrink-0">
-                    <span
-                      className="inline-flex items-center gap-1 text-xs font-bold tabular-nums px-2.5 py-1 rounded-lg border"
-                      style={{
-                        borderColor: 'var(--vb-line-gold)',
-                        color: 'var(--vb-success)',
-                        backgroundColor: 'var(--vb-success-soft)',
-                      }}
-                    >
-                      <ThermometerSnowflake className="w-3.5 h-3.5" />
-                      +{dsp.coldBoxTempC}°C
-                    </span>
+                    <p className="text-xs font-mono font-bold">
+                      {ord?.orderNumber}
+                    </p>
                     <p className="text-[11px] mt-1 tabular-nums" style={{ color: 'var(--vb-text-soft)' }}>
-                      {ord?.orderNumber} · {formatKg(totalKg)}
+                      {formatKg(totalKg)}
                     </p>
                   </div>
                 </div>
@@ -366,7 +356,7 @@ export function DeliveriesModule() {
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
+            <div className="sm:col-span-2">
               <label className="block text-xs font-semibold mb-1">Vehicle Registration</label>
               <input
                 type="text"
@@ -374,22 +364,6 @@ export function DeliveriesModule() {
                 value={vehicleReg}
                 onChange={(e) => setVehicleReg(e.target.value)}
                 className="w-full px-3 py-2 rounded-xl border text-sm"
-                style={{
-                  backgroundColor: 'var(--vb-bg-elevated)',
-                  borderColor: 'var(--vb-line)',
-                  color: 'var(--vb-text)',
-                }}
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold mb-1">Reefer Box Temp (°C)</label>
-              <input
-                type="number"
-                step="0.1"
-                value={coldBoxTempC}
-                onChange={(e) => setColdBoxTempC(Number(e.target.value))}
-                className="w-full px-3 py-2 rounded-xl border text-sm tabular-nums"
                 style={{
                   backgroundColor: 'var(--vb-bg-elevated)',
                   borderColor: 'var(--vb-line)',

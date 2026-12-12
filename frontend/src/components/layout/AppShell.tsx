@@ -66,20 +66,20 @@ const NAV_ITEMS: NavItem[] = [
   },
   {
     id: 'stock',
-    label: 'Stock & Fridges',
-    shortHint: 'Meat & temps',
-    summary: 'Check available meat in each cold room, log fridge temps, and record spoilage',
-    stepsHint: '1. Click a cold room to filter batches → 2. Log fridge temps regularly → 3. Record spoilage under Wastage',
-    nextAction: { label: 'Cut Carcasses', module: 'processing' },
+    label: 'Store & Stock',
+    shortHint: 'Stock & requests',
+    summary: 'Receive supplier deliveries against LPOs, issue stock to Production, and manage requisitions',
+    stepsHint: '1. Receive approved LPOs → 2. Issue supplies to Production → 3. Print stock sheets & requisitions',
+    nextAction: { label: 'Open Production', module: 'processing' },
     icon: Snowflake,
   },
   {
     id: 'processing',
-    label: 'Cutting & Packing',
-    shortHint: 'Debone & yield',
-    summary: 'Turn whole carcasses into packed cuts and check trim loss & cost per kg',
-    stepsHint: 'Click "New Cutting Run", pick a raw carcass batch, and enter weights of packed cuts produced',
-    nextAction: { label: 'Check Fridges', module: 'stock' },
+    label: 'Production',
+    shortHint: 'Used & produced',
+    summary: 'Confirm Store supplies, record what was used and produced, and send products to Butcheries, Orders, or Store',
+    stepsHint: '1. Confirm incoming Store supplies → 2. Record what was used & produced → 3. Send products to Butcheries, Orders, or Store',
+    nextAction: { label: 'Check Store Stock', module: 'stock' },
     icon: Factory,
   },
   {
@@ -95,7 +95,7 @@ const NAV_ITEMS: NavItem[] = [
     id: 'deliveries',
     label: 'Truck Dispatch',
     shortHint: 'Load & deliver',
-    summary: 'Assign refrigerated trucks to ready orders, log truck temperature, and confirm delivery',
+    summary: 'Assign delivery trucks to ready orders and confirm delivery',
     stepsHint: '1. Pick a ready order and assign a driver/truck → 2. Mark "Left Plant" when leaving → 3. Mark "Delivered" on sign-off',
     nextAction: { label: 'Check Balance First', module: 'payments' },
     icon: Truck,
@@ -122,8 +122,8 @@ const NAV_ITEMS: NavItem[] = [
     id: 'reports',
     label: 'Money & Reports',
     shortHint: 'Profit & costs',
-    summary: 'Track profit vs shop/plant expenses and download Excel spreadsheets or Daily Summary PDF',
-    stepsHint: 'Download Excel/PDF reports at the top, or record daily electricity, fuel, and packaging expenses below',
+    summary: 'Track profit vs shop/plant expenses, daily sales, cash flow, and download Excel or PDF reports',
+    stepsHint: 'Download Excel/PDF reports at the top, or record daily cash flow, sales, and expenses below',
     icon: BarChart3,
   },
   {
@@ -209,8 +209,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   const activeNavMeta = NAV_ITEMS.find((n) => n.id === activeModule) ?? NAV_ITEMS[0];
 
   const primaryHeaderCta: { label: string; module: ModuleId } = (() => {
-    if (role === 'store') return { label: 'Store & Fridges', module: 'stock' };
-    if (role === 'production') return { label: 'Cutting Line', module: 'processing' };
+    if (role === 'store') return { label: 'Store & Stock', module: 'stock' };
+    if (role === 'production') return { label: 'Production', module: 'processing' };
     if (role === 'procurement') return { label: 'Order Stock', module: 'purchases' };
     if (role === 'finance') return { label: 'View Reports', module: 'reports' };
     if (role === 'cashier') return { label: 'Quick Sale', module: 'payments' };

@@ -38,11 +38,9 @@ import {
 } from '../../utils/formatters';
 import { AnimatedNumber } from '../ui/AnimatedNumber';
 import {
-  ColdRoomSparkline,
   MiniBarChart,
   MiniDotLineChart,
   MiniRangeChart,
-  SegmentedGauge,
   StatusPill,
 } from '../ui/MotionPrimitives';
 import { SupplyChainPulse } from './SupplyChainPulse';
@@ -113,8 +111,6 @@ export function RoleDashboard() {
   const [rejectReasonErr, setRejectReasonErr] = useState<string | null>(null);
 
   const totalColdKg = stockBatches.reduce((s, b) => s + b.remainingKg, 0);
-  const totalCapacityKg = coldRooms.reduce((s, c) => s + c.capacityKg, 0);
-  const coldFillPct = totalCapacityKg > 0 ? Math.min(100, (totalColdKg / totalCapacityKg) * 100) : 0;
   const totalReservedKg = stockBatches.reduce((s, b) => s + b.reservedKg, 0);
   const totalStockValueKes = stockBatches.reduce(
     (s, b) => s + b.remainingKg * b.unitCostPerKg,
@@ -125,10 +121,10 @@ export function RoleDashboard() {
     .reduce((s, o) => s + o.totalKes, 0);
   const totalReceivablesKes = customers.reduce((s, c) => s + c.currentBalance, 0);
   const totalPayablesKes = suppliers.reduce((s, sp) => s + sp.payableBalanceKes, 0);
-  const avgYieldPct =
-    processingRuns.length > 0
-      ? processingRuns.reduce((s, r) => s + r.yieldPercent, 0) / processingRuns.length
-      : coldFillPct;
+  const totalProductionOutKg = processingRuns.reduce(
+    (s, r) => s + r.outputs.reduce((x, o) => x + o.outputWeightKg, 0),
+    0
+  );
 
   // Live branch P&L breakdown & gross profit (strictly visible only to Finance & Admin)
   const { branchPnl, companyGrossProfitKes, companyGrossMarginPct } = useMemo(() => {
@@ -278,10 +274,10 @@ export function RoleDashboard() {
           chart: 'range' as const,
         },
         {
-          label: 'Cold-Room Stock Value',
+          label: 'Store Stock Value',
           value: totalStockValueKes,
           format: (v: number) => formatKes(v),
-          sub: `${formatKg(totalColdKg, 0)} chilled & frozen`,
+          sub: `${formatKg(totalColdKg, 0)} on hand`,
           icon: Snowflake,
           chart: 'bar' as const,
         },
@@ -299,10 +295,10 @@ export function RoleDashboard() {
           chart: 'bar' as const,
         },
         {
-          label: 'Average Cutting Yield',
-          value: avgYieldPct,
-          format: (v: number) => `${v.toFixed(1)}%`,
-          sub: `${processingRuns.length} de-boning run(s)`,
+          label: 'Production Output',
+          value: totalProductionOutKg,
+          format: (v: number) => formatKg(v, 0),
+          sub: `${processingRuns.length} production log(s)`,
           icon: Factory,
           chart: 'range' as const,
         },
@@ -353,7 +349,7 @@ export function RoleDashboard() {
           label: 'Supplier LPOs to Receive',
           value: pendingLpoCount,
           format: (v: number) => `${Math.round(v)} LPO(s)`,
-          sub: 'Check weight & temp on arrival',
+          sub: 'Verify weight & quality on arrival',
           icon: Truck,
           chart: 'range' as const,
         },
@@ -388,7 +384,7 @@ export function RoleDashboard() {
           label: 'Incoming Store Supplies',
           value: pendingSupplies,
           format: (v: number) => `${Math.round(v)} Pending`,
-          sub: 'Confirm weight receipt to cut',
+          sub: 'Confirm weight receipt from Store',
           icon: Truck,
           chart: 'range' as const,
         },
@@ -401,10 +397,10 @@ export function RoleDashboard() {
           chart: 'bar' as const,
         },
         {
-          label: 'Cutting Yield Average',
-          value: avgYieldPct,
-          format: (v: number) => `${v.toFixed(1)}%`,
-          sub: `${processingRuns.length} cutting run(s) logged`,
+          label: 'Production Output',
+          value: totalProductionOutKg,
+          format: (v: number) => formatKg(v, 0),
+          sub: `${processingRuns.length} usage & output log(s)`,
           icon: Factory,
           chart: 'dot' as const,
         },
@@ -568,7 +564,7 @@ export function RoleDashboard() {
     },
     {
       key: 'packing',
-      label: 'Packing',
+      label: 'Ready',
       meta: formatKg(featuredOrderWeightKg),
       done: Boolean(
         featuredOrder && ['packing', 'dispatched', 'delivered'].includes(featuredOrder.status)
@@ -646,7 +642,7 @@ export function RoleDashboard() {
         {
           step: 'Step 1',
           title: 'Receive Supplier LPO Stock',
-          hint: 'Verify delivered kg, core temp & quality grade against LPO',
+          hint: 'Verify delivered weight & quality grade against LPO',
           target: 'stock',
           icon: Truck,
           badge: pendingLpo > 0 ? `${pendingLpo} open` : undefined,
@@ -654,14 +650,14 @@ export function RoleDashboard() {
         {
           step: 'Step 2',
           title: 'Issue Supplies to Production',
-          hint: 'Allocate raw carcasses/primals from Store cold rooms',
+          hint: 'Allocate stock batches from Store inventory',
           target: 'stock',
           icon: Package,
         },
         {
           step: 'Step 3',
-          title: 'Store Returns & Fridge Temps',
-          hint: 'Check in Production returns & log chiller readings',
+          title: 'Receive Production Returns',
+          hint: 'Check in products returned from Production to Store',
           target: 'stock',
           icon: Snowflake,
           badge: pendingRet > 0 ? `${pendingRet} waiting` : undefined,
@@ -690,22 +686,22 @@ export function RoleDashboard() {
         },
         {
           step: 'Step 2',
-          title: 'Record Cutting & Packing Run',
-          hint: 'Log raw kg used, packed cuts produced & trim waste',
+          title: 'Record Used & Produced',
+          hint: 'Log Store supplies used and products produced',
           target: 'processing',
           icon: Factory,
         },
         {
           step: 'Step 3',
           title: 'Send to Butcheries / Orders',
-          hint: 'Dispatch finished cuts directly or return to Store',
+          hint: 'Dispatch finished products directly or return to Store',
           target: 'processing',
           icon: ShoppingBag,
         },
         {
           step: 'Step 4',
-          title: 'Review Yield & Transfer Log',
-          hint: 'Track meat yields and batch movements',
+          title: 'Review Production Log',
+          hint: 'Track supplies used, outputs & branch transfers',
           target: 'processing',
           icon: Scale,
         },
@@ -760,7 +756,7 @@ export function RoleDashboard() {
       return [
         {
           step: 'Step 1',
-          title: 'Weigh & Pack Orders',
+          title: 'Weigh & Send Orders',
           hint: 'Enter scale kg, print invoices, mark ready',
           target: 'orders',
           icon: Scale,
@@ -774,15 +770,15 @@ export function RoleDashboard() {
         },
         {
           step: 'Step 3',
-          title: 'Check Fridges & Temps',
-          hint: 'Log fridge temps & check expiring batches',
+          title: 'Check Store & Stock',
+          hint: 'Verify batches, expiring stock & requisitions',
           target: 'stock',
           icon: Snowflake,
         },
         {
           step: 'Step 4',
-          title: 'Cut Carcasses',
-          hint: 'Record meat cutting & packed tray yields',
+          title: 'Production Floor',
+          hint: 'Confirm supplies, usage & outward dispatches',
           target: 'processing',
           icon: Factory,
         },
@@ -839,8 +835,8 @@ export function RoleDashboard() {
       },
       {
         step: 'Step 3',
-        title: 'Check Fridges & Stock',
-        hint: 'Monitor cold rooms, batches & temp alerts',
+        title: 'Check Store & Stock',
+        hint: 'Monitor inventory batches, expiry & requisitions',
         target: 'stock',
         icon: Snowflake,
       },
@@ -1012,15 +1008,11 @@ export function RoleDashboard() {
                   </p>
                 </div>
                 <div className="vb-card-solid rounded-2xl p-3">
-                  <p className="text-sm font-bold tabular-nums">
-                    +
-                    {featuredDispatch
-                      ? featuredDispatch.coldBoxTempC
-                      : coldRooms[0]?.currentTempC ?? 1.4}
-                    °C
+                  <p className="text-sm font-bold tabular-nums uppercase">
+                    {featuredOrder?.paymentMode ?? 'CREDIT'}
                   </p>
                   <p className="text-[11px] mt-0.5" style={{ color: 'var(--vb-text-soft)' }}>
-                    Chiller Temp
+                    Payment Mode
                   </p>
                 </div>
               </div>
@@ -1102,44 +1094,52 @@ export function RoleDashboard() {
               <div className="vb-card rounded-[20px] p-5 flex-1 flex flex-col justify-between gap-3">
                 <div className="flex items-center justify-between gap-2">
                   <h2 className="text-[15px] font-bold tracking-tight">
-                    {roleMeta.allowedModules.includes('processing') && processingRuns.length > 0
-                      ? 'Carcass Cutting Yield'
-                      : 'Fridge Space Used'}
+                    {role === 'production' ? 'Production Floor Summary' : 'Store & Stock Summary'}
                   </h2>
-                  <div className="flex items-center gap-3 text-[11px]" style={{ color: 'var(--vb-text-muted)' }}>
-                    <span className="inline-flex items-center gap-1">
-                      <span className="w-2 h-2 rounded-full" style={{ backgroundColor: 'var(--vb-text)' }} />
-                      {roleMeta.allowedModules.includes('processing') && processingRuns.length > 0
-                        ? 'Yield'
-                        : 'Stocked'}
-                    </span>
-                    <span className="inline-flex items-center gap-1">
-                      <span className="w-2 h-2 rounded-full" style={{ backgroundColor: 'var(--vb-accent)' }} />
-                      Cold Fill
-                    </span>
+                  <StatusPill
+                    label={`${stockBatches.filter((b) => b.remainingKg > 0).length} Batches`}
+                    tone="gold"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="vb-card-solid rounded-2xl p-3">
+                    <p className="text-base font-bold tabular-nums">{formatKg(totalColdKg, 0)}</p>
+                    <p className="text-[11px] mt-0.5" style={{ color: 'var(--vb-text-muted)' }}>
+                      Total Stocked
+                    </p>
+                  </div>
+                  <div className="vb-card-solid rounded-2xl p-3">
+                    <p className="text-base font-bold tabular-nums" style={{ color: 'var(--vb-success)' }}>
+                      {formatKg(Math.max(0, totalColdKg - totalReservedKg), 0)}
+                    </p>
+                    <p className="text-[11px] mt-0.5" style={{ color: 'var(--vb-text-muted)' }}>
+                      Unreserved Free
+                    </p>
                   </div>
                 </div>
 
-                <SegmentedGauge
-                  valuePct={roleMeta.allowedModules.includes('processing') ? avgYieldPct : coldFillPct}
-                  centerLabel={`${(roleMeta.allowedModules.includes('processing') ? avgYieldPct : coldFillPct).toFixed(1)}%`}
-                  subLabel={
-                    roleMeta.allowedModules.includes('processing') && processingRuns.length > 0
-                      ? 'cut yield avg'
-                      : 'cold capacity'
-                  }
-                />
-
                 <div className="flex items-center justify-between text-xs pt-1" style={{ color: 'var(--vb-text-muted)' }}>
-                  <span>Cold storage occupied: {Math.round(coldFillPct)}%</span>
-                  {roleMeta.allowedModules.includes('processing') && (
+                  <span>
+                    {processingRuns.length} production log(s) · {stockRequisitions.length} req(s)
+                  </span>
+                  {roleMeta.allowedModules.includes('stock') ? (
+                    <button
+                      type="button"
+                      onClick={() => setActiveModule('stock')}
+                      className="font-semibold hover:underline cursor-pointer"
+                      style={{ color: 'var(--vb-accent-strong)' }}
+                    >
+                      Open Store
+                    </button>
+                  ) : (
                     <button
                       type="button"
                       onClick={() => setActiveModule('processing')}
                       className="font-semibold hover:underline cursor-pointer"
                       style={{ color: 'var(--vb-accent-strong)' }}
                     >
-                      Cutting Runs
+                      Production
                     </button>
                   )}
                 </div>
@@ -1283,9 +1283,9 @@ export function RoleDashboard() {
           <div className="xl:col-span-4 vb-card rounded-[20px] p-5 flex flex-col justify-between gap-4">
             <div className="flex items-center justify-between gap-2">
               <div>
-                <h2 className="text-[15px] font-bold tracking-tight">Cold Rooms &amp; Chambers</h2>
+                <h2 className="text-[15px] font-bold tracking-tight">Store Storage Bays</h2>
                 <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
-                  Live chiller temperatures &amp; humidity
+                  Stock quantities &amp; active batches by bay
                 </p>
               </div>
               <button
@@ -1300,7 +1300,10 @@ export function RoleDashboard() {
             </div>
             <div className="space-y-2.5 flex-1">
               {coldRooms.slice(0, 4).map((cr) => {
-                const ok = Math.abs(cr.currentTempC - cr.targetTempC) <= 2.5;
+                const bayBatches = stockBatches.filter(
+                  (b) => b.coldRoomId === cr.id && b.locationStage !== 'PRODUCTION' && b.remainingKg > 0
+                );
+                const bayKg = bayBatches.reduce((s, b) => s + b.remainingKg, 0);
                 return (
                   <div
                     key={cr.id}
@@ -1309,10 +1312,10 @@ export function RoleDashboard() {
                     <div className="min-w-0">
                       <p className="font-bold truncate">{cr.name}</p>
                       <p className="text-[11px]" style={{ color: 'var(--vb-text-muted)' }}>
-                        Target {cr.targetTempC}°C · {cr.humidityPct}% RH
+                        {bayBatches.length} active batch(es)
                       </p>
                     </div>
-                    <StatusPill label={`${cr.currentTempC}°C`} tone={ok ? 'success' : 'danger'} />
+                    <StatusPill label={formatKg(bayKg, 0)} tone="gold" />
                   </div>
                 );
               })}
@@ -1324,7 +1327,7 @@ export function RoleDashboard() {
               <div>
                 <h2 className="text-[15px] font-bold tracking-tight">Production Floor Queue</h2>
                 <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
-                  Incoming Store supplies &amp; finished trays
+                  Incoming Store supplies &amp; floor dispatches
                 </p>
               </div>
               <button
@@ -1538,7 +1541,7 @@ export function RoleDashboard() {
                 {deliveries.length} Dispatch(es) · {corridorCities.length} Hubs
               </span>
               <StatusPill
-                label={`Chiller A1: +${coldRooms[0]?.currentTempC ?? 1.4}°C`}
+                label={`${deliveries.filter((d) => d.status === 'in_transit').length} In Transit`}
                 tone="success"
                 pulse
               />
@@ -1584,9 +1587,9 @@ export function RoleDashboard() {
           <div className="xl:col-span-4 vb-card rounded-[20px] p-5 flex flex-col justify-between gap-4">
             <div className="flex items-center justify-between gap-2">
               <div>
-                <h2 className="text-[15px] font-bold tracking-tight">Cold Rooms &amp; Chambers</h2>
+                <h2 className="text-[15px] font-bold tracking-tight">Store Requisitions</h2>
                 <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
-                  Live chiller temperatures &amp; humidity
+                  Replenishment requests &amp; supplier LPOs
                 </p>
               </div>
               <button
@@ -1595,37 +1598,48 @@ export function RoleDashboard() {
                 className="text-xs font-semibold inline-flex items-center gap-0.5 cursor-pointer hover:underline"
                 style={{ color: 'var(--vb-accent-strong)' }}
               >
-                Open Store
+                Requisitions
                 <ArrowUpRight className="w-3.5 h-3.5" />
               </button>
             </div>
             <div className="space-y-2.5 flex-1">
-              {coldRooms.slice(0, 4).map((cr) => {
-                const ok = Math.abs(cr.currentTempC - cr.targetTempC) <= 2.5;
-                return (
-                  <div
-                    key={cr.id}
-                    className="vb-card-solid rounded-2xl p-3 flex items-center justify-between gap-2 text-xs"
-                  >
-                    <div className="min-w-0">
-                      <p className="font-bold truncate">{cr.name}</p>
-                      <p className="text-[11px]" style={{ color: 'var(--vb-text-muted)' }}>
-                        Target {cr.targetTempC}°C · {cr.humidityPct}% RH
-                      </p>
-                    </div>
-                    <StatusPill label={`${cr.currentTempC}°C`} tone={ok ? 'success' : 'danger'} />
+              {stockRequisitions.slice(0, 4).map((req) => (
+                <div
+                  key={req.id}
+                  className="vb-card-solid rounded-2xl p-3 flex items-center justify-between gap-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <p className="font-bold truncate">{req.reqNumber}</p>
+                    <p className="text-[11px] truncate" style={{ color: 'var(--vb-text-muted)' }}>
+                      {req.title}
+                    </p>
                   </div>
-                );
-              })}
+                  <StatusPill
+                    label={req.status.toUpperCase()}
+                    tone={
+                      req.status === 'approved' || req.status === 'completed'
+                        ? 'success'
+                        : req.status === 'rejected'
+                          ? 'danger'
+                          : 'warning'
+                    }
+                  />
+                </div>
+              ))}
+              {stockRequisitions.length === 0 && (
+                <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+                  No requisitions created yet.
+                </p>
+              )}
             </div>
           </div>
         ) : role === 'production' ? (
           <div className="xl:col-span-4 vb-card rounded-[20px] p-5 flex flex-col justify-between gap-4">
             <div className="flex items-center justify-between gap-2">
               <div>
-                <h2 className="text-[15px] font-bold tracking-tight">Production Floor Queue</h2>
+                <h2 className="text-[15px] font-bold tracking-tight">Production Floor Stock</h2>
                 <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
-                  Incoming Store supplies &amp; finished trays
+                  Ready to send to Butcheries, Orders &amp; Store
                 </p>
               </div>
               <button
@@ -1634,35 +1648,26 @@ export function RoleDashboard() {
                 className="text-xs font-semibold inline-flex items-center gap-0.5 cursor-pointer hover:underline"
                 style={{ color: 'var(--vb-accent-strong)' }}
               >
-                Open Line
+                Send Out
                 <ArrowUpRight className="w-3.5 h-3.5" />
               </button>
             </div>
             <div className="space-y-2.5 flex-1">
-              {storeMovements
-                .filter(
-                  (m) =>
-                    m.movementType === 'STORE_TO_PRODUCTION' ||
-                    m.movementType === 'PRODUCTION_TO_STORE' ||
-                    m.movementType === 'PRODUCTION_TO_BUTCHERY' ||
-                    m.movementType === 'PRODUCTION_TO_ORDER'
-                )
+              {stockBatches
+                .filter((b) => b.locationStage === 'PRODUCTION' && b.remainingKg > b.reservedKg)
                 .slice(0, 4)
-                .map((mov) => (
+                .map((b) => (
                   <div
-                    key={mov.id}
+                    key={b.id}
                     className="vb-card-solid rounded-2xl p-3 flex items-center justify-between gap-2 text-xs"
                   >
                     <div className="min-w-0">
-                      <p className="font-bold truncate">{mov.movementCode}</p>
+                      <p className="font-bold truncate">{b.batchCode}</p>
                       <p className="text-[11px] truncate" style={{ color: 'var(--vb-text-muted)' }}>
-                        {getProduct(mov.productId)?.name} · {formatKg(mov.quantityKg)}
+                        {getProduct(b.productId)?.name} · {formatKg(b.remainingKg - b.reservedKg)}
                       </p>
                     </div>
-                    <StatusPill
-                      label={mov.status.toUpperCase()}
-                      tone={mov.status === 'pending' ? 'warning' : mov.status === 'rejected' ? 'danger' : 'success'}
-                    />
+                    <StatusPill label="ON FLOOR" tone="gold" />
                   </div>
                 ))}
             </div>
@@ -2029,54 +2034,41 @@ export function RoleDashboard() {
             <section className="vb-card rounded-[20px] p-5">
               <div className="flex items-center justify-between mb-4">
                 <div>
-                  <h3 className="text-[15px] font-bold tracking-tight">Fridge Temperatures</h3>
+                  <h3 className="text-[15px] font-bold tracking-tight">Store Stock Bays</h3>
                   <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
-                    Latest temperature checks across cold rooms
+                    Active inventory weight across storage locations
                   </p>
                 </div>
-                <StatusPill label="Live" tone="success" pulse />
+                <button
+                  type="button"
+                  onClick={() => setActiveModule('stock')}
+                  className="text-xs font-semibold cursor-pointer hover:underline"
+                  style={{ color: 'var(--vb-accent-strong)' }}
+                >
+                  View Store
+                </button>
               </div>
 
               <div className="space-y-3">
                 {coldRooms.slice(0, 4).map((cr) => {
-                  const roomKg = stockBatches
-                    .filter((b) => b.coldRoomId === cr.id)
-                    .reduce((s, b) => s + b.remainingKg, 0);
-                  const isOptimal = cr.status === 'optimal';
+                  const bayBatches = stockBatches.filter(
+                    (b) => b.coldRoomId === cr.id && b.locationStage !== 'PRODUCTION' && b.remainingKg > 0
+                  );
+                  const roomKg = bayBatches.reduce((s, b) => s + b.remainingKg, 0);
                   return (
                     <div
                       key={cr.id}
-                      className="vb-card-solid p-3.5"
-                      style={{
-                        borderColor: isOptimal ? 'var(--vb-line)' : 'rgba(154, 91, 0, 0.38)',
-                      }}
+                      className="vb-card-solid p-3.5 flex items-center justify-between gap-2"
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <div>
-                          <p className="text-xs font-bold">{cr.name}</p>
-                          <p className="text-[11px]" style={{ color: 'var(--vb-text-muted)' }}>
-                            {formatKg(roomKg, 0)} / {formatKg(cr.capacityKg, 0)} · {cr.humidityPct}% RH
-                          </p>
-                        </div>
-                        <div className="text-right">
-                          <p
-                            className="text-sm font-bold tabular-nums"
-                            style={{ color: isOptimal ? 'var(--vb-success)' : 'var(--vb-warning)' }}
-                          >
-                            {cr.currentTempC > 0 ? `+${cr.currentTempC}` : cr.currentTempC}°C
-                          </p>
-                          <p className="text-[10px]" style={{ color: 'var(--vb-text-soft)' }}>
-                            Target {cr.targetTempC > 0 ? `+${cr.targetTempC}` : cr.targetTempC}°C
-                          </p>
-                        </div>
+                      <div>
+                        <p className="text-xs font-bold">{cr.name}</p>
+                        <p className="text-[11px]" style={{ color: 'var(--vb-text-muted)' }}>
+                          {bayBatches.length} active batch(es)
+                        </p>
                       </div>
-                      <div className="mt-1">
-                        <ColdRoomSparkline
-                          targetTempC={cr.targetTempC}
-                          currentTempC={cr.currentTempC}
-                          isOptimal={isOptimal}
-                        />
-                      </div>
+                      <p className="text-sm font-bold tabular-nums" style={{ color: 'var(--vb-gold)' }}>
+                        {formatKg(roomKg, 0)}
+                      </p>
                     </div>
                   );
                 })}

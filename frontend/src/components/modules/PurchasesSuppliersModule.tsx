@@ -164,7 +164,6 @@ export function PurchasesSuppliersModule() {
   const [grnPoItemId, setGrnPoItemId] = useState('');
   const [coldRoomId, setColdRoomId] = useState('');
   const [receivedWeightKg, setReceivedWeightKg] = useState(380);
-  const [tempAtIntakeC, setTempAtIntakeC] = useState(1.7);
   const [qualityGrade, setQualityGrade] = useState<'Prime A' | 'Choice B' | 'Standard'>('Prime A');
   const [qualityPassed, setQualityPassed] = useState(true);
   const [expiryDate, setExpiryDate] = useState(() => {
@@ -261,22 +260,22 @@ export function PurchasesSuppliersModule() {
     try {
       const res = editingPoId
         ? await submitPurchaseOrder({
-            poId: editingPoId,
-            supplierId: effectiveSupplierId,
-            destinationBranchId: effectiveDestBranchId,
-            expectedDate,
-            notes: poNotes,
-            items: cleanedLines,
-          })
+          poId: editingPoId,
+          supplierId: effectiveSupplierId,
+          destinationBranchId: effectiveDestBranchId,
+          expectedDate,
+          notes: poNotes,
+          items: cleanedLines,
+        })
         : await createPurchaseOrder({
-            supplierId: effectiveSupplierId,
-            destinationBranchId: effectiveDestBranchId,
-            expectedDate,
-            requisitionId: sourceReq?.id,
-            saveAsDraft,
-            notes: poNotes,
-            items: cleanedLines,
-          });
+          supplierId: effectiveSupplierId,
+          destinationBranchId: effectiveDestBranchId,
+          expectedDate,
+          requisitionId: sourceReq?.id,
+          saveAsDraft,
+          notes: poNotes,
+          items: cleanedLines,
+        });
       if (!res.ok) {
         setPoError(res.message);
         return;
@@ -407,7 +406,7 @@ export function PurchasesSuppliersModule() {
         poItemId: grnPoItemId || undefined,
         coldRoomId: effectiveColdRoomId,
         receivedWeightKg,
-        tempAtIntakeC,
+        tempAtIntakeC: 1.7,
         qualityGrade,
         qualityPassed,
         expiryDate,
@@ -488,10 +487,10 @@ export function PurchasesSuppliersModule() {
           <div key={sup.id} className="vb-card vb-card-interactive rounded-2xl p-5 space-y-3">
             <div className="flex items-start justify-between gap-2">
               <div>
-                  <span className="text-[10px] font-mono" style={{ color: 'var(--vb-gold)' }}>
-                    {sup.code}
-                    {roleMeta.canViewCompanyProfit && sup.kraPin ? ` · KRA ${sup.kraPin}` : ''}
-                  </span>
+                <span className="text-[10px] font-mono" style={{ color: 'var(--vb-gold)' }}>
+                  {sup.code}
+                  {roleMeta.canViewCompanyProfit && sup.kraPin ? ` · KRA ${sup.kraPin}` : ''}
+                </span>
                 <h3 className="font-display text-lg font-semibold leading-snug mt-0.5">
                   {sup.name}
                 </h3>
@@ -1196,7 +1195,7 @@ export function PurchasesSuppliersModule() {
                     {g.grnNumber} · Batch {g.batchCode} ({formatKg(g.totalWeightKg)})
                   </p>
                   <p style={{ color: 'var(--vb-text-muted)' }}>
-                    {sup?.name} → {room?.name} · Intake +{g.tempAtIntakeC}°C · Grade {g.qualityGrade} · Exp {g.expiryDate}
+                    {sup?.name} → {room?.name} · Grade {g.qualityGrade} · Exp {g.expiryDate}
                   </p>
                 </div>
                 {roleMeta.canViewCompanyProfit ? (
@@ -1512,7 +1511,7 @@ export function PurchasesSuppliersModule() {
         open={Boolean(grnPo)}
         onClose={() => setGrnPo(null)}
         title={`Record Goods Received — ${grnPo?.poNumber ?? ''}`}
-        subtitle="Verifies weight & temperature, increases cold-room stock, creates batch + expiry, and logs supplier payable."
+        subtitle="Verifies weight, increases Store stock, creates batch + expiry, and logs supplier payable."
       >
         <form onSubmit={handleGrnSubmit} className="space-y-4">
           {grnError && (
@@ -1566,7 +1565,7 @@ export function PurchasesSuppliersModule() {
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-semibold mb-1">Target Cold Room</label>
+              <label className="block text-xs font-semibold mb-1">Target Storage Bay</label>
               <select
                 value={effectiveColdRoomId}
                 onChange={(e) => setColdRoomId(e.target.value)}
@@ -1593,22 +1592,6 @@ export function PurchasesSuppliersModule() {
                 step="0.5"
                 value={receivedWeightKg}
                 onChange={(e) => setReceivedWeightKg(Number(e.target.value))}
-                className="w-full px-3 py-2 rounded-xl border text-sm tabular-nums"
-                style={{
-                  backgroundColor: 'var(--vb-bg-elevated)',
-                  borderColor: 'var(--vb-line)',
-                  color: 'var(--vb-text)',
-                }}
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold mb-1">Carcass Core Temp (°C)</label>
-              <input
-                type="number"
-                step="0.1"
-                value={tempAtIntakeC}
-                onChange={(e) => setTempAtIntakeC(Number(e.target.value))}
                 className="w-full px-3 py-2 rounded-xl border text-sm tabular-nums"
                 style={{
                   backgroundColor: 'var(--vb-bg-elevated)',
@@ -1660,7 +1643,7 @@ export function PurchasesSuppliersModule() {
                   checked={qualityPassed}
                   onChange={(e) => setQualityPassed(e.target.checked)}
                 />
-                Hygiene, Veterinary Stamp &amp; Cold-Chain Passed
+                Hygiene &amp; Veterinary Inspection Passed
               </label>
             </div>
           </div>
@@ -1690,7 +1673,7 @@ export function PurchasesSuppliersModule() {
         open={supplierModalOpen}
         onClose={() => setSupplierModalOpen(false)}
         title="Onboard Abattoir / Farm Supplier"
-        subtitle="Registers a verified meat or packaging vendor for Purchase Orders and payable ledger tracking."
+        subtitle="Registers a verified supplier for Purchase Orders and payable ledger tracking."
       >
         <form onSubmit={handleSupplierSubmit} className="space-y-4">
           {supError && (

@@ -260,7 +260,7 @@ export function CatalogProductModal({ product, onClose }: CatalogProductModalPro
                 className="rounded"
               />
               <span>
-                Raw carcass / intake SKU (used in Purchase Orders &amp; De-boning, hidden from B2B/POS sales menus)
+                Raw intake SKU (used in Purchase Orders &amp; Production, hidden from B2B/POS sales menus)
               </span>
             </label>
           </div>

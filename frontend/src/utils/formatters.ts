@@ -63,8 +63,8 @@ export const ORDER_STATUS_META: Record<
   { label: string; tone: 'success' | 'warning' | 'danger' | 'info' | 'gold' }
 > = {
   pending_credit_override: { label: 'Pending Credit Override', tone: 'warning' },
-  approved: { label: 'Approved for Packing', tone: 'gold' },
-  packing: { label: 'Packing & Labeling', tone: 'info' },
+  approved: { label: 'Approved', tone: 'gold' },
+  packing: { label: 'Ready for Dispatch', tone: 'info' },
   dispatched: { label: 'Dispatched', tone: 'info' },
   delivered: { label: 'Delivered', tone: 'success' },
   cancelled: { label: 'Cancelled', tone: 'danger' },

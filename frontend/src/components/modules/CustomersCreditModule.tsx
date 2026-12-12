@@ -1079,7 +1079,7 @@ export function CustomersCreditModule() {
                         className="text-[10px] mt-1 font-medium"
                         style={{ color: belowPar ? 'var(--vb-warning)' : 'var(--vb-success)' }}
                       >
-                        Free in Fridge: {formatKg(freeKg)} {belowPar ? '(Running Low)' : '(Enough Stock)'}
+                        Available in Store: {formatKg(freeKg)} {belowPar ? '(Running Low)' : '(Enough Stock)'}
                       </p>
                     </div>
 

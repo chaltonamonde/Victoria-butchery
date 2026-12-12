@@ -1,13 +1,10 @@
-import { motion } from 'framer-motion';
 import {
   ArrowRightLeft,
   CheckCircle2,
-  Layers,
+  ClipboardList,
   PackageCheck,
   Plus,
-  Scissors,
   Send,
-  Sparkles,
   Store,
   Trash2,
   XCircle,
@@ -25,57 +22,6 @@ import {
 } from '../../utils/formatters';
 import { EmptyState, ModalShell, StatusPill } from '../ui/MotionPrimitives';
 
-function YieldRing({ yieldPct, trimPct }: { yieldPct: number; trimPct: number }) {
-  const r = 42;
-  const c = 2 * Math.PI * r;
-  const saleLen = (Math.min(100, yieldPct) / 100) * c;
-  const trimLen = (Math.min(100 - yieldPct, trimPct) / 100) * c;
-
-  return (
-    <div className="relative w-28 h-28 flex items-center justify-center shrink-0">
-      <svg viewBox="0 0 100 100" className="w-full h-full -rotate-90">
-        <circle
-          cx="50"
-          cy="50"
-          r={r}
-          fill="none"
-          stroke="var(--vb-line)"
-          strokeWidth="9"
-        />
-        <motion.circle
-          cx="50"
-          cy="50"
-          r={r}
-          fill="none"
-          stroke="var(--vb-gold)"
-          strokeWidth="9"
-          strokeLinecap="round"
-          strokeDasharray={`${saleLen} ${c}`}
-          initial={{ strokeDashoffset: c }}
-          animate={{ strokeDashoffset: 0 }}
-          transition={{ duration: 0.9, ease: 'easeOut' }}
-        />
-        <circle
-          cx="50"
-          cy="50"
-          r={r}
-          fill="none"
-          stroke="var(--vb-wine-bright)"
-          strokeWidth="9"
-          strokeDasharray={`${trimLen} ${c}`}
-          strokeDashoffset={-saleLen}
-        />
-      </svg>
-      <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
-        <span className="font-display text-xl font-bold tabular-nums">{yieldPct.toFixed(1)}%</span>
-        <span className="text-[10px]" style={{ color: 'var(--vb-text-muted)' }}>
-          Saleable
-        </span>
-      </div>
-    </div>
-  );
-}
-
 export function ProcessingPackagingModule() {
   const {
     role,
@@ -90,7 +36,6 @@ export function ProcessingPackagingModule() {
     getProduct,
     getBranch,
     getCustomer,
-    getColdRoom,
     recordProcessingRun,
     receiveStoreMovement,
     rejectStoreMovement,
@@ -126,26 +71,24 @@ export function ProcessingPackagingModule() {
     [getProduct, role, stockBatches]
   );
 
-  const cutProducts = useMemo(() => products.filter((p) => !p.isRawInput), [products]);
+  const outputProducts = useMemo(() => products.filter((p) => !p.isRawInput), [products]);
 
   const [inputBatchId, setInputBatchId] = useState('');
-  const [inputWeightKg, setInputWeightKg] = useState(300);
-  const [targetColdRoomId, setTargetColdRoomId] = useState('');
-  const [trimWasteKg, setTrimWasteKg] = useState(42);
+  const [inputWeightKg, setInputWeightKg] = useState(100);
+  const [trimWasteKg, setTrimWasteKg] = useState(0);
   const [notes, setNotes] = useState('');
   const [outputs, setOutputs] = useState<
-    { productId: string; outputWeightKg: number; trayCount: number }[]
+    { productId: string; outputWeightKg: number }[]
   >([
-    { productId: '', outputWeightKg: 54, trayCount: 54 },
-    { productId: '', outputWeightKg: 90, trayCount: 90 },
-    { productId: '', outputWeightKg: 100, trayCount: 100 },
+    { productId: '', outputWeightKg: 50 },
+    { productId: '', outputWeightKg: 45 },
   ]);
   const [formError, setFormError] = useState<string | null>(null);
   const [runBusy, setRunBusy] = useState(false);
   const [keepInProduction, setKeepInProduction] = useState(true);
 
   const [sendBatch, setSendBatch] = useState<StockBatch | null>(null);
-  const [sendDestination, setSendDestination] = useState<'STORE' | 'BUTCHERY' | 'ORDER'>('STORE');
+  const [sendDestination, setSendDestination] = useState<'STORE' | 'BUTCHERY' | 'ORDER'>('BUTCHERY');
   const [sendQtyKg, setSendQtyKg] = useState(20);
   const [sendColdRoomId, setSendColdRoomId] = useState('');
   const [sendBranchId, setSendBranchId] = useState('');
@@ -160,7 +103,7 @@ export function ProcessingPackagingModule() {
   const [rejectBusy, setRejectBusy] = useState(false);
   const [movActionBusyId, setMovActionBusyId] = useState<string | null>(null);
 
-  const packableOrders = useMemo(
+  const openOrders = useMemo(
     () =>
       orders.filter(
         (o) =>
@@ -176,26 +119,24 @@ export function ProcessingPackagingModule() {
   );
   const effectiveSendColdRoomId = resolveOptionId(sendColdRoomId, coldRooms);
   const effectiveSendBranchId = resolveOptionId(sendBranchId, butcheryBranches.length ? butcheryBranches : branches);
-  const effectiveSendOrderId = resolveOptionId(sendOrderId, packableOrders);
+  const effectiveSendOrderId = resolveOptionId(sendOrderId, openOrders);
 
-  const effectiveColdRoomId = resolveOptionId(targetColdRoomId, coldRooms);
+  const activeRawBatch = rawBatches.find((b) => b.id === inputBatchId) ?? rawBatches[0];
+  const effectiveColdRoomId = activeRawBatch?.coldRoomId ?? coldRooms[0]?.id ?? '';
   const resolvedOutputs = useMemo(
     () =>
       outputs.map((out, idx) => ({
-        ...out,
-        productId: resolveOptionId(out.productId, cutProducts, idx),
+        productId: resolveOptionId(out.productId, outputProducts, idx),
+        outputWeightKg: out.outputWeightKg,
       })),
-    [cutProducts, outputs]
+    [outputProducts, outputs]
   );
-
-  const activeRawBatch = rawBatches.find((b) => b.id === inputBatchId) ?? rawBatches[0];
 
   const liveMetrics = useMemo(() => {
     const outKg = resolvedOutputs.reduce((s, o) => s + (o.outputWeightKg || 0), 0);
     const shrinkKg = Math.max(0, inputWeightKg - outKg - trimWasteKg);
-    const yieldPct = inputWeightKg > 0 ? (outKg / inputWeightKg) * 100 : 0;
     const rawCostKes = (activeRawBatch?.unitCostPerKg ?? 495) * inputWeightKg;
-    return { outKg, shrinkKg, yieldPct, rawCostKes };
+    return { outKg, shrinkKg, rawCostKes };
   }, [activeRawBatch, inputWeightKg, resolvedOutputs, trimWasteKg]);
 
   const latestRun = processingRuns[0];
@@ -205,7 +146,7 @@ export function ProcessingPackagingModule() {
     if (runBusy) return;
     setFormError(null);
     if (!activeRawBatch) {
-      setFormError('No raw carcass batch available.');
+      setFormError('No Store supply batch available on the Production floor.');
       return;
     }
     setRunBusy(true);
@@ -217,7 +158,10 @@ export function ProcessingPackagingModule() {
         keepInProduction: role === 'production' ? true : keepInProduction,
         trimWasteKg,
         notes,
-        outputs: resolvedOutputs,
+        outputs: resolvedOutputs.map((out) => ({
+          ...out,
+          trayCount: Math.max(1, Math.round(out.outputWeightKg)),
+        })),
       });
       if (!res.ok) {
         setFormError(res.message);
@@ -280,27 +224,20 @@ export function ProcessingPackagingModule() {
 
   return (
     <div className="space-y-6">
-      {/* Top Yield Summary Hero */}
+      {/* Top Production Summary Hero */}
       <section className="vb-card-gold rounded-2xl p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-        <div className="flex flex-col sm:flex-row sm:items-center gap-5">
-          {latestRun && (
-            <YieldRing
-              yieldPct={latestRun.yieldPercent}
-              trimPct={(latestRun.trimWasteKg / latestRun.inputWeightKg) * 100}
-            />
-          )}
-          <div className="space-y-1.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <StatusPill label="Nakuru Cutting Line" tone="gold" pulse />
-              {latestRun && <StatusPill label={`Latest: ${latestRun.runCode}`} tone="info" />}
-            </div>
-            <h2 className="font-display text-2xl font-semibold">
-              Meat Cutting &amp; Packing
-            </h2>
-            <p className="text-xs max-w-xl" style={{ color: 'var(--vb-text-muted)' }}>
-              Pick a raw carcass from stock, enter the weights of packed cuts produced, and add them straight to your cold rooms.
-            </p>
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <StatusPill label="Nakuru Production Floor" tone="gold" pulse />
+            {latestRun && <StatusPill label={`Latest: ${latestRun.runCode}`} tone="info" />}
+            <StatusPill label={`${productionFloorBatches.length} On Floor`} tone="success" />
           </div>
+          <h2 className="font-display text-2xl font-semibold">
+            Production
+          </h2>
+          <p className="text-xs max-w-xl" style={{ color: 'var(--vb-text-muted)' }}>
+            Confirm supplies issued from Store, record what was used and produced, and send finished products to Butcheries, Customer Orders, or back to Store.
+          </p>
         </div>
 
         <div className="flex items-center gap-3 shrink-0">
@@ -315,14 +252,14 @@ export function ProcessingPackagingModule() {
               if (rawBatches[0]) {
                 const free = Math.max(1, Number((rawBatches[0].remainingKg - rawBatches[0].reservedKg).toFixed(2)));
                 setInputBatchId(rawBatches[0].id);
-                setInputWeightKg(Math.min(300, free));
+                setInputWeightKg(Math.min(100, free));
               }
               setModalOpen(true);
             }}
             className="px-4 py-2.5 text-xs vb-btn-primary inline-flex items-center gap-2 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
           >
-            <Scissors className="w-4 h-4" />
-            New Cutting Run
+            <ClipboardList className="w-4 h-4" />
+            Record Used &amp; Produced
           </button>
         </div>
       </section>
@@ -357,7 +294,7 @@ export function ProcessingPackagingModule() {
                         <span className="font-mono font-bold">{mov.movementCode}</span> ·{' '}
                         <strong>{prod?.name}</strong> ({formatKg(mov.quantityKg)})
                         <p style={{ color: 'var(--vb-text-muted)' }}>
-                          Issued by {mov.createdByName} · {mov.notes || 'From Store cold room'}
+                          Issued by {mov.createdByName} · {mov.notes || 'Issued from Store'}
                         </p>
                       </div>
                       <StatusPill label="Pending Receipt" tone="warning" />
@@ -418,9 +355,9 @@ export function ProcessingPackagingModule() {
           </div>
           {productionFloorBatches.length === 0 ? (
             <EmptyState
-              icon={Scissors}
+              icon={PackageCheck}
               title="No stock currently on Production floor"
-              description="Confirm incoming Store supplies or log a cutting run to prepare cuts for Butcheries, Orders, or Store return."
+              description="Confirm incoming Store supplies or record usage & output to dispatch products to Butcheries, Orders, or Store."
             />
           ) : (
             <div className="space-y-2.5">
@@ -469,11 +406,10 @@ export function ProcessingPackagingModule() {
         </section>
       </div>
 
-      {/* Processing Runs History */}
+      {/* Production Usage & Output Log */}
       <div className="space-y-4">
         {processingRuns.map((run) => {
           const rawProd = getProduct(run.inputProductId);
-          const room = getColdRoom(run.coldRoomId);
           const totalOutKg = run.outputs.reduce((s, o) => s + o.outputWeightKg, 0);
 
           return (
@@ -482,16 +418,18 @@ export function ProcessingPackagingModule() {
                 <div className="space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-display text-lg font-bold">{run.runCode}</span>
-                    <StatusPill label={`${run.yieldPercent}% Yield`} tone="success" />
-                    <StatusPill label={`Loss ${formatKg(run.shrinkageLossKg)}`} tone="warning" />
+                    <StatusPill label={`Produced ${formatKg(totalOutKg)}`} tone="success" />
+                    {run.shrinkageLossKg > 0 && (
+                      <StatusPill label={`Loss ${formatKg(run.shrinkageLossKg)}`} tone="warning" />
+                    )}
                   </div>
                   <p className="text-sm font-medium">
-                    Raw Input: <strong>{rawProd?.name}</strong> ({formatKg(run.inputWeightKg)}) →{' '}
-                    <strong>{formatKg(totalOutKg)}</strong> Saleable Cuts
+                    Supply Used: <strong>{rawProd?.name}</strong> ({formatKg(run.inputWeightKg)}) →{' '}
+                    <strong>{formatKg(totalOutKg)}</strong> Produced
                   </p>
                   <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
-                    {formatNairobiTime(run.createdAt)} · Operator: {run.operator} · Destination:{' '}
-                    {room?.name} · Trim/Bone: {formatKg(run.trimWasteKg)}
+                    {formatNairobiTime(run.createdAt)} · Recorded by: {run.operator}
+                    {run.trimWasteKg > 0 ? ` · Process Loss: ${formatKg(run.trimWasteKg)}` : ''}
                     {run.notes ? ` · ${run.notes}` : ''}
                   </p>
                 </div>
@@ -499,7 +437,7 @@ export function ProcessingPackagingModule() {
                 {roleMeta.canViewCompanyProfit && (
                   <div className="text-left md:text-right">
                     <p className="text-[11px] uppercase tracking-wider" style={{ color: 'var(--vb-text-soft)' }}>
-                      Raw Batch Cost Absorbed
+                      Supply Value Used
                     </p>
                     <p className="font-display text-xl font-bold tabular-nums" style={{ color: 'var(--vb-gold)' }}>
                       {formatKes(run.inputCostTotalKes)}
@@ -531,7 +469,7 @@ export function ProcessingPackagingModule() {
                       <div className="min-w-0 flex-1 text-xs">
                         <p className="font-semibold truncate">{cut?.name}</p>
                         <p style={{ color: 'var(--vb-text-muted)' }}>
-                          {formatKg(out.outputWeightKg)} · {out.trayCount} packed units
+                          {formatKg(out.outputWeightKg)} produced
                         </p>
                         {roleMeta.canViewCompanyProfit && (
                           <p className="font-semibold tabular-nums mt-0.5" style={{ color: 'var(--vb-gold)' }}>
@@ -548,12 +486,12 @@ export function ProcessingPackagingModule() {
         })}
       </div>
 
-      {/* Record Processing Run Modal */}
+      {/* Record Supplies Used & Products Produced Modal */}
       <ModalShell
         open={modalOpen}
         onClose={() => setModalOpen(false)}
-        title="New Nakuru Processing & Packaging Run"
-        subtitle="Converts raw carcass/primal stock into priced cuts with live yield % and cost-per-cut allocation."
+        title="Record Supplies Used &amp; Products Produced"
+        subtitle="Log Store supplies used and the finished products produced for Butcheries, Orders, or Store return."
       >
         <form onSubmit={handleSubmit} className="space-y-4">
           {formError && (
@@ -570,8 +508,8 @@ export function ProcessingPackagingModule() {
           )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-semibold mb-1">Raw Input Batch</label>
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold mb-1">Store Supply Batch Used</label>
               <select
                 value={activeRawBatch?.id ?? ''}
                 onChange={(e) => setInputBatchId(e.target.value)}
@@ -592,27 +530,7 @@ export function ProcessingPackagingModule() {
             </div>
 
             <div>
-              <label className="block text-xs font-semibold mb-1">Target Chiller / Cold Room</label>
-              <select
-                value={effectiveColdRoomId}
-                onChange={(e) => setTargetColdRoomId(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border text-sm"
-                style={{
-                  backgroundColor: 'var(--vb-bg-elevated)',
-                  borderColor: 'var(--vb-line)',
-                  color: 'var(--vb-text)',
-                }}
-              >
-                {coldRooms.map((cr) => (
-                  <option key={cr.id} value={cr.id}>
-                    {cr.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold mb-1">Raw Input Weight Used (kg)</label>
+              <label className="block text-xs font-semibold mb-1">Supply Quantity Used (kg)</label>
               <input
                 type="number"
                 min={1}
@@ -629,7 +547,7 @@ export function ProcessingPackagingModule() {
             </div>
 
             <div>
-              <label className="block text-xs font-semibold mb-1">Bone / Fat Trim Waste (kg)</label>
+              <label className="block text-xs font-semibold mb-1">Process Loss / Byproduct (kg)</label>
               <input
                 type="number"
                 min={0}
@@ -649,22 +567,22 @@ export function ProcessingPackagingModule() {
           <div className="space-y-2">
             <div className="flex items-center justify-between">
               <label className="text-xs font-semibold flex items-center gap-1.5">
-                <Layers className="w-3.5 h-3.5" style={{ color: 'var(--vb-gold)' }} />
-                Output Cuts &amp; Packed Trays
+                <PackageCheck className="w-3.5 h-3.5" style={{ color: 'var(--vb-gold)' }} />
+                Products Produced
               </label>
               <button
                 type="button"
                 onClick={() =>
                   setOutputs((prev) => [
                     ...prev,
-                    { productId: cutProducts[0]?.id ?? '', outputWeightKg: 25, trayCount: 25 },
+                    { productId: outputProducts[0]?.id ?? '', outputWeightKg: 25 },
                   ])
                 }
                 className="text-xs font-semibold cursor-pointer inline-flex items-center gap-1"
                 style={{ color: 'var(--vb-gold)' }}
               >
                 <Plus className="w-3.5 h-3.5" />
-                Add Cut Output
+                Add Product Output
               </button>
             </div>
 
@@ -677,7 +595,7 @@ export function ProcessingPackagingModule() {
                   borderColor: 'var(--vb-line)',
                 }}
               >
-                <div className="col-span-6">
+                <div className="col-span-7">
                   <select
                     value={out.productId}
                     onChange={(e) =>
@@ -692,14 +610,14 @@ export function ProcessingPackagingModule() {
                       color: 'var(--vb-text)',
                     }}
                   >
-                    {cutProducts.map((p) => (
+                    {outputProducts.map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.name}
                       </option>
                     ))}
                   </select>
                 </div>
-                <div className="col-span-2">
+                <div className="col-span-3">
                   <input
                     type="number"
                     min={1}
@@ -713,27 +631,6 @@ export function ProcessingPackagingModule() {
                       )
                     }
                     placeholder="kg"
-                    className="w-full px-2 py-1.5 rounded-lg border text-xs tabular-nums"
-                    style={{
-                      backgroundColor: 'var(--vb-panel)',
-                      borderColor: 'var(--vb-line)',
-                      color: 'var(--vb-text)',
-                    }}
-                  />
-                </div>
-                <div className="col-span-2">
-                  <input
-                    type="number"
-                    min={1}
-                    value={out.trayCount}
-                    onChange={(e) =>
-                      setOutputs((prev) =>
-                        prev.map((o, i) =>
-                          i === idx ? { ...o, trayCount: Number(e.target.value) } : o
-                        )
-                      )
-                    }
-                    placeholder="Trays"
                     className="w-full px-2 py-1.5 rounded-lg border text-xs tabular-nums"
                     style={{
                       backgroundColor: 'var(--vb-panel)',
@@ -758,31 +655,25 @@ export function ProcessingPackagingModule() {
           </div>
 
           <div
-            className="p-3.5 rounded-xl border grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs"
+            className="p-3.5 rounded-xl border grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs"
             style={{
               backgroundColor: 'var(--vb-gold-soft)',
               borderColor: 'var(--vb-line-gold)',
             }}
           >
             <div>
-              <span style={{ color: 'var(--vb-text-muted)' }}>Output Weight</span>
+              <span style={{ color: 'var(--vb-text-muted)' }}>Total Produced</span>
               <p className="font-bold tabular-nums">{formatKg(liveMetrics.outKg)}</p>
             </div>
             <div>
-              <span style={{ color: 'var(--vb-text-muted)' }}>Yield %</span>
-              <p className="font-bold tabular-nums" style={{ color: 'var(--vb-success)' }}>
-                {liveMetrics.yieldPct.toFixed(1)}%
-              </p>
-            </div>
-            <div>
-              <span style={{ color: 'var(--vb-text-muted)' }}>Shrinkage Loss</span>
+              <span style={{ color: 'var(--vb-text-muted)' }}>Unaccounted Loss</span>
               <p className="font-bold tabular-nums" style={{ color: 'var(--vb-warning)' }}>
                 {formatKg(liveMetrics.shrinkKg)}
               </p>
             </div>
             {roleMeta.canViewCompanyProfit && (
               <div>
-                <span style={{ color: 'var(--vb-text-muted)' }}>Cost Allocated</span>
+                <span style={{ color: 'var(--vb-text-muted)' }}>Supply Value Used</span>
                 <p className="font-bold tabular-nums" style={{ color: 'var(--vb-gold)' }}>
                   {formatKes(liveMetrics.rawCostKes)}
                 </p>
@@ -797,17 +688,17 @@ export function ProcessingPackagingModule() {
                 checked={keepInProduction}
                 onChange={(e) => setKeepInProduction(e.target.checked)}
               />
-              Hold finished cuts on Production floor first (then dispatch to Butcheries, Orders, or Store)
+              Hold produced stock on Production floor first (then dispatch to Butcheries, Orders, or Store)
             </label>
           )}
 
           <div>
-            <label className="block text-xs font-semibold mb-1">Shift / Hygiene Notes</label>
+            <label className="block text-xs font-semibold mb-1">Production / Shift Notes</label>
             <input
               type="text"
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
-              placeholder="e.g. Morning Shift 2, vacuum-packed for Naivas delivery"
+              placeholder="e.g. Morning shift batch for Nakuru & Nairobi butcheries"
               className="w-full px-3 py-2 rounded-xl border text-sm"
               style={{
                 backgroundColor: 'var(--vb-bg-elevated)',
@@ -830,8 +721,8 @@ export function ProcessingPackagingModule() {
               disabled={runBusy}
               className="px-5 py-2 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
-              <Sparkles className="w-3.5 h-3.5" />
-              {runBusy ? 'Saving...' : 'Complete & Stock Cuts'}
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              {runBusy ? 'Saving...' : 'Save Usage & Output'}
             </button>
           </div>
         </form>
@@ -879,7 +770,7 @@ export function ProcessingPackagingModule() {
         open={Boolean(sendBatch)}
         onClose={() => setSendBatch(null)}
         title={`Send Products · ${sendBatch?.batchCode ?? ''}`}
-        subtitle="Dispatch finished cuts to Butcheries, Customer Orders, or return to Store cold room for storage."
+        subtitle="Dispatch finished products to Butcheries, Customer Orders, or return to Store."
         maxWidthClass="max-w-lg"
       >
         {sendBatch && (
@@ -938,7 +829,7 @@ export function ProcessingPackagingModule() {
 
             {sendDestination === 'STORE' && (
               <div>
-                <label className="block text-xs font-semibold mb-1">Destination Store Cold Room</label>
+                <label className="block text-xs font-semibold mb-1">Destination Store Location</label>
                 <select
                   value={effectiveSendColdRoomId}
                   onChange={(e) => setSendColdRoomId(e.target.value)}
@@ -978,7 +869,7 @@ export function ProcessingPackagingModule() {
                   onChange={(e) => setSendOrderId(e.target.value)}
                   className="w-full vb-input text-sm"
                 >
-                  {packableOrders.map((ord) => (
+                  {openOrders.map((ord) => (
                     <option key={ord.id} value={ord.id}>
                       {ord.orderNumber} — {getCustomer(ord.customerId)?.name ?? 'Customer'} ({getBranch(ord.branchId)?.code})
                     </option>
@@ -993,7 +884,7 @@ export function ProcessingPackagingModule() {
                 type="text"
                 value={sendNotes}
                 onChange={(e) => setSendNotes(e.target.value)}
-                placeholder="Optional packing crate or cold-room handling note"
+                placeholder="Optional dispatch or Store return note"
                 className="w-full vb-input text-sm"
               />
             </div>
@@ -1046,7 +937,7 @@ export function ProcessingPackagingModule() {
               required
               value={rejectReason}
               onChange={(e) => setRejectReason(e.target.value)}
-              placeholder="e.g. Carcass weight discrepancy or temperature out of spec"
+              placeholder="e.g. Weight discrepancy or quality concern"
               className="w-full vb-input text-sm"
             />
           </div>

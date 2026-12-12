@@ -252,8 +252,8 @@ export function OrdersModule() {
           >
             <option value="all">All Orders ({orders.length})</option>
             <option value="pending_credit_override">Waiting Credit Approval</option>
-            <option value="approved">Ready to Pack</option>
-            <option value="packing">Packing &amp; Weighing</option>
+            <option value="approved">Approved</option>
+            <option value="packing">Ready for Dispatch</option>
             <option value="dispatched">On the Way</option>
             <option value="delivered">Delivered</option>
           </select>
@@ -468,7 +468,7 @@ export function OrdersModule() {
                         ? 'Blocked until Finance approves credit limit.'
                         : ord.status === 'delivered'
                           ? 'Invoice finished & delivered.'
-                          : 'Next: Enter scale weight, pack, or send order to deduct stock and update balance.'}
+                          : 'Next: Enter scale weight, mark ready, or send order to deduct stock and update balance.'}
                     </span>
                   </div>
 
@@ -490,7 +490,7 @@ export function OrdersModule() {
                           onClick={() => void advanceOrderStatus(ord.id, 'packing')}
                           className="px-3.5 py-1.5 text-xs vb-btn-secondary inline-flex items-center gap-1.5 cursor-pointer"
                         >
-                          Start Packing
+                          Mark Ready
                           <ArrowRight className="w-3.5 h-3.5" />
                         </button>
                       )}
@@ -716,7 +716,7 @@ export function OrdersModule() {
             )}
 
             <div className="flex items-center justify-between">
-              <label className="text-xs font-semibold">Order Cuts &amp; Trays</label>
+              <label className="text-xs font-semibold">Order Items</label>
               <button
                 type="button"
                 onClick={() =>
@@ -728,7 +728,7 @@ export function OrdersModule() {
                 className="text-xs font-semibold cursor-pointer"
                 style={{ color: 'var(--vb-gold)' }}
               >
-                + Add Cut Line
+                + Add Product Line
               </button>
             </div>
 
@@ -813,12 +813,12 @@ export function OrdersModule() {
           </div>
 
           <div>
-            <label className="block text-xs font-semibold mb-1">Dispatch / Packing Notes</label>
+            <label className="block text-xs font-semibold mb-1">Dispatch Notes</label>
             <input
               type="text"
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
-              placeholder="e.g. Vacuum-seal in 2kg packs, morning Nairobi truck"
+              placeholder="e.g. Morning Nairobi truck delivery"
               className="w-full px-3 py-2 rounded-xl border text-sm"
               style={{
                 backgroundColor: 'var(--vb-bg-elevated)',
