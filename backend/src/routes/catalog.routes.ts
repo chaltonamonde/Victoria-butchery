@@ -16,6 +16,9 @@ const CATEGORY_DEFAULT_IMAGE: Record<ProductCategory, string> = {
   BEEF: '/images/beef-primal.jpg',
   GOAT_LAMB: '/images/goat-lamb.jpg',
   VALUE_ADDED: '/images/value-added.jpg',
+  CHICKEN: '/images/value-added.jpg',
+  SOUP: '/images/value-added.jpg',
+  OTHER: '/images/beef-primal.jpg',
 };
 
 const createProductSchema = z.object({

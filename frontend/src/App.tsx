@@ -58,6 +58,12 @@ const UsersRolesModule = lazy(() =>
 const AuditTrailModule = lazy(() =>
   import('./components/modules/AuditTrailModule').then((m) => ({ default: m.AuditTrailModule }))
 );
+const ButcheryHubModule = lazy(() =>
+  import('./components/butchery/ButcheryHubModule').then((m) => ({ default: m.ButcheryHubModule }))
+);
+const ButcheryDemoModule = lazy(() =>
+  import('./components/butchery/ButcheryDemoModule').then((m) => ({ default: m.ButcheryDemoModule }))
+);
 
 function ActiveModuleView() {
   const { activeModule } = useVictoriaStore();
@@ -79,6 +85,10 @@ function ActiveModuleView() {
       return <CustomersCreditModule />;
     case 'payments':
       return <PaymentsCashierModule />;
+    case 'butchery_hub':
+      return <ButcheryHubModule />;
+    case 'butchery_demo':
+      return <ButcheryDemoModule />;
     case 'reports':
       return <AccountsReportsModule />;
     case 'users':

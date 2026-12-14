@@ -56,6 +56,9 @@ export const CATEGORY_LABELS: Record<ProductCategory, string> = {
   beef: 'Prime Beef',
   goat_lamb: 'Goat & Lamb',
   value_added: 'Value-Added',
+  chicken: 'Chicken',
+  soup: 'Bone Soup',
+  other: 'Other Cuts',
 };
 
 export const ORDER_STATUS_META: Record<

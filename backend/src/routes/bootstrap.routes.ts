@@ -28,10 +28,11 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
       }
     }
 
+    const isButcherySalesperson = actor.role === Role.BUTCHERY_SALESPERSON;
     const canSeeProfit = hasCapability(actor.role, 'canViewCompanyProfit');
     const canSeePayments = hasCapability(actor.role, 'canRecordPayments');
     const canSeeOrdersAndCustomers =
-      actor.role !== Role.PROCUREMENT && actor.role !== Role.STORE;
+      actor.role !== Role.PROCUREMENT && actor.role !== Role.STORE && !isButcherySalesperson;
     const canSeeSellingPrices =
       actor.role !== Role.PROCUREMENT && actor.role !== Role.STORE && actor.role !== Role.PRODUCTION;
     const canSeeStockAndPurchases =

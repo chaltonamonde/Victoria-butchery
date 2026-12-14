@@ -49,10 +49,10 @@ import type {
 const configuredApiUrl = (import.meta.env.VITE_API_URL as string | undefined)?.trim();
 const API_BASE =
   configuredApiUrl &&
-  !(
-    import.meta.env.PROD &&
-    /^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(configuredApiUrl)
-  )
+    !(
+      import.meta.env.PROD &&
+      /^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(configuredApiUrl)
+    )
     ? configuredApiUrl.replace(/\/+$/, '')
     : '/api';
 
@@ -261,7 +261,8 @@ export function mapOptionalServerRole(role: string | null | undefined): RoleId |
     lower === 'procurement' ||
     lower === 'cashier' ||
     lower === 'store' ||
-    lower === 'production'
+    lower === 'production' ||
+    lower === 'butchery_salesperson'
   ) {
     return lower;
   }
@@ -746,18 +747,18 @@ export function mapBootstrapResponse(raw: Record<string, any>): ApiBootstrapStat
     })),
     cashSummary: raw.cashSummary
       ? {
-          hasCashAccountsConfigured: Boolean(raw.cashSummary.hasCashAccountsConfigured),
-          accounts: (raw.cashSummary.accounts ?? []).map((a: any) => ({
-            id: a.id,
-            code: a.code,
-            name: a.name,
-            accountType: a.accountType,
-            balanceKes: Number(a.balanceKes),
-          })),
-          totalCashKes: Number(raw.cashSummary.totalCashKes ?? 0),
-          committedPendingKes: Number(raw.cashSummary.committedPendingKes ?? 0),
-          availableForLpoKes: Number(raw.cashSummary.availableForLpoKes ?? 0),
-        }
+        hasCashAccountsConfigured: Boolean(raw.cashSummary.hasCashAccountsConfigured),
+        accounts: (raw.cashSummary.accounts ?? []).map((a: any) => ({
+          id: a.id,
+          code: a.code,
+          name: a.name,
+          accountType: a.accountType,
+          balanceKes: Number(a.balanceKes),
+        })),
+        totalCashKes: Number(raw.cashSummary.totalCashKes ?? 0),
+        committedPendingKes: Number(raw.cashSummary.committedPendingKes ?? 0),
+        availableForLpoKes: Number(raw.cashSummary.availableForLpoKes ?? 0),
+      }
       : null,
     supplierInvoices: (raw.supplierInvoices ?? []).map((i: any) => ({
       id: i.id,
@@ -1250,5 +1251,789 @@ export const victoriaApi = {
       method: 'POST',
       body: JSON.stringify({ decision, ...(rejectionReason ? { rejectionReason } : {}) }),
     }),
+  fetchButcheryOverview: () =>
+    apiRequest<ButcheryOverviewResponse>('/butchery/overview'),
+  createButcheryProduct: (body: CreateButcheryProductInput) =>
+    apiRequest<{ product: ButcheryLiveProduct }>('/butchery/products', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateButcheryProduct: (productId: string, body: UpdateButcheryProductInput) =>
+    apiRequest<{ productId: string }>(`/butchery/products/${productId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  updateButcheryBranchConfig: (branchId: string, body: UpdateButcheryBranchInput) =>
+    apiRequest<{ branchConfig: unknown }>(`/butchery/branches/${branchId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  createButcherySalesperson: (body: CreateButcherySalespersonInput) =>
+    apiRequest<{ salesperson: ButcherySalespersonSummary }>('/butchery/salespersons', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateButcherySalesperson: (userId: string, body: UpdateButcherySalespersonInput) =>
+    apiRequest<{ salesperson: ButcherySalespersonSummary }>(`/butchery/salespersons/${userId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  fetchButcheryPosState: (branchId?: string) => {
+    const qs = branchId ? `?branchId=${encodeURIComponent(branchId)}` : '';
+    return apiRequest<ButcheryPosStateResponse>(`/butchery/pos-state${qs}`);
+  },
+  createButcherySale: (body: CreateButcherySaleInput) =>
+    apiRequest<{ duplicate: boolean; sale: ButcherySaleRecord }>('/butchery/sales', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  receiveButcheryStock: (body: ReceiveButcheryStockInput) =>
+    apiRequest<{ batch: unknown }>('/butchery/stock/receive', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  recordButcheryLoss: (body: RecordButcheryLossInput) =>
+    apiRequest<{ loss: unknown }>('/butchery/stock/losses', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  submitButcheryEodCount: (body: SubmitButcheryEodInput) =>
+    apiRequest<{ eodCount: ButcheryEodCountRecord }>('/butchery/stock/eod-count', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  fetchButcheryOrdersDebts: (branchId?: string) => {
+    const qs = branchId ? `?branchId=${encodeURIComponent(branchId)}` : '';
+    return apiRequest<ButcheryOrdersDebtsResponse>(`/butchery/orders-debts${qs}`);
+  },
+  createButcheryCarcassOrder: (body: CreateButcheryCarcassOrderInput) =>
+    apiRequest<{ carcassOrder: ButcheryCarcassOrderItem }>('/butchery/carcass-orders', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  transitionButcheryCarcassOrder: (orderId: string, body: TransitionButcheryCarcassOrderInput) =>
+    apiRequest<{ carcassOrder: ButcheryCarcassOrderItem }>(
+      `/butchery/carcass-orders/${orderId}/status`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(body),
+      }
+    ),
+  collectButcheryDebt: (debtId: string, body: CollectButcheryDebtInput) =>
+    apiRequest<CollectButcheryDebtResponse>(`/butchery/debts/${debtId}/collect`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  fetchButcheryAnalytics: (params: { period: 'daily' | 'monthly'; branchId?: string }) => {
+    const q = new URLSearchParams();
+    q.set('period', params.period);
+    if (params.branchId) q.set('branchId', params.branchId);
+    return apiRequest<ButcheryAnalyticsResponse>(`/butchery/analytics?${q.toString()}`);
+  },
+  previewCarcassCosting: (body: CarcassCostPreviewInput) =>
+    apiRequest<CarcassCostPreviewResult>('/butchery/analytics/carcass-cost-preview', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  initiateButcheryBuyGoodsStk: (body: { branchId?: string; phoneNumber: string; amountKes: number }) =>
+    apiRequest<{ prompt: ButcheryMpesaPromptRecord }>('/butchery/mpesa/stk-push', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  fetchButcheryMpesaPromptStatus: (checkoutRequestId: string) =>
+    apiRequest<{ prompt: ButcheryMpesaPromptRecord }>(
+      `/butchery/mpesa/prompts/${encodeURIComponent(checkoutRequestId)}`
+    ),
+  simulateButcheryMpesaPrompt: (checkoutRequestId: string, succeed: boolean) =>
+    apiRequest<{ prompt: ButcheryMpesaPromptRecord }>('/butchery/mpesa/simulate', {
+      method: 'POST',
+      body: JSON.stringify({ checkoutRequestId, succeed }),
+    }),
 };
+
+export type RetailButcheryStatusApi = 'ACTIVE' | 'COMING_SOON' | 'PAUSED' | 'PLANT_ONLY';
+export type CutCostingMethodApi = 'SALES_VALUE_ALLOCATION' | 'MANUAL_RECIPE' | 'STANDARD_COST';
+
+export interface ButcheryLiveBranch {
+  id: string;
+  code: string;
+  name: string;
+  city: string;
+  address: string;
+  phone: string;
+  managerName: string;
+  isCentralPlant: boolean;
+  retailStatus: RetailButcheryStatusApi;
+  isMainButchery: boolean;
+  mpesaMode: string;
+  mpesaTransactionType: string;
+  mpesaTillNumber: string | null;
+  mpesaStoreNumber: string | null;
+  scaleProtocol: string;
+  allowOfflineSales: boolean;
+  notes: string | null;
+}
+
+export interface ButcheryLiveProduct {
+  id: string;
+  sku: string;
+  name: string;
+  category: 'BEEF' | 'GOAT_LAMB' | 'VALUE_ADDED' | 'CHICKEN' | 'SOUP' | 'OTHER';
+  unit: 'KG' | 'TRAY' | 'CARTON' | 'PIECE' | 'CUP';
+  unitWeightKg: number;
+  reorderLevelKg: number;
+  imageUrl: string;
+  availableInButchery: boolean;
+  retailPriceKes: number;
+  costingMethod: CutCostingMethodApi;
+  standardCostPerKg: number | null;
+  manualRecipeCostKes: number | null;
+  carcassSourceProductId: string | null;
+  displayOrder: number;
+  quickSalePinned: boolean;
+  updatedByName: string | null;
+}
+
+export interface ButcheryRawCarcassOption {
+  id: string;
+  sku: string;
+  name: string;
+  category: string;
+  standardCostPerKg: number;
+}
+
+export interface ButcherySalespersonSummary {
+  id: string;
+  name: string;
+  email: string;
+  phone: string;
+  role: string;
+  active: boolean;
+  branchId: string;
+  lastLoginAt: string | null;
+  branch: { id: string; code: string; name: string; city: string };
+}
+
+export interface ButcheryOverviewResponse {
+  actorScope: {
+    role: string;
+    branchId: string;
+    activeBranchId: string;
+    isSalespersonLocked: boolean;
+    canManageSetup: boolean;
+    canManageUsers: boolean;
+    canViewCosts: boolean;
+  };
+  branches: ButcheryLiveBranch[];
+  products: ButcheryLiveProduct[];
+  rawCarcassProducts: ButcheryRawCarcassOption[];
+  salespersons: ButcherySalespersonSummary[];
+}
+
+export interface CreateButcheryProductInput {
+  sku: string;
+  name: string;
+  category: ButcheryLiveProduct['category'];
+  unit: ButcheryLiveProduct['unit'];
+  unitWeightKg: number;
+  retailPriceKes: number;
+  standardCostPerKg: number;
+  costingMethod: CutCostingMethodApi;
+  manualRecipeCostKes?: number | null;
+  carcassSourceProductId?: string | null;
+  reorderLevelKg?: number;
+  quickSalePinned?: boolean;
+}
+
+export interface UpdateButcheryProductInput {
+  name?: string;
+  retailPriceKes?: number;
+  standardCostPerKg?: number;
+  availableInButchery?: boolean;
+  costingMethod?: CutCostingMethodApi;
+  manualRecipeCostKes?: number | null;
+  carcassSourceProductId?: string | null;
+  quickSalePinned?: boolean;
+}
+
+export interface UpdateButcheryBranchInput {
+  retailStatus?: RetailButcheryStatusApi;
+  mpesaTillNumber?: string | null;
+  mpesaStoreNumber?: string | null;
+  scaleProtocol?: string;
+  allowOfflineSales?: boolean;
+  notes?: string | null;
+}
+
+export interface CreateButcherySalespersonInput {
+  name: string;
+  email: string;
+  phone: string;
+  password: string;
+  branchId: string;
+}
+
+export interface UpdateButcherySalespersonInput {
+  active?: boolean;
+  branchId?: string;
+  password?: string;
+}
+
+export type ButcheryPaymentMethodApi = 'CASH' | 'MPESA' | 'CREDIT' | 'SPLIT';
+export type ButcheryLossReasonApi = 'TRIM_BONE' | 'SHRINKAGE' | 'SPOILAGE' | 'SPILLAGE' | 'OTHER';
+
+export interface ButcheryProductStockSummary {
+  productId: string;
+  remainingKg: number;
+  availableQty: number;
+  unit: ButcheryLiveProduct['unit'];
+  batchCount: number;
+  earliestExpiryDate: string | null;
+  isLowStock: boolean;
+}
+
+export interface ButcheryStockBatchItem {
+  id: string;
+  batchCode: string;
+  productId: string;
+  productSku: string;
+  productName: string;
+  unit: ButcheryLiveProduct['unit'];
+  initialKg: number;
+  remainingKg: number;
+  remainingQty: number;
+  unitCostPerKg: number | null;
+  receivedDate: string;
+  expiryDate: string;
+  sourceType: string;
+  qualityGrade: string;
+}
+
+export interface ButcheryIncomingTransfer {
+  id: string;
+  movementCode: string;
+  productId: string;
+  productName: string;
+  quantityKg: number;
+  notes: string | null;
+  createdByName: string;
+  createdAt: string;
+}
+
+export interface ButcheryCreditCustomer {
+  id: string;
+  code: string;
+  name: string;
+  phone: string;
+  city: string;
+  creditLimitKes: number;
+  currentBalanceKes: number;
+  availableCreditKes: number;
+  overdueDays: number;
+  creditBlocked: boolean;
+  blockReason: string | null;
+}
+
+export interface ButcherySaleLineItem {
+  id: string;
+  productId: string;
+  productName: string;
+  sku: string;
+  category?: ButcheryLiveProduct['category'];
+  unit: ButcheryLiveProduct['unit'];
+  quantity: number;
+  weightKg: number;
+  unitPriceKes: number;
+  lineTotalKes: number;
+  unitCostKes?: number | null;
+  lineCostKes?: number | null;
+  scaleMeasured?: boolean;
+}
+
+export interface ButcherySaleRecord {
+  id: string;
+  receiptNumber: string;
+  clientReceiptId: string;
+  paymentMethod: ButcheryPaymentMethodApi;
+  cashKes: number;
+  mpesaKes: number;
+  creditKes: number;
+  totalKes: number;
+  estimatedCogsKes: number | null;
+  totalWeightKg: number;
+  customerId: string | null;
+  customerName: string | null;
+  mpesaReceiptCode: string | null;
+  mpesaPhone?: string | null;
+  syncState: 'SYNCED_LIVE' | 'SYNCED_OFFLINE';
+  soldByName: string;
+  soldAt: string;
+  notes?: string | null;
+  items: ButcherySaleLineItem[];
+}
+
+export interface ButcheryLossItem {
+  id: string;
+  lossCode: string;
+  productId: string;
+  productSku: string;
+  productName: string;
+  reason: ButcheryLossReasonApi;
+  quantity: number;
+  unit: ButcheryLiveProduct['unit'];
+  weightKg: number;
+  estimatedLossKes: number | null;
+  notes: string | null;
+  recordedByName: string;
+  recordedAt: string;
+}
+
+export interface ButcheryEodCountLineRecord {
+  id: string;
+  productId: string;
+  productName: string;
+  unit: ButcheryLiveProduct['unit'];
+  expectedQty: number;
+  physicalQty: number;
+  expectedWeightKg: number;
+  physicalWeightKg: number;
+  varianceWeightKg: number;
+  varianceValueKes: number | null;
+  notes?: string | null;
+}
+
+export interface ButcheryEodCountRecord {
+  id: string;
+  countCode: string;
+  countDateKey: string;
+  expectedTotalKg: number;
+  physicalTotalKg: number;
+  varianceTotalKg: number;
+  varianceValueKes: number | null;
+  reconciledStock: boolean;
+  notes?: string | null;
+  countedByName: string;
+  countedAt: string;
+  lines: ButcheryEodCountLineRecord[];
+}
+
+export interface ButcheryPosStateResponse {
+  branch: {
+    id: string;
+    code: string;
+    name: string;
+    retailStatus: RetailButcheryStatusApi;
+    scaleProtocol?: string;
+  };
+  stockByProduct: ButcheryProductStockSummary[];
+  batches: ButcheryStockBatchItem[];
+  incomingPlantTransfers: ButcheryIncomingTransfer[];
+  creditCustomers: ButcheryCreditCustomer[];
+  todaySummary: {
+    dateKey: string;
+    receiptsCount: number;
+    totalSalesKes: number;
+    cashKes: number;
+    mpesaKes: number;
+    creditKes: number;
+    totalWeightKg: number;
+    estimatedCogsKes: number | null;
+    lossesKg: number;
+    lossesValueKes: number | null;
+  };
+  recentSales: ButcherySaleRecord[];
+  recentLosses: ButcheryLossItem[];
+  recentEodCounts: ButcheryEodCountRecord[];
+}
+
+export interface CreateButcherySaleInput {
+  clientReceiptId: string;
+  branchId?: string;
+  paymentMethod: ButcheryPaymentMethodApi;
+  customerId?: string | null;
+  cashKes?: number;
+  mpesaKes?: number;
+  creditKes?: number;
+  mpesaReceiptCode?: string | null;
+  mpesaPhone?: string | null;
+  syncState?: 'SYNCED_LIVE' | 'SYNCED_OFFLINE';
+  offlineCreatedAt?: string | null;
+  notes?: string | null;
+  items: Array<{
+    productId: string;
+    quantity: number;
+    scaleMeasured?: boolean;
+  }>;
+}
+
+export interface ReceiveButcheryStockInput {
+  branchId?: string;
+  productId: string;
+  quantity: number;
+  sourceType?: 'central_plant_transfer' | 'local_poultry_delivery' | 'butchery_kitchen_pot' | 'direct_supplier';
+  expiryDays?: number;
+  unitCostPerKg?: number;
+  qualityGrade?: string;
+  notes?: string;
+}
+
+export interface RecordButcheryLossInput {
+  branchId?: string;
+  productId: string;
+  reason: ButcheryLossReasonApi;
+  quantity: number;
+  notes?: string;
+}
+
+export interface SubmitButcheryEodInput {
+  branchId?: string;
+  reconcileStock?: boolean;
+  notes?: string;
+  lines: Array<{
+    productId: string;
+    physicalQty: number;
+    notes?: string;
+  }>;
+}
+
+export type CarcassDestinationTypeApi = 'HOTEL_CLIENT' | 'GILGIL_MAIN_BUTCHERY';
+export type CarcassOrderStatusApi =
+  | 'REQUESTED'
+  | 'APPROVED'
+  | 'WEIGHED_DISPATCHED'
+  | 'DELIVERED'
+  | 'CANCELLED';
+
+export interface ButcheryCarcassProductOption {
+  id: string;
+  sku: string;
+  name: string;
+  category: string;
+  unitWeightKg: number;
+  hotelPricePerKgKes: number;
+  internalTransferPerKgKes: number;
+}
+
+export interface ButcheryCarcassOrderItem {
+  id: string;
+  orderCode: string;
+  destinationType: CarcassDestinationTypeApi;
+  status: CarcassOrderStatusApi;
+  customerId: string | null;
+  customerName: string | null;
+  carcassProductId: string;
+  carcassProductName: string;
+  carcassSku: string;
+  carcassCount: number;
+  estimatedWeightKg: number;
+  actualWeightKg: number | null;
+  pricePerKgKes: number;
+  estimatedTotalKes: number;
+  actualTotalKes: number | null;
+  paymentMethod: ButcheryPaymentMethodApi;
+  requestedDeliveryDate: string;
+  vehicleReg: string | null;
+  driverName: string | null;
+  notes: string | null;
+  rejectionReason: string | null;
+  requestedByName: string;
+  approvedByName: string | null;
+  dispatchedByName: string | null;
+  deliveredByName: string | null;
+  linkedDebtId: string | null;
+  linkedStockBatchId: string | null;
+  createdAt: string;
+}
+
+export interface ButcheryDebtItem {
+  id: string;
+  debtCode: string;
+  referenceCode: string;
+  description: string;
+  amountKes: number;
+  paidKes: number;
+  remainingKes: number;
+  dueDate: string;
+  status: string;
+  isSettled: boolean;
+  isOverdue: boolean;
+  daysPastDue: number;
+  recordedByName: string;
+  createdAt: string;
+  customer: {
+    id: string;
+    code: string;
+    name: string;
+    phone: string;
+    creditLimitKes: number;
+    currentBalanceKes: number;
+    overdueDays: number;
+  };
+}
+
+export interface ButcheryDebtPaymentItem {
+  id: string;
+  receiptNumber: string;
+  amountKes: number;
+  method: string;
+  referenceCode: string;
+  note: string | null;
+  recordedAt: string;
+  recordedByName: string;
+  customerName: string;
+  customerPhone: string;
+}
+
+export interface ButcheryOrdersDebtsResponse {
+  branch: { id: string; code: string; name: string };
+  canApproveOrders: boolean;
+  summary: {
+    openCarcassOrdersCount: number;
+    dispatchedCarcassOrdersCount: number;
+    openDebtsCount: number;
+    overdueDebtsCount: number;
+    totalReceivableKes: number;
+    collectedTodayKes: number;
+  };
+  carcassProducts: ButcheryCarcassProductOption[];
+  hotelCustomers: Array<{
+    id: string;
+    code: string;
+    name: string;
+    tier: string;
+    city: string;
+    phone: string;
+    creditLimitKes: number;
+    currentBalanceKes: number;
+    availableCreditKes: number;
+    overdueDays: number;
+  }>;
+  carcassOrders: ButcheryCarcassOrderItem[];
+  debts: ButcheryDebtItem[];
+  recentDebtPayments: ButcheryDebtPaymentItem[];
+}
+
+export interface CreateButcheryCarcassOrderInput {
+  branchId?: string;
+  destinationType: CarcassDestinationTypeApi;
+  customerId?: string | null;
+  carcassProductId: string;
+  carcassCount: number;
+  estimatedWeightKg: number;
+  customPricePerKgKes?: number;
+  paymentMethod?: 'CREDIT' | 'CASH' | 'MPESA';
+  requestedDeliveryDate: string;
+  notes?: string;
+}
+
+export interface TransitionButcheryCarcassOrderInput {
+  status: 'APPROVED' | 'WEIGHED_DISPATCHED' | 'DELIVERED' | 'CANCELLED';
+  actualWeightKg?: number;
+  vehicleReg?: string;
+  driverName?: string;
+  rejectionReason?: string;
+}
+
+export interface CollectButcheryDebtInput {
+  amountKes: number;
+  method: 'CASH' | 'MPESA' | 'BANK';
+  referenceCode?: string;
+  note?: string;
+}
+
+export interface CollectButcheryDebtResponse {
+  receiptNumber: string;
+  amountKes: number;
+  method: string;
+  referenceCode: string;
+  debtStatus: string;
+  remainingDebtKes: number;
+  customerBalanceKes: number;
+}
+
+export interface ButcheryAnalyticsProductRow {
+  productId: string;
+  sku: string;
+  name: string;
+  category: ButcheryLiveProduct['category'];
+  unit: string;
+  costingMethod: CutCostingMethodApi;
+  retailPriceKes: number;
+  qtySold: number;
+  weightKgSold: number;
+  revenueKes: number;
+  cogsKes: number | null;
+  grossProfitKes: number | null;
+  marginPct: number | null;
+  lossesKg: number;
+  lossesValueKes: number | null;
+  currentStockKg: number;
+  lastSoldAt: string | null;
+}
+
+export interface ButcheryCarcassCostTemplate {
+  carcassProductId: string;
+  carcassSku: string;
+  carcassName: string;
+  inputWeightKg: number;
+  purchaseCostPerKgKes: number;
+  totalCarcassCostKes: number;
+  trimWasteKg: number;
+  yieldPct: number;
+  totalProjectedRevenueKes: number;
+  projectedProfitKes: number;
+  projectedMarginPct: number;
+  cuts: Array<{
+    productId: string;
+    sku: string;
+    name: string;
+    yieldWeightKg: number;
+    retailPricePerKgKes: number;
+    salesValueKes: number;
+    salesSharePct: number;
+    allocatedCostPerKgKes: number;
+    allocatedTotalCostKes: number;
+    profitKes: number;
+    marginPct: number;
+  }>;
+}
+
+export interface ButcheryMpesaPromptRecord {
+  id: string;
+  branchId: string;
+  checkoutRequestId: string;
+  merchantRequestId: string;
+  phone254: string;
+  amountKes: number;
+  tillNumber: string;
+  storeNumber: string;
+  transactionType: string;
+  mpesaMode: string;
+  simulated: boolean;
+  status: 'PENDING' | 'CONFIRMED' | 'FAILED' | 'CANCELLED';
+  mpesaReceiptCode: string | null;
+  resultDesc: string | null;
+  customerMessage: string | null;
+  linkedSaleId: string | null;
+  requestedByName: string;
+  confirmedAt: string | null;
+  createdAt: string;
+}
+
+export interface ButcheryAnalyticsResponse {
+  branch: { id: string; code: string; name: string };
+  period: 'daily' | 'monthly';
+  canViewProfit: boolean;
+  pnlSummary: {
+    receiptsCount: number;
+    counterRevenueKes: number;
+    hotelCarcassRevenueKes: number;
+    totalRevenueKes: number;
+    totalWeightKgSold: number;
+    totalCogsKes: number | null;
+    lossesKg: number;
+    lossesValueKes: number | null;
+    eodVarianceKg: number;
+    eodVarianceKes: number | null;
+    grossProfitKes: number | null;
+    netButcheryProfitKes: number | null;
+    grossMarginPct: number | null;
+    netMarginPct: number | null;
+    paymentMix: {
+      cashKes: number;
+      mpesaKes: number;
+      creditKes: number;
+    };
+  };
+  trendSeries: Array<{
+    key: string;
+    label: string;
+    revenueKes: number;
+    profitKes: number | null;
+    weightKg: number;
+    receiptsCount: number;
+    lossesKg: number;
+  }>;
+  categoryBreakdown: Array<{
+    category: ButcheryLiveProduct['category'];
+    revenueKes: number;
+    weightKg: number;
+    unitsCount: number;
+    cogsKes: number | null;
+    grossProfitKes: number | null;
+    marginPct: number | null;
+  }>;
+  bestSellers: ButcheryAnalyticsProductRow[];
+  slowSellers: ButcheryAnalyticsProductRow[];
+  productPerformance: ButcheryAnalyticsProductRow[];
+  carcassCostingTemplates: ButcheryCarcassCostTemplate[];
+  recipeCostItems: Array<{
+    productId: string;
+    sku: string;
+    name: string;
+    unit: string;
+    retailPriceKes: number;
+    recipeCostKes: number;
+    profitPerUnitKes: number;
+    marginPct: number;
+  }>;
+}
+
+export interface CarcassCostPreviewInput {
+  inputWeightKg: number;
+  purchaseCostPerKgKes: number;
+  trimWasteKg: number;
+  cuts: Array<{
+    productId?: string;
+    name: string;
+    yieldWeightKg: number;
+    retailPricePerKgKes: number;
+  }>;
+}
+
+export interface CarcassCostPreviewResult {
+  inputWeightKg: number;
+  purchaseCostPerKgKes: number;
+  totalCarcassCostKes: number;
+  trimWasteKg: number;
+  totalOutputKg: number;
+  shrinkageLossKg: number;
+  yieldPct: number;
+  totalProjectedRevenueKes: number;
+  projectedProfitKes: number;
+  projectedMarginPct: number;
+  cuts: Array<{
+    name: string;
+    yieldWeightKg: number;
+    retailPricePerKgKes: number;
+    salesValueKes: number;
+    salesSharePct: number;
+    allocatedCostPerKgKes: number;
+    allocatedTotalCostKes: number;
+    profitKes: number;
+    marginPct: number;
+  }>;
+}
+
+export interface ButcheryMpesaPromptRecord {
+  id: string;
+  branchId: string;
+  checkoutRequestId: string;
+  merchantRequestId: string;
+  phone254: string;
+  amountKes: number;
+  tillNumber: string;
+  storeNumber: string;
+  transactionType: string;
+  mpesaMode: string;
+  simulated: boolean;
+  status: 'PENDING' | 'CONFIRMED' | 'FAILED' | 'CANCELLED';
+  mpesaReceiptCode: string | null;
+  resultDesc: string | null;
+  customerMessage: string | null;
+  linkedSaleId: string | null;
+  requestedByName: string;
+  confirmedAt: string | null;
+  createdAt: string;
+}
 

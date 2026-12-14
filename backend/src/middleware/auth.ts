@@ -40,6 +40,7 @@ const CSRF_EXEMPT_PATHS = new Set([
   '/api/payments/mpesa/callback',
   '/api/payments/mpesa/c2b-validation',
   '/api/payments/mpesa/c2b-confirmation',
+  '/api/butchery/mpesa/callback',
 ]);
 
 const UNSAFE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);

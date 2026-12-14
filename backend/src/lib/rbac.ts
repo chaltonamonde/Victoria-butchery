@@ -14,6 +14,8 @@ export interface RoleCapabilities {
   canManageStore: boolean;
   canReceiveSupplierStock: boolean;
   canManageProduction: boolean;
+  canOperateButcheryPos: boolean;
+  canManageButcherySetup: boolean;
 }
 
 export const ROLE_CAPABILITIES: Record<Role, RoleCapabilities> = {
@@ -31,6 +33,8 @@ export const ROLE_CAPABILITIES: Record<Role, RoleCapabilities> = {
     canManageStore: true,
     canReceiveSupplierStock: true,
     canManageProduction: true,
+    canOperateButcheryPos: true,
+    canManageButcherySetup: true,
   },
   OPS: {
     canViewCompanyProfit: false,
@@ -46,6 +50,8 @@ export const ROLE_CAPABILITIES: Record<Role, RoleCapabilities> = {
     canManageStore: true,
     canReceiveSupplierStock: true,
     canManageProduction: true,
+    canOperateButcheryPos: true,
+    canManageButcherySetup: true,
   },
   FINANCE: {
     canViewCompanyProfit: true,
@@ -61,6 +67,8 @@ export const ROLE_CAPABILITIES: Record<Role, RoleCapabilities> = {
     canManageStore: false,
     canReceiveSupplierStock: false,
     canManageProduction: false,
+    canOperateButcheryPos: true,
+    canManageButcherySetup: false,
   },
   PROCUREMENT: {
     canViewCompanyProfit: false,
@@ -76,6 +84,8 @@ export const ROLE_CAPABILITIES: Record<Role, RoleCapabilities> = {
     canManageStore: false,
     canReceiveSupplierStock: false,
     canManageProduction: false,
+    canOperateButcheryPos: false,
+    canManageButcherySetup: false,
   },
   CASHIER: {
     canViewCompanyProfit: false,
@@ -91,6 +101,8 @@ export const ROLE_CAPABILITIES: Record<Role, RoleCapabilities> = {
     canManageStore: false,
     canReceiveSupplierStock: false,
     canManageProduction: false,
+    canOperateButcheryPos: true,
+    canManageButcherySetup: false,
   },
   STORE: {
     canViewCompanyProfit: false,
@@ -106,6 +118,8 @@ export const ROLE_CAPABILITIES: Record<Role, RoleCapabilities> = {
     canManageStore: true,
     canReceiveSupplierStock: true,
     canManageProduction: false,
+    canOperateButcheryPos: false,
+    canManageButcherySetup: false,
   },
   PRODUCTION: {
     canViewCompanyProfit: false,
@@ -121,6 +135,25 @@ export const ROLE_CAPABILITIES: Record<Role, RoleCapabilities> = {
     canManageStore: false,
     canReceiveSupplierStock: false,
     canManageProduction: true,
+    canOperateButcheryPos: false,
+    canManageButcherySetup: false,
+  },
+  BUTCHERY_SALESPERSON: {
+    canViewCompanyProfit: false,
+    canEditFinance: false,
+    canEditStockAndOrders: false,
+    canEditPurchases: false,
+    canApprovePOOver250k: false,
+    canApproveLpoAndPayment: false,
+    canApproveCreditOverride: false,
+    canApproveWastageOver15kg: false,
+    canManageUsers: false,
+    canRecordPayments: false,
+    canManageStore: false,
+    canReceiveSupplierStock: false,
+    canManageProduction: false,
+    canOperateButcheryPos: true,
+    canManageButcherySetup: false,
   },
 };
 

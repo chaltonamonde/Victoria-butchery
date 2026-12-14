@@ -1,4 +1,12 @@
-export type RoleId = 'admin' | 'ops' | 'finance' | 'procurement' | 'cashier' | 'store' | 'production';
+export type RoleId =
+  | 'admin'
+  | 'ops'
+  | 'finance'
+  | 'procurement'
+  | 'cashier'
+  | 'store'
+  | 'production'
+  | 'butchery_salesperson';
 
 export type ModuleId =
   | 'dashboard'
@@ -9,15 +17,17 @@ export type ModuleId =
   | 'deliveries'
   | 'customers'
   | 'payments'
+  | 'butchery_hub'
+  | 'butchery_demo'
   | 'reports'
   | 'users'
   | 'audit';
 
 export type ThemeMode = 'dark' | 'light';
 
-export type ProductCategory = 'beef' | 'goat_lamb' | 'value_added';
+export type ProductCategory = 'beef' | 'goat_lamb' | 'value_added' | 'chicken' | 'soup' | 'other';
 
-export type SellingUnit = 'kg' | 'tray' | 'carton';
+export type SellingUnit = 'kg' | 'tray' | 'carton' | 'piece' | 'cup';
 
 export type CustomerTier =
   | 'internal_branch'
