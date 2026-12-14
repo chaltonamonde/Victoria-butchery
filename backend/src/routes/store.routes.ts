@@ -604,6 +604,15 @@ storeRouter.post(
             referenceId: created.id,
           });
 
+          await createRoleNotification(tx, {
+            targetRole: Role.BUTCHERY_SALESPERSON,
+            title: `Fresh Stock Delivered to ${branch.name}`,
+            message: `${input.quantityKg} kg of ${sourceBatch.product.name} (${destBatchCode}) arrived from Production.`,
+            module: 'butchery_hub',
+            referenceType: 'movement',
+            referenceId: created.id,
+          });
+
           await writeAuditLog(tx, {
             actorId: actor.sub,
             actorRole: actor.role,

@@ -15,6 +15,7 @@ enum Role {
   CASHIER
   STORE
   PRODUCTION
+  BUTCHERY_SALESPERSON
 }
 
 enum DocumentStatus {
@@ -44,12 +45,70 @@ enum ProductCategory {
   BEEF
   GOAT_LAMB
   VALUE_ADDED
+  CHICKEN
+  SOUP
+  OTHER
 }
 
 enum SellingUnit {
   KG
   TRAY
   CARTON
+  PIECE
+  CUP
+}
+
+enum RetailButcheryStatus {
+  ACTIVE
+  COMING_SOON
+  PAUSED
+  PLANT_ONLY
+}
+
+enum CutCostingMethod {
+  SALES_VALUE_ALLOCATION
+  MANUAL_RECIPE
+  STANDARD_COST
+}
+
+enum ButcheryPaymentMethod {
+  CASH
+  MPESA
+  CREDIT
+  SPLIT
+}
+
+enum ButcheryLossReason {
+  TRIM_BONE
+  SHRINKAGE
+  SPOILAGE
+  SPILLAGE
+  OTHER
+}
+
+enum ButcherySaleSyncState {
+  SYNCED_LIVE
+  SYNCED_OFFLINE
+}
+
+enum ButcheryCarcassDestinationType {
+  HOTEL_CLIENT
+  GILGIL_MAIN_BUTCHERY
+}
+
+enum ButcheryCarcassOrderStatus {
+  REQUESTED
+  APPROVED
+  WEIGHED_DISPATCHED
+  DELIVERED
+  CANCELLED
+}
+
+enum ButcheryMpesaPromptStatus {
+  PENDING
+  CONFIRMED
+  FAILED
+  CANCELLED
 }
 
 enum TaxCategory {
@@ -155,6 +214,12 @@ model Branch {
   cashTransactions   CashTransaction[]
   clientDebts        ClientDebt[]
   butcheryDailySales ButcheryDailySale[]
+  butcheryConfig     ButcheryBranchConfig?
+  butcherySales      ButcherySale[]
+  butcheryLosses     ButcheryLossRecord[]
+  butcheryEodCounts  ButcheryEndOfDayCount[]
+  carcassOrders      ButcheryCarcassOrder[]
+  butcheryMpesaPrompts ButcheryMpesaPrompt[]
 }
 
 model StaffUser {
@@ -180,6 +245,7 @@ model StaffUser {
   sessions       AuthSession[]
   trustedDevices DeviceUserTrust[]
   requisitions   StockRequisition[]
+  butcherySales  ButcherySale[]
 }
 
 model ColdRoom {
@@ -229,6 +295,11 @@ model Product {
   processingInputs  ProcessingRun[]     @relation("RawInputProduct")
   processingOutputs ProcessingOutput[]
   wastages          WastageAdjustment[]
+  butcherySetting   ButcheryProductSetting?
+  butcherySaleItems ButcherySaleItem[]
+  butcheryLosses    ButcheryLossRecord[]
+  butcheryEodLines  ButcheryEndOfDayCountLine[]
+  carcassOrders     ButcheryCarcassOrder[]
 }
 
 model ProductTierPrice {
@@ -267,6 +338,7 @@ model StockBatch {
 
   processingRuns ProcessingRun[]
   wastages       WastageAdjustment[]
+  butcheryLosses ButcheryLossRecord[]
 
   @@index([productId, expiryDate])
   @@index([locationStage, remainingKg])
@@ -296,6 +368,8 @@ model Customer {
   dispatches        DeliveryDispatch[]
   orderGuideItems   CustomerOrderGuideItem[]
   clientDebts       ClientDebt[]
+  butcherySales     ButcherySale[]
+  carcassOrders     ButcheryCarcassOrder[]
 }
 
 model Order {
@@ -930,6 +1004,244 @@ model SupplierInvoice {
 
   @@index([poId, status, createdAt])
   @@index([supplierId, status, createdAt])
+}
+
+model ButcheryBranchConfig {
+  id                   String               @id @default(cuid())
+  branchId             String               @unique
+  retailStatus         RetailButcheryStatus @default(COMING_SOON)
+  isMainButchery       Boolean              @default(false)
+  mpesaMode            String               @default("SANDBOX")
+  mpesaTransactionType String               @default("CustomerBuyGoodsOnline")
+  mpesaTillNumber      String?
+  mpesaStoreNumber     String?
+  scaleProtocol        String               @default("MANUAL_ONLY")
+  allowOfflineSales    Boolean              @default(true)
+  notes                String?
+  createdAt            DateTime             @default(now())
+  updatedAt            DateTime             @updatedAt
+
+  branch               Branch               @relation(fields: [branchId], references: [id], onDelete: Cascade)
+
+  @@index([retailStatus, isMainButchery])
+}
+
+model ButcheryProductSetting {
+  id                     String           @id @default(cuid())
+  productId              String           @unique
+  availableInButchery    Boolean          @default(true)
+  retailPriceKes         Decimal          @db.Decimal(14, 2)
+  costingMethod          CutCostingMethod @default(SALES_VALUE_ALLOCATION)
+  manualRecipeCostKes    Decimal?         @db.Decimal(14, 2)
+  carcassSourceProductId String?
+  displayOrder           Int              @default(100)
+  quickSalePinned        Boolean          @default(false)
+  updatedByName          String?
+  createdAt              DateTime         @default(now())
+  updatedAt              DateTime         @updatedAt
+
+  product                Product          @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([availableInButchery, displayOrder])
+}
+
+model ButcherySale {
+  id               String                @id @default(cuid())
+  receiptNumber    String                @unique
+  clientReceiptId  String                @unique
+  branchId         String
+  soldById         String
+  soldByName       String
+  soldByRole       Role
+  customerId       String?
+  customerName     String?
+  paymentMethod    ButcheryPaymentMethod
+  cashKes          Decimal               @db.Decimal(14, 2) @default(0)
+  mpesaKes         Decimal               @db.Decimal(14, 2) @default(0)
+  creditKes        Decimal               @db.Decimal(14, 2) @default(0)
+  totalKes         Decimal               @db.Decimal(14, 2)
+  estimatedCogsKes Decimal               @db.Decimal(14, 2) @default(0)
+  totalWeightKg    Decimal               @db.Decimal(12, 3) @default(0)
+  mpesaReceiptCode String?
+  mpesaPhone       String?
+  syncState        ButcherySaleSyncState @default(SYNCED_LIVE)
+  offlineCreatedAt DateTime?
+  notes            String?
+  soldAt           DateTime              @default(now())
+  createdAt        DateTime              @default(now())
+
+  branch           Branch                @relation(fields: [branchId], references: [id])
+  soldBy           StaffUser             @relation(fields: [soldById], references: [id])
+  customer         Customer?             @relation(fields: [customerId], references: [id])
+  items            ButcherySaleItem[]
+
+  @@index([branchId, soldAt])
+  @@index([customerId, soldAt])
+  @@index([paymentMethod, soldAt])
+}
+
+model ButcherySaleItem {
+  id            String          @id @default(cuid())
+  saleId        String
+  productId     String
+  productName   String
+  sku           String
+  category      ProductCategory
+  unit          SellingUnit
+  quantity      Decimal         @db.Decimal(12, 3)
+  weightKg      Decimal         @db.Decimal(12, 3)
+  unitPriceKes  Decimal         @db.Decimal(14, 2)
+  lineTotalKes  Decimal         @db.Decimal(14, 2)
+  unitCostKes   Decimal         @db.Decimal(14, 2)
+  lineCostKes   Decimal         @db.Decimal(14, 2)
+  scaleMeasured Boolean         @default(false)
+  createdAt     DateTime        @default(now())
+
+  sale          ButcherySale    @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  product       Product         @relation(fields: [productId], references: [id])
+
+  @@index([saleId])
+  @@index([productId, createdAt])
+}
+
+model ButcheryLossRecord {
+  id               String             @id @default(cuid())
+  lossCode         String             @unique
+  branchId         String
+  productId        String
+  batchId          String?
+  reason           ButcheryLossReason
+  quantity         Decimal            @db.Decimal(12, 3)
+  unit             SellingUnit
+  weightKg         Decimal            @db.Decimal(12, 3)
+  estimatedLossKes Decimal            @db.Decimal(14, 2)
+  notes            String?
+  recordedById     String
+  recordedByName   String
+  recordedAt       DateTime           @default(now())
+  createdAt        DateTime           @default(now())
+
+  branch           Branch             @relation(fields: [branchId], references: [id])
+  product          Product            @relation(fields: [productId], references: [id])
+  batch            StockBatch?        @relation(fields: [batchId], references: [id])
+
+  @@index([branchId, recordedAt])
+  @@index([productId, recordedAt])
+}
+
+model ButcheryEndOfDayCount {
+  id               String                      @id @default(cuid())
+  countCode        String                      @unique
+  countDateKey     String
+  branchId         String
+  expectedTotalKg  Decimal                     @db.Decimal(12, 3)
+  physicalTotalKg  Decimal                     @db.Decimal(12, 3)
+  varianceTotalKg  Decimal                     @db.Decimal(12, 3)
+  varianceValueKes Decimal                     @db.Decimal(14, 2)
+  reconciledStock  Boolean                     @default(false)
+  notes            String?
+  countedById      String
+  countedByName    String
+  countedAt        DateTime                    @default(now())
+  createdAt        DateTime                    @default(now())
+
+  branch           Branch                      @relation(fields: [branchId], references: [id])
+  lines            ButcheryEndOfDayCountLine[]
+
+  @@index([branchId, countDateKey])
+}
+
+model ButcheryEndOfDayCountLine {
+  id               String                @id @default(cuid())
+  countId          String
+  productId        String
+  productName      String
+  unit             SellingUnit
+  expectedQty      Decimal               @db.Decimal(12, 3)
+  physicalQty      Decimal               @db.Decimal(12, 3)
+  expectedWeightKg Decimal               @db.Decimal(12, 3)
+  physicalWeightKg Decimal               @db.Decimal(12, 3)
+  varianceWeightKg Decimal               @db.Decimal(12, 3)
+  varianceValueKes Decimal               @db.Decimal(14, 2)
+  notes            String?
+
+  count            ButcheryEndOfDayCount @relation(fields: [countId], references: [id], onDelete: Cascade)
+  product          Product               @relation(fields: [productId], references: [id])
+
+  @@index([countId])
+}
+
+model ButcheryCarcassOrder {
+  id                    String                         @id @default(cuid())
+  orderCode             String                         @unique
+  destinationType       ButcheryCarcassDestinationType
+  status                ButcheryCarcassOrderStatus     @default(REQUESTED)
+  branchId              String
+  customerId            String?
+  customerName          String?
+  carcassProductId      String
+  carcassProductName    String
+  carcassSku            String
+  carcassCount          Int
+  estimatedWeightKg     Decimal                        @db.Decimal(12, 3)
+  actualWeightKg        Decimal?                       @db.Decimal(12, 3)
+  pricePerKgKes         Decimal                        @db.Decimal(14, 2)
+  estimatedTotalKes     Decimal                        @db.Decimal(14, 2)
+  actualTotalKes        Decimal?                       @db.Decimal(14, 2)
+  paymentMethod         ButcheryPaymentMethod          @default(CREDIT)
+  requestedDeliveryDate DateTime
+  vehicleReg            String?
+  driverName            String?
+  notes                 String?
+  rejectionReason       String?
+  requestedById         String
+  requestedByName       String
+  approvedByName        String?
+  approvedAt            DateTime?
+  dispatchedByName      String?
+  dispatchedAt          DateTime?
+  deliveredByName       String?
+  deliveredAt           DateTime?
+  linkedDebtId          String?
+  linkedStockBatchId    String?
+  createdAt             DateTime                       @default(now())
+  updatedAt             DateTime                       @updatedAt
+
+  branch                Branch                         @relation(fields: [branchId], references: [id])
+  customer              Customer?                      @relation(fields: [customerId], references: [id])
+  carcassProduct        Product                        @relation(fields: [carcassProductId], references: [id])
+
+  @@index([branchId, status, requestedDeliveryDate])
+  @@index([customerId, status])
+}
+
+model ButcheryMpesaPrompt {
+  id                String                    @id @default(cuid())
+  branchId          String
+  checkoutRequestId String                    @unique
+  merchantRequestId String
+  phone254          String
+  amountKes         Decimal                   @db.Decimal(14, 2)
+  tillNumber        String
+  storeNumber       String
+  transactionType   String                    @default("CustomerBuyGoodsOnline")
+  mpesaMode         String                    @default("SANDBOX")
+  simulated         Boolean                   @default(true)
+  status            ButcheryMpesaPromptStatus @default(PENDING)
+  mpesaReceiptCode  String?
+  resultDesc        String?
+  customerMessage   String?
+  linkedSaleId      String?
+  requestedById     String
+  requestedByName   String
+  confirmedAt       DateTime?
+  createdAt         DateTime                  @default(now())
+  updatedAt         DateTime                  @updatedAt
+
+  branch            Branch                    @relation(fields: [branchId], references: [id])
+
+  @@index([branchId, status, createdAt])
+  @@index([mpesaReceiptCode])
 }
 
 

@@ -151,6 +151,9 @@ const CATEGORY_DEFAULT_IMAGE: Record<ProductCategory, string> = {
   beef: '/images/beef-primal.jpg',
   goat_lamb: '/images/goat-lamb.jpg',
   value_added: '/images/value-added.jpg',
+  chicken: '/images/value-added.jpg',
+  soup: '/images/value-added.jpg',
+  other: '/images/beef-primal.jpg',
 };
 
 function mapTierPricesToApi(
@@ -357,7 +360,9 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       setRoleState(nextRole);
       const nextMeta = ROLE_DEFINITIONS[nextRole];
       setActiveModuleState((current) =>
-        nextMeta.allowedModules.includes(current) ? current : 'dashboard'
+        nextMeta.allowedModules.includes(current)
+          ? current
+          : (nextMeta.allowedModules[0] ?? 'dashboard')
       );
       window.setTimeout(() => {
         setIsSwitchingRole(false);
@@ -2441,7 +2446,9 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       lastActivityMsRef.current = Date.now();
       const allowed = ROLE_DEFINITIONS[mappedRole].allowedModules;
       setActiveModuleState((current) =>
-        options?.resetModule || !allowed.includes(current) ? 'dashboard' : current
+        options?.resetModule || !allowed.includes(current)
+          ? (allowed[0] ?? 'dashboard')
+          : current
       );
       return mappedRole;
     },

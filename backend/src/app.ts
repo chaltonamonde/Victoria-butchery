@@ -8,6 +8,7 @@ import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import { approvalsRouter } from './routes/approvals.routes.js';
 import { authRouter } from './routes/auth.routes.js';
 import { bootstrapRouter } from './routes/bootstrap.routes.js';
+import { butcheryRouter } from './routes/butchery.routes.js';
 import { catalogRouter } from './routes/catalog.routes.js';
 import { customersRouter } from './routes/customers.routes.js';
 import { deliveriesRouter } from './routes/deliveries.routes.js';
@@ -73,6 +74,7 @@ export function createApp() {
   app.use('/api/finance', financeRouter);
   app.use('/api/approvals', approvalsRouter);
   app.use('/api/reports', reportsRouter);
+  app.use('/api/butchery', butcheryRouter);
 
   app.use(notFoundHandler);
   app.use(errorHandler);

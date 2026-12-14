@@ -21,6 +21,7 @@ import {
   Server,
   ShoppingCart,
   Snowflake,
+  Store,
   Sun,
   Truck,
   Users,
@@ -117,6 +118,22 @@ const NAV_ITEMS: NavItem[] = [
     stepsHint: 'Always verify customer balance before loading · Use "Request M-Pesa" or "Quick Counter Sale" for walk-ins',
     nextAction: { label: 'Customer Credit', module: 'customers' },
     icon: CreditCard,
+  },
+  {
+    id: 'butchery_hub',
+    label: 'Gilgil Butchery',
+    shortHint: 'Live Counter & Setup',
+    summary: 'Live Gilgil Main Butchery Subsystem: counter catalog, Main Office price/user controls & retail rollout',
+    stepsHint: 'Gilgil Main Butchery is LIVE (Phase 1) · Main Office manages retail products, prices & salespersons here',
+    icon: Store,
+  },
+  {
+    id: 'butchery_demo',
+    label: 'Butchery Demo',
+    shortHint: 'Sample Preview',
+    summary: 'Interactive preview of the full Gilgil Main Butchery POS, Stock, Carcass Orders, Debts & P&L',
+    stepsHint: 'Sample demo workspace — test Salesperson vs Main Office views without affecting live data',
+    icon: Store,
   },
   {
     id: 'reports',
@@ -282,9 +299,8 @@ export function AppShell({ children }: { children: ReactNode }) {
                 }}
                 aria-current={isActive ? 'page' : undefined}
                 title={item.summary}
-                className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-2xl text-[13px] font-semibold transition-all duration-200 cursor-pointer border ${
-                  isActive ? 'vb-nav-active' : 'border-transparent hover:bg-[var(--vb-panel-hover)]'
-                }`}
+                className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-2xl text-[13px] font-semibold transition-all duration-200 cursor-pointer border ${isActive ? 'vb-nav-active' : 'border-transparent hover:bg-[var(--vb-panel-hover)]'
+                  }`}
                 style={{
                   color: isActive ? '#ffffff' : 'var(--vb-text)',
                 }}
@@ -518,11 +534,10 @@ export function AppShell({ children }: { children: ReactNode }) {
                 </div>
                 <p className="text-xs truncate" style={{ color: 'var(--vb-text-muted)' }}>
                   {activeModule === 'dashboard'
-                    ? `${
-                        pendingForRole > 0
-                          ? `${pendingForRole} approval(s) waiting for you`
-                          : 'No approvals waiting'
-                      } · ${activeDeliveriesCount} truck(s) on the road · ${roleMeta.branchName}`
+                    ? `${pendingForRole > 0
+                      ? `${pendingForRole} approval(s) waiting for you`
+                      : 'No approvals waiting'
+                    } · ${activeDeliveriesCount} truck(s) on the road · ${roleMeta.branchName}`
                     : activeNavMeta.summary}
                 </p>
               </div>

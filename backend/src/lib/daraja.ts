@@ -47,7 +47,8 @@ export function buildDarajaPassword(
   return Buffer.from(`${shortcode}${passkey}${timestamp}`).toString('base64');
 }
 
-function getDarajaBaseUrl(): string {
+function getDarajaBaseUrl(forceSandbox = false): string {
+  if (forceSandbox) return 'https://sandbox.safaricom.co.ke';
   return env.MPESA_ENV === 'production'
     ? 'https://api.safaricom.co.ke'
     : 'https://sandbox.safaricom.co.ke';
@@ -65,13 +66,23 @@ export async function initiateDarajaStkPush(params: {
   amountKes: number;
   accountReference: string;
   transactionDesc: string;
+  transactionTypeOverride?: 'CustomerPayBillOnline' | 'CustomerBuyGoodsOnline';
+  businessShortCodeOverride?: string;
+  partyBOverride?: string;
+  callbackUrlOverride?: string;
+  forceSandbox?: boolean;
 }): Promise<StkPushInitResult> {
   const hasLiveCreds =
     Boolean(env.MPESA_CONSUMER_KEY) &&
     Boolean(env.MPESA_CONSUMER_SECRET) &&
     Boolean(env.MPESA_PASSKEY);
 
-  if (!hasLiveCreds) {
+  // When forceSandbox is true and global env is configured for production, safely use simulator
+  // so live credentials are never sent against sandbox or accidentally run on production!
+  const shouldSimulate =
+    !hasLiveCreds || (Boolean(params.forceSandbox) && env.MPESA_ENV === 'production');
+
+  if (shouldSimulate) {
     if (!env.MPESA_SIMULATOR_ENABLED) {
       throw new AppError(
         503,
@@ -95,7 +106,7 @@ export async function initiateDarajaStkPush(params: {
     };
   }
 
-  const baseUrl = getDarajaBaseUrl();
+  const baseUrl = getDarajaBaseUrl(Boolean(params.forceSandbox));
   const basicAuth = Buffer.from(
     `${env.MPESA_CONSUMER_KEY}:${env.MPESA_CONSUMER_SECRET}`
   ).toString('base64');
@@ -115,10 +126,14 @@ export async function initiateDarajaStkPush(params: {
   }
 
   const timestamp = formatDarajaTimestamp();
-  const password = buildDarajaPassword(env.MPESA_SHORTCODE, env.MPESA_PASSKEY, timestamp);
+  const shortCode = params.businessShortCodeOverride || env.MPESA_SHORTCODE;
+  const partyB = params.partyBOverride || env.MPESA_PARTY_B || shortCode;
+  const txType = params.transactionTypeOverride || env.MPESA_TRANSACTION_TYPE;
+  const password = buildDarajaPassword(shortCode, env.MPESA_PASSKEY, timestamp);
+  const rawCallbackUrl = params.callbackUrlOverride || env.MPESA_CALLBACK_URL;
   const callbackUrl = env.MPESA_CALLBACK_TOKEN
-    ? `${env.MPESA_CALLBACK_URL}?token=${encodeURIComponent(env.MPESA_CALLBACK_TOKEN)}`
-    : env.MPESA_CALLBACK_URL;
+    ? `${rawCallbackUrl}?token=${encodeURIComponent(env.MPESA_CALLBACK_TOKEN)}`
+    : rawCallbackUrl;
 
   const stkRes = await fetch(`${baseUrl}/mpesa/stkpush/v1/processrequest`, {
     method: 'POST',
@@ -127,13 +142,13 @@ export async function initiateDarajaStkPush(params: {
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({
-      BusinessShortCode: env.MPESA_SHORTCODE,
+      BusinessShortCode: shortCode,
       Password: password,
       Timestamp: timestamp,
-      TransactionType: env.MPESA_TRANSACTION_TYPE,
+      TransactionType: txType,
       Amount: Math.max(1, Math.round(params.amountKes)),
       PartyA: params.phone254,
-      PartyB: env.MPESA_PARTY_B || env.MPESA_SHORTCODE,
+      PartyB: partyB,
       PhoneNumber: params.phone254,
       CallBackURL: callbackUrl,
       AccountReference: params.accountReference.slice(0, 12),
