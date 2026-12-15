@@ -13,6 +13,7 @@ import {
 } from '@prisma/client';
 import { Router } from 'express';
 import { z } from 'zod';
+import { env } from '../config/env.js';
 import { writeAuditLog } from '../lib/audit.js';
 import { createRoleNotification } from '../lib/notifications.js';
 import { prisma } from '../lib/prisma.js';
@@ -392,7 +393,8 @@ butcheryPosRouter.get(
           const limit = Number(c.creditLimitKes);
           const balance = Number(c.currentBalanceKes);
           const availableCreditKes = round2(Math.max(0, limit - balance));
-          const creditBlocked = c.overdueDays > 30 || availableCreditKes <= 0;
+          const isOverdueLock = balance > 0 && c.overdueDays > env.CREDIT_HARD_LOCK_OVERDUE_DAYS;
+          const creditBlocked = isOverdueLock || availableCreditKes <= 0;
           return {
             id: c.id,
             code: c.code,
@@ -404,12 +406,11 @@ butcheryPosRouter.get(
             availableCreditKes,
             overdueDays: c.overdueDays,
             creditBlocked,
-            blockReason:
-              c.overdueDays > 30
-                ? `Account overdue (${c.overdueDays}d) — Finance/Admin hold`
-                : availableCreditKes <= 0
-                  ? 'Credit limit fully utilized'
-                  : null,
+            blockReason: isOverdueLock
+              ? `Account overdue (${c.overdueDays}d) — Finance/Admin hold`
+              : availableCreditKes <= 0
+                ? 'Credit limit fully utilized'
+                : null,
           };
         }),
         todaySummary,
@@ -514,16 +515,49 @@ butcheryPosRouter.post(
         include: { items: true },
       });
       if (existingSale) {
+        if (actor.role === Role.BUTCHERY_SALESPERSON && existingSale.branchId !== actor.branchId) {
+          throw new AppError(403, 'BRANCH_MISMATCH', 'Receipt belongs to another branch.');
+        }
         res.status(200).json({
           duplicate: true,
           sale: {
-            ...existingSale,
+            id: existingSale.id,
+            receiptNumber: existingSale.receiptNumber,
+            clientReceiptId: existingSale.clientReceiptId,
+            branchId: existingSale.branchId,
+            soldByName: existingSale.soldByName,
+            customerId: existingSale.customerId,
+            customerName: existingSale.customerName,
+            paymentMethod: existingSale.paymentMethod,
             cashKes: Number(existingSale.cashKes),
             mpesaKes: Number(existingSale.mpesaKes),
             creditKes: Number(existingSale.creditKes),
             totalKes: Number(existingSale.totalKes),
             estimatedCogsKes: canViewCosts ? Number(existingSale.estimatedCogsKes) : null,
             totalWeightKg: Number(existingSale.totalWeightKg),
+            mpesaReceiptCode: existingSale.mpesaReceiptCode,
+            mpesaPhone: existingSale.mpesaPhone,
+            syncState: existingSale.syncState,
+            offlineCreatedAt: existingSale.offlineCreatedAt
+              ? existingSale.offlineCreatedAt.toISOString()
+              : null,
+            notes: existingSale.notes,
+            createdAt: existingSale.createdAt.toISOString(),
+            items: existingSale.items.map((it) => ({
+              id: it.id,
+              productId: it.productId,
+              productName: it.productName,
+              sku: it.sku,
+              category: it.category,
+              unit: it.unit,
+              quantity: Number(it.quantity),
+              weightKg: Number(it.weightKg),
+              unitPriceKes: Number(it.unitPriceKes),
+              lineTotalKes: Number(it.lineTotalKes),
+              unitCostKes: canViewCosts ? Number(it.unitCostKes) : null,
+              lineCostKes: canViewCosts ? Number(it.lineCostKes) : null,
+              scaleMeasured: it.scaleMeasured,
+            })),
           },
         });
         return;
@@ -651,11 +685,14 @@ butcheryPosRouter.post(
             'Selected customer is not approved for retail credit by Main Office.'
           );
         }
-        if (creditCustomer.overdueDays > 30) {
+        if (
+          Number(creditCustomer.currentBalanceKes) > 0 &&
+          creditCustomer.overdueDays > env.CREDIT_HARD_LOCK_OVERDUE_DAYS
+        ) {
           throw new AppError(
             400,
             'OVERDUE_CREDIT_HOLD',
-            `${creditCustomer.name} is ${creditCustomer.overdueDays} days overdue (>30d). Held for Finance/Admin clearance.`
+            `${creditCustomer.name} is ${creditCustomer.overdueDays} days overdue (>${env.CREDIT_HARD_LOCK_OVERDUE_DAYS}d). Held for Finance/Admin clearance.`
           );
         }
         const projected = round2(Number(creditCustomer.currentBalanceKes) + creditKes);
@@ -749,7 +786,7 @@ butcheryPosRouter.post(
             soldById: actor.sub,
             soldByName: actor.name,
             soldByRole: actor.role,
-            customerId: creditCustomer?.id ?? data.customerId ?? null,
+            customerId: creditCustomer?.id ?? null,
             customerName: creditCustomer?.name ?? null,
             paymentMethod: data.paymentMethod,
             cashKes,
@@ -1004,9 +1041,9 @@ butcheryPosRouter.post(
         const estimatedLossKes =
           product.butcherySetting?.costingMethod === CutCostingMethod.MANUAL_RECIPE
             ? round2(
-                Number(product.butcherySetting.manualRecipeCostKes ?? product.standardCostPerKg) *
-                  data.quantity
-              )
+              Number(product.butcherySetting.manualRecipeCostKes ?? product.standardCostPerKg) *
+              data.quantity
+            )
             : round2(costPerKg * weightKg);
 
         const created = await tx.butcheryLossRecord.create({
@@ -1141,17 +1178,17 @@ butcheryPosRouter.post(
           const avgCostPerKg =
             expectedWeightKg > 0
               ? round2(
-                  batches.reduce((s, b) => s + Number(b.remainingKg) * Number(b.unitCostPerKg), 0) /
-                    expectedWeightKg
-                )
+                batches.reduce((s, b) => s + Number(b.remainingKg) * Number(b.unitCostPerKg), 0) /
+                expectedWeightKg
+              )
               : Number(prod.standardCostPerKg);
 
           const varianceValueKes =
             prod.butcherySetting?.costingMethod === CutCostingMethod.MANUAL_RECIPE
               ? round2(
-                  (physicalQty - expectedQty) *
-                    Number(prod.butcherySetting.manualRecipeCostKes ?? prod.standardCostPerKg)
-                )
+                (physicalQty - expectedQty) *
+                Number(prod.butcherySetting.manualRecipeCostKes ?? prod.standardCostPerKg)
+              )
               : round2(varianceWeightKg * avgCostPerKg);
 
           if (data.reconcileStock && Math.abs(varianceWeightKg) >= 0.005) {
@@ -1165,9 +1202,10 @@ butcheryPosRouter.post(
               });
             } else if (chiller) {
               const now = new Date();
+              const uniqueAdjSuffix = `${String(Date.now()).slice(-5)}-${lineCreates.length + 1}-${Math.floor(Math.random() * 90 + 10)}`;
               await tx.stockBatch.create({
                 data: {
-                  batchCode: `${branch.code.split('-')[0]}-ADJ-${String(Date.now()).slice(-5)}`,
+                  batchCode: `${branch.code.split('-')[0]}-ADJ-${uniqueAdjSuffix}`,
                   productId: prod.id,
                   branchId: branch.id,
                   coldRoomId: chiller.id,

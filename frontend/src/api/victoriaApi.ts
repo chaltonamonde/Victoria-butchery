@@ -352,7 +352,7 @@ export function mapBootstrapResponse(raw: Record<string, any>): ApiBootstrapStat
     initialKg: Number(b.initialKg),
     remainingKg: Number(b.remainingKg),
     reservedKg: Number(b.reservedKg),
-    unitCostPerKg: Number(b.unitCostPerKg),
+    unitCostPerKg: Number(b.unitCostPerKg ?? 0),
     receivedDate: String(b.receivedDate).slice(0, 10),
     expiryDate: String(b.expiryDate).slice(0, 10),
     sourceType: b.sourceType === 'processing' ? 'processing' : 'grn',
@@ -2013,27 +2013,5 @@ export interface CarcassCostPreviewResult {
     profitKes: number;
     marginPct: number;
   }>;
-}
-
-export interface ButcheryMpesaPromptRecord {
-  id: string;
-  branchId: string;
-  checkoutRequestId: string;
-  merchantRequestId: string;
-  phone254: string;
-  amountKes: number;
-  tillNumber: string;
-  storeNumber: string;
-  transactionType: string;
-  mpesaMode: string;
-  simulated: boolean;
-  status: 'PENDING' | 'CONFIRMED' | 'FAILED' | 'CANCELLED';
-  mpesaReceiptCode: string | null;
-  resultDesc: string | null;
-  customerMessage: string | null;
-  linkedSaleId: string | null;
-  requestedByName: string;
-  confirmedAt: string | null;
-  createdAt: string;
 }
 

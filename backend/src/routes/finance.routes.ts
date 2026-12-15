@@ -767,6 +767,7 @@ financeRouter.get(
       };
 
       res.json({
+        customerId: customer.id,
         customer: {
           ...customer,
           creditLimitKes: Number(customer.creditLimitKes),

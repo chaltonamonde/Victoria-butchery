@@ -477,6 +477,7 @@ butcheryAnalyticsRouter.get(
               });
           const shareSum = weightShares.reduce((s, w) => s + w, 0);
 
+          let remainingUsableKg = usableKg;
           const drafts = linkedCuts.map((c, idx) => {
             const fallbackTier =
               c.tierPrices.find((t) => t.tier === CustomerTier.SMALL_BUTCHERY) ?? c.tierPrices[0];
@@ -485,7 +486,12 @@ butcheryAnalyticsRouter.get(
               : fallbackTier
                 ? Number(fallbackTier.priceKes)
                 : Number(c.standardCostPerKg) * 1.25;
-            const outKg = round3((usableKg * weightShares[idx]) / shareSum);
+            const rawOutKg =
+              idx === linkedCuts.length - 1
+                ? round3(Math.max(0.001, remainingUsableKg))
+                : round3((usableKg * weightShares[idx]) / shareSum);
+            const outKg = Math.min(rawOutKg, round3(Math.max(0.001, remainingUsableKg)));
+            remainingUsableKg = round3(Math.max(0, remainingUsableKg - outKg));
             return {
               productId: c.id,
               sku: c.sku,

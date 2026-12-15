@@ -1999,14 +1999,16 @@ export function RoleDashboard() {
                     Physical intake batches logged at cold-room dock
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setActiveModule('purchases')}
-                  className="text-xs font-semibold cursor-pointer hover:underline"
-                  style={{ color: 'var(--vb-accent-strong)' }}
-                >
-                  Open Sourcing
-                </button>
+                {roleMeta.allowedModules.includes('purchases') && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveModule('purchases')}
+                    className="text-xs font-semibold cursor-pointer hover:underline"
+                    style={{ color: 'var(--vb-accent-strong)' }}
+                  >
+                    Open Sourcing
+                  </button>
+                )}
               </div>
               <div className="space-y-2.5">
                 {purchaseOrders.slice(0, 4).map((po) => (

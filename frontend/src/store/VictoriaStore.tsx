@@ -2586,8 +2586,17 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       setIsSyncingApi(true);
       try {
         const res = await victoriaApi.unlockSession(method, credential);
-        const bootstrap = await victoriaApi.fetchBootstrap();
-        applyBootstrapState(bootstrap);
+        const mappedRole = mapServerRole(res.user.role);
+        if (!res.user.usingDefaultPassword) {
+          const [bootstrap, pnl] = await Promise.all([
+            victoriaApi.fetchBootstrap(),
+            ROLE_DEFINITIONS[mappedRole].canViewCompanyProfit
+              ? victoriaApi.fetchPnlSummary().catch(() => null)
+              : Promise.resolve(null),
+          ]);
+          applyBootstrapState(bootstrap);
+          setPnlSummary(pnl);
+        }
         setLiveUser(res.user);
         setAuthSession(res.session);
         setDeviceTrustMeta(res.trustMeta);
@@ -2670,6 +2679,15 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       setIsSyncingApi(true);
       try {
         const res = await victoriaApi.changeOwnPassword(currentPassword, newPassword);
+        const nextRole = res.user ? mapServerRole(res.user.role) : role;
+        const [fresh, freshPnl] = await Promise.all([
+          victoriaApi.fetchBootstrap(),
+          ROLE_DEFINITIONS[nextRole].canViewCompanyProfit
+            ? victoriaApi.fetchPnlSummary().catch(() => null)
+            : Promise.resolve(null),
+        ]);
+        applyBootstrapState(fresh);
+        if (freshPnl) setPnlSummary(freshPnl);
         setLiveUser((prev) =>
           res.user
             ? { ...res.user, usingDefaultPassword: false }
@@ -2677,8 +2695,6 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
               ? { ...prev, usingDefaultPassword: false }
               : prev
         );
-        const fresh = await victoriaApi.fetchBootstrap();
-        applyBootstrapState(fresh);
         pushToast({
           tone: 'success',
           title: 'Password Updated',
@@ -2688,7 +2704,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         setIsSyncingApi(false);
       }
     },
-    [applyBootstrapState, pushToast, sessionMode]
+    [applyBootstrapState, pushToast, role, sessionMode]
   );
 
   const resetUserPassword = useCallback(

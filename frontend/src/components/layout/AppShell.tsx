@@ -231,6 +231,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     if (role === 'procurement') return { label: 'Order Stock', module: 'purchases' };
     if (role === 'finance') return { label: 'View Reports', module: 'reports' };
     if (role === 'cashier') return { label: 'Quick Sale', module: 'payments' };
+    if (role === 'butchery_salesperson') return { label: 'Butchery POS', module: 'butchery_hub' };
     return { label: 'New Order', module: 'orders' };
   })();
 

@@ -60,6 +60,9 @@ export function LockScreenGate() {
         err instanceof ApiError &&
         (err.code === 'PIN_LOCKED_REQUIRE_PASSWORD' ||
           err.code === 'DAILY_PASSWORD_REQUIRED' ||
+          err.code === 'PIN_NOT_SET' ||
+          err.code === 'DEVICE_NOT_TRUSTED' ||
+          err.code === 'TOO_MANY_PIN_ATTEMPTS' ||
           err.code === 'PIN_NOT_AVAILABLE')
       ) {
         setPreferPassword(true);

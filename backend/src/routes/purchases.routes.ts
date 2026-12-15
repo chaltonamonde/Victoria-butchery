@@ -153,20 +153,20 @@ purchasesRouter.get(
   '/overview',
   requireRoles(Role.ADMIN, Role.OPS, Role.FINANCE, Role.PROCUREMENT, Role.STORE),
   async (req, res, next) => {
-  try {
-    const actor = req.user!;
-    const canSeeFinance = hasCapability(actor.role, 'canViewCompanyProfit');
-    const canSeeAccountCash = actor.role !== Role.STORE;
-    const [suppliers, purchaseOrders, grns, cashSummary, supplierInvoices] = await Promise.all([
-      prisma.supplier.findMany({ orderBy: { name: 'asc' } }),
-      prisma.purchaseOrder.findMany({
-        orderBy: { createdAt: 'desc' },
-        include: { items: true, supplier: true, destinationBranch: true },
-      }),
-      prisma.goodsReceivedNote.findMany({ orderBy: { receivedAt: 'desc' } }),
-      canSeeAccountCash ? getAccountCashSummary(prisma) : Promise.resolve(null),
-      canSeeAccountCash && typeof prisma.supplierInvoice?.findMany === 'function'
-        ? prisma.supplierInvoice.findMany({
+    try {
+      const actor = req.user!;
+      const canSeeFinance = hasCapability(actor.role, 'canViewCompanyProfit');
+      const canSeeAccountCash = actor.role !== Role.STORE;
+      const [suppliers, purchaseOrders, grns, cashSummary, supplierInvoices] = await Promise.all([
+        prisma.supplier.findMany({ orderBy: { name: 'asc' } }),
+        prisma.purchaseOrder.findMany({
+          orderBy: { createdAt: 'desc' },
+          include: { items: true, supplier: true, destinationBranch: true },
+        }),
+        prisma.goodsReceivedNote.findMany({ orderBy: { receivedAt: 'desc' } }),
+        canSeeAccountCash ? getAccountCashSummary(prisma) : Promise.resolve(null),
+        canSeeAccountCash && typeof prisma.supplierInvoice?.findMany === 'function'
+          ? prisma.supplierInvoice.findMany({
             orderBy: { createdAt: 'desc' },
             select: {
               id: true,
@@ -196,41 +196,41 @@ purchasesRouter.get(
               supplierId: true,
             },
           })
-        : Promise.resolve([]),
-    ]);
+          : Promise.resolve([]),
+      ]);
 
-    const sanitizedSuppliers = suppliers.map((s) => ({
-      ...s,
-      payableBalanceKes: canSeeFinance ? s.payableBalanceKes : 0,
-      kraPin: canSeeFinance ? s.kraPin : undefined,
-    }));
-    const sanitizedGrns = grns.map((g) => ({
-      ...g,
-      totalValueKes: canSeeFinance ? g.totalValueKes : 0,
-    }));
-    const sanitizedPos =
-      actor.role === Role.STORE
-        ? purchaseOrders
+      const sanitizedSuppliers = suppliers.map((s) => ({
+        ...s,
+        payableBalanceKes: canSeeFinance ? s.payableBalanceKes : 0,
+        kraPin: canSeeFinance ? s.kraPin : undefined,
+      }));
+      const sanitizedGrns = grns.map((g) => ({
+        ...g,
+        totalValueKes: canSeeFinance ? g.totalValueKes : 0,
+      }));
+      const sanitizedPos =
+        actor.role === Role.STORE
+          ? purchaseOrders
             .filter((p) => isPoApproved(p))
             .map((p) => ({
               ...p,
               totalKes: 0,
               items: p.items.map((i) => ({ ...i, unitCostPerKg: 0, lineTotalKes: 0 })),
             }))
-        : purchaseOrders;
+          : purchaseOrders;
 
-    res.json({
-      suppliers: sanitizedSuppliers,
-      purchaseOrders: sanitizedPos,
-      grns: sanitizedGrns,
-      cashAccounts: cashSummary?.accounts ?? [],
-      cashSummary,
-      supplierInvoices,
-    });
-  } catch (err) {
-    next(err);
-  }
-});
+      res.json({
+        suppliers: sanitizedSuppliers,
+        purchaseOrders: sanitizedPos,
+        grns: sanitizedGrns,
+        cashAccounts: cashSummary?.accounts ?? [],
+        cashSummary,
+        supplierInvoices,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
 
 purchasesRouter.post(
   '/orders',
@@ -381,14 +381,14 @@ purchasesRouter.patch(
 
         let itemsReplacement:
           | {
-              deleteMany: Record<string, never>;
-              create: {
-                productId: string;
-                orderedKg: number;
-                unitCostPerKg: number;
-                lineTotalKes: number;
-              }[];
-            }
+            deleteMany: Record<string, never>;
+            create: {
+              productId: string;
+              orderedKg: number;
+              unitCostPerKg: number;
+              lineTotalKes: number;
+            }[];
+          }
           | undefined;
 
         if (input.items) {
@@ -622,10 +622,10 @@ purchasesRouter.get(
       const responsePo =
         actor.role === Role.STORE
           ? {
-              ...po,
-              totalKes: 0,
-              items: po.items.map((i) => ({ ...i, unitCostPerKg: 0, lineTotalKes: 0 })),
-            }
+            ...po,
+            totalKes: 0,
+            items: po.items.map((i) => ({ ...i, unitCostPerKg: 0, lineTotalKes: 0 })),
+          }
           : po;
 
       res.json({ purchaseOrder: responsePo });
@@ -1167,178 +1167,6 @@ purchasesRouter.post(
       });
 
       res.json({ invoice: updated });
-    } catch (err) {
-      next(err);
-    }
-  }
-);
-
-purchasesRouter.post(
-  '/invoices/:id/pay',
-  requireRoles(Role.FINANCE, Role.ADMIN, Role.OPS),
-  validateBody(payInvoiceSchema),
-  async (req, res, next) => {
-    try {
-      const id = String(req.params.id);
-      const actor = req.user!;
-      const input = req.body as z.infer<typeof payInvoiceSchema>;
-
-      const updated = await prisma.$transaction(async (tx) => {
-        const existing = await tx.supplierInvoice.findUniqueOrThrow({
-          where: { id },
-          include: { po: true, supplier: true },
-        });
-        if (existing.paidAt || existing.status === DocumentStatus.COMPLETED) {
-          throw new AppError(
-            409,
-            'INVOICE_ALREADY_PAID',
-            `Invoice ${existing.voucherNumber} is already settled.`
-          );
-        }
-        if (existing.status !== DocumentStatus.APPROVED) {
-          throw new AppError(
-            409,
-            'INVOICE_NOT_APPROVED',
-            `Invoice ${existing.voucherNumber} must be APPROVED before disbursement.`
-          );
-        }
-
-        const account = await tx.cashAccount.findUnique({
-          where: { id: input.cashAccountId },
-        });
-        if (!account || !account.active) {
-          throw new AppError(404, 'CASH_ACCOUNT_NOT_FOUND', 'Select an active payment account.');
-        }
-
-        const amount = Number(existing.amountKes);
-        const currentCashBal = Number(account.balanceKes);
-        if (amount > currentCashBal + 0.01) {
-          throw new AppError(
-            409,
-            'INSUFFICIENT_ACCOUNT_CASH',
-            `${account.name} balance (KSh ${currentCashBal.toLocaleString()}) is below invoice amount (KSh ${amount.toLocaleString()}).`
-          );
-        }
-
-        const now = new Date();
-        const refCode = input.paymentReference.trim().toUpperCase();
-
-        await tx.cashAccount.update({
-          where: { id: account.id },
-          data: { balanceKes: Number((currentCashBal - amount).toFixed(2)) },
-        });
-
-        const oldSupBal = Number(existing.supplier.payableBalanceKes);
-        if (oldSupBal > 0) {
-          await tx.supplier.update({
-            where: { id: existing.supplierId },
-            data: { payableBalanceKes: Math.max(0, Number((oldSupBal - amount).toFixed(2))) },
-          });
-        }
-
-        const saved = await tx.supplierInvoice.update({
-          where: { id },
-          data: {
-            status: DocumentStatus.COMPLETED,
-            paidFromAccountId: account.id,
-            paidByName: actor.name,
-            paidAt: now,
-            paymentMethod: input.paymentMethod,
-            paymentReference: refCode,
-          },
-          select: {
-            id: true,
-            voucherNumber: true,
-            supplierInvoiceRef: true,
-            poId: true,
-            supplierId: true,
-            amountKes: true,
-            invoiceDate: true,
-            dueDate: true,
-            status: true,
-            notes: true,
-            rejectionReason: true,
-            fileName: true,
-            mimeType: true,
-            fileSizeBytes: true,
-            uploadedById: true,
-            uploadedByName: true,
-            submittedAt: true,
-            reviewedByName: true,
-            reviewedAt: true,
-            paidFromAccountId: true,
-            paidByName: true,
-            paidAt: true,
-            paymentMethod: true,
-            paymentReference: true,
-            createdAt: true,
-          },
-        });
-
-        if (typeof tx.cashTransaction?.create === 'function') {
-          const txCode = await nextCashTxCode(tx);
-          await tx.cashTransaction.create({
-            data: {
-              txCode,
-              direction: CashDirection.OUT,
-              category: 'SUPPLIER_PAYMENT',
-              status: DocumentStatus.COMPLETED,
-              amountKes: amount,
-              cashAccountId: account.id,
-              branchId: actor.branchId,
-              counterparty: existing.supplier.name,
-              referenceCode: refCode,
-              description: `Paid ${existing.supplier.name} (${saved.voucherNumber} / ${existing.po.poNumber})`,
-              submittedById: actor.sub,
-              submittedByName: actor.name,
-              submittedByRole: actor.role,
-              submittedAt: now,
-              reviewedByName: actor.name,
-              reviewedAt: now,
-            },
-          });
-        }
-
-        await tx.financialLedgerEntry.create({
-          data: {
-            entryType: LedgerEntryType.SUPPLIER_PAYMENT,
-            referenceCode: refCode,
-            amountKes: amount,
-            supplierId: existing.supplierId,
-            branchId: actor.branchId,
-            note:
-              input.note?.trim() ||
-              `Paid invoice ${saved.voucherNumber} (${existing.supplierInvoiceRef}) from ${account.code}`,
-          },
-        });
-
-        if (typeof tx.roleNotification?.create === 'function') {
-          await createRoleNotification(tx, {
-            targetRole: Role.PROCUREMENT,
-            title: `Supplier Paid: ${saved.voucherNumber}`,
-            message: `${actor.name} paid ${existing.supplier.name} KSh ${amount.toLocaleString()} from ${account.name} (Ref: ${refCode}).`,
-            module: 'purchases',
-            referenceType: 'supplier_invoice',
-            referenceId: saved.id,
-          });
-        }
-
-        const backupTag = actor.role !== Role.FINANCE ? ' [Backup Approver]' : '';
-        await writeAuditLog(tx, {
-          actorId: actor.sub,
-          actorRole: actor.role,
-          actorName: actor.name,
-          module: 'purchases',
-          action: 'SUPPLIER_INVOICE_PAID',
-          summary: `Disbursed KSh ${amount.toLocaleString()} for ${saved.voucherNumber} (${existing.supplier.name}) from ${account.code} (${refCode}) by ${actor.name}${backupTag}.`,
-          oldValue: `${account.name}: KSh ${currentCashBal.toLocaleString()}`,
-          newValue: `${account.name}: KSh ${(currentCashBal - amount).toLocaleString()}`,
-        });
-
-        return saved;
-      });
-
-      res.status(201).json({ invoice: updated });
     } catch (err) {
       next(err);
     }

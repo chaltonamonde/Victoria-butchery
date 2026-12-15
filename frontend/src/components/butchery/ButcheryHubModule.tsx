@@ -35,6 +35,7 @@ import { useVictoriaStore } from '../../store/storeContext';
 import { formatKes } from '../../utils/formatters';
 import { SCALE_PROTOCOL_OPTIONS } from '../../lib/digitalScale';
 import {
+  isLikelyNetworkDisconnectError,
   loadLatestOfflineSnapshot,
   saveBranchOfflineSnapshot,
 } from '../../lib/butcheryOfflineDb';
@@ -170,10 +171,11 @@ export function ButcheryHubModule() {
     }
     setError(null);
     try {
-      const [res, pos, od] = await Promise.all([
-        victoriaApi.fetchButcheryOverview(),
-        victoriaApi.fetchButcheryPosState(),
-        victoriaApi.fetchButcheryOrdersDebts(),
+      const res = await victoriaApi.fetchButcheryOverview();
+      const targetBranchId = res.actorScope.activeBranchId || undefined;
+      const [pos, od] = await Promise.all([
+        victoriaApi.fetchButcheryPosState(targetBranchId),
+        victoriaApi.fetchButcheryOrdersDebts(targetBranchId),
       ]);
       setData(res);
       setPosState(pos);
@@ -181,31 +183,37 @@ export function ButcheryHubModule() {
       await saveBranchOfflineSnapshot(pos.branch.id, res, pos);
       const activeBr = res.branches.find((b) => b.retailStatus === 'ACTIVE');
       if (activeBr) {
-        setSpBranchId((prev) => prev || activeBr.id);
+        setSpBranchId((prev) =>
+          res.branches.some((b) => b.id === prev && b.retailStatus === 'ACTIVE') ? prev : activeBr.id
+        );
       }
     } catch (err) {
-      const cached = await loadLatestOfflineSnapshot();
-      if (cached) {
-        setData(cached.overview);
-        setPosState(cached.posState);
-        setError(null);
-      } else {
-        setError(err instanceof Error ? err.message : 'Unable to load Gilgil Butchery data.');
+      if (isOffline || isLikelyNetworkDisconnectError(err)) {
+        const cached = await loadLatestOfflineSnapshot();
+        if (cached && cached.overview.actorScope.role === roleMeta.id.toUpperCase()) {
+          setData(cached.overview);
+          setPosState(cached.posState);
+          setError(null);
+          return;
+        }
       }
+      setError(err instanceof Error ? err.message : 'Unable to load Gilgil Butchery data.');
     } finally {
       setLoading(false);
     }
-  }, [sessionMode]);
+  }, [isOffline, roleMeta.id, sessionMode]);
 
   useEffect(() => {
     if (sessionMode !== 'live') return;
     let cancelled = false;
-    Promise.all([
-      victoriaApi.fetchButcheryOverview(),
-      victoriaApi.fetchButcheryPosState(),
-      victoriaApi.fetchButcheryOrdersDebts(),
-    ])
-      .then(([res, pos, od]) => {
+    victoriaApi
+      .fetchButcheryOverview()
+      .then(async (res) => {
+        const targetBranchId = res.actorScope.activeBranchId || undefined;
+        const [pos, od] = await Promise.all([
+          victoriaApi.fetchButcheryPosState(targetBranchId),
+          victoriaApi.fetchButcheryOrdersDebts(targetBranchId),
+        ]);
         if (cancelled) return;
         setData(res);
         setPosState(pos);
@@ -214,17 +222,23 @@ export function ButcheryHubModule() {
         void saveBranchOfflineSnapshot(pos.branch.id, res, pos);
         const activeBr = res.branches.find((b) => b.retailStatus === 'ACTIVE');
         if (activeBr) {
-          setSpBranchId((prev) => prev || activeBr.id);
+          setSpBranchId((prev) =>
+            res.branches.some((b) => b.id === prev && b.retailStatus === 'ACTIVE') ? prev : activeBr.id
+          );
         }
       })
       .catch(async (err) => {
         if (cancelled) return;
-        const cached = await loadLatestOfflineSnapshot();
-        if (cached && !cancelled) {
-          setData(cached.overview);
-          setPosState(cached.posState);
-          setError(null);
-        } else if (!cancelled) {
+        if (isOffline || isLikelyNetworkDisconnectError(err)) {
+          const cached = await loadLatestOfflineSnapshot();
+          if (cached && !cancelled && cached.overview.actorScope.role === roleMeta.id.toUpperCase()) {
+            setData(cached.overview);
+            setPosState(cached.posState);
+            setError(null);
+            return;
+          }
+        }
+        if (!cancelled) {
           setError(err instanceof Error ? err.message : 'Unable to load Gilgil Butchery data.');
         }
       })
@@ -234,7 +248,7 @@ export function ButcheryHubModule() {
     return () => {
       cancelled = true;
     };
-  }, [sessionMode]);
+  }, [isOffline, roleMeta.id, sessionMode]);
 
   const activeBranch: ButcheryLiveBranch | null = useMemo(() => {
     if (!data) return null;
@@ -557,11 +571,10 @@ export function ButcheryHubModule() {
           <button
             type="button"
             onClick={() => setSimulateOffline((v) => !v)}
-            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border cursor-pointer ${
-              isOffline
-                ? 'bg-amber-600/25 text-amber-200 border-amber-500/50'
-                : 'border-[var(--vb-line-strong)]'
-            }`}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border cursor-pointer ${isOffline
+              ? 'bg-amber-600/25 text-amber-200 border-amber-500/50'
+              : 'border-[var(--vb-line-strong)]'
+              }`}
             style={
               isOffline
                 ? undefined
@@ -621,11 +634,10 @@ export function ButcheryHubModule() {
           <button
             type="button"
             onClick={() => setTab('pos')}
-            className={`inline-flex items-center gap-2 px-4 py-2 rounded-2xl text-xs font-bold border cursor-pointer ${
-              tab === 'pos'
-                ? 'bg-rose-600 text-white border-rose-500'
-                : 'border-transparent hover:bg-[var(--vb-panel-hover)]'
-            }`}
+            className={`inline-flex items-center gap-2 px-4 py-2 rounded-2xl text-xs font-bold border cursor-pointer ${tab === 'pos'
+              ? 'bg-rose-600 text-white border-rose-500'
+              : 'border-transparent hover:bg-[var(--vb-panel-hover)]'
+              }`}
             style={tab === 'pos' ? undefined : { color: 'var(--vb-text)' }}
           >
             <ShoppingCart className="w-4 h-4" />
@@ -634,11 +646,10 @@ export function ButcheryHubModule() {
           <button
             type="button"
             onClick={() => setTab('stock')}
-            className={`inline-flex items-center gap-2 px-4 py-2 rounded-2xl text-xs font-bold border cursor-pointer ${
-              tab === 'stock'
-                ? 'bg-rose-600 text-white border-rose-500'
-                : 'border-transparent hover:bg-[var(--vb-panel-hover)]'
-            }`}
+            className={`inline-flex items-center gap-2 px-4 py-2 rounded-2xl text-xs font-bold border cursor-pointer ${tab === 'stock'
+              ? 'bg-rose-600 text-white border-rose-500'
+              : 'border-transparent hover:bg-[var(--vb-panel-hover)]'
+              }`}
             style={tab === 'stock' ? undefined : { color: 'var(--vb-text)' }}
           >
             <Boxes className="w-4 h-4" />
@@ -647,11 +658,10 @@ export function ButcheryHubModule() {
           <button
             type="button"
             onClick={() => setTab('orders_debts')}
-            className={`inline-flex items-center gap-2 px-4 py-2 rounded-2xl text-xs font-bold border cursor-pointer ${
-              tab === 'orders_debts'
-                ? 'bg-rose-600 text-white border-rose-500'
-                : 'border-transparent hover:bg-[var(--vb-panel-hover)]'
-            }`}
+            className={`inline-flex items-center gap-2 px-4 py-2 rounded-2xl text-xs font-bold border cursor-pointer ${tab === 'orders_debts'
+              ? 'bg-rose-600 text-white border-rose-500'
+              : 'border-transparent hover:bg-[var(--vb-panel-hover)]'
+              }`}
             style={tab === 'orders_debts' ? undefined : { color: 'var(--vb-text)' }}
           >
             <Truck className="w-4 h-4" />
@@ -660,11 +670,10 @@ export function ButcheryHubModule() {
           <button
             type="button"
             onClick={() => setTab('analytics')}
-            className={`inline-flex items-center gap-2 px-4 py-2 rounded-2xl text-xs font-bold border cursor-pointer ${
-              tab === 'analytics'
-                ? 'bg-rose-600 text-white border-rose-500'
-                : 'border-transparent hover:bg-[var(--vb-panel-hover)]'
-            }`}
+            className={`inline-flex items-center gap-2 px-4 py-2 rounded-2xl text-xs font-bold border cursor-pointer ${tab === 'analytics'
+              ? 'bg-rose-600 text-white border-rose-500'
+              : 'border-transparent hover:bg-[var(--vb-panel-hover)]'
+              }`}
             style={tab === 'analytics' ? undefined : { color: 'var(--vb-text)' }}
           >
             <BarChart3 className="w-4 h-4" />
@@ -673,11 +682,10 @@ export function ButcheryHubModule() {
           <button
             type="button"
             onClick={() => setTab('catalog')}
-            className={`inline-flex items-center gap-2 px-4 py-2 rounded-2xl text-xs font-bold border cursor-pointer ${
-              tab === 'catalog'
-                ? 'bg-rose-600 text-white border-rose-500'
-                : 'border-transparent hover:bg-[var(--vb-panel-hover)]'
-            }`}
+            className={`inline-flex items-center gap-2 px-4 py-2 rounded-2xl text-xs font-bold border cursor-pointer ${tab === 'catalog'
+              ? 'bg-rose-600 text-white border-rose-500'
+              : 'border-transparent hover:bg-[var(--vb-panel-hover)]'
+              }`}
             style={tab === 'catalog' ? undefined : { color: 'var(--vb-text)' }}
           >
             <Tag className="w-4 h-4" />
@@ -689,11 +697,10 @@ export function ButcheryHubModule() {
             <button
               type="button"
               onClick={() => setTab('branches')}
-              className={`inline-flex items-center gap-2 px-4 py-2 rounded-2xl text-xs font-bold border cursor-pointer ${
-                tab === 'branches'
-                  ? 'bg-rose-600 text-white border-rose-500'
-                  : 'border-transparent hover:bg-[var(--vb-panel-hover)]'
-              }`}
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-2xl text-xs font-bold border cursor-pointer ${tab === 'branches'
+                ? 'bg-rose-600 text-white border-rose-500'
+                : 'border-transparent hover:bg-[var(--vb-panel-hover)]'
+                }`}
               style={tab === 'branches' ? undefined : { color: 'var(--vb-text)' }}
             >
               <MapPin className="w-4 h-4" />
@@ -705,11 +712,10 @@ export function ButcheryHubModule() {
               <button
                 type="button"
                 onClick={() => setTab('salespersons')}
-                className={`inline-flex items-center gap-2 px-4 py-2 rounded-2xl text-xs font-bold border cursor-pointer ${
-                  tab === 'salespersons'
-                    ? 'bg-rose-600 text-white border-rose-500'
-                    : 'border-transparent hover:bg-[var(--vb-panel-hover)]'
-                }`}
+                className={`inline-flex items-center gap-2 px-4 py-2 rounded-2xl text-xs font-bold border cursor-pointer ${tab === 'salespersons'
+                  ? 'bg-rose-600 text-white border-rose-500'
+                  : 'border-transparent hover:bg-[var(--vb-panel-hover)]'
+                  }`}
                 style={tab === 'salespersons' ? undefined : { color: 'var(--vb-text)' }}
               >
                 <Users className="w-4 h-4" />
@@ -771,11 +777,10 @@ export function ButcheryHubModule() {
                   key={cat}
                   type="button"
                   onClick={() => setCategoryFilter(cat)}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold border cursor-pointer ${
-                    categoryFilter === cat
-                      ? 'bg-rose-600 text-white border-rose-500'
-                      : 'border-[var(--vb-line)]'
-                  }`}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold border cursor-pointer ${categoryFilter === cat
+                    ? 'bg-rose-600 text-white border-rose-500'
+                    : 'border-[var(--vb-line)]'
+                    }`}
                   style={
                     categoryFilter === cat
                       ? undefined
@@ -794,9 +799,8 @@ export function ButcheryHubModule() {
               return (
                 <div
                   key={p.id}
-                  className={`vb-card rounded-2xl p-4 border flex flex-col justify-between gap-3 ${
-                    !p.availableInButchery ? 'opacity-60' : ''
-                  }`}
+                  className={`vb-card rounded-2xl p-4 border flex flex-col justify-between gap-3 ${!p.availableInButchery ? 'opacity-60' : ''
+                    }`}
                   style={{ borderColor: 'var(--vb-line-strong)' }}
                 >
                   <div className="space-y-2">
@@ -1154,11 +1158,10 @@ export function ButcheryHubModule() {
                     </td>
                     <td className="py-3 pr-4">
                       <span
-                        className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold border ${
-                          sp.active
-                            ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
-                            : 'bg-rose-500/20 text-rose-300 border-rose-500/40'
-                        }`}
+                        className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold border ${sp.active
+                          ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                          : 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                          }`}
                       >
                         {sp.active ? 'ACTIVE' : 'PAUSED'}
                       </span>

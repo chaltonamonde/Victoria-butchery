@@ -273,9 +273,37 @@ const changePasswordSchema = z.object({
   newPassword: z.string().min(8, 'New password must be at least 8 characters'),
 });
 
-authRouter.get('/csrf', (req, res) => {
-  const csrfToken = ensurePreAuthCsrfCookie(req, res);
-  res.json({ csrfToken });
+authRouter.get('/csrf', async (req, res, next) => {
+  try {
+    const csrfToken = ensurePreAuthCsrfCookie(req, res);
+    // Keep server-stored session CSRF hash synced if an authenticated session lost its vb_csrf cookie
+    const rawSessionToken = req.cookies?.[env.COOKIE_NAME];
+    if (
+      typeof rawSessionToken === 'string' &&
+      rawSessionToken.length > 0 &&
+      typeof prisma.authSession?.findUnique === 'function' &&
+      typeof prisma.authSession?.update === 'function'
+    ) {
+      const activeSession = await prisma.authSession.findUnique({
+        where: { tokenHash: sha256Hex(rawSessionToken) },
+      });
+      const expectedHash = sha256Hex(csrfToken);
+      if (
+        activeSession &&
+        activeSession.revokedAt === null &&
+        activeSession.expiresAt > new Date() &&
+        activeSession.csrfSecretHash !== expectedHash
+      ) {
+        await prisma.authSession.update({
+          where: { id: activeSession.id },
+          data: { csrfSecretHash: expectedHash },
+        });
+      }
+    }
+    res.json({ csrfToken });
+  } catch (err) {
+    next(err);
+  }
 });
 
 authRouter.post('/login', validateBody(loginSchema), async (req, res, next) => {
@@ -526,10 +554,21 @@ authRouter.get('/me', requireAuthAllowLocked, async (req, res, next) => {
           })
         : null;
 
-    const csrfToken =
-      typeof req.cookies?.[CSRF_COOKIE_NAME] === 'string'
+    const existingCsrfCookie =
+      typeof req.cookies?.[CSRF_COOKIE_NAME] === 'string' && req.cookies[CSRF_COOKIE_NAME].length >= 16
         ? req.cookies[CSRF_COOKIE_NAME]
-        : ensurePreAuthCsrfCookie(req, res);
+        : null;
+    const csrfToken = existingCsrfCookie ?? ensurePreAuthCsrfCookie(req, res);
+    const csrfHash = sha256Hex(csrfToken);
+    if (
+      sessionCtx.csrfSecretHash !== csrfHash &&
+      typeof prisma.authSession?.update === 'function'
+    ) {
+      await prisma.authSession.update({
+        where: { id: sessionCtx.id },
+        data: { csrfSecretHash: csrfHash },
+      });
+    }
     const usingDefaultPassword = await isDefaultSeedPassword(user.passwordHash);
 
     res.json({
@@ -728,9 +767,11 @@ authRouter.post(
         return saved;
       });
 
+      const usingDefaultPassword = await isDefaultSeedPassword(user.passwordHash);
+
       res.json({
         ok: true,
-        user: serializeAuthUser(user),
+        user: serializeAuthUser(user, { usingDefaultPassword }),
         session: serializeSessionSummary(unlocked),
         trustMeta: buildDeviceTrustMeta(user, updatedTrust),
       });

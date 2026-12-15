@@ -130,62 +130,75 @@ export function ButcheryLivePosPanel({
     };
   }, [branchId]);
 
-  const syncPendingOfflineSales = useCallback(async () => {
-    if (isOffline || syncingQueue) return;
-    const queued = await listOfflineSales(branchId);
-    if (queued.length === 0) return;
+  const syncInFlightRef = useRef(false);
 
-    setSyncingQueue(true);
+  const syncPendingOfflineSales = useCallback(async () => {
+    if (isOffline || syncInFlightRef.current) return;
+    syncInFlightRef.current = true;
     let syncedCount = 0;
     let duplicateCount = 0;
     let failedCount = 0;
+    try {
+      const queued = await listOfflineSales(branchId);
+      if (queued.length === 0) return;
 
-    for (const entry of queued) {
-      await updateOfflineSaleStatus(entry.clientReceiptId, { status: 'SYNCING' });
-      try {
-        const res = await victoriaApi.createButcherySale({
-          ...entry.payload,
-          syncState: 'SYNCED_OFFLINE',
-          offlineCreatedAt: entry.queuedAt,
-        });
-        await removeOfflineSale(entry.clientReceiptId);
-        if (res.duplicate) {
-          duplicateCount += 1;
-        } else {
-          syncedCount += 1;
+      setSyncingQueue(true);
+
+      for (const entry of queued) {
+        await updateOfflineSaleStatus(entry.clientReceiptId, { status: 'SYNCING' });
+        try {
+          const res = await victoriaApi.createButcherySale({
+            ...entry.payload,
+            syncState: 'SYNCED_OFFLINE',
+            offlineCreatedAt: entry.queuedAt,
+          });
+          await removeOfflineSale(entry.clientReceiptId);
+          if (res.duplicate) {
+            duplicateCount += 1;
+          } else {
+            syncedCount += 1;
+          }
+        } catch (err) {
+          failedCount += 1;
+          await updateOfflineSaleStatus(entry.clientReceiptId, {
+            status: 'FAILED',
+            attempts: entry.attempts + 1,
+            lastError: err instanceof Error ? err.message : 'Sync failed',
+          });
         }
-      } catch (err) {
-        failedCount += 1;
-        await updateOfflineSaleStatus(entry.clientReceiptId, {
-          status: 'FAILED',
-          attempts: entry.attempts + 1,
-          lastError: err instanceof Error ? err.message : 'Sync failed',
+      }
+
+      const remaining = await listOfflineSales(branchId);
+      setOfflineQueue(remaining);
+
+      if (syncedCount > 0 || duplicateCount > 0) {
+        pushToast({
+          tone: 'success',
+          title: `Offline Sync Complete (${syncedCount} uploaded${duplicateCount > 0 ? `, ${duplicateCount} duplicate skipped` : ''})`,
+          description:
+            failedCount > 0
+              ? `${failedCount} receipt(s) still need review in the Offline Outbox.`
+              : 'All offline counter sales synced cleanly to Neon & Main Office with zero duplicates.',
+        });
+        await onSaleCompleted();
+      } else if (failedCount > 0) {
+        pushToast({
+          tone: 'warning',
+          title: `Offline sync paused (${failedCount} failed)`,
+          description: 'Open the Pending Offline Outbox to inspect, retry, or discard invalid receipts.',
         });
       }
-    }
-
-    const remaining = await listOfflineSales(branchId);
-    setOfflineQueue(remaining);
-    setSyncingQueue(false);
-
-    if (syncedCount > 0 || duplicateCount > 0) {
+    } catch (err) {
       pushToast({
-        tone: 'success',
-        title: `Offline Sync Complete (${syncedCount} uploaded${duplicateCount > 0 ? `, ${duplicateCount} duplicate skipped` : ''})`,
-        description:
-          failedCount > 0
-            ? `${failedCount} receipt(s) still need review in the Offline Outbox.`
-            : 'All offline counter sales synced cleanly to Neon & Main Office with zero duplicates.',
+        tone: 'danger',
+        title: 'Offline sync error',
+        description: err instanceof Error ? err.message : 'Unable to sync offline sales.',
       });
-      await onSaleCompleted();
-    } else if (failedCount > 0) {
-      pushToast({
-        tone: 'warning',
-        title: `Offline sync paused (${failedCount} failed)`,
-        description: 'Open the Pending Offline Outbox to inspect and retry once online.',
-      });
+    } finally {
+      syncInFlightRef.current = false;
+      setSyncingQueue(false);
     }
-  }, [branchId, isOffline, onSaleCompleted, pushToast, syncingQueue]);
+  }, [branchId, isOffline, onSaleCompleted, pushToast]);
 
   // Auto-sync when connectivity returns (real online event or turning off Simulate Offline)
   useEffect(() => {
@@ -660,15 +673,29 @@ export function ButcheryLivePosPanel({
                       {q.lastError ? ` · Error: ${q.lastError}` : ''}
                     </div>
                   </div>
-                  <span
-                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                      q.status === 'FAILED'
-                        ? 'bg-rose-500/20 text-rose-300'
-                        : 'bg-amber-500/20 text-amber-300'
-                    }`}
-                  >
-                    {q.status}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                        q.status === 'FAILED'
+                          ? 'bg-rose-500/20 text-rose-300'
+                          : 'bg-amber-500/20 text-amber-300'
+                      }`}
+                    >
+                      {q.status}
+                    </span>
+                    {q.status === 'FAILED' && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await removeOfflineSale(q.clientReceiptId);
+                          setOfflineQueue(await listOfflineSales(branchId));
+                        }}
+                        className="px-2 py-0.5 rounded-lg text-[10px] font-bold border border-rose-500/40 text-rose-300 hover:bg-rose-500/15 cursor-pointer"
+                      >
+                        Discard
+                      </button>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>
@@ -1147,7 +1174,9 @@ export function ButcheryLivePosPanel({
                 <div className="text-[11px]" style={{ color: 'var(--vb-text-muted)' }}>
                   Till <strong>{mpesaPrompt.tillNumber}</strong> ({mpesaPrompt.mpesaMode}) ·{' '}
                   {mpesaPrompt.status === 'CONFIRMED'
-                    ? `Confirmed code ${mpesaPrompt.mpesaReceiptCode}`
+                    ? mpesaPrompt.mpesaReceiptCode
+                      ? `Confirmed code ${mpesaPrompt.mpesaReceiptCode}`
+                      : 'Confirmed (awaiting receipt code)'
                     : mpesaPrompt.resultDesc || mpesaPrompt.customerMessage}
                 </div>
               )}
@@ -1161,6 +1190,7 @@ export function ButcheryLivePosPanel({
                 <span style={{ color: 'var(--vb-text-muted)' }}>Cash KES</span>
                 <input
                   type="number"
+                  step="0.01"
                   min="0"
                   value={splitCash}
                   onChange={(e) => setSplitCash(e.target.value)}
@@ -1172,6 +1202,7 @@ export function ButcheryLivePosPanel({
                 <span style={{ color: 'var(--vb-text-muted)' }}>M-Pesa KES</span>
                 <input
                   type="number"
+                  step="0.01"
                   min="0"
                   value={splitMpesa}
                   onChange={(e) => setSplitMpesa(e.target.value)}
@@ -1183,6 +1214,7 @@ export function ButcheryLivePosPanel({
                 <span style={{ color: 'var(--vb-text-muted)' }}>Credit KES</span>
                 <input
                   type="number"
+                  step="0.01"
                   min="0"
                   value={splitCredit}
                   onChange={(e) => setSplitCredit(e.target.value)}

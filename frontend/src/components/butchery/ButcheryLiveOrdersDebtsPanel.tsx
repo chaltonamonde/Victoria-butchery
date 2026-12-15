@@ -318,9 +318,8 @@ export function ButcheryLiveOrdersDebtsPanel({ ordersDebts, branchId, onChanged 
         <div className="vb-card rounded-2xl p-3.5 border" style={{ borderColor: 'var(--vb-line)' }}>
           <div className="text-[11px]" style={{ color: 'var(--vb-text-soft)' }}>Overdue Accounts</div>
           <div
-            className={`text-lg font-extrabold mt-0.5 ${
-              (summary?.overdueDebtsCount ?? 0) > 0 ? 'text-rose-400' : 'text-emerald-400'
-            }`}
+            className={`text-lg font-extrabold mt-0.5 ${(summary?.overdueDebtsCount ?? 0) > 0 ? 'text-rose-400' : 'text-emerald-400'
+              }`}
           >
             {summary?.overdueDebtsCount ?? 0}
           </div>
@@ -345,11 +344,10 @@ export function ButcheryLiveOrdersDebtsPanel({ ordersDebts, branchId, onChanged 
         <button
           type="button"
           onClick={() => setSubTab('carcass')}
-          className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold border cursor-pointer ${
-            subTab === 'carcass'
-              ? 'bg-rose-600 text-white border-rose-500'
-              : 'border-[var(--vb-line-strong)]'
-          }`}
+          className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold border cursor-pointer ${subTab === 'carcass'
+            ? 'bg-rose-600 text-white border-rose-500'
+            : 'border-[var(--vb-line-strong)]'
+            }`}
           style={subTab === 'carcass' ? undefined : { color: 'var(--vb-text)', background: 'var(--vb-panel)' }}
         >
           <Truck className="w-4 h-4" />
@@ -358,11 +356,10 @@ export function ButcheryLiveOrdersDebtsPanel({ ordersDebts, branchId, onChanged 
         <button
           type="button"
           onClick={() => setSubTab('debts')}
-          className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold border cursor-pointer ${
-            subTab === 'debts'
-              ? 'bg-rose-600 text-white border-rose-500'
-              : 'border-[var(--vb-line-strong)]'
-          }`}
+          className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold border cursor-pointer ${subTab === 'debts'
+            ? 'bg-rose-600 text-white border-rose-500'
+            : 'border-[var(--vb-line-strong)]'
+            }`}
           style={subTab === 'debts' ? undefined : { color: 'var(--vb-text)', background: 'var(--vb-panel)' }}
         >
           <HandCoins className="w-4 h-4" />
@@ -387,11 +384,10 @@ export function ButcheryLiveOrdersDebtsPanel({ ordersDebts, branchId, onChanged 
               <button
                 type="button"
                 onClick={() => setDestType('HOTEL_CLIENT')}
-                className={`p-2.5 rounded-xl border text-left font-bold cursor-pointer flex items-center gap-2 ${
-                  destType === 'HOTEL_CLIENT'
-                    ? 'bg-rose-600 text-white border-rose-500'
-                    : 'border-[var(--vb-line-strong)]'
-                }`}
+                className={`p-2.5 rounded-xl border text-left font-bold cursor-pointer flex items-center gap-2 ${destType === 'HOTEL_CLIENT'
+                  ? 'bg-rose-600 text-white border-rose-500'
+                  : 'border-[var(--vb-line-strong)]'
+                  }`}
                 style={destType === 'HOTEL_CLIENT' ? undefined : { color: 'var(--vb-text)' }}
               >
                 <Building2 className="w-4 h-4 shrink-0" />
@@ -400,11 +396,10 @@ export function ButcheryLiveOrdersDebtsPanel({ ordersDebts, branchId, onChanged 
               <button
                 type="button"
                 onClick={() => setDestType('GILGIL_MAIN_BUTCHERY')}
-                className={`p-2.5 rounded-xl border text-left font-bold cursor-pointer flex items-center gap-2 ${
-                  destType === 'GILGIL_MAIN_BUTCHERY'
-                    ? 'bg-emerald-600 text-white border-emerald-500'
-                    : 'border-[var(--vb-line-strong)]'
-                }`}
+                className={`p-2.5 rounded-xl border text-left font-bold cursor-pointer flex items-center gap-2 ${destType === 'GILGIL_MAIN_BUTCHERY'
+                  ? 'bg-emerald-600 text-white border-emerald-500'
+                  : 'border-[var(--vb-line-strong)]'
+                  }`}
                 style={destType === 'GILGIL_MAIN_BUTCHERY' ? undefined : { color: 'var(--vb-text)' }}
               >
                 <Store className="w-4 h-4 shrink-0" />
@@ -480,11 +475,11 @@ export function ButcheryLiveOrdersDebtsPanel({ ordersDebts, branchId, onChanged 
                 <span style={{ color: 'var(--vb-text-muted)' }}>Est. Weight (kg)</span>
                 <input
                   type="number"
-                  step="0.5"
-                  min="1"
-                  value={estWeightKg || (previewWeightKg > 0 ? String(previewWeightKg) : '')}
+                  step="any"
+                  min="0.1"
+                  value={estWeightKg}
+                  placeholder={previewWeightKg > 0 ? String(previewWeightKg) : 'e.g. 120'}
                   onChange={(e) => setEstWeightKg(e.target.value)}
-                  required
                   className="w-full px-3 py-2 rounded-xl border bg-transparent"
                   style={{ borderColor: 'var(--vb-line-strong)', color: 'var(--vb-text)' }}
                 />
@@ -573,11 +568,10 @@ export function ButcheryLiveOrdersDebtsPanel({ ordersDebts, branchId, onChanged 
                           {badge.label}
                         </span>
                         <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
-                            order.destinationType === 'HOTEL_CLIENT'
-                              ? 'bg-purple-500/15 text-purple-200 border-purple-500/35'
-                              : 'bg-emerald-500/15 text-emerald-200 border-emerald-500/35'
-                          }`}
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${order.destinationType === 'HOTEL_CLIENT'
+                            ? 'bg-purple-500/15 text-purple-200 border-purple-500/35'
+                            : 'bg-emerald-500/15 text-emerald-200 border-emerald-500/35'
+                            }`}
                         >
                           {order.destinationType === 'HOTEL_CLIENT' ? 'Hotel Order' : 'Gilgil Main Restock'}
                         </span>
@@ -712,11 +706,10 @@ export function ButcheryLiveOrdersDebtsPanel({ ordersDebts, branchId, onChanged 
                 <button
                   type="button"
                   onClick={() => setDebtFilter('OPEN')}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-bold border cursor-pointer ${
-                    debtFilter === 'OPEN'
-                      ? 'bg-rose-600 text-white border-rose-500'
-                      : 'border-[var(--vb-line)]'
-                  }`}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold border cursor-pointer ${debtFilter === 'OPEN'
+                    ? 'bg-rose-600 text-white border-rose-500'
+                    : 'border-[var(--vb-line)]'
+                    }`}
                   style={debtFilter === 'OPEN' ? undefined : { color: 'var(--vb-text-muted)' }}
                 >
                   Unpaid Only
@@ -724,11 +717,10 @@ export function ButcheryLiveOrdersDebtsPanel({ ordersDebts, branchId, onChanged 
                 <button
                   type="button"
                   onClick={() => setDebtFilter('ALL')}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-bold border cursor-pointer ${
-                    debtFilter === 'ALL'
-                      ? 'bg-rose-600 text-white border-rose-500'
-                      : 'border-[var(--vb-line)]'
-                  }`}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold border cursor-pointer ${debtFilter === 'ALL'
+                    ? 'bg-rose-600 text-white border-rose-500'
+                    : 'border-[var(--vb-line)]'
+                    }`}
                   style={debtFilter === 'ALL' ? undefined : { color: 'var(--vb-text-muted)' }}
                 >
                   All Debts ({ordersDebts?.debts.length ?? 0})
@@ -924,8 +916,8 @@ export function ButcheryLiveOrdersDebtsPanel({ ordersDebts, branchId, onChanged 
               <span style={{ color: 'var(--vb-text-muted)' }}>Actual Weighed Carcass Weight (kg)</span>
               <input
                 type="number"
-                step="0.1"
-                min="1"
+                step="any"
+                min="0.1"
                 value={actualWeightKg}
                 onChange={(e) => setActualWeightKg(e.target.value)}
                 required
@@ -1067,8 +1059,8 @@ export function ButcheryLiveOrdersDebtsPanel({ ordersDebts, branchId, onChanged 
                 <span style={{ color: 'var(--vb-text-muted)' }}>Amount Paid (KES)</span>
                 <input
                   type="number"
-                  step="1"
-                  min="1"
+                  step="0.01"
+                  min="0.01"
                   max={collectTarget.remainingKes}
                   value={payAmount}
                   onChange={(e) => setPayAmount(e.target.value)}

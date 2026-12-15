@@ -77,10 +77,18 @@ export async function initiateDarajaStkPush(params: {
     Boolean(env.MPESA_CONSUMER_SECRET) &&
     Boolean(env.MPESA_PASSKEY);
 
-  // When forceSandbox is true and global env is configured for production, safely use simulator
-  // so live credentials are never sent against sandbox or accidentally run on production!
+  const isUnsupportedSandboxBuyGoods =
+    Boolean(params.forceSandbox) &&
+    params.transactionTypeOverride === 'CustomerBuyGoodsOnline' &&
+    (!params.businessShortCodeOverride || params.businessShortCodeOverride === '174379') &&
+    env.MPESA_SIMULATOR_ENABLED;
+
+  // When forceSandbox is true and global env is configured for production (or sandbox BuyGoods
+  // targets Daraja's PayBill-only 174379 test shortcode), safely use simulator so checkout works cleanly.
   const shouldSimulate =
-    !hasLiveCreds || (Boolean(params.forceSandbox) && env.MPESA_ENV === 'production');
+    !hasLiveCreds ||
+    (Boolean(params.forceSandbox) && env.MPESA_ENV === 'production') ||
+    isUnsupportedSandboxBuyGoods;
 
   if (shouldSimulate) {
     if (!env.MPESA_SIMULATOR_ENABLED) {
@@ -120,7 +128,7 @@ export async function initiateDarajaStkPush(params: {
   if (!authRes.ok) {
     throw new AppError(502, 'DARAJA_AUTH_FAILED', 'Failed to obtain Safaricom Daraja OAuth token.');
   }
-  const authJson = (await authRes.json()) as { access_token?: string };
+  const authJson = (await authRes.json().catch(() => ({}))) as { access_token?: string };
   if (!authJson.access_token) {
     throw new AppError(502, 'DARAJA_AUTH_FAILED', 'Missing access_token in Daraja OAuth response.');
   }
@@ -132,7 +140,7 @@ export async function initiateDarajaStkPush(params: {
   const password = buildDarajaPassword(shortCode, env.MPESA_PASSKEY, timestamp);
   const rawCallbackUrl = params.callbackUrlOverride || env.MPESA_CALLBACK_URL;
   const callbackUrl = env.MPESA_CALLBACK_TOKEN
-    ? `${rawCallbackUrl}?token=${encodeURIComponent(env.MPESA_CALLBACK_TOKEN)}`
+    ? `${rawCallbackUrl}${rawCallbackUrl.includes('?') ? '&' : '?'}token=${encodeURIComponent(env.MPESA_CALLBACK_TOKEN)}`
     : rawCallbackUrl;
 
   const stkRes = await fetch(`${baseUrl}/mpesa/stkpush/v1/processrequest`, {
@@ -156,7 +164,7 @@ export async function initiateDarajaStkPush(params: {
     }),
   });
 
-  const stkBody = (await stkRes.json()) as {
+  const stkBody = (await stkRes.json().catch(() => ({}))) as {
     MerchantRequestID?: string;
     CheckoutRequestID?: string;
     CustomerMessage?: string;

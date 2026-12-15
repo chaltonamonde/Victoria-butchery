@@ -86,6 +86,15 @@ export function errorHandler(
       });
       return;
     }
+    if (code === 'P1001' || code === 'P1002' || code === 'P1017' || code === 'P2024') {
+      res.status(503).json({
+        error: {
+          code: 'DATABASE_UNAVAILABLE',
+          message: 'Database is waking up or reconnecting. Please retry in a moment.',
+        },
+      });
+      return;
+    }
   }
 
   if (env.NODE_ENV !== 'test') {

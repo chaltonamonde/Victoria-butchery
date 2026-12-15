@@ -118,7 +118,11 @@ butcheryMpesaCallbackRouter.post('/mpesa/callback', async (req, res, next) => {
       where: { checkoutRequestId: parsed.checkoutRequestId },
     });
 
-    if (existing && existing.status !== ButcheryMpesaPromptStatus.CONFIRMED) {
+    if (
+      existing &&
+      (existing.status !== ButcheryMpesaPromptStatus.CONFIRMED ||
+        (!existing.mpesaReceiptCode && parsed.resultCode === 0 && Boolean(parsed.mpesaReceiptNumber)))
+    ) {
       const succeeded = parsed.resultCode === 0;
       await prisma.butcheryMpesaPrompt.update({
         where: { id: existing.id },
@@ -130,7 +134,7 @@ butcheryMpesaCallbackRouter.post('/mpesa/callback', async (req, res, next) => {
             ? parsed.mpesaReceiptNumber || existing.mpesaReceiptCode
             : null,
           resultDesc: parsed.resultDesc,
-          confirmedAt: succeeded ? new Date() : null,
+          confirmedAt: succeeded ? existing.confirmedAt ?? new Date() : null,
         },
       });
     }
@@ -321,9 +325,9 @@ butcheryMpesaRouter.post(
 
       const receiptCode = data.succeed
         ? `SBX${Date.now().toString(36).slice(-5).toUpperCase()}${Math.random()
-            .toString(36)
-            .slice(2, 5)
-            .toUpperCase()}`
+          .toString(36)
+          .slice(2, 5)
+          .toUpperCase()}`
         : null;
 
       const updated = await prisma.$transaction(async (tx) => {

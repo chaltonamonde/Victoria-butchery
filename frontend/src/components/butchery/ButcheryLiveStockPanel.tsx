@@ -268,11 +268,10 @@ export function ButcheryLiveStockPanel({
         <button
           type="button"
           onClick={() => setSubTab('stock')}
-          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold border cursor-pointer ${
-            subTab === 'stock'
-              ? 'bg-rose-600 text-white border-rose-500'
-              : 'border-[var(--vb-line-strong)]'
-          }`}
+          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold border cursor-pointer ${subTab === 'stock'
+            ? 'bg-rose-600 text-white border-rose-500'
+            : 'border-[var(--vb-line-strong)]'
+            }`}
           style={subTab === 'stock' ? undefined : { color: 'var(--vb-text)', background: 'var(--vb-panel)' }}
         >
           <PackagePlus className="w-4 h-4" />
@@ -281,11 +280,10 @@ export function ButcheryLiveStockPanel({
         <button
           type="button"
           onClick={() => setSubTab('losses')}
-          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold border cursor-pointer ${
-            subTab === 'losses'
-              ? 'bg-rose-600 text-white border-rose-500'
-              : 'border-[var(--vb-line-strong)]'
-          }`}
+          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold border cursor-pointer ${subTab === 'losses'
+            ? 'bg-rose-600 text-white border-rose-500'
+            : 'border-[var(--vb-line-strong)]'
+            }`}
           style={subTab === 'losses' ? undefined : { color: 'var(--vb-text)', background: 'var(--vb-panel)' }}
         >
           <Scissors className="w-4 h-4" />
@@ -294,11 +292,10 @@ export function ButcheryLiveStockPanel({
         <button
           type="button"
           onClick={() => setSubTab('eod')}
-          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold border cursor-pointer ${
-            subTab === 'eod'
-              ? 'bg-rose-600 text-white border-rose-500'
-              : 'border-[var(--vb-line-strong)]'
-          }`}
+          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold border cursor-pointer ${subTab === 'eod'
+            ? 'bg-rose-600 text-white border-rose-500'
+            : 'border-[var(--vb-line-strong)]'
+            }`}
           style={subTab === 'eod' ? undefined : { color: 'var(--vb-text)', background: 'var(--vb-panel)' }}
         >
           <ClipboardCheck className="w-4 h-4" />
@@ -350,8 +347,8 @@ export function ButcheryLiveStockPanel({
                 </span>
                 <input
                   type="number"
-                  step={selectedReceiveProd?.unit === 'KG' ? '0.1' : '1'}
-                  min="0.1"
+                  step="any"
+                  min={selectedReceiveProd?.unit === 'KG' ? '0.01' : '1'}
                   value={rcvQty}
                   onChange={(e) => setRcvQty(e.target.value)}
                   placeholder="e.g. 25"
@@ -381,10 +378,10 @@ export function ButcheryLiveStockPanel({
                 onChange={(e) =>
                   setRcvSource(
                     e.target.value as
-                      | 'central_plant_transfer'
-                      | 'local_poultry_delivery'
-                      | 'butchery_kitchen_pot'
-                      | 'direct_supplier'
+                    | 'central_plant_transfer'
+                    | 'local_poultry_delivery'
+                    | 'butchery_kitchen_pot'
+                    | 'direct_supplier'
                   )
                 }
                 className="w-full px-3 py-2 rounded-xl border bg-[var(--vb-panel)]"
@@ -552,8 +549,8 @@ export function ButcheryLiveStockPanel({
               </span>
               <input
                 type="number"
-                step={selectedLossProd?.unit === 'KG' ? '0.05' : '1'}
-                min="0.05"
+                step="any"
+                min={selectedLossProd?.unit === 'KG' ? '0.01' : '1'}
                 value={lossQty}
                 onChange={(e) => setLossQty(e.target.value)}
                 placeholder="e.g. 0.4"
@@ -691,7 +688,7 @@ export function ButcheryLiveStockPanel({
                           <td className="py-2.5 pr-3 text-right">
                             <input
                               type="number"
-                              step={p.unit === 'KG' ? '0.05' : '1'}
+                              step="any"
                               min="0"
                               value={raw !== undefined ? raw : String(expectedQty)}
                               onChange={(e) =>
@@ -703,13 +700,12 @@ export function ButcheryLiveStockPanel({
                             <span style={{ color: 'var(--vb-text-soft)' }}>{UNIT_LABEL[p.unit]}</span>
                           </td>
                           <td
-                            className={`py-2.5 text-right font-bold ${
-                              Math.abs(diff) < 0.01
-                                ? 'text-emerald-400'
-                                : diff < 0
-                                  ? 'text-rose-400'
-                                  : 'text-amber-300'
-                            }`}
+                            className={`py-2.5 text-right font-bold ${Math.abs(diff) < 0.01
+                              ? 'text-emerald-400'
+                              : diff < 0
+                                ? 'text-rose-400'
+                                : 'text-amber-300'
+                              }`}
                           >
                             {Math.abs(diff) < 0.01
                               ? 'Matched'
@@ -768,13 +764,12 @@ export function ButcheryLiveStockPanel({
                   </div>
                   <div className="text-right">
                     <div
-                      className={`font-extrabold ${
-                        Math.abs(c.varianceTotalKg) < 0.05
-                          ? 'text-emerald-400'
-                          : c.varianceTotalKg < 0
-                            ? 'text-rose-400'
-                            : 'text-amber-300'
-                      }`}
+                      className={`font-extrabold ${Math.abs(c.varianceTotalKg) < 0.05
+                        ? 'text-emerald-400'
+                        : c.varianceTotalKg < 0
+                          ? 'text-rose-400'
+                          : 'text-amber-300'
+                        }`}
                     >
                       {Math.abs(c.varianceTotalKg) >= 1 && (
                         <AlertTriangle className="inline w-3.5 h-3.5 mr-1" />

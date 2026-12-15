@@ -111,17 +111,33 @@ export async function saveBranchOfflineSnapshot(
   }
 }
 
+function readFallbackSnapshot(branchId?: string): OfflineBranchSnapshot | null {
+  try {
+    if (branchId) {
+      const raw = window.localStorage.getItem(`${FALLBACK_SNAP_KEY}:${branchId}`);
+      return raw ? (JSON.parse(raw) as OfflineBranchSnapshot) : null;
+    }
+    const prefix = `${FALLBACK_SNAP_KEY}:`;
+    const rows: OfflineBranchSnapshot[] = [];
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const k = window.localStorage.key(i);
+      if (k && k.startsWith(prefix)) {
+        const raw = window.localStorage.getItem(k);
+        if (raw) rows.push(JSON.parse(raw) as OfflineBranchSnapshot);
+      }
+    }
+    rows.sort((a, b) => b.savedAt.localeCompare(a.savedAt));
+    return rows[0] ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export async function loadLatestOfflineSnapshot(
   branchId?: string
 ): Promise<OfflineBranchSnapshot | null> {
   if (!hasIndexedDb()) {
-    if (!branchId) return null;
-    try {
-      const raw = window.localStorage.getItem(`${FALLBACK_SNAP_KEY}:${branchId}`);
-      return raw ? (JSON.parse(raw) as OfflineBranchSnapshot) : null;
-    } catch {
-      return null;
-    }
+    return readFallbackSnapshot(branchId);
   }
 
   try {
@@ -144,9 +160,9 @@ export async function loadLatestOfflineSnapshot(
       }
     });
     db.close();
-    return result;
+    return result ?? readFallbackSnapshot(branchId);
   } catch {
-    return null;
+    return readFallbackSnapshot(branchId);
   }
 }
 

@@ -60,6 +60,7 @@ export function ButcheryLiveAnalyticsPanel({ branchId }: Props) {
   const [calcCuts, setCalcCuts] = useState<EditableCutRow[]>([]);
   const [calcPreview, setCalcPreview] = useState<CarcassCostPreviewResult | null>(null);
   const [calcRunning, setCalcRunning] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -68,6 +69,7 @@ export function ButcheryLiveAnalyticsPanel({ branchId }: Props) {
       .then((res) => {
         if (cancelled) return;
         setAnalytics(res);
+        setLoadError(null);
         if (res.carcassCostingTemplates.length > 0) {
           const tpl = res.carcassCostingTemplates[0];
           setSelectedTemplateIdx(0);
@@ -87,10 +89,12 @@ export function ButcheryLiveAnalyticsPanel({ branchId }: Props) {
       })
       .catch((err) => {
         if (cancelled) return;
+        const msg = err instanceof Error ? err.message : 'Request failed.';
+        setLoadError(msg);
         pushToast({
           tone: 'danger',
           title: 'Could not load analytics',
-          description: err instanceof Error ? err.message : 'Request failed.',
+          description: msg,
         });
       })
       .finally(() => {
@@ -204,8 +208,11 @@ export function ButcheryLiveAnalyticsPanel({ branchId }: Props) {
             <button
               type="button"
               onClick={() => {
-                setLoading(true);
-                setPeriod('daily');
+                if (period !== 'daily') {
+                  setLoadError(null);
+                  setLoading(true);
+                  setPeriod('daily');
+                }
               }}
               className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
                 period === 'daily' ? 'bg-rose-600 text-white' : ''
@@ -217,8 +224,11 @@ export function ButcheryLiveAnalyticsPanel({ branchId }: Props) {
             <button
               type="button"
               onClick={() => {
-                setLoading(true);
-                setPeriod('monthly');
+                if (period !== 'monthly') {
+                  setLoadError(null);
+                  setLoading(true);
+                  setPeriod('monthly');
+                }
               }}
               className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
                 period === 'monthly' ? 'bg-rose-600 text-white' : ''
@@ -231,6 +241,7 @@ export function ButcheryLiveAnalyticsPanel({ branchId }: Props) {
           <button
             type="button"
             onClick={() => {
+              setLoadError(null);
               setLoading(true);
               setRefreshNonce((n) => n + 1);
             }}
@@ -242,6 +253,29 @@ export function ButcheryLiveAnalyticsPanel({ branchId }: Props) {
           </button>
         </div>
       </div>
+
+      {/* Loading & Error states */}
+      {loading && !analytics && (
+        <div className="vb-card rounded-2xl p-6 border text-xs text-center" style={{ borderColor: 'var(--vb-line-strong)', color: 'var(--vb-text-muted)' }}>
+          Loading live butchery analytics...
+        </div>
+      )}
+      {!loading && loadError && !analytics && (
+        <div className="vb-card rounded-2xl p-5 border flex flex-wrap items-center justify-between gap-3 text-xs" style={{ borderColor: 'rgba(196, 22, 36, 0.35)', color: 'var(--vb-danger)' }}>
+          <span>Failed to load analytics: {loadError}</span>
+          <button
+            type="button"
+            onClick={() => {
+              setLoadError(null);
+              setLoading(true);
+              setRefreshNonce((n) => n + 1);
+            }}
+            className="px-3 py-1.5 rounded-xl font-bold bg-rose-600 text-white cursor-pointer"
+          >
+            Retry
+          </button>
+        </div>
+      )}
 
       {/* KPI Cards */}
       {pnl && (
@@ -660,7 +694,7 @@ export function ButcheryLiveAnalyticsPanel({ branchId }: Props) {
                   <span style={{ color: 'var(--vb-text-muted)' }}>Bone / Trim Waste (kg)</span>
                   <input
                     type="number"
-                    step="0.5"
+                    step="any"
                     min="0"
                     value={calcTrimKg}
                     onChange={(e) => setCalcTrimKg(e.target.value)}
@@ -692,8 +726,8 @@ export function ButcheryLiveAnalyticsPanel({ branchId }: Props) {
                       </span>
                       <input
                         type="number"
-                        step="0.5"
-                        min="0.1"
+                        step="any"
+                        min="0.01"
                         value={c.yieldWeightKg}
                         onChange={(e) =>
                           setCalcCuts((prev) =>

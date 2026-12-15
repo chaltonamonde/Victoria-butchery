@@ -3,6 +3,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { writeAuditLog } from '../lib/audit.js';
 import { prisma } from '../lib/prisma.js';
+import { getNairobiDateKey } from '../lib/sessions.js';
 import { nextExpenseCode } from '../lib/sequences.js';
 import { requireAuth, requireCapability, requireRoles } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
@@ -133,7 +134,7 @@ reportsRouter.get('/pnl', requireCapability('canViewCompanyProfit'), async (_req
         entry.cogsKes += cogs;
       }
 
-      const dKey = s.saleDate.toISOString().slice(0, 10);
+      const dKey = getNairobiDateKey(s.saleDate);
       const dayRow = touchDay(dKey);
       dayRow.dailySheetSalesKes += rev;
       dayRow.totalSalesKes += rev;

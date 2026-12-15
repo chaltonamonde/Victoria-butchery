@@ -113,7 +113,7 @@ butcheryOrdersDebtsRouter.get(
       const dateKey = getNairobiDateKey();
       const { start: dayStart, end: dayEnd } = getNairobiDayBounds(dateKey);
 
-      const [carcassProducts, customers, carcassOrders, debts, recentPayments] = await Promise.all([
+      const [carcassProducts, customers, carcassOrders, debts] = await Promise.all([
         prisma.product.findMany({
           where: { active: true, isRawInput: true },
           include: { tierPrices: true },
@@ -158,19 +158,24 @@ butcheryOrdersDebtsRouter.get(
           orderBy: [{ status: 'asc' }, { dueDate: 'asc' }],
           take: 80,
         }),
-        prisma.paymentRecord.findMany({
-          where: {
-            paymentType: 'debt_collection',
-            customer: { branchId: branch.id },
-          },
-          include: {
-            customer: { select: { id: true, code: true, name: true, phone: true } },
-            recordedBy: { select: { name: true } },
-          },
-          orderBy: { recordedAt: 'desc' },
-          take: 30,
-        }),
       ]);
+
+      const debtCustomerIds = Array.from(new Set(debts.map((d) => d.customerId)));
+      const recentPayments = await prisma.paymentRecord.findMany({
+        where: {
+          paymentType: 'debt_collection',
+          OR: [
+            { customer: { branchId: branch.id } },
+            ...(debtCustomerIds.length > 0 ? [{ customerId: { in: debtCustomerIds } }] : []),
+          ],
+        },
+        include: {
+          customer: { select: { id: true, code: true, name: true, phone: true } },
+          recordedBy: { select: { name: true } },
+        },
+        orderBy: { recordedAt: 'desc' },
+        take: 30,
+      });
 
       const nowMs = Date.now();
       const formattedDebts = debts.map((d) => {
@@ -440,7 +445,13 @@ butcheryOrdersDebtsRouter.post(
               data.destinationType === ButcheryCarcassDestinationType.GILGIL_MAIN_BUTCHERY
                 ? ButcheryPaymentMethod.CREDIT
                 : data.paymentMethod,
-            requestedDeliveryDate: new Date(data.requestedDeliveryDate),
+            requestedDeliveryDate: (() => {
+              const parsed = new Date(data.requestedDeliveryDate);
+              if (Number.isNaN(parsed.getTime())) {
+                throw new AppError(400, 'INVALID_DELIVERY_DATE', 'Enter a valid requested delivery date (YYYY-MM-DD).');
+              }
+              return parsed;
+            })(),
             notes: data.notes?.trim() || null,
             requestedById: actor.sub,
             requestedByName: actor.name,
