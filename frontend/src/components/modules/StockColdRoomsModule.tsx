@@ -155,6 +155,60 @@ export function StockColdRoomsModule() {
   // Store check-in storage location override per pending return
   const [returnColdRoomByMovId, setReturnColdRoomByMovId] = useState<Record<string, string>>({});
   const [actionBusyId, setActionBusyId] = useState<string | null>(null);
+  const [reqTabOverride, setReqTabOverride] = useState<'waiting' | 'approved' | 'history' | 'all' | null>(null);
+
+  const sortedStoreRequisitions = useMemo(() => {
+    const rank = (r: StockRequisition) => {
+      if (r.status === 'draft' && r.rejectionReason?.trim()) return 0;
+      if (r.status === 'pending') return 1;
+      if (r.status === 'draft') return 2;
+      if (r.status === 'approved') return 3;
+      if (r.status === 'rejected') return 4;
+      return 5;
+    };
+    return [...stockRequisitions].sort((a, b) => {
+      const diff = rank(a) - rank(b);
+      if (diff !== 0) return diff;
+      const ta = new Date(a.submittedAt ?? a.createdAt).getTime();
+      const tb = new Date(b.submittedAt ?? b.createdAt).getTime();
+      return tb - ta;
+    });
+  }, [stockRequisitions]);
+
+  const storeWaitingReqs = useMemo(
+    () =>
+      sortedStoreRequisitions.filter(
+        (r) => r.status === 'pending' || r.status === 'draft' || r.status === 'rejected'
+      ),
+    [sortedStoreRequisitions]
+  );
+  const storeApprovedReqs = useMemo(
+    () => sortedStoreRequisitions.filter((r) => r.status === 'approved'),
+    [sortedStoreRequisitions]
+  );
+  const storeCompletedReqs = useMemo(
+    () => sortedStoreRequisitions.filter((r) => r.status === 'completed'),
+    [sortedStoreRequisitions]
+  );
+  const activeStoreReqTab: 'waiting' | 'approved' | 'history' | 'all' =
+    reqTabOverride ??
+    (storeWaitingReqs.length > 0
+      ? 'waiting'
+      : storeApprovedReqs.length > 0
+        ? 'approved'
+        : 'all');
+  const visibleStoreRequisitions = useMemo(() => {
+    if (activeStoreReqTab === 'waiting') return storeWaitingReqs;
+    if (activeStoreReqTab === 'approved') return storeApprovedReqs;
+    if (activeStoreReqTab === 'history') return storeCompletedReqs;
+    return sortedStoreRequisitions;
+  }, [
+    activeStoreReqTab,
+    sortedStoreRequisitions,
+    storeApprovedReqs,
+    storeCompletedReqs,
+    storeWaitingReqs,
+  ]);
 
   const freeBatches = useMemo(
     () =>
@@ -1451,7 +1505,7 @@ export function StockColdRoomsModule() {
           )}
         </div>
 
-        {stockRequisitions.length === 0 ? (
+        {sortedStoreRequisitions.length === 0 ? (
           <EmptyState
             icon={ClipboardList}
             title="No Requests to Buy yet"
@@ -1459,7 +1513,65 @@ export function StockColdRoomsModule() {
           />
         ) : (
           <div className="space-y-3">
-            {stockRequisitions.map((req) => {
+            {/* Waiting-first tabs so pending & sent-back requests are always shown at the top */}
+            <div className="flex flex-wrap items-center gap-2">
+              {(
+                [
+                  { id: 'waiting', label: 'Waiting & Needs Fix', count: storeWaitingReqs.length },
+                  { id: 'approved', label: 'Approved', count: storeApprovedReqs.length },
+                  { id: 'history', label: 'Completed', count: storeCompletedReqs.length },
+                  { id: 'all', label: 'All', count: sortedStoreRequisitions.length },
+                ] as const
+              ).map((t) => {
+                const active = activeStoreReqTab === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setReqTabOverride(t.id)}
+                    className="px-3.5 py-1.5 rounded-full text-xs font-bold border inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                    style={{
+                      backgroundColor: active
+                        ? t.id === 'waiting' && t.count > 0
+                          ? 'var(--vb-accent)'
+                          : 'var(--vb-charcoal)'
+                        : 'var(--vb-panel-solid)',
+                      borderColor: active ? 'transparent' : 'var(--vb-line-strong)',
+                      color: active ? '#ffffff' : 'var(--vb-text)',
+                    }}
+                  >
+                    <span>{t.label}</span>
+                    <span
+                      className="px-1.5 py-0.5 rounded-full text-[10px] font-extrabold tabular-nums"
+                      style={{
+                        backgroundColor: active
+                          ? 'rgba(255,255,255,0.22)'
+                          : t.id === 'waiting' && t.count > 0
+                            ? 'var(--vb-accent-soft)'
+                            : 'var(--vb-bg-elevated)',
+                        color: active
+                          ? '#ffffff'
+                          : t.id === 'waiting' && t.count > 0
+                            ? 'var(--vb-accent-strong)'
+                            : 'var(--vb-text-muted)',
+                      }}
+                    >
+                      {t.count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {visibleStoreRequisitions.length === 0 ? (
+              <div
+                className="vb-card-solid rounded-xl p-4 text-sm text-center"
+                style={{ color: 'var(--vb-text-muted)' }}
+              >
+                No requests in this tab.
+              </div>
+            ) : (
+            visibleStoreRequisitions.map((req) => {
               const isSentBack = req.status === 'draft' && Boolean(req.rejectionReason?.trim());
               const isRejected = req.status === 'rejected';
               const isPending = req.status === 'pending';
@@ -1694,7 +1806,7 @@ export function StockColdRoomsModule() {
                   </div>
                 </div>
               );
-            })}
+            }))}
           </div>
         )}
       </section>

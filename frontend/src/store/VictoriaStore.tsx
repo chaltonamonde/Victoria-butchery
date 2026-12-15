@@ -23,7 +23,14 @@ import {
 } from '../api/victoriaApi';
 import { broadcastAuthEvent, subscribeAuthEvents } from '../lib/authChannel';
 import {
+  getNotificationSoundMuted,
+  playGentleNotificationChime,
+  registerAudioUnlockListeners,
+  setNotificationSoundMuted,
+} from '../lib/notificationSound';
+import {
   type AcknowledgeReadingInput,
+  type IncomingNotificationEvent,
   VictoriaStoreContext,
   type ActionResult,
   type AddCustomerInput,
@@ -172,6 +179,50 @@ function mapTierPricesToApi(
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+const ADMIN_SEEN_NOTIF_STORAGE_PREFIX = 'vb_admin_seen_notifs:';
+const NOTIFICATION_POLL_INTERVAL_MS = 15_000;
+
+function readAdminSeenNotifIds(userKey: string): Set<string> {
+  if (typeof window === 'undefined') return new Set();
+  try {
+    const raw = window.localStorage.getItem(`${ADMIN_SEEN_NOTIF_STORAGE_PREFIX}${userKey}`);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return new Set(parsed.filter((item): item is string => typeof item === 'string'));
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  return new Set();
+}
+
+function writeAdminSeenNotifIds(userKey: string, ids: Set<string>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const capped = Array.from(ids).slice(-250);
+    window.localStorage.setItem(
+      `${ADMIN_SEEN_NOTIF_STORAGE_PREFIX}${userKey}`,
+      JSON.stringify(capped)
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function applyAdminSeenOverlay(
+  list: RoleNotification[],
+  currentRole: RoleId,
+  userKey: string
+): RoleNotification[] {
+  if (currentRole !== 'admin') return list;
+  const seen = readAdminSeenNotifIds(userKey);
+  if (seen.size === 0) return list;
+  return list.map((n) =>
+    n.targetRole !== 'admin' && !n.isRead && seen.has(n.id) ? { ...n, isRead: true } : n
+  );
+}
+
 export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
   const [sessionMode, setSessionMode] = useState<'demo' | 'live'>('demo');
   const [isAuthChecking, setIsAuthChecking] = useState(true);
@@ -263,6 +314,12 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
   const [notifications, setNotifications] = useState<RoleNotification[]>(
     IS_DEMO_MODE_ALLOWED ? INITIAL_ROLE_NOTIFICATIONS : []
   );
+  const [latestIncomingNotification, setLatestIncomingNotification] =
+    useState<IncomingNotificationEvent | null>(null);
+  const [soundMutedByUser, setSoundMutedByUser] = useState<Record<string, boolean>>({});
+  const seenNotifIdsRef = useRef<Set<string>>(new Set());
+  const hasSeededNotifsRef = useRef(false);
+  const notifUserKeyRef = useRef<string>('');
   const [cashAccounts, setCashAccounts] = useState<CashAccount[]>(
     IS_DEMO_MODE_ALLOWED ? INITIAL_CASH_ACCOUNTS : []
   );
@@ -318,41 +375,100 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const roleMeta = ROLE_DEFINITIONS[role];
+  const activeUserKey = liveUser?.id ?? `demo:${role}`;
+  const notificationSoundMuted =
+    soundMutedByUser[activeUserKey] ?? getNotificationSoundMuted(activeUserKey);
 
-  const applyBootstrapState = useCallback((data: ApiBootstrapState) => {
-    setBranches(data.branches);
-    setColdRooms(data.coldRooms);
-    setProducts(data.products);
-    setStockBatches(data.stockBatches);
-    setCustomers(data.customers);
-    setOrders(data.orders);
-    setProcessingRuns(data.processingRuns);
-    setSuppliers(data.suppliers);
-    setPurchaseOrders(data.purchaseOrders);
-    setGrns(data.grns);
-    setWastageAdjustments(data.wastageAdjustments);
-    setDeliveries(data.deliveries);
-    setPayments(data.payments);
-    setMpesaRequests(data.mpesaRequests);
-    setMpesaC2bInbox(data.mpesaC2bInbox);
-    setExpenses(data.expenses);
-    setStaffUsers(data.staffUsers);
-    setApprovals(data.approvals);
-    setAuditLog(data.auditLog);
-    setOrderGuideItems(data.orderGuideItems);
-    setColdRoomReadings(data.coldRoomReadings);
-    setStockRequisitions(data.stockRequisitions ?? []);
-    setStoreMovements(data.storeMovements ?? []);
-    setNotifications(data.notifications ?? []);
-    setCashAccounts(data.cashAccounts ?? []);
-    setCashSummaryServer(data.cashSummary ?? null);
-    setSupplierInvoices(data.supplierInvoices ?? []);
-    setCashTransactions(data.cashTransactions ?? []);
-    setClientDebts(data.clientDebts ?? []);
-    setButcheryDailySales(data.butcheryDailySales ?? []);
-    setTodayHandover(data.todayHandover ?? null);
-    setTeamHandoversToday(data.teamHandoversToday ?? []);
+  const activeRoleRef = useRef<RoleId>(role);
+  const activeUserKeyRef = useRef<string>(activeUserKey);
+  const soundMutedRef = useRef<boolean>(notificationSoundMuted);
+
+  useEffect(() => {
+    activeRoleRef.current = role;
+    activeUserKeyRef.current = activeUserKey;
+  }, [activeUserKey, role]);
+
+  useEffect(() => {
+    soundMutedRef.current = notificationSoundMuted;
+  }, [notificationSoundMuted]);
+
+  useEffect(() => registerAudioUnlockListeners(), []);
+
+  const dismissIncomingNotification = useCallback(() => {
+    setLatestIncomingNotification(null);
   }, []);
+
+  const toggleNotificationSound = useCallback(() => {
+    const nextMuted = !notificationSoundMuted;
+    setNotificationSoundMuted(activeUserKey, nextMuted);
+    setSoundMutedByUser((prev) => ({ ...prev, [activeUserKey]: nextMuted }));
+    if (!nextMuted) {
+      playGentleNotificationChime(true);
+    }
+  }, [activeUserKey, notificationSoundMuted]);
+
+  const applyBootstrapState = useCallback(
+    (
+      data: ApiBootstrapState,
+      context?: { role?: RoleId; userKey?: string; seedNotifications?: boolean }
+    ) => {
+      const effectiveRole = context?.role ?? activeRoleRef.current;
+      const effectiveUserKey = context?.userKey ?? activeUserKeyRef.current;
+      const mergedNotifications = applyAdminSeenOverlay(
+        data.notifications ?? [],
+        effectiveRole,
+        effectiveUserKey
+      );
+
+      if (
+        context?.seedNotifications ||
+        !hasSeededNotifsRef.current ||
+        notifUserKeyRef.current !== effectiveUserKey
+      ) {
+        seenNotifIdsRef.current = new Set(mergedNotifications.map((n) => n.id));
+        hasSeededNotifsRef.current = true;
+        notifUserKeyRef.current = effectiveUserKey;
+      } else {
+        for (const n of mergedNotifications) {
+          seenNotifIdsRef.current.add(n.id);
+        }
+      }
+
+      setBranches(data.branches);
+      setColdRooms(data.coldRooms);
+      setProducts(data.products);
+      setStockBatches(data.stockBatches);
+      setCustomers(data.customers);
+      setOrders(data.orders);
+      setProcessingRuns(data.processingRuns);
+      setSuppliers(data.suppliers);
+      setPurchaseOrders(data.purchaseOrders);
+      setGrns(data.grns);
+      setWastageAdjustments(data.wastageAdjustments);
+      setDeliveries(data.deliveries);
+      setPayments(data.payments);
+      setMpesaRequests(data.mpesaRequests);
+      setMpesaC2bInbox(data.mpesaC2bInbox);
+      setExpenses(data.expenses);
+      setStaffUsers(data.staffUsers);
+      setApprovals(data.approvals);
+      setAuditLog(data.auditLog);
+      setOrderGuideItems(data.orderGuideItems);
+      setColdRoomReadings(data.coldRoomReadings);
+      setStockRequisitions(data.stockRequisitions ?? []);
+      setStoreMovements(data.storeMovements ?? []);
+      setNotifications(mergedNotifications);
+      setCashAccounts(data.cashAccounts ?? []);
+      setCashSummaryServer(data.cashSummary ?? null);
+      setSupplierInvoices(data.supplierInvoices ?? []);
+      setCashTransactions(data.cashTransactions ?? []);
+      setClientDebts(data.clientDebts ?? []);
+      setButcheryDailySales(data.butcheryDailySales ?? []);
+      setTodayHandover(data.todayHandover ?? null);
+      setTeamHandoversToday(data.teamHandoversToday ?? []);
+    },
+    []
+  );
 
   const setRole = useCallback(
     (nextRole: RoleId) => {
@@ -2409,6 +2525,10 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
     setStockRequisitions(IS_DEMO_MODE_ALLOWED ? INITIAL_STOCK_REQUISITIONS : []);
     setStoreMovements(IS_DEMO_MODE_ALLOWED ? INITIAL_STORE_MOVEMENTS : []);
     setNotifications(IS_DEMO_MODE_ALLOWED ? INITIAL_ROLE_NOTIFICATIONS : []);
+    setLatestIncomingNotification(null);
+    seenNotifIdsRef.current = new Set();
+    hasSeededNotifsRef.current = false;
+    notifUserKeyRef.current = '';
     setCashAccounts(IS_DEMO_MODE_ALLOWED ? INITIAL_CASH_ACCOUNTS : []);
     setCashSummaryServer(null);
     setSupplierInvoices(IS_DEMO_MODE_ALLOWED ? INITIAL_SUPPLIER_INVOICES : []);
@@ -2436,7 +2556,11 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
             ? victoriaApi.fetchPnlSummary().catch(() => null)
             : Promise.resolve(null),
         ]);
-        applyBootstrapState(bootstrap);
+        applyBootstrapState(bootstrap, {
+          role: mappedRole,
+          userKey: res.user.id,
+          seedNotifications: true,
+        });
         setPnlSummary(pnl);
       } else if (res.session.isLocked || res.user.usingDefaultPassword) {
         // Keep company records cleared while locked or awaiting personal password setup
@@ -2631,7 +2755,11 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
               ? victoriaApi.fetchPnlSummary().catch(() => null)
               : Promise.resolve(null),
           ]);
-          applyBootstrapState(bootstrap);
+          applyBootstrapState(bootstrap, {
+            role: mappedRole,
+            userKey: res.user.id,
+            seedNotifications: true,
+          });
           setPnlSummary(pnl);
         }
         setLiveUser(res.user);
@@ -2948,6 +3076,90 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       // Ignore transient poll errors while waiting on asynchronous webhooks
     }
   }, [applyBootstrapState, roleMeta.canViewCompanyProfit, sessionMode]);
+
+  // Live visibility-aware smart polling for Notification Bell (15s while tab visible + immediate on focus)
+  useEffect(() => {
+    if (
+      sessionMode !== 'live' ||
+      !liveUser ||
+      authSession?.isLocked ||
+      liveUser.usingDefaultPassword
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    let inFlight = false;
+
+    const pollFeed = async () => {
+      if (cancelled || inFlight) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      inFlight = true;
+      try {
+        const feed = await victoriaApi.fetchNotificationFeed();
+        if (cancelled) return;
+
+        const currentRole = activeRoleRef.current;
+        const currentUserKey = activeUserKeyRef.current;
+        const merged = applyAdminSeenOverlay(feed.notifications, currentRole, currentUserKey);
+
+        // Seed silently on first observation — NEVER play chime for existing alerts
+        if (!hasSeededNotifsRef.current || notifUserKeyRef.current !== currentUserKey) {
+          seenNotifIdsRef.current = new Set(merged.map((n) => n.id));
+          hasSeededNotifsRef.current = true;
+          notifUserKeyRef.current = currentUserKey;
+          setNotifications(merged);
+          return;
+        }
+
+        const newlyArrived = merged.filter(
+          (n) => !seenNotifIdsRef.current.has(n.id) && !n.isRead
+        );
+        for (const n of merged) {
+          seenNotifIdsRef.current.add(n.id);
+        }
+
+        setNotifications(merged);
+
+        if (newlyArrived.length > 0) {
+          const newest = newlyArrived[0];
+          setLatestIncomingNotification({
+            notification: newest,
+            nonce: Date.now(),
+          });
+          if (!soundMutedRef.current) {
+            playGentleNotificationChime(false);
+          }
+          // Quietly refresh operational data so Daily Task Reminder & Waiting tabs update live
+          void refreshLiveData();
+        }
+      } catch {
+        // Transient network issues ignored; 401/423 handled by apiAuthHandlers
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    const timer = window.setInterval(() => {
+      void pollFeed();
+    }, NOTIFICATION_POLL_INTERVAL_MS);
+
+    const onResumeFocus = () => {
+      if (document.visibilityState === 'visible') {
+        void pollFeed();
+      }
+    };
+
+    window.addEventListener('focus', onResumeFocus);
+    document.addEventListener('visibilitychange', onResumeFocus);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener('focus', onResumeFocus);
+      document.removeEventListener('visibilitychange', onResumeFocus);
+    };
+  }, [authSession?.isLocked, liveUser, refreshLiveData, sessionMode]);
 
   const runLiveMutation = useCallback(
     async (fn: () => Promise<unknown>, successTitle: string): Promise<ActionResult> => {
@@ -4221,23 +4433,62 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
     [appendAudit, pushToast, role, roleMeta, storeMovements]
   );
 
-  const markNotificationReadDemo = useCallback((notificationId: string): ActionResult => {
-    setNotifications((prev) =>
-      prev.map((n) => (n.id === notificationId ? { ...n, isRead: true, readAt: new Date().toISOString() } : n))
-    );
-    return { ok: true, message: 'Read' };
-  }, []);
+  const markNotificationReadAction = useCallback(
+    async (notificationId: string): Promise<ActionResult> => {
+      const now = new Date().toISOString();
+      const target = notifications.find((n) => n.id === notificationId);
 
-  const markAllNotificationsReadDemo = useCallback((): ActionResult => {
+      // Persist local-only seen state when Admin views another role's notification
+      if (role === 'admin' && target && target.targetRole !== 'admin') {
+        const seen = readAdminSeenNotifIds(activeUserKey);
+        seen.add(notificationId);
+        writeAdminSeenNotifIds(activeUserKey, seen);
+      }
+
+      setNotifications((prev) =>
+        prev.map((n) =>
+          n.id === notificationId ? { ...n, isRead: true, readAt: n.readAt ?? now } : n
+        )
+      );
+      setLatestIncomingNotification((curr) =>
+        curr?.notification.id === notificationId ? null : curr
+      );
+
+      if (sessionMode === 'live') {
+        void victoriaApi.markNotificationRead(notificationId).catch(() => undefined);
+      }
+      return { ok: true, message: 'Read' };
+    },
+    [activeUserKey, notifications, role, sessionMode]
+  );
+
+  const markAllNotificationsReadAction = useCallback(async (): Promise<ActionResult> => {
+    const now = new Date().toISOString();
+
+    if (role === 'admin') {
+      const seen = readAdminSeenNotifIds(activeUserKey);
+      for (const n of notifications) {
+        if (n.targetRole !== 'admin') {
+          seen.add(n.id);
+        }
+      }
+      writeAdminSeenNotifIds(activeUserKey, seen);
+    }
+
     setNotifications((prev) =>
       prev.map((n) =>
         role === 'admin' || n.targetRole === role
-          ? { ...n, isRead: true, readAt: n.readAt ?? new Date().toISOString() }
+          ? { ...n, isRead: true, readAt: n.readAt ?? now }
           : n
       )
     );
+    setLatestIncomingNotification(null);
+
+    if (sessionMode === 'live') {
+      void victoriaApi.markAllNotificationsRead().catch(() => undefined);
+    }
     return { ok: true, message: 'All read' };
-  }, [role]);
+  }, [activeUserKey, notifications, role, sessionMode]);
 
   const cashSummary = useMemo<AccountCashSummary | null>(() => {
     if (sessionMode === 'live') {
@@ -5774,6 +6025,10 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         stockRequisitions,
         storeMovements,
         notifications,
+        latestIncomingNotification,
+        dismissIncomingNotification,
+        notificationSoundMuted,
+        toggleNotificationSound,
         cashAccounts,
         cashSummary,
         supplierInvoices,
@@ -6094,16 +6349,8 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
             victoriaApi.rejectStoreMovement(movementId, rejectionReason),
           'Transfer Rejected & Returned'
         ),
-        markNotificationRead: liveWrap(
-          markNotificationReadDemo,
-          (notificationId) => victoriaApi.markNotificationRead(notificationId),
-          'Notification Marked Read'
-        ),
-        markAllNotificationsRead: liveWrap(
-          markAllNotificationsReadDemo,
-          () => victoriaApi.markAllNotificationsRead(),
-          'All Notifications Marked Read'
-        ),
+        markNotificationRead: markNotificationReadAction,
+        markAllNotificationsRead: markAllNotificationsReadAction,
         submitPurchaseOrder: liveWrap(
           submitPurchaseOrderDemo,
           (input) => victoriaApi.submitPurchaseOrder(input.poId, input),
@@ -6253,6 +6500,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       decideRequisitionDemo,
       decideSupplierInvoiceDemo,
       deliveries,
+      dismissIncomingNotification,
       dismissToast,
       expenses,
       getAvailableStockKg,
@@ -6275,16 +6523,18 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       isSwitchingRole,
       isSyncingApi,
       issueToProductionDemo,
+      latestIncomingNotification,
       liveUser,
       lockScreen,
       logCustomerReminderDemo,
       loginToLiveServer,
       logoutToDemo,
-      markAllNotificationsReadDemo,
-      markNotificationReadDemo,
+      markAllNotificationsReadAction,
+      markNotificationReadAction,
       matchMpesaC2bDemo,
       mpesaC2bInbox,
       mpesaRequests,
+      notificationSoundMuted,
       notifications,
       openDocument,
       openGuidedTask,
@@ -6345,6 +6595,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       theme,
       toasts,
       todayHandover,
+      toggleNotificationSound,
       toggleStaffActive,
       toggleTheme,
       unlockScreen,

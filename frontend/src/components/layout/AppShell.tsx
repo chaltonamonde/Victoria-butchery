@@ -2,7 +2,6 @@ import { AnimatePresence, motion } from 'framer-motion';
 import {
   ArrowRight,
   BarChart3,
-  Bell,
   Building2,
   ChevronRight,
   Compass,
@@ -35,7 +34,9 @@ import { ChangePasswordModal } from '../auth/ChangePasswordModal';
 import { LiveLoginModal } from '../auth/LiveLoginModal';
 import { VICTORIA_BRAND } from '../brand/brandConstants';
 import { VictoriaCrest } from '../brand/VictoriaCrest';
+import { TopDailyTaskBar } from '../guided/MyWorkTodayPanel';
 import { SkeletonDashboard, StatusPill, ToastStack } from '../ui/MotionPrimitives';
+import { NotificationBell } from './NotificationBell';
 
 interface NavItem {
   id: ModuleId;
@@ -192,8 +193,6 @@ export function AppShell({ children }: { children: ReactNode }) {
     stockRequisitions,
     storeMovements,
     notifications,
-    markNotificationRead,
-    markAllNotificationsRead,
     toasts,
     dismissToast,
     pushToast,
@@ -202,7 +201,6 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [changePwdOpen, setChangePwdOpen] = useState(false);
-  const [notifOpen, setNotifOpen] = useState(false);
 
   const visibleNav = NAV_ITEMS.filter((item) => roleMeta.allowedModules.includes(item.id));
   const pendingForRole = approvals.filter(
@@ -697,130 +695,8 @@ export function AppShell({ children }: { children: ReactNode }) {
                 </button>
               </div>
 
-              {/* Notifications Bell + Popover for All Roles */}
-              <div className="relative">
-                <button
-                  type="button"
-                  onClick={() => setNotifOpen((prev) => !prev)}
-                  aria-label="View role notifications"
-                  title={`${unreadNotifCount} unread alert(s) · ${pendingForRole} pending approval(s)`}
-                  className="relative w-10 h-10 vb-icon-circle inline-flex items-center justify-center cursor-pointer"
-                >
-                  <Bell className="w-4 h-4" strokeWidth={1.65} />
-                  {pendingForRole + unreadNotifCount > 0 && (
-                    <span
-                      className="absolute -top-0.5 -right-0.5 min-w-4 h-4 px-1 rounded-full text-[9px] font-bold flex items-center justify-center text-white"
-                      style={{ backgroundColor: 'var(--vb-accent-strong)' }}
-                    >
-                      {pendingForRole + unreadNotifCount}
-                    </span>
-                  )}
-                </button>
-
-                {notifOpen && (
-                  <div
-                    className="absolute right-0 mt-2 w-80 sm:w-96 rounded-2xl border shadow-2xl p-3.5 z-50 space-y-2.5"
-                    style={{
-                      backgroundColor: 'var(--vb-panel)',
-                      borderColor: 'var(--vb-line-strong)',
-                    }}
-                  >
-                    <div className="flex items-center justify-between gap-2 pb-2 border-b" style={{ borderColor: 'var(--vb-line)' }}>
-                      <span className="text-xs font-bold">
-                        Alerts for {roleMeta.shortLabel} ({unreadNotifCount} unread)
-                      </span>
-                      <div className="flex items-center gap-2">
-                        {unreadNotifCount > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => void markAllNotificationsRead()}
-                            className="text-[11px] font-semibold cursor-pointer hover:underline"
-                            style={{ color: 'var(--vb-accent-strong)' }}
-                          >
-                            Mark all read
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => setNotifOpen(false)}
-                          className="text-xs cursor-pointer"
-                          style={{ color: 'var(--vb-text-muted)' }}
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-
-                    {myNotifications.length === 0 ? (
-                      <p className="text-xs py-3 text-center" style={{ color: 'var(--vb-text-muted)' }}>
-                        No workflow alerts yet.
-                      </p>
-                    ) : (
-                      <div className="max-h-72 overflow-y-auto space-y-1.5">
-                        {myNotifications.slice(0, 12).map((n) => (
-                          <button
-                            key={n.id}
-                            type="button"
-                            onClick={() => {
-                              if (!n.isRead) void markNotificationRead(n.id);
-                              if (roleMeta.allowedModules.includes(n.module)) {
-                                const section =
-                                  n.module === 'stock'
-                                    ? n.referenceType === 'requisition'
-                                      ? 'ask_to_buy'
-                                      : n.referenceType === 'movement'
-                                        ? 'accept_returns'
-                                        : n.referenceType === 'purchase_order'
-                                          ? 'receive_meat'
-                                          : 'stock_list'
-                                    : n.module === 'processing'
-                                      ? 'accept_from_store'
-                                      : n.module === 'purchases'
-                                        ? n.referenceType === 'requisition'
-                                          ? 'store_requests'
-                                          : n.referenceType === 'supplier_invoice'
-                                            ? 'invoices_list'
-                                            : 'orders_list'
-                                        : n.module === 'payments'
-                                          ? n.referenceType === 'butchery_sale'
-                                            ? 'daily_sales'
-                                            : 'money_in_out'
-                                          : n.module === 'reports'
-                                            ? 'approvals_section'
-                                            : undefined;
-                                if (section) {
-                                  openGuidedTask(n.module, section, n.referenceId);
-                                } else {
-                                  setActiveModule(n.module);
-                                }
-                              }
-                              setNotifOpen(false);
-                            }}
-                            className="w-full text-left p-2.5 rounded-xl border transition-colors cursor-pointer"
-                            style={{
-                              backgroundColor: n.isRead ? 'var(--vb-bg-elevated)' : 'var(--vb-gold-soft)',
-                              borderColor: n.isRead ? 'var(--vb-line)' : 'var(--vb-line-gold)',
-                            }}
-                          >
-                            <div className="flex items-center justify-between gap-2 text-xs">
-                              <span className="font-bold truncate">{n.title}</span>
-                              {!n.isRead && (
-                                <span
-                                  className="w-2 h-2 rounded-full shrink-0"
-                                  style={{ backgroundColor: 'var(--vb-accent-strong)' }}
-                                />
-                              )}
-                            </div>
-                            <p className="text-[11px] mt-0.5" style={{ color: 'var(--vb-text-muted)' }}>
-                              {n.message}
-                            </p>
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
+              {/* Live Notifications Bell + Grouped Panel for All Roles */}
+              <NotificationBell />
 
               {roleMeta.allowedModules.includes('audit') && (
                 <button
@@ -870,6 +746,11 @@ export function AppShell({ children }: { children: ReactNode }) {
 
           {/* Main Workspace Body */}
           <main className="flex-1 px-4 sm:px-6 lg:px-8 py-5 space-y-5 min-w-0">
+            {/* Unmissable Daily Task Reminder at the top of every sub-page (Home & Butchery Salesperson already show full MyWorkTodayPanel) */}
+            {activeModule !== 'dashboard' &&
+              !(activeModule === 'butchery_hub' && role === 'butchery_salesperson') && (
+                <TopDailyTaskBar />
+              )}
             {activeModule !== 'dashboard' && (
               <div
                 className="vb-card rounded-2xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"

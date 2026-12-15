@@ -54,6 +54,16 @@
 
   --vb-table-head: #f7efef;
   --vb-table-stripe: #fcf9f9;
+  --vb-glass-bg: rgba(255, 252, 250, 0.88);
+  --vb-glass-hero: linear-gradient(135deg, rgba(255, 251, 249, 0.94) 0%, rgba(250, 241, 239, 0.92) 55%, rgba(247, 235, 234, 0.94) 100%);
+  --vb-glass-border: rgba(145, 22, 34, 0.18);
+  --vb-glass-shadow: 0 14px 36px -14px rgba(84, 14, 22, 0.14), 0 2px 8px rgba(32, 16, 18, 0.04);
+  --vb-task-red-bg: rgba(185, 24, 34, 0.075);
+  --vb-task-red-border: rgba(185, 24, 34, 0.28);
+  --vb-task-red-ink: #8f0f18;
+  --vb-task-green-bg: rgba(20, 122, 80, 0.09);
+  --vb-task-green-border: rgba(20, 122, 80, 0.32);
+  --vb-task-green-ink: #0d6842;
   --vb-auth-wallpaper-opacity: 0.22;
   --vb-auth-scrim: radial-gradient(circle at 50% 48%, rgba(255, 255, 255, 0.72) 0%, rgba(250, 244, 244, 0.56) 55%, rgba(17, 17, 20, 0.14) 100%);
   color-scheme: light;
@@ -101,6 +111,16 @@
 
   --vb-table-head: #261e21;
   --vb-table-stripe: #191416;
+  --vb-glass-bg: rgba(31, 24, 26, 0.88);
+  --vb-glass-hero: linear-gradient(135deg, rgba(38, 26, 29, 0.94) 0%, rgba(29, 21, 24, 0.92) 55%, rgba(44, 24, 28, 0.94) 100%);
+  --vb-glass-border: rgba(230, 56, 66, 0.26);
+  --vb-glass-shadow: 0 18px 42px -14px rgba(0, 0, 0, 0.56), 0 2px 10px rgba(0, 0, 0, 0.32);
+  --vb-task-red-bg: rgba(230, 40, 48, 0.14);
+  --vb-task-red-border: rgba(230, 40, 48, 0.36);
+  --vb-task-red-ink: #ff8e96;
+  --vb-task-green-bg: rgba(77, 209, 152, 0.14);
+  --vb-task-green-border: rgba(77, 209, 152, 0.36);
+  --vb-task-green-ink: #6ee7b7;
   --vb-auth-wallpaper-opacity: 0.16;
   --vb-auth-scrim: radial-gradient(circle at 50% 48%, rgba(20, 14, 16, 0.68) 0%, rgba(15, 11, 13, 0.80) 60%, rgba(8, 6, 7, 0.92) 100%);
   color-scheme: dark;
@@ -316,6 +336,62 @@ table tbody tr:nth-child(even) {
   border-radius: 9999px;
   background: currentColor;
   animation: vb-pulse-ring 2s cubic-bezier(0.215, 0.61, 0.355, 1) infinite;
+}
+
+/* Warm Burgundy / Earthy Soft Glass Primitives */
+.vb-soft-glass {
+  background: var(--vb-glass-bg);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--vb-glass-border);
+  box-shadow: var(--vb-glass-shadow);
+  transition: border-color 0.22s ease, background-color 0.22s ease, box-shadow 0.22s ease;
+}
+
+.vb-soft-glass-hero {
+  background: var(--vb-glass-hero);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1.5px solid var(--vb-glass-border);
+  box-shadow: var(--vb-glass-shadow);
+  transition: border-color 0.22s ease, background 0.22s ease, box-shadow 0.22s ease;
+}
+
+.vb-task-red {
+  background-color: var(--vb-task-red-bg);
+  border-color: var(--vb-task-red-border);
+  color: var(--vb-text);
+}
+
+.vb-task-green {
+  background-color: var(--vb-task-green-bg);
+  border-color: var(--vb-task-green-border);
+  color: var(--vb-text);
+}
+
+@keyframes vb-bell-ring {
+  0%, 100% { transform: rotate(0deg); }
+  12% { transform: rotate(18deg); }
+  24% { transform: rotate(-16deg); }
+  36% { transform: rotate(12deg); }
+  48% { transform: rotate(-10deg); }
+  62% { transform: rotate(6deg); }
+  76% { transform: rotate(-3deg); }
+}
+
+.vb-bell-ringing {
+  transform-origin: 50% 15%;
+  animation: vb-bell-ring 0.85s ease-in-out;
+}
+
+@keyframes vb-badge-pop {
+  0% { transform: scale(0.7); }
+  50% { transform: scale(1.28); }
+  100% { transform: scale(1); }
+}
+
+.vb-badge-popping {
+  animation: vb-badge-pop 0.42s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 /* Reduced Motion Respect */

@@ -1,3 +1,4 @@
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { ArrowRight, CheckCircle2, Clock, Lock } from 'lucide-react';
 
 export type GuidedStepStatus = 'done' | 'current' | 'next' | 'locked';
@@ -22,20 +23,38 @@ export function StepFlowBar({
   subheading?: string;
   steps: GuidedStepItem[];
 }) {
+  const prefersReducedMotion = useReducedMotion();
+  const doneSteps = steps.filter((s) => s.status === 'done').length;
+
   return (
     <section
-      className="vb-card p-5 space-y-4"
+      className="vb-soft-glass-hero rounded-[24px] p-5 space-y-4"
       aria-label={heading}
     >
-      <div>
-        <h2 className="text-lg font-extrabold tracking-tight" style={{ color: 'var(--vb-text)' }}>
-          {heading}
-        </h2>
-        {subheading && (
-          <p className="text-sm mt-0.5" style={{ color: 'var(--vb-text-muted)' }}>
-            {subheading}
-          </p>
-        )}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="text-lg font-extrabold tracking-tight" style={{ color: 'var(--vb-text)' }}>
+            {heading}
+          </h2>
+          {subheading && (
+            <p className="text-sm mt-0.5 font-medium" style={{ color: 'var(--vb-text-muted)' }}>
+              {subheading}
+            </p>
+          )}
+        </div>
+        <span
+          className="px-3 py-1 rounded-full text-xs font-extrabold tabular-nums border"
+          style={{
+            backgroundColor:
+              doneSteps === steps.length ? 'var(--vb-task-green-bg)' : 'var(--vb-task-red-bg)',
+            borderColor:
+              doneSteps === steps.length ? 'var(--vb-task-green-border)' : 'var(--vb-task-red-border)',
+            color:
+              doneSteps === steps.length ? 'var(--vb-task-green-ink)' : 'var(--vb-task-red-ink)',
+          }}
+        >
+          {doneSteps} of {steps.length} steps done
+        </span>
       </div>
 
       <div
@@ -61,19 +80,21 @@ export function StepFlowBar({
           const borderColor = isCurrent
             ? 'var(--vb-accent)'
             : isDone
-              ? 'rgba(20, 122, 80, 0.35)'
+              ? 'var(--vb-task-green-border)'
               : 'var(--vb-line-strong)';
 
           const bgColor = isCurrent
-            ? 'var(--vb-accent-soft)'
+            ? 'var(--vb-task-red-bg)'
             : isDone
-              ? 'var(--vb-success-soft)'
+              ? 'var(--vb-task-green-bg)'
               : 'var(--vb-panel-solid)';
 
           return (
-            <div
+            <motion.div
               key={step.stepNumber}
-              className="rounded-2xl p-4 border-2 flex flex-col justify-between gap-3 transition-all"
+              layout={!prefersReducedMotion}
+              transition={prefersReducedMotion ? { duration: 0 } : { duration: 0.28, ease: 'easeOut' }}
+              className="rounded-2xl p-4 border-2 flex flex-col justify-between gap-3"
               style={{
                 borderColor,
                 backgroundColor: bgColor,
@@ -82,30 +103,37 @@ export function StepFlowBar({
             >
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
-                  <span
-                    className="w-8 h-8 rounded-full flex items-center justify-center text-sm font-extrabold shrink-0"
-                    style={{
-                      backgroundColor: isCurrent
-                        ? 'var(--vb-accent)'
-                        : isDone
-                          ? 'var(--vb-success)'
-                          : 'var(--vb-bg-elevated)',
-                      color: isCurrent || isDone ? '#ffffff' : 'var(--vb-text)',
-                      border:
-                        isCurrent || isDone ? 'none' : '1px solid var(--vb-line-strong)',
-                    }}
-                  >
-                    {isDone ? (
-                      <CheckCircle2 className="w-5 h-5" />
-                    ) : isLocked ? (
-                      <Lock className="w-4 h-4" />
-                    ) : (
-                      step.stepNumber
-                    )}
-                  </span>
+                  <AnimatePresence mode="wait" initial={false}>
+                    <motion.span
+                      key={step.status}
+                      initial={prefersReducedMotion ? false : { scale: 0.7, opacity: 0 }}
+                      animate={{ scale: 1, opacity: 1 }}
+                      exit={prefersReducedMotion ? undefined : { scale: 0.7, opacity: 0 }}
+                      transition={{ type: 'spring', stiffness: 450, damping: 24 }}
+                      className="w-8 h-8 rounded-full flex items-center justify-center text-sm font-extrabold shrink-0"
+                      style={{
+                        backgroundColor: isCurrent
+                          ? 'var(--vb-accent)'
+                          : isDone
+                            ? 'var(--vb-success)'
+                            : 'var(--vb-bg-elevated)',
+                        color: isCurrent || isDone ? '#ffffff' : 'var(--vb-text)',
+                        border:
+                          isCurrent || isDone ? 'none' : '1px solid var(--vb-line-strong)',
+                      }}
+                    >
+                      {isDone ? (
+                        <CheckCircle2 className="w-5 h-5" />
+                      ) : isLocked ? (
+                        <Lock className="w-4 h-4" />
+                      ) : (
+                        step.stepNumber
+                      )}
+                    </motion.span>
+                  </AnimatePresence>
 
                   <span
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-extrabold"
                     style={{
                       backgroundColor: isCurrent
                         ? 'var(--vb-accent)'
@@ -128,22 +156,22 @@ export function StepFlowBar({
                 </div>
 
                 <div>
-                  <p className="text-base font-bold leading-snug" style={{ color: 'var(--vb-text)' }}>
+                  <p className="text-base font-extrabold leading-snug" style={{ color: 'var(--vb-text)' }}>
                     Step {step.stepNumber}: {step.title}
                   </p>
-                  <p className="text-xs mt-1 leading-relaxed" style={{ color: 'var(--vb-text-muted)' }}>
+                  <p className="text-xs sm:text-[13px] mt-1 leading-relaxed" style={{ color: 'var(--vb-text-muted)' }}>
                     {step.description}
                   </p>
                 </div>
 
                 {step.statusNote && (
                   <p
-                    className="text-xs font-semibold flex items-center gap-1.5"
+                    className="text-xs font-bold flex items-center gap-1.5"
                     style={{
                       color: isDone
-                        ? 'var(--vb-success)'
+                        ? 'var(--vb-task-green-ink)'
                         : isCurrent
-                          ? 'var(--vb-accent-strong)'
+                          ? 'var(--vb-task-red-ink)'
                           : 'var(--vb-text-muted)',
                     }}
                   >
@@ -173,17 +201,16 @@ export function StepFlowBar({
                   onClick={step.onAction}
                   className={`${
                     isCurrent ? 'vb-btn-primary' : 'vb-btn-secondary'
-                  } w-full py-2.5 px-4 text-sm font-bold flex items-center justify-center gap-2 cursor-pointer`}
+                  } w-full py-2.5 px-4 text-sm font-extrabold flex items-center justify-center gap-2 cursor-pointer`}
                 >
                   <span>{step.actionLabel}</span>
                   <ArrowRight className="w-4 h-4 shrink-0" />
                 </button>
               )}
-            </div>
+            </motion.div>
           );
         })}
       </div>
     </section>
   );
 }
-

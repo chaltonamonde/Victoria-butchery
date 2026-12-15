@@ -860,6 +860,60 @@ vi.mock('../src/lib/prisma.js', () => ({
         return found;
       }),
     },
+    roleNotification: {
+      findMany: vi.fn(
+        async ({ where, take }: { where?: { targetRole?: Role }; take?: number } = {}) => {
+          const rows = where?.targetRole
+            ? dbState.createdNotifications.filter((n) => n.targetRole === where.targetRole)
+            : [...dbState.createdNotifications];
+          return typeof take === 'number' ? rows.slice(0, take) : rows;
+        }
+      ),
+      count: vi.fn(
+        async ({
+          where,
+        }: { where?: { targetRole?: Role; isRead?: boolean } } = {}) => {
+          return dbState.createdNotifications.filter((n) => {
+            if (where?.targetRole && n.targetRole !== where.targetRole) return false;
+            if (typeof where?.isRead === 'boolean' && Boolean(n.isRead) !== where.isRead) {
+              return false;
+            }
+            return true;
+          }).length;
+        }
+      ),
+      findUniqueOrThrow: vi.fn(async ({ where }: { where: { id: string } }) => {
+        const found = dbState.createdNotifications.find((n) => n.id === where.id);
+        if (!found) throw new Error('Notification not found');
+        return found;
+      }),
+      update: vi.fn(
+        async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+          const found = dbState.createdNotifications.find((n) => n.id === where.id);
+          if (!found) throw new Error('Notification not found');
+          Object.assign(found, data);
+          return found;
+        }
+      ),
+      updateMany: vi.fn(
+        async ({
+          where,
+          data,
+        }: {
+          where?: { targetRole?: Role; isRead?: boolean };
+          data: Record<string, unknown>;
+        }) => {
+          let count = 0;
+          for (const n of dbState.createdNotifications) {
+            if (where?.targetRole && n.targetRole !== where.targetRole) continue;
+            if (typeof where?.isRead === 'boolean' && Boolean(n.isRead) !== where.isRead) continue;
+            Object.assign(n, data);
+            count += 1;
+          }
+          return { count };
+        }
+      ),
+    },
   },
 }));
 
@@ -2620,6 +2674,114 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
       });
     expect(eodRes.status).toBe(201);
     expect(eodRes.body.handover.doneItems.length).toBe(3);
+  });
+
+  it('serves live notification feed for all roles and keeps Admin read-all isolated from other roles', async () => {
+    const adminAuth = authHeadersFor(Role.ADMIN);
+    const storeAuth = authHeadersFor(Role.STORE);
+    const procAuth = authHeadersFor(Role.PROCUREMENT);
+    const cashierAuth = authHeadersFor(Role.CASHIER);
+    const butcheryAuth = authHeadersFor(Role.BUTCHERY_SALESPERSON);
+
+    dbState.createdNotifications.push(
+      {
+        id: 'notif-admin-1',
+        targetRole: Role.ADMIN,
+        title: 'Shift Handover',
+        message: 'End of day summary submitted',
+        severity: 'INFO',
+        referenceType: 'shift_handover',
+        referenceId: 'h-1',
+        isRead: false,
+        createdAt: new Date('2026-12-15T09:00:00Z'),
+      },
+      {
+        id: 'notif-proc-1',
+        targetRole: Role.PROCUREMENT,
+        title: 'New Stock Request',
+        message: 'Store asked to buy 200 kg beef',
+        severity: 'WARNING',
+        referenceType: 'requisition',
+        referenceId: 'req-99',
+        isRead: false,
+        createdAt: new Date('2026-12-15T09:05:00Z'),
+      },
+      {
+        id: 'notif-store-1',
+        targetRole: Role.STORE,
+        title: 'Purchase Order Approved',
+        message: 'PO sent to supplier — prepare to receive',
+        severity: 'SUCCESS',
+        referenceType: 'purchase_order',
+        referenceId: 'po-99',
+        isRead: false,
+        createdAt: new Date('2026-12-15T09:10:00Z'),
+      },
+      {
+        id: 'notif-butchery-1',
+        targetRole: Role.BUTCHERY_SALESPERSON,
+        title: 'Daily Sheet Sent Back',
+        message: 'Check cash total and send again',
+        severity: 'WARNING',
+        referenceType: 'butchery_sale',
+        referenceId: 'bs-99',
+        isRead: false,
+        createdAt: new Date('2026-12-15T09:12:00Z'),
+      }
+    );
+
+    // 1. Live feed works for every role (including Cashier & Butchery Salesperson) with no-store header
+    const procFeed = await request(app).get('/api/notifications/feed').set(procAuth);
+    expect(procFeed.status).toBe(200);
+    expect(procFeed.headers['cache-control']).toBe('no-store');
+    expect(procFeed.body.unreadCount).toBe(1);
+    expect(procFeed.body.notifications).toHaveLength(1);
+    expect(procFeed.body.notifications[0].id).toBe('notif-proc-1');
+
+    const cashierFeed = await request(app).get('/api/notifications/feed').set(cashierAuth);
+    expect(cashierFeed.status).toBe(200);
+    expect(cashierFeed.body.unreadCount).toBe(0);
+
+    const butcheryFeed = await request(app).get('/api/notifications/feed').set(butcheryAuth);
+    expect(butcheryFeed.status).toBe(200);
+    expect(butcheryFeed.body.unreadCount).toBe(1);
+    expect(butcheryFeed.body.notifications[0].id).toBe('notif-butchery-1');
+
+    // Admin sees full team feed
+    const adminFeed = await request(app).get('/api/notifications/feed').set(adminAuth);
+    expect(adminFeed.status).toBe(200);
+    expect(adminFeed.body.notifications).toHaveLength(4);
+    expect(adminFeed.body.unreadCount).toBe(4);
+
+    // 2. Admin clicking single notification belonging to Procurement does NOT mutate DB isRead
+    const adminReadProc = await request(app)
+      .post('/api/store/notifications/notif-proc-1/read')
+      .set(adminAuth);
+    expect(adminReadProc.status).toBe(200);
+    expect(adminReadProc.body.localOnly).toBe(true);
+    expect(dbState.createdNotifications.find((n) => n.id === 'notif-proc-1')?.isRead).toBe(false);
+
+    // 3. Admin clicking "Mark all read" only marks Role.ADMIN rows read; Store/Procurement/Butchery stay unread
+    const adminReadAll = await request(app)
+      .post('/api/store/notifications/read-all')
+      .set(adminAuth);
+    expect(adminReadAll.status).toBe(200);
+    expect(dbState.createdNotifications.find((n) => n.id === 'notif-admin-1')?.isRead).toBe(true);
+    expect(dbState.createdNotifications.find((n) => n.id === 'notif-proc-1')?.isRead).toBe(false);
+    expect(dbState.createdNotifications.find((n) => n.id === 'notif-store-1')?.isRead).toBe(false);
+    expect(dbState.createdNotifications.find((n) => n.id === 'notif-butchery-1')?.isRead).toBe(false);
+
+    // 4. Store cannot mark Procurement's notification read (403), but CAN mark its own read
+    const storeCrossRead = await request(app)
+      .post('/api/store/notifications/notif-proc-1/read')
+      .set(storeAuth);
+    expect(storeCrossRead.status).toBe(403);
+
+    const storeOwnRead = await request(app)
+      .post('/api/store/notifications/notif-store-1/read')
+      .set(storeAuth);
+    expect(storeOwnRead.status).toBe(200);
+    expect(dbState.createdNotifications.find((n) => n.id === 'notif-store-1')?.isRead).toBe(true);
   });
 });
 

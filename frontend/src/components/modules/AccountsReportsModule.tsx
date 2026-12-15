@@ -132,8 +132,9 @@ export function AccountsReportsModule() {
     };
   }, [cfFrom, cfTo, getCashFlowStatement, mainTab, pushToast]);
 
-  // Money In / Out modal & filters
-  const [cashFilter, setCashFilter] = useState<'all' | DocumentStatus>('all');
+  // Money In / Out modal & filters (default to Waiting first whenever any are pending)
+  const [cashFilterOverride, setCashFilterOverride] = useState<'all' | DocumentStatus | null>(null);
+  const [dailySaleFilterOverride, setDailySaleFilterOverride] = useState<'pending' | 'completed' | 'draft_rejected' | 'all' | null>(null);
   const [cashModalOpen, setCashModalOpen] = useState(false);
   const [cashDir, setCashDir] = useState<'IN' | 'OUT'>('IN');
   const [cashCategory, setCashCategory] = useState('BUTCHERY_SALE_REMITTANCE');
@@ -180,15 +181,18 @@ export function AccountsReportsModule() {
       if (section === 'approvals_section') {
         if (cashTransactions.some((c) => c.status === 'pending')) {
           setMainTab('cash_register');
-          setCashFilter('pending');
+          setCashFilterOverride('pending');
         } else {
           setMainTab('pnl_sales');
+          if (butcheryDailySales.some((s) => s.status === 'pending')) {
+            setDailySaleFilterOverride('pending');
+          }
         }
       }
       clearGuidedFocus();
     }, 60);
     return () => window.clearTimeout(timer);
-  }, [cashTransactions, clearGuidedFocus, guidedFocus]);
+  }, [butcheryDailySales, cashTransactions, clearGuidedFocus, guidedFocus]);
 
   const canApproveFinanceBackup = role === 'finance' || role === 'admin' || role === 'ops';
   const canPostDirectFinance = role === 'finance' || role === 'admin';
@@ -464,9 +468,51 @@ export function AccountsReportsModule() {
 
   const maxRev = Math.max(1, ...breakdownRows.map((r) => r.rev));
 
+  const sortedCashTxs = useMemo(() => {
+    const rank = (c: CashTransaction) =>
+      c.status === 'pending' ? 0 : c.status === 'draft' ? 1 : c.status === 'rejected' ? 2 : 3;
+    return [...cashTransactions].sort((a, b) => {
+      const diff = rank(a) - rank(b);
+      if (diff !== 0) return diff;
+      return new Date(b.submittedAt ?? b.createdAt).getTime() - new Date(a.submittedAt ?? a.createdAt).getTime();
+    });
+  }, [cashTransactions]);
+
+  const pendingCashCount = useMemo(
+    () => sortedCashTxs.filter((c) => c.status === 'pending').length,
+    [sortedCashTxs]
+  );
+  const cashFilter: 'all' | DocumentStatus =
+    cashFilterOverride ?? (pendingCashCount > 0 ? 'pending' : 'all');
+
   const filteredCashTxs = useMemo(() => {
-    return cashTransactions.filter((c) => cashFilter === 'all' || c.status === cashFilter);
-  }, [cashFilter, cashTransactions]);
+    return sortedCashTxs.filter((c) => cashFilter === 'all' || c.status === cashFilter);
+  }, [cashFilter, sortedCashTxs]);
+
+  const sortedDailySales = useMemo(() => {
+    const rank = (s: ButcheryDailySale) =>
+      s.status === 'pending' ? 0 : s.status === 'draft' ? 1 : s.status === 'rejected' ? 2 : 3;
+    return [...butcheryDailySales].sort((a, b) => {
+      const diff = rank(a) - rank(b);
+      if (diff !== 0) return diff;
+      return new Date(b.submittedAt ?? b.createdAt).getTime() - new Date(a.submittedAt ?? a.createdAt).getTime();
+    });
+  }, [butcheryDailySales]);
+
+  const pendingDailySalesCount = useMemo(
+    () => sortedDailySales.filter((s) => s.status === 'pending').length,
+    [sortedDailySales]
+  );
+  const activeDailySaleFilter: 'pending' | 'completed' | 'draft_rejected' | 'all' =
+    dailySaleFilterOverride ?? (pendingDailySalesCount > 0 ? 'pending' : 'all');
+  const filteredDailySales = useMemo(() => {
+    if (activeDailySaleFilter === 'pending') return sortedDailySales.filter((s) => s.status === 'pending');
+    if (activeDailySaleFilter === 'completed') return sortedDailySales.filter((s) => s.status === 'completed');
+    if (activeDailySaleFilter === 'draft_rejected') {
+      return sortedDailySales.filter((s) => s.status === 'draft' || s.status === 'rejected');
+    }
+    return sortedDailySales;
+  }, [activeDailySaleFilter, sortedDailySales]);
 
   const handleExportOrdersCsv = () => {
     exportRowsToCsv(
@@ -588,8 +634,7 @@ export function AccountsReportsModule() {
     }
   };
 
-  const pendingCashCount = cashTransactions.filter((c) => c.status === 'pending').length;
-  const pendingSalesCount = butcheryDailySales.filter((s) => s.status === 'pending').length;
+  const pendingSalesCount = pendingDailySalesCount;
 
   return (
     <div className="space-y-6">
@@ -890,13 +935,52 @@ export function AccountsReportsModule() {
               </div>
             )}
 
-            {/* Submitted Butchery Daily Sales Sheets */}
-            {butcheryDailySales.length > 0 && (
+            {/* Submitted Butchery Daily Sales Sheets — Waiting shown first */}
+            {sortedDailySales.length > 0 && (
               <div className="pt-3 border-t space-y-2.5" style={{ borderColor: 'var(--vb-line)' }}>
-                <p className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--vb-text-soft)' }}>
-                  Butchery Daily Sales Register ({butcheryDailySales.length})
-                </p>
-                {butcheryDailySales.map((s) => {
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--vb-text-soft)' }}>
+                    Butchery Daily Sales Register ({sortedDailySales.length})
+                  </p>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(
+                      [
+                        { id: 'pending', label: 'Waiting', count: pendingDailySalesCount },
+                        { id: 'completed', label: 'Completed', count: sortedDailySales.filter((s) => s.status === 'completed').length },
+                        { id: 'draft_rejected', label: 'Draft & Returned', count: sortedDailySales.filter((s) => s.status === 'draft' || s.status === 'rejected').length },
+                        { id: 'all', label: 'All', count: sortedDailySales.length },
+                      ] as const
+                    ).map((t) => {
+                      const active = activeDailySaleFilter === t.id;
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => setDailySaleFilterOverride(t.id)}
+                          className="px-3 py-1 rounded-full text-[11px] font-bold border inline-flex items-center gap-1.5 cursor-pointer"
+                          style={{
+                            backgroundColor: active
+                              ? t.id === 'pending' && t.count > 0
+                                ? 'var(--vb-accent)'
+                                : 'var(--vb-charcoal)'
+                              : 'var(--vb-panel-solid)',
+                            borderColor: active ? 'transparent' : 'var(--vb-line-strong)',
+                            color: active ? '#ffffff' : 'var(--vb-text)',
+                          }}
+                        >
+                          <span>{t.label}</span>
+                          <span className="tabular-nums opacity-85">({t.count})</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                {filteredDailySales.length === 0 ? (
+                  <p className="text-xs py-2 text-center" style={{ color: 'var(--vb-text-muted)' }}>
+                    No daily sales sheets in this tab.
+                  </p>
+                ) : (
+                filteredDailySales.map((s) => {
                   const meta = DOC_STATUS_META[s.status];
                   const br = getBranch(s.branchId);
                   return (
@@ -1012,7 +1096,7 @@ export function AccountsReportsModule() {
                       </div>
                     </div>
                   );
-                })}
+                }))}
               </div>
             )}
           </section>
@@ -1286,21 +1370,33 @@ export function AccountsReportsModule() {
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              {(['all', 'pending', 'completed', 'rejected', 'draft'] as const).map((st) => (
-                <button
-                  key={st}
-                  type="button"
-                  onClick={() => setCashFilter(st)}
-                  className="px-3 py-1.5 rounded-full text-xs font-semibold border cursor-pointer"
-                  style={{
-                    backgroundColor: cashFilter === st ? 'var(--vb-gold-soft)' : 'var(--vb-bg-elevated)',
-                    borderColor: cashFilter === st ? 'var(--vb-line-gold)' : 'var(--vb-line)',
-                    color: cashFilter === st ? 'var(--vb-gold-bright)' : 'var(--vb-text-muted)',
-                  }}
-                >
-                  {st === 'all' ? 'All' : DOC_STATUS_META[st].label}
-                </button>
-              ))}
+              {(['pending', 'all', 'completed', 'rejected', 'draft'] as const).map((st) => {
+                const count =
+                  st === 'all'
+                    ? sortedCashTxs.length
+                    : sortedCashTxs.filter((c) => c.status === st).length;
+                const active = cashFilter === st;
+                return (
+                  <button
+                    key={st}
+                    type="button"
+                    onClick={() => setCashFilterOverride(st)}
+                    className="px-3 py-1.5 rounded-full text-xs font-bold border inline-flex items-center gap-1.5 cursor-pointer"
+                    style={{
+                      backgroundColor: active
+                        ? st === 'pending' && count > 0
+                          ? 'var(--vb-accent)'
+                          : 'var(--vb-charcoal)'
+                        : 'var(--vb-bg-elevated)',
+                      borderColor: active ? 'transparent' : 'var(--vb-line-strong)',
+                      color: active ? '#ffffff' : 'var(--vb-text)',
+                    }}
+                  >
+                    <span>{st === 'pending' ? 'Waiting' : st === 'all' ? 'All' : DOC_STATUS_META[st].label}</span>
+                    <span className="tabular-nums opacity-85">({count})</span>
+                  </button>
+                );
+              })}
               <button
                 type="button"
                 onClick={() => {

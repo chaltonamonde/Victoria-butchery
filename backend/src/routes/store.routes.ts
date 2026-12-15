@@ -1062,7 +1062,12 @@ storeRouter.post('/notifications/:id/read', async (req, res, next) => {
     const id = String(req.params.id);
     const actor = req.user!;
     const existing = await prisma.roleNotification.findUniqueOrThrow({ where: { id } });
-    if (actor.role !== Role.ADMIN && existing.targetRole !== actor.role) {
+    if (existing.targetRole !== actor.role) {
+      if (actor.role === Role.ADMIN) {
+        // Preserve the recipient role's unread flag in PostgreSQL; CEO marks seen locally.
+        res.json({ notification: existing, localOnly: true });
+        return;
+      }
       throw new AppError(403, 'FORBIDDEN', 'Cannot mark another role’s notification as read.');
     }
     const updated = await prisma.roleNotification.update({
@@ -1078,8 +1083,9 @@ storeRouter.post('/notifications/:id/read', async (req, res, next) => {
 storeRouter.post('/notifications/read-all', async (req, res, next) => {
   try {
     const actor = req.user!;
+    // Always scope DB updates to the actor's own role so Admin/CEO never wipes other roles' unread alerts.
     await prisma.roleNotification.updateMany({
-      where: actor.role === Role.ADMIN ? { isRead: false } : { targetRole: actor.role, isRead: false },
+      where: { targetRole: actor.role, isRead: false },
       data: { isRead: true, readAt: new Date() },
     });
     res.json({ ok: true });

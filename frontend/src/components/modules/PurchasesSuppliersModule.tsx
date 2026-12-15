@@ -83,6 +83,10 @@ export function PurchasesSuppliersModule() {
   const [supplierModalOpen, setSupplierModalOpen] = useState(false);
   const [grnPo, setGrnPo] = useState<PurchaseOrder | null>(null);
   const [payTarget, setPayTarget] = useState<Supplier | null>(null);
+  const [reqTabOverride, setReqTabOverride] = useState<'waiting' | 'ready_draft' | 'history' | 'all' | null>(null);
+  const [poTabOverride, setPoTabOverride] = useState<'waiting' | 'active' | 'history' | 'all' | null>(null);
+  const [invTabOverride, setInvTabOverride] = useState<'waiting' | 'draft' | 'history' | 'all' | null>(null);
+  const [highlightedId, setHighlightedId] = useState<string | null>(null);
 
   const rawProducts = useMemo(() => products.filter((p) => p.isRawInput), [products]);
 
@@ -427,22 +431,248 @@ export function PurchasesSuppliersModule() {
     }
   };
 
+  // Single source of truth for counts & lists (sorted newest action first, NEVER truncated)
+  const sortedRequisitions = useMemo(() => {
+    const rank = (r: StockRequisition) => {
+      if (r.status === 'pending') return 0;
+      if (r.status === 'draft' && r.rejectionReason?.trim()) return 1;
+      if (r.status === 'approved') return 2;
+      if (r.status === 'draft') return 3;
+      if (r.status === 'rejected') return 4;
+      return 5;
+    };
+    return [...stockRequisitions].sort((a, b) => {
+      const diff = rank(a) - rank(b);
+      if (diff !== 0) return diff;
+      const ta = new Date(a.submittedAt ?? a.createdAt).getTime();
+      const tb = new Date(b.submittedAt ?? b.createdAt).getTime();
+      return tb - ta;
+    });
+  }, [stockRequisitions]);
+
+  const pendingReqList = useMemo(
+    () => sortedRequisitions.filter((r) => r.status === 'pending'),
+    [sortedRequisitions]
+  );
+  const approvedReqList = useMemo(
+    () => sortedRequisitions.filter((r) => r.status === 'approved'),
+    [sortedRequisitions]
+  );
+  const readyDraftReqList = useMemo(
+    () => sortedRequisitions.filter((r) => r.status === 'approved' || r.status === 'draft'),
+    [sortedRequisitions]
+  );
+  const historyReqList = useMemo(
+    () => sortedRequisitions.filter((r) => r.status === 'completed' || r.status === 'rejected'),
+    [sortedRequisitions]
+  );
+
+  const activeReqTab: 'waiting' | 'ready_draft' | 'history' | 'all' =
+    reqTabOverride ?? (pendingReqList.length > 0 ? 'waiting' : readyDraftReqList.length > 0 ? 'ready_draft' : 'all');
+
+  const visibleRequisitions = useMemo(() => {
+    if (activeReqTab === 'waiting') return pendingReqList;
+    if (activeReqTab === 'ready_draft') return readyDraftReqList;
+    if (activeReqTab === 'history') return historyReqList;
+    return sortedRequisitions;
+  }, [activeReqTab, historyReqList, pendingReqList, readyDraftReqList, sortedRequisitions]);
+
+  const sortedPurchaseOrders = useMemo(() => {
+    const rank = (po: PurchaseOrder) => {
+      const isPending =
+        po.docStatus === 'pending' ||
+        (po.status === 'pending_finance_approval' && po.docStatus !== 'draft');
+      if (isPending) return 0;
+      if (po.docStatus === 'draft' && po.rejectionReason?.trim()) return 1;
+      if ((po.status === 'approved' || po.docStatus === 'approved') && !po.sentToSupplierAt && po.status !== 'received') return 2;
+      if (po.status === 'approved' || po.status === 'partially_received') return 3;
+      if (po.docStatus === 'draft') return 4;
+      if (po.status === 'rejected' || po.docStatus === 'rejected') return 5;
+      return 6;
+    };
+    return [...purchaseOrders].sort((a, b) => {
+      const diff = rank(a) - rank(b);
+      if (diff !== 0) return diff;
+      const ta = new Date(a.submittedAt ?? a.createdAt).getTime();
+      const tb = new Date(b.submittedAt ?? b.createdAt).getTime();
+      return tb - ta;
+    });
+  }, [purchaseOrders]);
+
+  const pendingPoList = useMemo(
+    () =>
+      sortedPurchaseOrders.filter(
+        (po) => po.docStatus === 'pending' || (po.status === 'pending_finance_approval' && po.docStatus !== 'draft')
+      ),
+    [sortedPurchaseOrders]
+  );
+  const waitingActionPoList = useMemo(
+    () =>
+      sortedPurchaseOrders.filter(
+        (po) =>
+          po.docStatus === 'pending' ||
+          (po.status === 'pending_finance_approval' && po.docStatus !== 'draft') ||
+          (po.docStatus === 'draft' && Boolean(po.rejectionReason?.trim()))
+      ),
+    [sortedPurchaseOrders]
+  );
+  const activeOpenPoList = useMemo(
+    () =>
+      sortedPurchaseOrders.filter(
+        (po) =>
+          po.status === 'approved' ||
+          po.status === 'partially_received' ||
+          (po.docStatus === 'draft' && !po.rejectionReason?.trim())
+      ),
+    [sortedPurchaseOrders]
+  );
+  const historyPoList = useMemo(
+    () =>
+      sortedPurchaseOrders.filter(
+        (po) => po.status === 'received' || po.status === 'rejected' || po.docStatus === 'rejected'
+      ),
+    [sortedPurchaseOrders]
+  );
+
+  const activePoTab: 'waiting' | 'active' | 'history' | 'all' =
+    poTabOverride ?? (waitingActionPoList.length > 0 ? 'waiting' : activeOpenPoList.length > 0 ? 'active' : 'all');
+
+  const visiblePurchaseOrders = useMemo(() => {
+    if (activePoTab === 'waiting') return waitingActionPoList;
+    if (activePoTab === 'active') return activeOpenPoList;
+    if (activePoTab === 'history') return historyPoList;
+    return sortedPurchaseOrders;
+  }, [activeOpenPoList, activePoTab, historyPoList, sortedPurchaseOrders, waitingActionPoList]);
+
+  const approvedNotSentPoList = useMemo(
+    () =>
+      sortedPurchaseOrders.filter(
+        (po) =>
+          (po.status === 'approved' || po.docStatus === 'approved') &&
+          !po.sentToSupplierAt &&
+          po.status !== 'received'
+      ),
+    [sortedPurchaseOrders]
+  );
+  const posWaitingInvoiceList = useMemo(
+    () =>
+      sortedPurchaseOrders.filter(
+        (po) =>
+          (po.status === 'approved' || po.status === 'partially_received' || po.status === 'received') &&
+          Boolean(po.sentToSupplierAt) &&
+          !supplierInvoices.some((inv) => inv.poId === po.id && inv.status !== 'rejected')
+      ),
+    [sortedPurchaseOrders, supplierInvoices]
+  );
+
+  const sortedInvoices = useMemo(() => {
+    const rank = (inv: SupplierInvoice) => {
+      if (inv.status === 'pending') return 0;
+      if (inv.status === 'approved' && !inv.paidAt) return 1;
+      if (inv.status === 'draft' && inv.rejectionReason?.trim()) return 2;
+      if (inv.status === 'draft') return 3;
+      if (inv.status === 'rejected') return 4;
+      return 5;
+    };
+    return [...supplierInvoices].sort((a, b) => {
+      const diff = rank(a) - rank(b);
+      if (diff !== 0) return diff;
+      const ta = new Date(a.submittedAt ?? a.createdAt).getTime();
+      const tb = new Date(b.submittedAt ?? b.createdAt).getTime();
+      return tb - ta;
+    });
+  }, [supplierInvoices]);
+
+  const pendingInvList = useMemo(
+    () => sortedInvoices.filter((i) => i.status === 'pending'),
+    [sortedInvoices]
+  );
+  const approvedUnpaidInvList = useMemo(
+    () => sortedInvoices.filter((i) => i.status === 'approved' && !i.paidAt),
+    [sortedInvoices]
+  );
+  const waitingInvList = useMemo(
+    () => sortedInvoices.filter((i) => i.status === 'pending' || (i.status === 'approved' && !i.paidAt)),
+    [sortedInvoices]
+  );
+  const draftInvList = useMemo(
+    () => sortedInvoices.filter((i) => i.status === 'draft'),
+    [sortedInvoices]
+  );
+  const historyInvList = useMemo(
+    () => sortedInvoices.filter((i) => i.status === 'completed' || Boolean(i.paidAt) || i.status === 'rejected'),
+    [sortedInvoices]
+  );
+
+  const activeInvTab: 'waiting' | 'draft' | 'history' | 'all' =
+    invTabOverride ?? (waitingInvList.length > 0 ? 'waiting' : draftInvList.length > 0 ? 'draft' : 'all');
+
+  const visibleInvoices = useMemo(() => {
+    if (activeInvTab === 'waiting') return waitingInvList;
+    if (activeInvTab === 'draft') return draftInvList;
+    if (activeInvTab === 'history') return historyInvList;
+    return sortedInvoices;
+  }, [activeInvTab, draftInvList, historyInvList, sortedInvoices, waitingInvList]);
+
   useEffect(() => {
     if (!guidedFocus) return;
     const { section, referenceId } = guidedFocus;
     const timer = window.setTimeout(() => {
       if (section === 'store_requests') {
-        document
-          .getElementById('proc-requests-section')
-          ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        const refReq = referenceId ? stockRequisitions.find((r) => r.id === referenceId) : undefined;
+        if (refReq) {
+          setReqTabOverride(
+            refReq.status === 'pending'
+              ? 'waiting'
+              : refReq.status === 'approved' || refReq.status === 'draft'
+                ? 'ready_draft'
+                : 'all'
+          );
+          setHighlightedId(refReq.id);
+        } else {
+          setReqTabOverride('waiting');
+        }
+        window.setTimeout(() => {
+          const el =
+            (refReq ? document.getElementById(`req-card-${refReq.id}`) : null) ??
+            document.getElementById('proc-requests-section');
+          el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }, 40);
       } else if (section === 'orders_list') {
-        document
-          .getElementById('proc-orders-section')
-          ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        const refPo = referenceId ? purchaseOrders.find((p) => p.id === referenceId) : undefined;
+        if (refPo) {
+          const inWaiting = waitingActionPoList.some((p) => p.id === refPo.id);
+          const inActive = activeOpenPoList.some((p) => p.id === refPo.id);
+          setPoTabOverride(inWaiting ? 'waiting' : inActive ? 'active' : 'all');
+          setHighlightedId(refPo.id);
+        } else if (waitingActionPoList.length > 0) {
+          setPoTabOverride('waiting');
+        } else {
+          setPoTabOverride('all');
+        }
+        window.setTimeout(() => {
+          const el =
+            (refPo ? document.getElementById(`po-card-${refPo.id}`) : null) ??
+            document.getElementById('proc-orders-section');
+          el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }, 40);
       } else if (section === 'invoices_list') {
-        document
-          .getElementById('proc-invoices-section')
-          ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        const refInv = referenceId ? supplierInvoices.find((i) => i.id === referenceId) : undefined;
+        if (refInv) {
+          const inWaiting = waitingInvList.some((i) => i.id === refInv.id);
+          setInvTabOverride(inWaiting ? 'waiting' : refInv.status === 'draft' ? 'draft' : 'all');
+          setHighlightedId(refInv.id);
+        } else if (waitingInvList.length > 0) {
+          setInvTabOverride('waiting');
+        } else {
+          setInvTabOverride('all');
+        }
+        window.setTimeout(() => {
+          const el =
+            (refInv ? document.getElementById(`inv-card-${refInv.id}`) : null) ??
+            document.getElementById('proc-invoices-section');
+          el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }, 40);
       } else if (section === 'make_po' && canProcure) {
         const matchedReq = referenceId
           ? stockRequisitions.find((r) => r.id === referenceId)
@@ -481,36 +711,20 @@ export function PurchasesSuppliersModule() {
     }, 60);
     return () => window.clearTimeout(timer);
   }, [
+    activeOpenPoList,
     branches,
     canProcure,
     clearGuidedFocus,
     defaultRawProd,
     getProduct,
     guidedFocus,
+    purchaseOrders,
     stockRequisitions,
+    supplierInvoices,
     suppliers,
+    waitingActionPoList,
+    waitingInvList,
   ]);
-
-  // Guided 6-step Restocking Flow for Procurement & Finance
-  const pendingReqList = stockRequisitions.filter((r) => r.status === 'pending');
-  const approvedReqList = stockRequisitions.filter((r) => r.status === 'approved');
-  const pendingPoList = purchaseOrders.filter(
-    (po) => po.docStatus === 'pending' || (po.status === 'pending_finance_approval' && po.docStatus !== 'draft')
-  );
-  const approvedNotSentPoList = purchaseOrders.filter(
-    (po) =>
-      (po.status === 'approved' || po.docStatus === 'approved') &&
-      !po.sentToSupplierAt &&
-      po.status !== 'received'
-  );
-  const posWaitingInvoiceList = purchaseOrders.filter(
-    (po) =>
-      (po.status === 'approved' || po.status === 'partially_received' || po.status === 'received') &&
-      Boolean(po.sentToSupplierAt) &&
-      !supplierInvoices.some((inv) => inv.poId === po.id && inv.status !== 'rejected')
-  );
-  const pendingInvList = supplierInvoices.filter((i) => i.status === 'pending');
-  const approvedUnpaidInvList = supplierInvoices.filter((i) => i.status === 'approved' && !i.paidAt);
 
   const buyingFlowSteps: GuidedStepItem[] = [
     {
@@ -525,10 +739,14 @@ export function PurchasesSuppliersModule() {
       actionLabel: pendingReqList.length > 0 ? 'Review Store requests' : undefined,
       onAction:
         pendingReqList.length > 0
-          ? () =>
-              document
-                .getElementById('proc-requests-section')
-                ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+          ? () => {
+              setReqTabOverride('waiting');
+              window.setTimeout(() => {
+                document
+                  .getElementById('proc-requests-section')
+                  ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              }, 30);
+            }
           : undefined,
     },
     {
@@ -567,10 +785,14 @@ export function PurchasesSuppliersModule() {
         pendingPoList.length > 0 && canApproveLpoFinanceBackup ? 'Approve waiting order' : undefined,
       onAction:
         pendingPoList.length > 0 && canApproveLpoFinanceBackup
-          ? () =>
-              document
-                .getElementById('proc-orders-section')
-                ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+          ? () => {
+              setPoTabOverride('waiting');
+              window.setTimeout(() => {
+                document
+                  .getElementById('proc-orders-section')
+                  ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              }, 30);
+            }
           : undefined,
     },
     {
@@ -656,10 +878,14 @@ export function PurchasesSuppliersModule() {
       onAction:
         (pendingInvList.length > 0 || approvedUnpaidInvList.length > 0) &&
         canApproveLpoFinanceBackup
-          ? () =>
-              document
-                .getElementById('proc-invoices-section')
-                ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+          ? () => {
+              setInvTabOverride('waiting');
+              window.setTimeout(() => {
+                document
+                  .getElementById('proc-invoices-section')
+                  ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              }, 30);
+            }
           : undefined,
     },
   ];
@@ -792,9 +1018,9 @@ export function PurchasesSuppliersModule() {
         ))}
       </section>
 
-      {/* Incoming Store Requests to Buy Queue */}
-      {stockRequisitions.length > 0 && (
-        <section id="proc-requests-section" className="vb-card rounded-2xl p-5 space-y-3">
+      {/* Incoming Store Requests to Buy Queue — Single Source of Truth (NO .slice truncation) */}
+      {sortedRequisitions.length > 0 && (
+        <section id="proc-requests-section" className="vb-card rounded-2xl p-5 space-y-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="font-display text-lg font-extrabold">
@@ -805,21 +1031,92 @@ export function PurchasesSuppliersModule() {
               </p>
             </div>
             <StatusPill
-              label={`${stockRequisitions.filter((r) => r.status === 'pending').length} waiting`}
-              tone={stockRequisitions.some((r) => r.status === 'pending') ? 'warning' : 'success'}
+              label={`${pendingReqList.length} waiting`}
+              tone={pendingReqList.length > 0 ? 'warning' : 'success'}
             />
           </div>
-          <div className="space-y-2.5">
-            {stockRequisitions.slice(0, 6).map((req) => {
-              const isSentBack = req.status === 'draft' && Boolean(req.rejectionReason?.trim());
-              const meta = isSentBack
-                ? { label: 'Sent Back to Store', tone: 'warning' as const }
-                : DOC_STATUS_META[req.status];
+
+          {/* Waiting-First Filter Tabs */}
+          <div className="flex flex-wrap items-center gap-2">
+            {(
+              [
+                { id: 'waiting', label: 'Waiting', count: pendingReqList.length },
+                { id: 'ready_draft', label: 'Approved & Draft', count: readyDraftReqList.length },
+                { id: 'history', label: 'Completed & History', count: historyReqList.length },
+                { id: 'all', label: 'All', count: sortedRequisitions.length },
+              ] as const
+            ).map((t) => {
+              const active = activeReqTab === t.id;
               return (
-                <div
-                  key={req.id}
-                  className="vb-card-solid rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm"
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setReqTabOverride(t.id)}
+                  className="px-3.5 py-1.5 rounded-full text-xs font-bold border inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                  style={{
+                    backgroundColor: active
+                      ? t.id === 'waiting' && t.count > 0
+                        ? 'var(--vb-accent)'
+                        : 'var(--vb-charcoal)'
+                      : 'var(--vb-panel-solid)',
+                    borderColor: active ? 'transparent' : 'var(--vb-line-strong)',
+                    color: active ? '#ffffff' : 'var(--vb-text)',
+                  }}
                 >
+                  <span>{t.label}</span>
+                  <span
+                    className="px-1.5 py-0.5 rounded-full text-[10px] font-extrabold tabular-nums"
+                    style={{
+                      backgroundColor: active
+                        ? 'rgba(255,255,255,0.22)'
+                        : t.id === 'waiting' && t.count > 0
+                          ? 'var(--vb-accent-soft)'
+                          : 'var(--vb-bg-elevated)',
+                      color: active
+                        ? '#ffffff'
+                        : t.id === 'waiting' && t.count > 0
+                          ? 'var(--vb-accent-strong)'
+                          : 'var(--vb-text-muted)',
+                    }}
+                  >
+                    {t.count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {visibleRequisitions.length === 0 ? (
+            <div
+              className="vb-card-solid rounded-xl p-4 text-sm text-center"
+              style={{ color: 'var(--vb-text-muted)' }}
+            >
+              {activeReqTab === 'waiting'
+                ? 'No Store requests are waiting right now. Switch tabs above to see completed requests.'
+                : 'No Store requests in this tab.'}
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {visibleRequisitions.map((req) => {
+                const isSentBack = req.status === 'draft' && Boolean(req.rejectionReason?.trim());
+                const meta = isSentBack
+                  ? { label: 'Sent Back to Store', tone: 'warning' as const }
+                  : DOC_STATUS_META[req.status];
+                const isHighlighted = highlightedId === req.id;
+                return (
+                  <div
+                    key={req.id}
+                    id={`req-card-${req.id}`}
+                    className="vb-card-solid rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm transition-all"
+                    style={{
+                      borderColor: isHighlighted
+                        ? 'var(--vb-accent)'
+                        : req.status === 'pending'
+                          ? 'var(--vb-line-gold)'
+                          : 'var(--vb-line)',
+                      boxShadow: isHighlighted ? '0 0 0 3px var(--vb-accent-soft)' : undefined,
+                    }}
+                  >
                   <div className="space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-mono font-bold">{req.reqNumber}</span>
@@ -931,10 +1228,11 @@ export function PurchasesSuppliersModule() {
                         </>
                       )}
                   </div>
-                </div>
-              );
-            })}
-          </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </section>
       )}
 
@@ -980,9 +1278,66 @@ export function PurchasesSuppliersModule() {
         </div>
       </div>
 
-      {/* Purchase Orders List */}
+      {/* Purchase Orders Filter Tabs & List */}
       <section className="space-y-3">
-        {purchaseOrders.map((po) => {
+        <div className="flex flex-wrap items-center gap-2">
+          {(
+            [
+              { id: 'waiting', label: 'Waiting Approval / Fix', count: waitingActionPoList.length },
+              { id: 'active', label: 'Approved & Open', count: activeOpenPoList.length },
+              { id: 'history', label: 'Completed & History', count: historyPoList.length },
+              { id: 'all', label: 'All Orders', count: sortedPurchaseOrders.length },
+            ] as const
+          ).map((t) => {
+            const active = activePoTab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setPoTabOverride(t.id)}
+                className="px-3.5 py-1.5 rounded-full text-xs font-bold border inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                style={{
+                  backgroundColor: active
+                    ? t.id === 'waiting' && t.count > 0
+                      ? 'var(--vb-accent)'
+                      : 'var(--vb-charcoal)'
+                    : 'var(--vb-panel-solid)',
+                  borderColor: active ? 'transparent' : 'var(--vb-line-strong)',
+                  color: active ? '#ffffff' : 'var(--vb-text)',
+                }}
+              >
+                <span>{t.label}</span>
+                <span
+                  className="px-1.5 py-0.5 rounded-full text-[10px] font-extrabold tabular-nums"
+                  style={{
+                    backgroundColor: active
+                      ? 'rgba(255,255,255,0.22)'
+                      : t.id === 'waiting' && t.count > 0
+                        ? 'var(--vb-accent-soft)'
+                        : 'var(--vb-bg-elevated)',
+                    color: active
+                      ? '#ffffff'
+                      : t.id === 'waiting' && t.count > 0
+                        ? 'var(--vb-accent-strong)'
+                        : 'var(--vb-text-muted)',
+                  }}
+                >
+                  {t.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {visiblePurchaseOrders.length === 0 ? (
+          <div
+            className="vb-card rounded-2xl p-5 text-sm text-center"
+            style={{ color: 'var(--vb-text-muted)' }}
+          >
+            No supplier orders in this tab.
+          </div>
+        ) : (
+        visiblePurchaseOrders.map((po) => {
           const sup = getSupplier(po.supplierId);
           const branch = getBranch(po.destinationBranchId);
           const deliveryMeta = PO_STATUS_META[po.status];
@@ -1015,7 +1370,15 @@ export function PurchasesSuppliersModule() {
                   : { label: 'Uninvoiced', tone: 'neutral' as const };
 
           return (
-            <div key={po.id} className="vb-card rounded-2xl p-5 space-y-3">
+            <div
+              key={po.id}
+              id={`po-card-${po.id}`}
+              className="vb-card rounded-2xl p-5 space-y-3 transition-all"
+              style={{
+                borderColor: highlightedId === po.id ? 'var(--vb-accent)' : undefined,
+                boxShadow: highlightedId === po.id ? '0 0 0 3px var(--vb-accent-soft)' : undefined,
+              }}
+            >
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
                 <div className="space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
@@ -1332,12 +1695,12 @@ export function PurchasesSuppliersModule() {
               </div>
             </div>
           );
-        })}
+        }))}
       </section>
 
       {/* Supplier Bills & Payment Approvals Queue */}
       {role !== 'store' && (
-        <section id="proc-invoices-section" className="vb-card rounded-2xl p-5 space-y-3">
+        <section id="proc-invoices-section" className="vb-card rounded-2xl p-5 space-y-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="font-display text-lg font-extrabold">
@@ -1348,25 +1711,85 @@ export function PurchasesSuppliersModule() {
               </p>
             </div>
             <StatusPill
-              label={`${supplierInvoices.filter((i) => i.status === 'pending').length} waiting approval`}
-              tone={supplierInvoices.some((i) => i.status === 'pending') ? 'warning' : 'success'}
+              label={`${waitingInvList.length} waiting`}
+              tone={waitingInvList.length > 0 ? 'warning' : 'success'}
             />
           </div>
 
-          {supplierInvoices.length === 0 ? (
+          {sortedInvoices.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              {(
+                [
+                  { id: 'waiting', label: 'Waiting Approval & Pay', count: waitingInvList.length },
+                  { id: 'draft', label: 'Draft & Sent Back', count: draftInvList.length },
+                  { id: 'history', label: 'Paid & History', count: historyInvList.length },
+                  { id: 'all', label: 'All Bills', count: sortedInvoices.length },
+                ] as const
+              ).map((t) => {
+                const active = activeInvTab === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setInvTabOverride(t.id)}
+                    className="px-3.5 py-1.5 rounded-full text-xs font-bold border inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                    style={{
+                      backgroundColor: active
+                        ? t.id === 'waiting' && t.count > 0
+                          ? 'var(--vb-accent)'
+                          : 'var(--vb-charcoal)'
+                        : 'var(--vb-panel-solid)',
+                      borderColor: active ? 'transparent' : 'var(--vb-line-strong)',
+                      color: active ? '#ffffff' : 'var(--vb-text)',
+                    }}
+                  >
+                    <span>{t.label}</span>
+                    <span
+                      className="px-1.5 py-0.5 rounded-full text-[10px] font-extrabold tabular-nums"
+                      style={{
+                        backgroundColor: active
+                          ? 'rgba(255,255,255,0.22)'
+                          : t.id === 'waiting' && t.count > 0
+                            ? 'var(--vb-accent-soft)'
+                            : 'var(--vb-bg-elevated)',
+                        color: active
+                          ? '#ffffff'
+                          : t.id === 'waiting' && t.count > 0
+                            ? 'var(--vb-accent-strong)'
+                            : 'var(--vb-text-muted)',
+                      }}
+                    >
+                      {t.count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {sortedInvoices.length === 0 ? (
             <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
               No supplier invoices uploaded yet. Approve an LPO and click &quot;Upload Invoice&quot; when ready.
             </p>
+          ) : visibleInvoices.length === 0 ? (
+            <p className="text-xs text-center py-3" style={{ color: 'var(--vb-text-muted)' }}>
+              No supplier bills in this tab.
+            </p>
           ) : (
             <div className="space-y-2.5">
-              {supplierInvoices.map((inv) => {
+              {visibleInvoices.map((inv) => {
                 const invMeta = DOC_STATUS_META[inv.status];
                 const po = purchaseOrders.find((p) => p.id === inv.poId);
                 const sup = getSupplier(inv.supplierId);
                 return (
                   <div
                     key={inv.id}
-                    className="vb-card-solid rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs"
+                    id={`inv-card-${inv.id}`}
+                    className="vb-card-solid rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs transition-all"
+                    style={{
+                      borderColor: highlightedId === inv.id ? 'var(--vb-accent)' : undefined,
+                      boxShadow: highlightedId === inv.id ? '0 0 0 3px var(--vb-accent-soft)' : undefined,
+                    }}
                   >
                     <div className="space-y-0.5 min-w-0">
                       <div className="flex flex-wrap items-center gap-2">

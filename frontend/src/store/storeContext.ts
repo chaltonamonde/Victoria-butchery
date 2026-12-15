@@ -366,6 +366,11 @@ export interface ActionResult {
   message: string;
 }
 
+export interface IncomingNotificationEvent {
+  notification: RoleNotification;
+  nonce: number;
+}
+
 export interface VictoriaStoreContextValue {
   sessionMode: 'demo' | 'live';
   isDemoModeAllowed: boolean;
@@ -420,6 +425,10 @@ export interface VictoriaStoreContextValue {
   stockRequisitions: StockRequisition[];
   storeMovements: StoreMovement[];
   notifications: RoleNotification[];
+  latestIncomingNotification: IncomingNotificationEvent | null;
+  dismissIncomingNotification: () => void;
+  notificationSoundMuted: boolean;
+  toggleNotificationSound: () => void;
   cashAccounts: CashAccount[];
   cashSummary: AccountCashSummary | null;
   supplierInvoices: SupplierInvoice[];

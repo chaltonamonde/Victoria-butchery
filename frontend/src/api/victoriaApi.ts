@@ -139,6 +139,28 @@ export interface AuthSessionResponse {
   csrfToken: string;
 }
 
+export interface NotificationFeedResponse {
+  notifications: RoleNotification[];
+  unreadCount: number;
+  serverTime: string;
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function mapServerNotification(n: any): RoleNotification {
+  return {
+    id: n.id,
+    targetRole: mapServerRole(n.targetRole),
+    title: n.title,
+    message: n.message,
+    module: n.module as ModuleId,
+    referenceType: n.referenceType,
+    referenceId: n.referenceId,
+    isRead: Boolean(n.isRead),
+    readAt: n.readAt ?? undefined,
+    createdAt: n.createdAt,
+  };
+}
+
 export interface ApiBootstrapState {
   branches: Branch[];
   coldRooms: ColdRoom[];
@@ -729,18 +751,7 @@ export function mapBootstrapResponse(raw: Record<string, any>): ApiBootstrapStat
       receivedAt: m.receivedAt ?? undefined,
       createdAt: m.createdAt,
     })),
-    notifications: (raw.notifications ?? []).map((n: any) => ({
-      id: n.id,
-      targetRole: mapServerRole(n.targetRole),
-      title: n.title,
-      message: n.message,
-      module: n.module as ModuleId,
-      referenceType: n.referenceType,
-      referenceId: n.referenceId,
-      isRead: Boolean(n.isRead),
-      readAt: n.readAt ?? undefined,
-      createdAt: n.createdAt,
-    })),
+    notifications: (raw.notifications ?? []).map(mapServerNotification),
     cashAccounts: (raw.cashAccounts ?? []).map((a: any) => ({
       id: a.id,
       code: a.code,
@@ -1196,8 +1207,22 @@ export const victoriaApi = {
       method: 'POST',
       body: JSON.stringify({ rejectionReason }),
     }),
+  fetchNotificationFeed: async (): Promise<NotificationFeedResponse> => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const raw = await apiRequest<{ notifications: any[]; unreadCount: number; serverTime: string }>(
+      '/notifications/feed'
+    );
+    return {
+      notifications: (raw.notifications ?? []).map(mapServerNotification),
+      unreadCount: Number(raw.unreadCount ?? 0),
+      serverTime: raw.serverTime,
+    };
+  },
   markNotificationRead: (notificationId: string) =>
-    apiRequest(`/store/notifications/${notificationId}/read`, { method: 'POST' }),
+    apiRequest<{ notification?: unknown; localOnly?: boolean }>(
+      `/store/notifications/${notificationId}/read`,
+      { method: 'POST' }
+    ),
   markAllNotificationsRead: () =>
     apiRequest('/store/notifications/read-all', { method: 'POST' }),
   paySupplierInvoice: (

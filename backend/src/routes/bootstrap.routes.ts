@@ -5,7 +5,7 @@ import { getAccountCashSummary } from '../lib/cashAccounts.js';
 import { prisma } from '../lib/prisma.js';
 import { hasCapability } from '../lib/rbac.js';
 import { getNairobiDateKey, isDefaultSeedPassword } from '../lib/sessions.js';
-import { requireAuth } from '../middleware/auth.js';
+import { requireAuth, requireAuthPassive } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
 
 export const bootstrapRouter = Router();
@@ -444,6 +444,45 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
       butcheryDailySales,
       todayHandover,
       teamHandoversToday,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * Lightweight read-only notification feed for live bell polling across all 8 roles.
+ * Uses requireAuthPassive so background polling enforces session lock/expiry
+ * without extending the 5-minute user idle timeout.
+ */
+bootstrapRouter.get('/notifications/feed', requireAuthPassive, async (req, res, next) => {
+  try {
+    const actor = req.user!;
+    res.setHeader('Cache-Control', 'no-store');
+
+    const roleWhere = actor.role === Role.ADMIN ? undefined : { targetRole: actor.role };
+    const unreadWhere =
+      actor.role === Role.ADMIN
+        ? { isRead: false }
+        : { targetRole: actor.role, isRead: false };
+
+    const [notifications, unreadCount] = await Promise.all([
+      typeof prisma.roleNotification?.findMany === 'function'
+        ? prisma.roleNotification.findMany({
+            where: roleWhere,
+            orderBy: { createdAt: 'desc' },
+            take: 50,
+          })
+        : Promise.resolve([]),
+      typeof prisma.roleNotification?.count === 'function'
+        ? prisma.roleNotification.count({ where: unreadWhere })
+        : Promise.resolve(0),
+    ]);
+
+    res.json({
+      notifications,
+      unreadCount,
+      serverTime: new Date().toISOString(),
     });
   } catch (err) {
     next(err);

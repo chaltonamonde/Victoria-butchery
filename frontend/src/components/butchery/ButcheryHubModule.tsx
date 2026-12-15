@@ -175,12 +175,14 @@ export function ButcheryHubModule() {
   useEffect(() => {
     if (!guidedFocus) return;
     const section = guidedFocus.section;
-    if (section !== 'stock' && section !== 'pos') return;
+    if (section !== 'stock' && section !== 'pos' && section !== 'orders_debts') return;
     const timer = window.setTimeout(() => {
       if (section === 'stock') {
         setTab('stock');
       } else if (section === 'pos') {
         setTab('pos');
+      } else if (section === 'orders_debts') {
+        setTab('orders_debts');
       }
       clearGuidedFocus();
     }, 60);

@@ -265,6 +265,10 @@ function authenticateSession(options: { allowWhenLocked: boolean; touchActivity:
 }
 
 export const requireAuth = authenticateSession({ allowWhenLocked: false, touchActivity: true });
+export const requireAuthPassive = authenticateSession({
+  allowWhenLocked: false,
+  touchActivity: false,
+});
 export const requireAuthAllowLocked = authenticateSession({
   allowWhenLocked: true,
   touchActivity: false,
