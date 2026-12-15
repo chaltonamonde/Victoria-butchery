@@ -36,6 +36,7 @@ import type {
   RoleId,
   RoleNotification,
   SellingUnit,
+  ShiftHandover,
   StaffUser,
   StockBatch,
   StockRequisition,
@@ -169,6 +170,8 @@ export interface ApiBootstrapState {
   cashTransactions: CashTransaction[];
   clientDebts: ClientDebt[];
   butcheryDailySales: ButcheryDailySale[];
+  todayHandover: ShiftHandover | null;
+  teamHandoversToday: ShiftHandover[];
 }
 
 async function ensureCsrfToken(): Promise<string | null> {
@@ -852,6 +855,38 @@ export function mapBootstrapResponse(raw: Record<string, any>): ApiBootstrapStat
       reviewedAt: s.reviewedAt ?? undefined,
       createdAt: s.createdAt,
     })),
+    todayHandover: raw.todayHandover
+      ? {
+          id: raw.todayHandover.id,
+          actorId: raw.todayHandover.actorId ?? '',
+          actorName: raw.todayHandover.actorName ?? '',
+          actorRole: mapServerRole(raw.todayHandover.actorRole ?? 'store'),
+          dateKey: raw.todayHandover.dateKey ?? '',
+          doneItems: Array.isArray(raw.todayHandover.doneItems) ? raw.todayHandover.doneItems : [],
+          unfinishedItems: Array.isArray(raw.todayHandover.unfinishedItems)
+            ? raw.todayHandover.unfinishedItems
+            : [],
+          carryToTomorrow: Array.isArray(raw.todayHandover.carryToTomorrow)
+            ? raw.todayHandover.carryToTomorrow
+            : [],
+          unfinishedReason: raw.todayHandover.unfinishedReason ?? null,
+          notes: raw.todayHandover.notes ?? null,
+          submittedAt: raw.todayHandover.submittedAt ?? new Date().toISOString(),
+        }
+      : null,
+    teamHandoversToday: (raw.teamHandoversToday ?? []).map((h: any) => ({
+      id: h.id,
+      actorId: h.actorId ?? '',
+      actorName: h.actorName ?? '',
+      actorRole: mapServerRole(h.actorRole ?? 'store'),
+      dateKey: h.dateKey ?? '',
+      doneItems: Array.isArray(h.doneItems) ? h.doneItems : [],
+      unfinishedItems: Array.isArray(h.unfinishedItems) ? h.unfinishedItems : [],
+      carryToTomorrow: Array.isArray(h.carryToTomorrow) ? h.carryToTomorrow : [],
+      unfinishedReason: h.unfinishedReason ?? null,
+      notes: h.notes ?? null,
+      submittedAt: h.submittedAt ?? new Date().toISOString(),
+    })),
   };
 }
 
@@ -1064,7 +1099,11 @@ export const victoriaApi = {
       method: 'PATCH',
       body: JSON.stringify(body ?? {}),
     }),
-  decidePurchaseOrder: (poId: string, decision: 'APPROVED' | 'REJECTED', rejectionReason?: string) =>
+  decidePurchaseOrder: (
+    poId: string,
+    decision: 'APPROVED' | 'REJECTED' | 'SENT_BACK',
+    rejectionReason?: string
+  ) =>
     apiRequest<{ purchaseOrder: unknown }>(`/purchases/orders/${poId}/decision`, {
       method: 'POST',
       body: JSON.stringify({ decision, ...(rejectionReason ? { rejectionReason } : {}) }),
@@ -1081,13 +1120,17 @@ export const victoriaApi = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  submitSupplierInvoice: (invoiceId: string) =>
+  submitSupplierInvoice: (
+    invoiceId: string,
+    patch?: { supplierInvoiceRef?: string; amountKes?: number; notes?: string }
+  ) =>
     apiRequest<{ invoice: unknown }>(`/purchases/invoices/${invoiceId}/submit`, {
       method: 'PATCH',
+      ...(patch ? { body: JSON.stringify(patch) } : {}),
     }),
   decideSupplierInvoice: (
     invoiceId: string,
-    decision: 'APPROVED' | 'REJECTED',
+    decision: 'APPROVED' | 'REJECTED' | 'SENT_BACK',
     rejectionReason?: string
   ) =>
     apiRequest<{ invoice: unknown }>(`/purchases/invoices/${invoiceId}/decision`, {
@@ -1101,14 +1144,37 @@ export const victoriaApi = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  submitRequisition: (requisitionId: string) =>
+  submitRequisition: (
+    requisitionId: string,
+    patch?: {
+      title?: string;
+      notes?: string;
+      items?: { productId: string; requestedKg: number; purpose?: string }[];
+    }
+  ) =>
     apiRequest<{ requisition: unknown }>(`/store/requisitions/${requisitionId}/submit`, {
       method: 'PATCH',
+      ...(patch ? { body: JSON.stringify(patch) } : {}),
     }),
-  decideRequisition: (requisitionId: string, decision: 'APPROVED' | 'REJECTED', rejectionReason?: string) =>
+  decideRequisition: (
+    requisitionId: string,
+    decision: 'APPROVED' | 'REJECTED' | 'SENT_BACK',
+    rejectionReason?: string
+  ) =>
     apiRequest<{ requisition: unknown }>(`/store/requisitions/${requisitionId}/decision`, {
       method: 'POST',
       body: JSON.stringify({ decision, ...(rejectionReason ? { rejectionReason } : {}) }),
+    }),
+  submitShiftHandover: (body: {
+    doneItems: string[];
+    unfinishedItems: string[];
+    carryToTomorrow: string[];
+    unfinishedReason?: string;
+    notes?: string;
+  }) =>
+    apiRequest<{ handover: ShiftHandover; message: string }>('/store/handover', {
+      method: 'POST',
+      body: JSON.stringify(body),
     }),
   issueToProduction: (body: unknown) =>
     apiRequest<{ movement: unknown }>('/store/movements/issue-to-production', {
@@ -1166,7 +1232,11 @@ export const victoriaApi = {
       method: 'PATCH',
       body: JSON.stringify(body ?? {}),
     }),
-  decideCashTransaction: (id: string, decision: 'APPROVED' | 'REJECTED', rejectionReason?: string) =>
+  decideCashTransaction: (
+    id: string,
+    decision: 'APPROVED' | 'REJECTED' | 'SENT_BACK',
+    rejectionReason?: string
+  ) =>
     apiRequest<{ cashTransaction: unknown }>(`/finance/cash-transactions/${id}/decision`, {
       method: 'POST',
       body: JSON.stringify({ decision, ...(rejectionReason ? { rejectionReason } : {}) }),
@@ -1246,7 +1316,11 @@ export const victoriaApi = {
       method: 'PATCH',
       body: JSON.stringify(body ?? {}),
     }),
-  decideButcheryDailySale: (id: string, decision: 'APPROVED' | 'REJECTED', rejectionReason?: string) =>
+  decideButcheryDailySale: (
+    id: string,
+    decision: 'APPROVED' | 'REJECTED' | 'SENT_BACK',
+    rejectionReason?: string
+  ) =>
     apiRequest<{ butcherySale: unknown }>(`/finance/butchery-sales/${id}/decision`, {
       method: 'POST',
       body: JSON.stringify({ decision, ...(rejectionReason ? { rejectionReason } : {}) }),

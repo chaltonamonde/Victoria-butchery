@@ -7,7 +7,7 @@ import {
   Plus,
   Truck,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useVictoriaStore } from '../../store/storeContext';
 import type { DeliveryDispatch, DeliveryStatus } from '../../types/domain';
 import {
@@ -16,6 +16,7 @@ import {
   formatKg,
   formatNairobiTime,
 } from '../../utils/formatters';
+import { StepFlowBar, type GuidedStepItem } from '../guided/StepFlowBar';
 import { EmptyState, ModalShell, StatusPill } from '../ui/MotionPrimitives';
 
 export function DeliveriesModule() {
@@ -28,6 +29,8 @@ export function DeliveriesModule() {
     assignDispatch,
     updateDeliveryStatus,
     openDocument,
+    guidedFocus,
+    clearGuidedFocus,
   } = useVictoriaStore();
 
   const [statusFilter, setStatusFilter] = useState<'all' | DeliveryStatus>('all');
@@ -63,6 +66,105 @@ export function DeliveriesModule() {
       deliveries.filter((d) => (statusFilter === 'all' ? true : d.status === statusFilter)),
     [deliveries, statusFilter]
   );
+
+  const stagedCount = useMemo(
+    () => deliveries.filter((d) => d.status === 'staged').length,
+    [deliveries]
+  );
+  const inTransitCount = useMemo(
+    () => deliveries.filter((d) => d.status === 'in_transit').length,
+    [deliveries]
+  );
+
+  useEffect(() => {
+    if (!guidedFocus) return;
+    const section = guidedFocus.section;
+    if (section !== 'assign_truck' && section !== 'confirm_delivery') return;
+    const refId = guidedFocus.referenceId;
+    const timer = window.setTimeout(() => {
+      if (section === 'assign_truck' && roleMeta.canEditStockAndOrders && readyOrders.length > 0) {
+        setFormError(null);
+        const match = refId ? readyOrders.find((o) => o.id === refId) : undefined;
+        setOrderId(match?.id ?? readyOrders[0].id);
+        setAssignOpen(true);
+      } else if (section === 'confirm_delivery') {
+        setStatusFilter('in_transit');
+      }
+      clearGuidedFocus();
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [clearGuidedFocus, guidedFocus, readyOrders, roleMeta.canEditStockAndOrders]);
+
+  const deliverySteps: GuidedStepItem[] = useMemo(() => {
+    const hasDeliveries = deliveries.length > 0;
+    return [
+      {
+        stepNumber: 1,
+        title: 'Assign truck & driver',
+        description:
+          readyOrders.length > 0
+            ? `${readyOrders.length} packed order ready to load`
+            : 'No unassigned packed orders right now',
+        status:
+          readyOrders.length > 0
+            ? 'current'
+            : hasDeliveries
+              ? 'done'
+              : 'locked',
+        lockReason:
+          readyOrders.length === 0 && !hasDeliveries
+            ? 'Weigh and pack a customer order in Orders first.'
+            : undefined,
+        actionLabel:
+          roleMeta.canEditStockAndOrders && readyOrders.length > 0
+            ? 'Assign truck'
+            : undefined,
+        onAction:
+          roleMeta.canEditStockAndOrders && readyOrders.length > 0
+            ? () => {
+                setFormError(null);
+                setOrderId(readyOrders[0].id);
+                setAssignOpen(true);
+              }
+            : undefined,
+      },
+      {
+        stepNumber: 2,
+        title: 'Mark Left Plant',
+        description:
+          stagedCount > 0
+            ? `${stagedCount} truck loaded and ready to depart`
+            : 'No trucks waiting at the loading bay',
+        status: !hasDeliveries
+          ? 'locked'
+          : stagedCount > 0
+            ? 'current'
+            : 'done',
+        lockReason: !hasDeliveries ? 'Assign a truck in Step 1 first.' : undefined,
+        actionLabel: stagedCount > 0 ? 'Show staged trucks' : undefined,
+        onAction: stagedCount > 0 ? () => setStatusFilter('staged') : undefined,
+      },
+      {
+        stepNumber: 3,
+        title: 'Confirm Delivered',
+        description:
+          inTransitCount > 0
+            ? `${inTransitCount} truck on the road — confirm once customer signs`
+            : 'All departed deliveries signed off',
+        status:
+          !hasDeliveries || (stagedCount > 0 && inTransitCount === 0)
+            ? 'locked'
+            : inTransitCount > 0
+              ? 'current'
+              : 'done',
+        lockReason: !hasDeliveries
+          ? 'Assign a truck in Step 1 first.'
+          : 'Mark the truck Left Plant in Step 2 first.',
+        actionLabel: inTransitCount > 0 ? 'Show trucks on the road' : undefined,
+        onAction: inTransitCount > 0 ? () => setStatusFilter('in_transit') : undefined,
+      },
+    ];
+  }, [deliveries.length, inTransitCount, readyOrders, roleMeta.canEditStockAndOrders, stagedCount]);
 
   const handleAssign = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -116,6 +218,12 @@ export function DeliveriesModule() {
 
   return (
     <div className="space-y-6">
+      <StepFlowBar
+        heading="Delivery Truck Steps"
+        subheading="Load the order onto a truck, mark when it leaves the plant, then confirm customer sign-off."
+        steps={deliverySteps}
+      />
+
       {/* Architecture Banner: Manual Board + GPS Add-On Ready */}
       <section className="vb-card-gold rounded-2xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="flex items-start gap-3.5">

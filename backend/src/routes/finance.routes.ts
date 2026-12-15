@@ -42,7 +42,7 @@ const createCashTxSchema = z.object({
 });
 
 const decisionSchema = z.object({
-  decision: z.enum(['APPROVED', 'REJECTED']),
+  decision: z.enum(['APPROVED', 'REJECTED', 'SENT_BACK']),
   rejectionReason: z.string().max(400).optional(),
 });
 
@@ -387,11 +387,14 @@ financeRouter.post(
       const actor = req.user!;
       const { decision, rejectionReason } = req.body as z.infer<typeof decisionSchema>;
 
-      if (decision === 'REJECTED' && (!rejectionReason || rejectionReason.trim().length < 3)) {
+      if (
+        (decision === 'REJECTED' || decision === 'SENT_BACK') &&
+        (!rejectionReason || rejectionReason.trim().length < 3)
+      ) {
         throw new AppError(
           400,
           'REJECTION_REASON_REQUIRED',
-          'Provide a clear rejection reason before returning money entry to sender.'
+          'Please write a clear reason so the sender knows what to fix.'
         );
       }
 
@@ -404,19 +407,23 @@ financeRouter.post(
           throw new AppError(
             409,
             'CASH_TX_ALREADY_DECIDED',
-            `${existing.txCode} is already ${existing.status}.`
+            `${existing.txCode} was already handled (${existing.status}).`
           );
         }
 
         const nextStatus =
-          decision === 'APPROVED' ? DocumentStatus.COMPLETED : DocumentStatus.REJECTED;
+          decision === 'APPROVED'
+            ? DocumentStatus.COMPLETED
+            : decision === 'SENT_BACK'
+              ? DocumentStatus.DRAFT
+              : DocumentStatus.REJECTED;
         const saved = await tx.cashTransaction.update({
           where: { id },
           data: {
             status: nextStatus,
             reviewedByName: actor.name,
             reviewedAt: new Date(),
-            rejectionReason: decision === 'REJECTED' ? rejectionReason!.trim() : null,
+            rejectionReason: decision === 'APPROVED' ? null : rejectionReason!.trim(),
           },
         });
 
@@ -429,12 +436,16 @@ financeRouter.post(
           targetRole: existing.submittedByRole,
           title:
             decision === 'APPROVED'
-              ? `Cash Entry ${saved.txCode} Approved`
-              : `Cash Entry ${saved.txCode} Rejected`,
+              ? `Money Entry ${saved.txCode} Approved`
+              : decision === 'SENT_BACK'
+                ? `Fix & Send Again: ${saved.txCode}`
+                : `Money Entry ${saved.txCode} Not Approved`,
           message:
             decision === 'APPROVED'
-              ? `${actor.name}${backupTag} approved KSh ${Number(saved.amountKes).toLocaleString()} (${saved.direction}) in ${existing.cashAccount.name}.`
-              : `Returned by ${actor.name}${backupTag}: ${rejectionReason!.trim()}`,
+              ? `${actor.name}${backupTag} approved KSh ${Number(saved.amountKes).toLocaleString()} (${saved.direction === 'IN' ? 'Money In' : 'Money Out'}) in ${existing.cashAccount.name}. All done.`
+              : decision === 'SENT_BACK'
+                ? `${actor.name}${backupTag} sent back ${saved.txCode} to fix: "${rejectionReason!.trim()}". Fix the amount or note and send again.`
+                : `${actor.name}${backupTag} did not approve ${saved.txCode}: "${rejectionReason!.trim()}".`,
           module: existing.submittedByRole === Role.CASHIER ? 'payments' : 'reports',
           referenceType: 'cash_transaction',
           referenceId: saved.id,
@@ -445,8 +456,13 @@ financeRouter.post(
           actorRole: actor.role,
           actorName: actor.name,
           module: 'reports',
-          action: decision === 'APPROVED' ? 'CASH_TX_APPROVED' : 'CASH_TX_REJECTED',
-          summary: `${saved.txCode} (${saved.direction} KSh ${Number(saved.amountKes).toLocaleString()}) ${decision.toLowerCase()} by ${actor.name}${backupTag}${decision === 'REJECTED' ? `: ${rejectionReason!.trim()}` : ''}.`,
+          action:
+            decision === 'APPROVED'
+              ? 'CASH_TX_APPROVED'
+              : decision === 'SENT_BACK'
+                ? 'CASH_TX_SENT_BACK'
+                : 'CASH_TX_REJECTED',
+          summary: `${saved.txCode} (${saved.direction} KSh ${Number(saved.amountKes).toLocaleString()}) ${decision.toLowerCase()} by ${actor.name}${backupTag}${rejectionReason ? `: ${rejectionReason.trim()}` : ''}.`,
           oldValue: DocumentStatus.PENDING,
           newValue: nextStatus,
         });
@@ -1217,11 +1233,14 @@ financeRouter.post(
       const actor = req.user!;
       const { decision, rejectionReason } = req.body as z.infer<typeof decisionSchema>;
 
-      if (decision === 'REJECTED' && (!rejectionReason || rejectionReason.trim().length < 3)) {
+      if (
+        (decision === 'REJECTED' || decision === 'SENT_BACK') &&
+        (!rejectionReason || rejectionReason.trim().length < 3)
+      ) {
         throw new AppError(
           400,
           'REJECTION_REASON_REQUIRED',
-          'Provide a clear rejection reason before returning daily sales to sender.'
+          'Please write a clear reason so the Cashier knows what to fix.'
         );
       }
 
@@ -1234,12 +1253,16 @@ financeRouter.post(
           throw new AppError(
             409,
             'DAILY_SALE_ALREADY_DECIDED',
-            `${existing.saleCode} is already ${existing.status}.`
+            `${existing.saleCode} was already handled (${existing.status}).`
           );
         }
 
         const nextStatus =
-          decision === 'APPROVED' ? DocumentStatus.COMPLETED : DocumentStatus.REJECTED;
+          decision === 'APPROVED'
+            ? DocumentStatus.COMPLETED
+            : decision === 'SENT_BACK'
+              ? DocumentStatus.DRAFT
+              : DocumentStatus.REJECTED;
         const now = new Date();
         const saved = await tx.butcheryDailySale.update({
           where: { id },
@@ -1247,7 +1270,7 @@ financeRouter.post(
             status: nextStatus,
             reviewedByName: actor.name,
             reviewedAt: now,
-            rejectionReason: decision === 'REJECTED' ? rejectionReason!.trim() : null,
+            rejectionReason: decision === 'APPROVED' ? null : rejectionReason!.trim(),
           },
         });
 
@@ -1284,11 +1307,15 @@ financeRouter.post(
           title:
             decision === 'APPROVED'
               ? `Daily Sales ${saved.saleCode} Approved`
-              : `Daily Sales ${saved.saleCode} Rejected`,
+              : decision === 'SENT_BACK'
+                ? `Fix & Send Again: Daily Sales ${saved.saleCode}`
+                : `Daily Sales ${saved.saleCode} Not Approved`,
           message:
             decision === 'APPROVED'
-              ? `${actor.name}${backupTag} approved ${saved.saleCode} (${existing.branch.name}).`
-              : `Returned by ${actor.name}${backupTag}: ${rejectionReason!.trim()}`,
+              ? `${actor.name}${backupTag} approved ${saved.saleCode} (${existing.branch.name}). Your daily sales are posted.`
+              : decision === 'SENT_BACK'
+                ? `${actor.name}${backupTag} sent back ${saved.saleCode} to fix: "${rejectionReason!.trim()}". Fix the numbers and send again.`
+                : `${actor.name}${backupTag} did not approve ${saved.saleCode}: "${rejectionReason!.trim()}".`,
           module: existing.recordedByRole === Role.CASHIER ? 'payments' : 'reports',
           referenceType: 'butchery_sale',
           referenceId: saved.id,
@@ -1299,7 +1326,12 @@ financeRouter.post(
           actorRole: actor.role,
           actorName: actor.name,
           module: 'reports',
-          action: decision === 'APPROVED' ? 'BUTCHERY_DAILY_SALE_APPROVED' : 'BUTCHERY_DAILY_SALE_REJECTED',
+          action:
+            decision === 'APPROVED'
+              ? 'BUTCHERY_DAILY_SALE_APPROVED'
+              : decision === 'SENT_BACK'
+                ? 'BUTCHERY_DAILY_SALE_SENT_BACK'
+                : 'BUTCHERY_DAILY_SALE_REJECTED',
           summary: `${saved.saleCode} (${existing.branch.name}) ${decision.toLowerCase()} by ${actor.name}${backupTag}.`,
           oldValue: DocumentStatus.PENDING,
           newValue: nextStatus,

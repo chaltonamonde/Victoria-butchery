@@ -4,7 +4,7 @@ import { env } from '../config/env.js';
 import { getAccountCashSummary } from '../lib/cashAccounts.js';
 import { prisma } from '../lib/prisma.js';
 import { hasCapability } from '../lib/rbac.js';
-import { isDefaultSeedPassword } from '../lib/sessions.js';
+import { getNairobiDateKey, isDefaultSeedPassword } from '../lib/sessions.js';
 import { requireAuth } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
 
@@ -350,6 +350,65 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
       unitCostPerKg: canSeeProfit ? m.unitCostPerKg : undefined,
     }));
 
+    const todayKey = getNairobiDateKey();
+    const todayStart = new Date(`${todayKey}T00:00:00.000+03:00`);
+    const parseHandoverRow = (row: {
+      id: string;
+      actorId: string | null;
+      actorName: string;
+      actorRole: Role | null;
+      newValue: string | null;
+      createdAt: Date;
+    }) => {
+      try {
+        const parsed = row.newValue ? (JSON.parse(row.newValue) as Record<string, unknown>) : {};
+        return {
+          id: row.id,
+          actorId: row.actorId ?? '',
+          actorName: row.actorName,
+          actorRole: row.actorRole ?? Role.STORE,
+          dateKey: typeof parsed.dateKey === 'string' ? parsed.dateKey : todayKey,
+          doneItems: Array.isArray(parsed.doneItems) ? (parsed.doneItems as string[]) : [],
+          unfinishedItems: Array.isArray(parsed.unfinishedItems) ? (parsed.unfinishedItems as string[]) : [],
+          carryToTomorrow: Array.isArray(parsed.carryToTomorrow) ? (parsed.carryToTomorrow as string[]) : [],
+          unfinishedReason: typeof parsed.unfinishedReason === 'string' ? parsed.unfinishedReason : null,
+          notes: typeof parsed.notes === 'string' ? parsed.notes : null,
+          submittedAt: row.createdAt instanceof Date ? row.createdAt.toISOString() : String(row.createdAt),
+        };
+      } catch {
+        return null;
+      }
+    };
+
+    const [todayHandoverRow, teamHandoverRows] = await Promise.all([
+      typeof prisma.auditLog?.findFirst === 'function'
+        ? prisma.auditLog.findFirst({
+            where: {
+              actorId: actor.sub,
+              action: 'SHIFT_HANDOVER',
+              createdAt: { gte: todayStart },
+            },
+            orderBy: { createdAt: 'desc' },
+          })
+        : Promise.resolve(null),
+      (actor.role === Role.OPS || actor.role === Role.ADMIN) &&
+      typeof prisma.auditLog?.findMany === 'function'
+        ? prisma.auditLog.findMany({
+            where: {
+              action: 'SHIFT_HANDOVER',
+              createdAt: { gte: todayStart },
+            },
+            orderBy: { createdAt: 'desc' },
+            take: 30,
+          })
+        : Promise.resolve([]),
+    ]);
+
+    const todayHandover = todayHandoverRow ? parseHandoverRow(todayHandoverRow) : null;
+    const teamHandoversToday = teamHandoverRows
+      .map(parseHandoverRow)
+      .filter((h): h is NonNullable<typeof h> => Boolean(h));
+
     res.json({
       branches,
       coldRooms,
@@ -383,6 +442,8 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
       cashTransactions,
       clientDebts,
       butcheryDailySales,
+      todayHandover,
+      teamHandoversToday,
     });
   } catch (err) {
     next(err);

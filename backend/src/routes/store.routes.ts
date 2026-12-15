@@ -5,6 +5,7 @@ import { writeAuditLog } from '../lib/audit.js';
 import { createRoleNotification } from '../lib/notifications.js';
 import { prisma } from '../lib/prisma.js';
 import { hasCapability } from '../lib/rbac.js';
+import { getNairobiDateKey } from '../lib/sessions.js';
 import {
   lockBatchesForUpdate,
   nextMovementCode,
@@ -36,8 +37,33 @@ const createRequisitionSchema = z.object({
 });
 
 const requisitionDecisionSchema = z.object({
-  decision: z.enum(['APPROVED', 'REJECTED']),
+  decision: z.enum(['APPROVED', 'REJECTED', 'SENT_BACK']),
   rejectionReason: z.string().max(400).optional(),
+});
+
+const submitRequisitionPatchSchema = z
+  .object({
+    title: z.string().min(3).max(160).optional(),
+    notes: z.string().max(400).optional(),
+    items: z
+      .array(
+        z.object({
+          productId: z.string().min(1),
+          requestedKg: z.number().positive(),
+          purpose: z.string().max(200).optional(),
+        })
+      )
+      .min(1)
+      .optional(),
+  })
+  .optional();
+
+const shiftHandoverSchema = z.object({
+  doneItems: z.array(z.string().trim().min(1).max(200)).max(30),
+  unfinishedItems: z.array(z.string().trim().min(1).max(200)).max(30),
+  carryToTomorrow: z.array(z.string().trim().min(1).max(200)).max(30).default([]),
+  unfinishedReason: z.string().trim().max(500).optional(),
+  notes: z.string().trim().max(500).optional(),
 });
 
 const issueToProductionSchema = z.object({
@@ -220,6 +246,8 @@ storeRouter.patch(
     try {
       const id = String(req.params.id);
       const actor = req.user!;
+      const rawBody = req.body && Object.keys(req.body as object).length > 0 ? req.body : undefined;
+      const patch = rawBody ? submitRequisitionPatchSchema.parse(rawBody) : undefined;
 
       const updated = await prisma.$transaction(async (tx) => {
         const existing = await tx.stockRequisition.findUniqueOrThrow({
@@ -233,13 +261,38 @@ storeRouter.patch(
           throw new AppError(
             409,
             'REQUISITION_NOT_SUBMITTABLE',
-            'Only Draft or Rejected requisitions can be submitted to Procurement.'
+            'This request was already sent or finished. You can only send drafts or sent-back requests.'
           );
+        }
+
+        if (patch?.items && patch.items.length > 0 && typeof tx.stockRequisitionItem?.deleteMany === 'function') {
+          await tx.stockRequisitionItem.deleteMany({ where: { requisitionId: id } });
+          for (const line of patch.items) {
+            await tx.product.findUniqueOrThrow({ where: { id: line.productId } });
+            const storeBatches = await tx.stockBatch.findMany({
+              where: { productId: line.productId, locationStage: 'STORE', remainingKg: { gt: 0 } },
+            });
+            const freeKg = storeBatches.reduce(
+              (s, b) => s + Math.max(0, Number(b.remainingKg) - Number(b.reservedKg)),
+              0
+            );
+            await tx.stockRequisitionItem.create({
+              data: {
+                requisitionId: id,
+                productId: line.productId,
+                requestedKg: line.requestedKg,
+                currentStockKg: Number(freeKg.toFixed(3)),
+                purpose: line.purpose?.trim(),
+              },
+            });
+          }
         }
 
         const saved = await tx.stockRequisition.update({
           where: { id },
           data: {
+            ...(patch?.title ? { title: patch.title.trim() } : {}),
+            ...(patch?.notes !== undefined ? { notes: patch.notes.trim() || null } : {}),
             status: DocumentStatus.PENDING,
             rejectionReason: null,
             submittedAt: new Date(),
@@ -249,8 +302,8 @@ storeRouter.patch(
 
         await createRoleNotification(tx, {
           targetRole: Role.PROCUREMENT,
-          title: `Store Requisition ${saved.reqNumber} Ready`,
-          message: `${actor.name} submitted ${saved.reqNumber} (${saved.title}) to Procurement.`,
+          title: `Request to buy ${saved.reqNumber} is waiting for you`,
+          message: `${actor.name} sent ${saved.reqNumber} (${saved.title}) to Procurement. Open Buying & Suppliers to review.`,
           module: 'purchases',
           referenceType: 'requisition',
           referenceId: saved.id,
@@ -287,11 +340,14 @@ storeRouter.post(
       const actor = req.user!;
       const { decision, rejectionReason } = req.body as z.infer<typeof requisitionDecisionSchema>;
 
-      if (decision === 'REJECTED' && (!rejectionReason || rejectionReason.trim().length < 3)) {
+      if (
+        (decision === 'REJECTED' || decision === 'SENT_BACK') &&
+        (!rejectionReason || rejectionReason.trim().length < 3)
+      ) {
         throw new AppError(
           400,
           'REJECTION_REASON_REQUIRED',
-          'Provide a clear rejection reason before returning a requisition to Store.'
+          'Please write a clear reason so Store knows what to fix.'
         );
       }
 
@@ -304,15 +360,23 @@ storeRouter.post(
           throw new AppError(
             409,
             'REQUISITION_ALREADY_DECIDED',
-            `Requisition ${existing.reqNumber} is already ${existing.status}.`
+            `Request ${existing.reqNumber} was already handled (${existing.status}).`
           );
         }
+
+        const nextStatus =
+          decision === 'APPROVED'
+            ? DocumentStatus.APPROVED
+            : decision === 'SENT_BACK'
+              ? DocumentStatus.DRAFT
+              : DocumentStatus.REJECTED;
 
         const saved = await tx.stockRequisition.update({
           where: { id },
           data: {
-            status: decision === 'APPROVED' ? DocumentStatus.APPROVED : DocumentStatus.REJECTED,
-            rejectionReason: decision === 'REJECTED' ? rejectionReason!.trim() : null,
+            status: nextStatus,
+            rejectionReason:
+              decision === 'APPROVED' ? null : rejectionReason!.trim(),
             reviewedByName: actor.name,
             reviewedAt: new Date(),
           },
@@ -323,12 +387,16 @@ storeRouter.post(
           targetRole: Role.STORE,
           title:
             decision === 'APPROVED'
-              ? `Requisition ${saved.reqNumber} Approved`
-              : `Requisition ${saved.reqNumber} Rejected`,
+              ? `Request ${saved.reqNumber} Approved`
+              : decision === 'SENT_BACK'
+                ? `Fix & Send Again: Request ${saved.reqNumber}`
+                : `Request ${saved.reqNumber} Not Approved`,
           message:
             decision === 'APPROVED'
-              ? `${actor.name} approved ${saved.reqNumber} for LPO sourcing.`
-              : `Returned by ${actor.name}: ${rejectionReason!.trim()}`,
+              ? `${actor.name} approved ${saved.reqNumber}. Procurement is now ordering the meat. You will be told when it is on the way.`
+              : decision === 'SENT_BACK'
+                ? `${actor.name} sent back ${saved.reqNumber} for changes: "${rejectionReason!.trim()}". Open Store & Stock to fix and send again.`
+                : `${actor.name} did not approve ${saved.reqNumber}: "${rejectionReason!.trim()}". Fix the details and send again if still needed.`,
           module: 'stock',
           referenceType: 'requisition',
           referenceId: saved.id,
@@ -339,7 +407,12 @@ storeRouter.post(
           actorRole: actor.role,
           actorName: actor.name,
           module: 'purchases',
-          action: decision === 'APPROVED' ? 'REQUISITION_APPROVED' : 'REQUISITION_REJECTED',
+          action:
+            decision === 'APPROVED'
+              ? 'REQUISITION_APPROVED'
+              : decision === 'SENT_BACK'
+                ? 'REQUISITION_SENT_BACK'
+                : 'REQUISITION_REJECTED',
           summary: `${decision} ${saved.reqNumber}${rejectionReason ? ` (${rejectionReason.trim()})` : ''}.`,
           oldValue: existing.status,
           newValue: saved.status,
@@ -383,7 +456,7 @@ storeRouter.post(
           throw new AppError(
             409,
             'INSUFFICIENT_FREE_STOCK',
-            `Issue weight (${input.quantityKg} kg) exceeds available Store stock (${freeKg.toFixed(1)} kg).`
+            `You entered ${input.quantityKg} kg, but only ${freeKg.toFixed(1)} kg is free in Store. Enter ${freeKg.toFixed(1)} kg or less, or pick another batch.`
           );
         }
 
@@ -1014,4 +1087,105 @@ storeRouter.post('/notifications/read-all', async (req, res, next) => {
     next(err);
   }
 });
+
+storeRouter.post(
+  '/handover',
+  validateBody(shiftHandoverSchema),
+  async (req, res, next) => {
+    try {
+      const actor = req.user!;
+      const input = req.body as z.infer<typeof shiftHandoverSchema>;
+
+      if (
+        input.unfinishedItems.length > 0 &&
+        (!input.unfinishedReason || input.unfinishedReason.trim().length < 5)
+      ) {
+        throw new AppError(
+          400,
+          'HANDOVER_REASON_REQUIRED',
+          'Please write why some work is not finished today (at least 5 characters) so your Manager knows what to follow up.'
+        );
+      }
+
+      const now = new Date();
+      const dateKey = getNairobiDateKey(now);
+      const totalTasks = input.doneItems.length + input.unfinishedItems.length;
+      const payload = {
+        dateKey,
+        doneItems: input.doneItems,
+        unfinishedItems: input.unfinishedItems,
+        carryToTomorrow: input.carryToTomorrow,
+        unfinishedReason: input.unfinishedReason?.trim() || null,
+        notes: input.notes?.trim() || null,
+      };
+
+      const summaryParts = [
+        `${actor.name} (${actor.role}) finished their day (${input.doneItems.length} of ${totalTasks} done).`,
+      ];
+      if (input.unfinishedItems.length > 0) {
+        summaryParts.push(
+          `Not finished (${input.unfinishedItems.length}): ${input.unfinishedItems.join(', ')}. Reason: ${payload.unfinishedReason}.`
+        );
+      } else {
+        summaryParts.push('All tasks for today are done.');
+      }
+      if (input.carryToTomorrow.length > 0) {
+        summaryParts.push(`For tomorrow: ${input.carryToTomorrow.join(', ')}.`);
+      }
+      const readableSummary = summaryParts.join(' ');
+
+      const createdAudit = await prisma.$transaction(async (tx) => {
+        const auditRow = await tx.auditLog.create({
+          data: {
+            actorId: actor.sub,
+            actorRole: actor.role,
+            actorName: actor.name,
+            module: 'handover',
+            action: 'SHIFT_HANDOVER',
+            summary: readableSummary,
+            oldValue: `${input.doneItems.length} of ${totalTasks} done`,
+            newValue: JSON.stringify(payload),
+          },
+        });
+
+        if (typeof tx.roleNotification?.create === 'function') {
+          await createRoleNotification(tx, {
+            targetRole: Role.OPS,
+            title: `End of Day: ${actor.name} (${input.doneItems.length}/${totalTasks} done)`,
+            message: readableSummary,
+            module: 'dashboard',
+            referenceType: 'shift_handover',
+            referenceId: auditRow.id,
+          });
+          if (actor.role !== Role.ADMIN) {
+            await createRoleNotification(tx, {
+              targetRole: Role.ADMIN,
+              title: `End of Day: ${actor.name} (${input.doneItems.length}/${totalTasks} done)`,
+              message: readableSummary,
+              module: 'dashboard',
+              referenceType: 'shift_handover',
+              referenceId: auditRow.id,
+            });
+          }
+        }
+
+        return auditRow;
+      });
+
+      res.status(201).json({
+        handover: {
+          id: createdAudit.id,
+          actorId: actor.sub,
+          actorName: actor.name,
+          actorRole: actor.role,
+          submittedAt: createdAudit.createdAt instanceof Date ? createdAudit.createdAt.toISOString() : now.toISOString(),
+          ...payload,
+        },
+        message: 'Your day is finished and your summary was sent to your Manager.',
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
 

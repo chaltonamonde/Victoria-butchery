@@ -753,3 +753,24 @@ export interface CashFlowStatementReport {
   entries: CashFlowEntryItem[];
 }
 
+export interface ShiftHandover {
+  id: string;
+  actorId: string;
+  actorName: string;
+  actorRole: RoleId;
+  dateKey: string;
+  doneItems: string[];
+  unfinishedItems: string[];
+  carryToTomorrow: string[];
+  unfinishedReason?: string | null;
+  notes?: string | null;
+  submittedAt: string;
+}
+
+export interface GuidedFocusTarget {
+  section: string;
+  referenceId?: string;
+  nonce: number;
+}
+
+

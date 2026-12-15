@@ -43,6 +43,8 @@ import { ButcheryLiveAnalyticsPanel } from './ButcheryLiveAnalyticsPanel';
 import { ButcheryLiveOrdersDebtsPanel } from './ButcheryLiveOrdersDebtsPanel';
 import { ButcheryLivePosPanel } from './ButcheryLivePosPanel';
 import { ButcheryLiveStockPanel } from './ButcheryLiveStockPanel';
+import { MyWorkTodayPanel } from '../guided/MyWorkTodayPanel';
+import { StepFlowBar, type GuidedStepItem } from '../guided/StepFlowBar';
 
 type HubTab =
   | 'pos'
@@ -102,7 +104,16 @@ const STATUS_BADGE: Record<
 };
 
 export function ButcheryHubModule() {
-  const { sessionMode, pushToast, setActiveModule, roleMeta } = useVictoriaStore();
+  const {
+    role,
+    sessionMode,
+    pushToast,
+    setActiveModule,
+    roleMeta,
+    storeMovements,
+    guidedFocus,
+    clearGuidedFocus,
+  } = useVictoriaStore();
   const [data, setData] = useState<ButcheryOverviewResponse | null>(null);
   const [posState, setPosState] = useState<ButcheryPosStateResponse | null>(null);
   const [ordersDebts, setOrdersDebts] = useState<ButcheryOrdersDebtsResponse | null>(null);
@@ -160,6 +171,70 @@ export function ButcheryHubModule() {
       window.removeEventListener('offline', onOffline);
     };
   }, []);
+
+  useEffect(() => {
+    if (!guidedFocus) return;
+    const section = guidedFocus.section;
+    if (section !== 'stock' && section !== 'pos') return;
+    const timer = window.setTimeout(() => {
+      if (section === 'stock') {
+        setTab('stock');
+      } else if (section === 'pos') {
+        setTab('pos');
+      }
+      clearGuidedFocus();
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [clearGuidedFocus, guidedFocus]);
+
+  const incomingFromPlant = useMemo(
+    () =>
+      storeMovements.filter(
+        (m) => m.movementType === 'PRODUCTION_TO_BUTCHERY' && m.status === 'pending'
+      ),
+    [storeMovements]
+  );
+
+  const butcherySteps: GuidedStepItem[] = useMemo(
+    () => [
+      {
+        stepNumber: 1,
+        title: 'Accept meat from Plant',
+        description:
+          incomingFromPlant.length > 0
+            ? `${incomingFromPlant.length} delivery waiting from Nakuru Plant`
+            : 'No Plant delivery waiting right now',
+        status: incomingFromPlant.length > 0 ? 'current' : 'done',
+        actionLabel: incomingFromPlant.length > 0 ? 'Accept meat' : 'View stock',
+        onAction: () => setTab('stock'),
+      },
+      {
+        stepNumber: 2,
+        title: 'Sell meat at Counter',
+        description: 'Weigh cuts, take Cash, M-Pesa, or Credit and print receipt',
+        status: incomingFromPlant.length > 0 ? 'next' : tab === 'pos' ? 'current' : 'next',
+        actionLabel: 'Sell meat (POS)',
+        onAction: () => setTab('pos'),
+      },
+      {
+        stepNumber: 3,
+        title: 'Log trim / waste',
+        description: 'Record any bones, fat trim, or spoilt meat so stock stays accurate',
+        status: tab === 'stock' && incomingFromPlant.length === 0 ? 'current' : 'next',
+        actionLabel: 'Log trim / waste',
+        onAction: () => setTab('stock'),
+      },
+      {
+        stepNumber: 4,
+        title: 'Count stock at closing',
+        description: 'Weigh remaining cuts at closing, then tap "Finish my day"',
+        status: 'next',
+        actionLabel: 'Closing stock count',
+        onAction: () => setTab('stock'),
+      },
+    ],
+    [incomingFromPlant.length, tab]
+  );
 
   const loadOverview = useCallback(async (showSpinner = true) => {
     if (sessionMode !== 'live') {
@@ -501,34 +576,49 @@ export function ButcheryHubModule() {
 
   if (sessionMode !== 'live') {
     return (
-      <div className="vb-card rounded-3xl p-6 space-y-4">
-        <div className="flex items-center gap-3">
-          <Store className="w-6 h-6 text-amber-400" />
-          <div>
-            <h2 className="text-lg font-bold" style={{ color: 'var(--vb-text)' }}>
-              Gilgil Main Butchery (Live Backend Mode)
-            </h2>
-            <p className="text-sm" style={{ color: 'var(--vb-text-muted)' }}>
-              You are currently in offline Demo Mode. Sign in with a live staff account to test the
-              real Phase 1 Neon database branch, or open the interactive Demo preview.
-            </p>
+      <div className="space-y-5">
+        {role === 'butchery_salesperson' && <MyWorkTodayPanel />}
+        <div className="vb-card rounded-3xl p-6 space-y-4">
+          <div className="flex items-center gap-3">
+            <Store className="w-6 h-6 text-amber-400" />
+            <div>
+              <h2 className="text-lg font-bold" style={{ color: 'var(--vb-text)' }}>
+                Gilgil Main Butchery (Live Backend Mode)
+              </h2>
+              <p className="text-sm" style={{ color: 'var(--vb-text-muted)' }}>
+                You are currently in offline Demo Mode. Sign in with a live staff account to test the
+                real Phase 1 Neon database branch, or open the interactive Demo preview.
+              </p>
+            </div>
           </div>
+          {roleMeta.allowedModules.includes('butchery_demo') && (
+            <button
+              type="button"
+              onClick={() => setActiveModule('butchery_demo')}
+              className="px-4 py-2 rounded-xl text-sm font-semibold bg-rose-600 text-white hover:bg-rose-500 cursor-pointer"
+            >
+              Open Interactive Butchery Demo
+            </button>
+          )}
         </div>
-        {roleMeta.allowedModules.includes('butchery_demo') && (
-          <button
-            type="button"
-            onClick={() => setActiveModule('butchery_demo')}
-            className="px-4 py-2 rounded-xl text-sm font-semibold bg-rose-600 text-white hover:bg-rose-500 cursor-pointer"
-          >
-            Open Interactive Butchery Demo
-          </button>
-        )}
       </div>
     );
   }
 
   return (
     <div className="space-y-5">
+      {/* Pinned Top Panel + 4-Step Flow for Butchery Counter Staff */}
+      {role === 'butchery_salesperson' && (
+        <>
+          <MyWorkTodayPanel />
+          <StepFlowBar
+            heading="Your Butchery Counter Steps"
+            subheading="Follow steps 1 to 4 from receiving meat to closing the counter."
+            steps={butcherySteps}
+          />
+        </>
+      )}
+
       {/* Phase 1 Live Banner */}
       <div
         className="vb-card rounded-3xl p-5 border flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4"

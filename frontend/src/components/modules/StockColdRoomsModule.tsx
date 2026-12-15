@@ -3,10 +3,13 @@ import {
   ArrowRightLeft,
   CheckCircle2,
   ClipboardList,
+  Clock,
   Flame,
   PackageCheck,
+  Pencil,
   Plus,
   Printer,
+  RotateCcw,
   Search,
   Send,
   SlidersHorizontal,
@@ -15,7 +18,7 @@ import {
   Truck,
   XCircle,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useVictoriaStore } from '../../store/storeContext';
 import type {
   Product,
@@ -37,6 +40,12 @@ import {
   resolveOptionId,
 } from '../../utils/formatters';
 import { MeatCategoryIcon } from '../brand/VictoriaCrest';
+import { StepFlowBar, type GuidedStepItem } from '../guided/StepFlowBar';
+import {
+  formatWaitDuration,
+  getNairobiTodayKey,
+  isSameNairobiDay,
+} from '../guided/workTodayBuilder';
 import {
   EmptyState,
   ModalShell,
@@ -53,9 +62,13 @@ export function StockColdRoomsModule() {
     products,
     stockBatches,
     purchaseOrders,
+    grns,
+    supplierInvoices,
     stockRequisitions,
     storeMovements,
     wastageAdjustments,
+    guidedFocus,
+    clearGuidedFocus,
     getProduct,
     getBranch,
     getColdRoom,
@@ -117,8 +130,9 @@ export function StockColdRoomsModule() {
   const [issueError, setIssueError] = useState<string | null>(null);
   const [issueBusy, setIssueBusy] = useState(false);
 
-  // Store Requisition creation
+  // Store Request to Buy creation / fix & resend
   const [reqModalOpen, setReqModalOpen] = useState(false);
+  const [editingReq, setEditingReq] = useState<StockRequisition | null>(null);
   const [reqTitle, setReqTitle] = useState('');
   const [reqBranchId, setReqBranchId] = useState('');
   const [reqNotes, setReqNotes] = useState('');
@@ -128,10 +142,10 @@ export function StockColdRoomsModule() {
   const [reqError, setReqError] = useState<string | null>(null);
   const [reqBusy, setReqBusy] = useState(false);
 
-  // Reject reason modal (Production return or Requisition)
+  // Reject or Send Back reason modal (Production return or Request to buy)
   const [rejectTarget, setRejectTarget] = useState<
     | { kind: 'movement'; movement: StoreMovement }
-    | { kind: 'requisition'; requisition: StockRequisition }
+    | { kind: 'requisition'; requisition: StockRequisition; decision: 'REJECTED' | 'SENT_BACK' }
     | null
   >(null);
   const [rejectReason, setRejectReason] = useState('');
@@ -189,6 +203,56 @@ export function StockColdRoomsModule() {
     });
   }, [categoryFilter, coldRoomFilter, getProduct, search, stockBatches]);
 
+  const openGrnModalForPo = (po: PurchaseOrder) => {
+    const nextItem = po.items.find((i) => (i.receivedKg ?? 0) < i.orderedKg) ?? po.items[0];
+    const remKg = nextItem
+      ? Math.max(1, Number((nextItem.orderedKg - (nextItem.receivedKg ?? 0)).toFixed(2)))
+      : 200;
+    setGrnPoItemId(nextItem?.id ?? '');
+    setGrnWeightKg(remKg);
+    setGrnColdRoomId(coldRooms[0]?.id ?? '');
+    setGrnError(null);
+    setGrnPo(po);
+  };
+
+  const openNewRequestModal = (prefillLowStock = false) => {
+    setEditingReq(null);
+    setReqError(null);
+    if (prefillLowStock && lowStockProducts.length > 0) {
+      setReqTitle('Restock low meat cuts');
+      setReqItems(
+        lowStockProducts.slice(0, 4).map((p) => ({
+          productId: p.id,
+          requestedKg: Math.max(20, Math.round(p.reorderLevelKg * 2)),
+          purpose: 'Running low in Store',
+        }))
+      );
+    } else {
+      setReqTitle('');
+      setReqItems([{ productId: products[0]?.id ?? '', requestedKg: 100, purpose: '' }]);
+    }
+    setReqNotes('');
+    setReqModalOpen(true);
+  };
+
+  const openFixRequestModal = (req: StockRequisition) => {
+    setEditingReq(req);
+    setReqError(null);
+    setReqTitle(req.title);
+    setReqBranchId(req.targetBranchId);
+    setReqNotes(req.notes ?? '');
+    setReqItems(
+      req.items.length > 0
+        ? req.items.map((it) => ({
+            productId: it.productId,
+            requestedKg: it.requestedKg,
+            purpose: it.purpose ?? '',
+          }))
+        : [{ productId: products[0]?.id ?? '', requestedKg: 100, purpose: '' }]
+    );
+    setReqModalOpen(true);
+  };
+
   const openIssueModal = (presetBatch?: StockBatch) => {
     const target = presetBatch ?? freeBatches[0];
     if (target) {
@@ -201,16 +265,129 @@ export function StockColdRoomsModule() {
     setIssueModalOpen(true);
   };
 
+  // Deep-link from "My Work Today" panel or notification alerts
+  useEffect(() => {
+    if (!guidedFocus) return;
+    const { section, referenceId } = guidedFocus;
+    const timer = window.setTimeout(() => {
+      if (section === 'receive_meat') {
+        const targetPo =
+          (referenceId
+            ? openDeliveriesFromSuppliers.find((p) => p.id === referenceId)
+            : undefined) ?? openDeliveriesFromSuppliers[0];
+        document
+          .getElementById('store-receive-section')
+          ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        if (targetPo && canReceiveSupplier) {
+          const nextItem =
+            targetPo.items.find((i) => (i.receivedKg ?? 0) < i.orderedKg) ?? targetPo.items[0];
+          const remKg = nextItem
+            ? Math.max(1, Number((nextItem.orderedKg - (nextItem.receivedKg ?? 0)).toFixed(2)))
+            : 200;
+          setGrnPoItemId(nextItem?.id ?? '');
+          setGrnWeightKg(remKg);
+          setGrnColdRoomId(coldRooms[0]?.id ?? '');
+          setGrnError(null);
+          setGrnPo(targetPo);
+        }
+      } else if (section === 'issue_production') {
+        if (freeBatches.length > 0 && canManageStore) {
+          const target = freeBatches[0];
+          const freeKg = Math.max(0.5, Number((target.remainingKg - target.reservedKg).toFixed(2)));
+          setIssueBatchId(target.id);
+          setIssueQtyKg(Math.min(40, freeKg));
+          setIssueNotes('');
+          setIssueError(null);
+          setIssueModalOpen(true);
+        } else {
+          document
+            .getElementById('store-stock-list')
+            ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      } else if (section === 'accept_returns') {
+        document
+          .getElementById('store-returns-section')
+          ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      } else if (section === 'fix_requisition') {
+        const targetReq =
+          (referenceId ? stockRequisitions.find((r) => r.id === referenceId) : undefined) ??
+          stockRequisitions.find(
+            (r) =>
+              (r.status === 'draft' && Boolean(r.rejectionReason?.trim())) || r.status === 'rejected'
+          );
+        document
+          .getElementById('store-requests-section')
+          ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        if (targetReq && canManageStore) {
+          setEditingReq(targetReq);
+          setReqError(null);
+          setReqTitle(targetReq.title);
+          setReqBranchId(targetReq.targetBranchId);
+          setReqNotes(targetReq.notes ?? '');
+          setReqItems(
+            targetReq.items.length > 0
+              ? targetReq.items.map((it) => ({
+                  productId: it.productId,
+                  requestedKg: it.requestedKg,
+                  purpose: it.purpose ?? '',
+                }))
+              : [{ productId: products[0]?.id ?? '', requestedKg: 100, purpose: '' }]
+          );
+          setReqModalOpen(true);
+        }
+      } else if (section === 'ask_to_buy') {
+        document
+          .getElementById('store-requests-section')
+          ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        if (!referenceId && canManageStore && lowStockProducts.length > 0) {
+          setEditingReq(null);
+          setReqError(null);
+          setReqTitle('Restock low meat cuts');
+          setReqNotes('');
+          setReqItems(
+            lowStockProducts.slice(0, 4).map((p) => ({
+              productId: p.id,
+              requestedKg: Math.max(20, Math.round(p.reorderLevelKg * 2)),
+              purpose: 'Running low in Store',
+            }))
+          );
+          setReqModalOpen(true);
+        }
+      } else if (section === 'wastage') {
+        document
+          .getElementById('store-wastage-section')
+          ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      } else if (section === 'stock_list') {
+        document
+          .getElementById('store-stock-list')
+          ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+      clearGuidedFocus();
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [
+    canManageStore,
+    canReceiveSupplier,
+    clearGuidedFocus,
+    coldRooms,
+    freeBatches,
+    guidedFocus,
+    lowStockProducts,
+    openDeliveriesFromSuppliers,
+    products,
+    stockRequisitions,
+  ]);
+
   const handleGrnSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!grnPo || grnBusy) return;
     setGrnError(null);
     if (!effectiveGrnColdRoomId) {
-      setGrnError('Select the destination storage bay.');
+      setGrnError('Cold room is missing. Pick the cold room where you will store this meat.');
       return;
     }
     if (grnWeightKg <= 0) {
-      setGrnError('Received weight must exceed 0 kg.');
+      setGrnError('Weight must be more than 0 kg. Weigh the meat on the scale and type the kg.');
       return;
     }
     setGrnBusy(true);
@@ -240,7 +417,11 @@ export function StockColdRoomsModule() {
     if (issueBusy) return;
     setIssueError(null);
     if (!effectiveIssueBatchId) {
-      setIssueError('Select an available Store stock batch.');
+      setIssueError('No meat batch selected. Pick a meat batch from Store first.');
+      return;
+    }
+    if (issueQtyKg <= 0) {
+      setIssueError('Weight must be more than 0 kg. Type how many kg you are giving to Production.');
       return;
     }
     setIssueBusy(true);
@@ -264,7 +445,7 @@ export function StockColdRoomsModule() {
     if (reqBusy) return;
     setReqError(null);
     if (reqTitle.trim().length < 3) {
-      setReqError('Enter a clear requisition title (min 3 characters).');
+      setReqError('Please write a short title (at least 3 letters), e.g. "Need beef for weekend".');
       return;
     }
     const cleanItems = reqItems
@@ -275,23 +456,30 @@ export function StockColdRoomsModule() {
       }))
       .filter((l) => l.productId && l.requestedKg > 0);
     if (cleanItems.length === 0) {
-      setReqError('Add at least one meat cut with requested weight > 0 kg.');
+      setReqError('Add at least one meat cut and type how many kg you need (more than 0).');
       return;
     }
     setReqBusy(true);
     try {
-      const res = await createRequisition({
-        title: reqTitle.trim(),
-        targetBranchId: effectiveReqBranchId,
-        notes: reqNotes.trim() || undefined,
-        submitNow,
-        items: cleanItems,
-      });
+      const res = editingReq
+        ? await submitRequisition(editingReq.id, {
+            title: reqTitle.trim(),
+            notes: reqNotes.trim() || undefined,
+            items: cleanItems,
+          })
+        : await createRequisition({
+            title: reqTitle.trim(),
+            targetBranchId: effectiveReqBranchId,
+            notes: reqNotes.trim() || undefined,
+            submitNow,
+            items: cleanItems,
+          });
       if (!res.ok) {
         setReqError(res.message);
         return;
       }
       setReqModalOpen(false);
+      setEditingReq(null);
       setReqTitle('');
       setReqNotes('');
       setReqItems([{ productId: products[0]?.id ?? '', requestedKg: 100, purpose: '' }]);
@@ -305,7 +493,7 @@ export function StockColdRoomsModule() {
     if (!rejectTarget || rejectBusy) return;
     setRejectError(null);
     if (rejectReason.trim().length < 3) {
-      setRejectError('Enter a clear rejection reason (at least 3 characters).');
+      setRejectError('Please write a clear reason (at least 3 letters) so the sender knows what to fix.');
       return;
     }
     setRejectBusy(true);
@@ -313,7 +501,11 @@ export function StockColdRoomsModule() {
       const res =
         rejectTarget.kind === 'movement'
           ? await rejectStoreMovement(rejectTarget.movement.id, rejectReason.trim())
-          : await decideRequisition(rejectTarget.requisition.id, 'REJECTED', rejectReason.trim());
+          : await decideRequisition(
+              rejectTarget.requisition.id,
+              rejectTarget.decision,
+              rejectReason.trim()
+            );
       if (!res.ok) {
         setRejectError(res.message);
         return;
@@ -331,6 +523,18 @@ export function StockColdRoomsModule() {
     e.preventDefault();
     if (wastageBusy) return;
     setFormError(null);
+    if (!effectiveBatchId) {
+      setFormError('Pick the meat batch that was spoilt or lost.');
+      return;
+    }
+    if (quantityKg <= 0) {
+      setFormError('Type how many kg was spoilt or lost (must be more than 0).');
+      return;
+    }
+    if (reason.trim().length < 3) {
+      setFormError('Write why the meat was spoilt or lost (at least 3 letters).');
+      return;
+    }
     setWastageBusy(true);
     try {
       const res = await recordWastage({ batchId: effectiveBatchId, quantityKg, reason });
@@ -359,19 +563,19 @@ export function StockColdRoomsModule() {
     if (!reconcileBatch || reconcileBusy) return;
     setReconcileError(null);
     if (reconcileReason.trim().length < 3) {
-      setReconcileError('Enter a brief physical count or transfer reason (3+ chars).');
+      setReconcileError('Write why you changed the count or moved this meat (at least 3 letters).');
       return;
     }
     if (countedKg < reconcileBatch.reservedKg) {
       setReconcileError(
-        `Counted stock cannot be below reserved orders (${formatKg(reconcileBatch.reservedKg)}).`
+        `You typed ${formatKg(countedKg)}, but ${formatKg(reconcileBatch.reservedKg)} is already reserved for orders. Check the scale again or speak to your Manager.`
       );
       return;
     }
     const deltaKg = countedKg - reconcileBatch.remainingKg;
     if (deltaKg < -15 && !roleMeta.canApproveWastageOver15kg) {
       setReconcileError(
-        'Negative write-down > 15 kg requires Finance/Admin sign-off or use Record Wastage.'
+        'A drop over 15 kg needs Finance approval. Use "Record spoilt / lost meat" instead so it goes to Finance.'
       );
       return;
     }
@@ -393,8 +597,309 @@ export function StockColdRoomsModule() {
     }
   };
 
+  // Step-by-step flow builders for Store
+  const todayKey = getNairobiTodayKey();
+  const grnsReceivedToday = grns.filter((g) => isSameNairobiDay(g.receivedAt, todayKey));
+  const issuedTodayToProduction = storeMovements.filter(
+    (m) => m.movementType === 'STORE_TO_PRODUCTION' && isSameNairobiDay(m.createdAt, todayKey)
+  );
+  const pendingSentToProduction = storeMovements.filter(
+    (m) => m.movementType === 'STORE_TO_PRODUCTION' && m.status === 'pending'
+  );
+  const returnsAcceptedToday = storeMovements.filter(
+    (m) =>
+      m.movementType === 'PRODUCTION_TO_STORE' &&
+      m.status === 'completed' &&
+      isSameNairobiDay(m.receivedAt ?? m.createdAt, todayKey)
+  );
+
+  const meatFlowSteps: GuidedStepItem[] = (() => {
+    const hasOpenDeliveries = openDeliveriesFromSuppliers.length > 0;
+    const hasReturns = pendingReturnsFromProduction.length > 0;
+    const hasFreeMeat = freeBatches.length > 0;
+
+    const step1: GuidedStepItem = hasOpenDeliveries
+      ? {
+          stepNumber: 1,
+          title: 'Receive meat',
+          description: 'Weigh arriving supplier meat, check freshness, and place it in a cold room.',
+          status: 'current',
+          statusNote: `${openDeliveriesFromSuppliers.length} approved supplier order${openDeliveriesFromSuppliers.length > 1 ? 's' : ''} ready`,
+          actionLabel: 'Receive meat',
+          onAction: () => {
+            document
+              .getElementById('store-receive-section')
+              ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            if (canReceiveSupplier && openDeliveriesFromSuppliers[0]) {
+              openGrnModalForPo(openDeliveriesFromSuppliers[0]);
+            }
+          },
+        }
+      : grnsReceivedToday.length > 0
+        ? {
+            stepNumber: 1,
+            title: 'Receive meat',
+            description: 'Supplier deliveries checked in and placed in Store cold rooms.',
+            status: 'done',
+            statusNote: `${grnsReceivedToday.length} delivery received today`,
+          }
+        : {
+            stepNumber: 1,
+            title: 'Receive meat',
+            description: 'Weigh arriving supplier meat and put it into cold rooms.',
+            status: 'locked',
+            lockReason:
+              'Locked: No approved supplier order is waiting right now. Use "Ask to buy stock" below to request new stock.',
+          };
+
+    const step2: GuidedStepItem = !hasFreeMeat
+      ? {
+          stepNumber: 2,
+          title: 'Give meat to Production',
+          description: 'Release meat batches from Store cold rooms to the Production floor.',
+          status: 'locked',
+          lockReason: 'Locked: Receive meat into Store first before giving meat to Production.',
+        }
+      : issuedTodayToProduction.length > 0
+        ? {
+            stepNumber: 2,
+            title: 'Give meat to Production',
+            description: 'Meat released to Production for cutting and packing.',
+            status: 'done',
+            statusNote: `${issuedTodayToProduction.length} batch sent today`,
+            actionLabel: canManageStore ? 'Give more meat' : undefined,
+            onAction: canManageStore ? () => openIssueModal() : undefined,
+          }
+        : {
+            stepNumber: 2,
+            title: 'Give meat to Production',
+            description: 'Pick a cold room batch and give it to Production to cut and pack.',
+            status: hasOpenDeliveries ? 'next' : 'current',
+            statusNote: `${freeBatches.length} batch${freeBatches.length === 1 ? '' : 'es'} ready in Store`,
+            actionLabel: canManageStore ? 'Give meat to Production' : undefined,
+            onAction: canManageStore ? () => openIssueModal() : undefined,
+          };
+
+    const step3: GuidedStepItem = {
+      stepNumber: 3,
+      title: 'Production cuts & sends out',
+      description:
+        'Production confirms your meat, cuts it, and sends to Butcheries, Orders, or back to Store.',
+      status:
+        pendingSentToProduction.length > 0
+          ? 'current'
+          : hasReturns || returnsAcceptedToday.length > 0
+            ? 'done'
+            : 'next',
+      statusNote:
+        pendingSentToProduction.length > 0
+          ? `Waiting for Production to confirm ${pendingSentToProduction.length} transfer (${formatWaitDuration(pendingSentToProduction[0].createdAt)})`
+          : 'Handled by Production team',
+    };
+
+    const step4: GuidedStepItem = hasReturns
+      ? {
+          stepNumber: 4,
+          title: 'Accept returned meat',
+          description: 'Check finished meat returned from Production and place it in a cold room.',
+          status: 'current',
+          statusNote: `${pendingReturnsFromProduction.length} return waiting now`,
+          actionLabel: 'Accept returned meat',
+          onAction: () => {
+            document
+              .getElementById('store-returns-section')
+              ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          },
+        }
+      : returnsAcceptedToday.length > 0
+        ? {
+            stepNumber: 4,
+            title: 'Accept returned meat',
+            description: 'Returned meat from Production has been checked into Store.',
+            status: 'done',
+            statusNote: `${returnsAcceptedToday.length} accepted today`,
+          }
+        : {
+            stepNumber: 4,
+            title: 'Accept returned meat',
+            description: 'Check finished meat sent back from Production into Store.',
+            status: 'locked',
+            lockReason: 'Locked: Production has not sent any meat back to Store yet.',
+          };
+
+    return [step1, step2, step3, step4];
+  })();
+
+  // Restocking 6-step tracker for the most recent active Request to buy
+  const trackedRequisition = useMemo(() => {
+    const sentBack = stockRequisitions.find(
+      (r) => (r.status === 'draft' && Boolean(r.rejectionReason?.trim())) || r.status === 'rejected'
+    );
+    if (sentBack) return sentBack;
+    const pending = stockRequisitions.find((r) => r.status === 'pending');
+    if (pending) return pending;
+    const approved = stockRequisitions.find((r) => r.status === 'approved');
+    if (approved) return approved;
+    return stockRequisitions[0] ?? null;
+  }, [stockRequisitions]);
+
+  const restockingSteps: GuidedStepItem[] = (() => {
+    const req = trackedRequisition;
+    const linkedPo = req
+      ? purchaseOrders.find((po) => po.requisitionId === req.id)
+      : openDeliveriesFromSuppliers[0];
+    const linkedInvoice = linkedPo
+      ? supplierInvoices.find((inv) => inv.poId === linkedPo.id)
+      : undefined;
+
+    const reqNeedsFix = Boolean(
+      req && ((req.status === 'draft' && req.rejectionReason?.trim()) || req.status === 'rejected')
+    );
+    const reqIsDraft = Boolean(req && req.status === 'draft' && !req.rejectionReason?.trim());
+    const reqIsPending = req?.status === 'pending';
+    const reqIsApproved = req?.status === 'approved' || Boolean(linkedPo);
+
+    const poExists = Boolean(linkedPo);
+    const poWaitingFinance = Boolean(
+      linkedPo &&
+        (linkedPo.status === 'pending_finance_approval' || linkedPo.docStatus === 'pending')
+    );
+    const poApproved = Boolean(
+      linkedPo &&
+        (linkedPo.status === 'approved' ||
+          linkedPo.status === 'partially_received' ||
+          linkedPo.status === 'received')
+    );
+    const poSentToSupplier = Boolean(
+      linkedPo && (linkedPo.sentToSupplierAt || linkedPo.status === 'received')
+    );
+    const poReceived = Boolean(linkedPo && linkedPo.status === 'received');
+    const invPaid = Boolean(linkedInvoice && (linkedInvoice.paidAt || linkedInvoice.status === 'completed'));
+
+    return [
+      {
+        stepNumber: 1,
+        title: 'Store asks to buy',
+        description: 'Tell Procurement which meat cuts are running low.',
+        status: !req || reqNeedsFix || reqIsDraft ? 'current' : 'done',
+        statusNote: reqNeedsFix
+          ? `Sent back: "${req?.rejectionReason}"`
+          : req
+            ? `${req.reqNumber} created`
+            : 'Start here when meat runs low',
+        actionLabel: reqNeedsFix
+          ? 'Fix & send request again'
+          : canManageStore
+            ? 'Ask to buy stock'
+            : undefined,
+        onAction: reqNeedsFix && req
+          ? () => openFixRequestModal(req)
+          : canManageStore
+            ? () => openNewRequestModal(lowStockProducts.length > 0)
+            : undefined,
+      },
+      {
+        stepNumber: 2,
+        title: 'Procurement makes order',
+        description: 'Procurement checks your request and creates the supplier order.',
+        status: reqIsPending
+          ? 'current'
+          : reqIsApproved && !poExists
+            ? 'current'
+            : poExists
+              ? 'done'
+              : 'locked',
+        statusNote: reqIsPending
+          ? `Waiting on Procurement · ${formatWaitDuration(req?.submittedAt ?? req?.createdAt)}`
+          : reqIsApproved && !poExists
+            ? `Approved! Procurement is making the order · ${formatWaitDuration(req?.reviewedAt ?? req?.createdAt)}`
+            : linkedPo
+              ? `Order ${linkedPo.poNumber} created`
+              : undefined,
+        lockReason: 'Locked: Store must send a Request to buy in Step 1 first.',
+      },
+      {
+        stepNumber: 3,
+        title: 'Finance approves order',
+        description: 'Finance checks available cash and approves the order.',
+        status: poApproved ? 'done' : poWaitingFinance ? 'current' : 'locked',
+        statusNote: poWaitingFinance
+          ? `Waiting on Finance · ${formatWaitDuration(linkedPo?.submittedAt ?? linkedPo?.createdAt)}`
+          : poApproved
+            ? `Approved by ${linkedPo?.approvedBy ?? linkedPo?.reviewedByName ?? 'Finance'}`
+            : undefined,
+        lockReason: 'Locked: Nothing can be bought until Procurement submits the order and Finance approves it.',
+      },
+      {
+        stepNumber: 4,
+        title: 'Procurement sends to supplier',
+        description: 'Procurement prints or sends the approved order to the supplier.',
+        status: poSentToSupplier ? 'done' : poApproved ? 'current' : 'locked',
+        statusNote: poSentToSupplier
+          ? 'Sent to supplier — delivery on the way'
+          : poApproved
+            ? 'Waiting on Procurement to send to supplier'
+            : undefined,
+        lockReason: 'Locked: Finance must approve the order in Step 3 before sending to supplier.',
+      },
+      {
+        stepNumber: 5,
+        title: 'Receive meat & supplier bill',
+        description: 'Store receives the meat and Procurement uploads the supplier bill.',
+        status: poReceived
+          ? 'done'
+          : poApproved && linkedPo
+            ? 'current'
+            : 'locked',
+        statusNote: poReceived
+          ? 'Meat received into Store'
+          : poApproved
+            ? 'Ready for Store to receive when truck arrives'
+            : undefined,
+        lockReason: 'Locked: Wait for Finance approval and supplier delivery.',
+        actionLabel:
+          poApproved && !poReceived && linkedPo && canReceiveSupplier ? 'Receive meat' : undefined,
+        onAction:
+          poApproved && !poReceived && linkedPo && canReceiveSupplier
+            ? () => openGrnModalForPo(linkedPo)
+            : undefined,
+      },
+      {
+        stepNumber: 6,
+        title: 'Finance approves payment',
+        description: 'Finance checks the supplier bill and pays the supplier.',
+        status: invPaid ? 'done' : poReceived ? 'current' : 'locked',
+        statusNote: invPaid
+          ? 'Supplier paid'
+          : poReceived
+            ? 'Waiting on Finance payment approval'
+            : undefined,
+        lockReason: 'Locked: Meat must be received and supplier bill checked before Finance pays.',
+      },
+    ];
+  })();
+
   return (
     <div className="vb-stock-screen space-y-6">
+      {/* Guided Step-by-Step Flows for Store */}
+      {canManageStore && (
+        <div className="space-y-4">
+          <StepFlowBar
+            heading="Today's Meat Flow (Step by Step)"
+            subheading="Follow Steps 1 to 4 in order. Tap the big red button on the step marked You are here."
+            steps={meatFlowSteps}
+          />
+          <StepFlowBar
+            heading={
+              trackedRequisition
+                ? `Buying More Meat · Tracking ${trackedRequisition.reqNumber}`
+                : 'Buying More Meat (Steps 1 to 6)'
+            }
+            subheading="How restocking moves from Store → Procurement → Finance → Supplier → Back to Store."
+            steps={restockingSteps}
+          />
+        </div>
+      )}
       {/* Store Storage Areas Filter Bar */}
       <section className="vb-stock-rooms-grid grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
         {coldRooms.map((cr) => {
@@ -436,25 +941,35 @@ export function StockColdRoomsModule() {
         })}
       </section>
 
-      {/* Reorder Alerts Strip */}
+      {/* Low Stock Alert Strip */}
       {lowStockProducts.length > 0 && (
         <section
           className="rounded-2xl p-4 border flex flex-wrap items-center justify-between gap-3"
           style={{
             backgroundColor: 'var(--vb-warning-soft)',
-            borderColor: 'rgba(154, 91, 0, 0.28)',
+            borderColor: 'rgba(154, 91, 0, 0.32)',
             color: 'var(--vb-warning)',
           }}
         >
-          <div className="flex items-center gap-2.5 text-xs font-medium">
-            <AlertTriangle className="w-4 h-4 shrink-0" />
+          <div className="flex items-center gap-2.5 text-sm font-semibold">
+            <AlertTriangle className="w-5 h-5 shrink-0" />
             <span>
-              <strong>{lowStockProducts.length} Cut(s) Below Reorder Threshold:</strong>{' '}
+              <strong>{lowStockProducts.length} meat cut{lowStockProducts.length === 1 ? '' : 's'} running low:</strong>{' '}
               {lowStockProducts
-                .map((p) => `${p.name} (${formatKg(getAvailableStockKg(p.id), 0)} free)`)
+                .map((p) => `${p.name} (${formatKg(getAvailableStockKg(p.id), 0)} left)`)
                 .join(' · ')}
             </span>
           </div>
+          {canManageStore && (
+            <button
+              type="button"
+              onClick={() => openNewRequestModal(true)}
+              className="vb-btn-primary px-4 py-2 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <ClipboardList className="w-4 h-4" />
+              Ask to buy stock
+            </button>
+          )}
         </section>
       )}
 
@@ -513,7 +1028,7 @@ export function StockColdRoomsModule() {
         })}
       </section>
 
-      {/* Toolbar & Actions */}
+      {/* Toolbar & Big Action Buttons */}
       <div className="vb-card rounded-[20px] p-4 flex flex-wrap items-center justify-between gap-3">
         <div className="relative flex-1 min-w-[220px] max-w-lg">
           <Search
@@ -524,21 +1039,21 @@ export function StockColdRoomsModule() {
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search batch code (NKR-B2612-01) or cut..."
+            placeholder="Find meat by name or batch code..."
             className="w-full pl-10 pr-4 py-2.5 text-sm vb-input"
           />
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2.5">
           {!canManageStore && !roleMeta.canEditPurchases && (
-            <StatusPill label="Read-Only Inspection Mode" tone="info" />
+            <StatusPill label="View Only" tone="info" />
           )}
           <button
             type="button"
             onClick={() => openDocument({ kind: 'stock_sheet' })}
-            className="px-3.5 py-2.5 text-xs vb-btn-secondary inline-flex items-center gap-1.5 cursor-pointer"
+            className="px-4 py-2.5 text-sm font-bold vb-btn-secondary inline-flex items-center gap-2 cursor-pointer"
           >
-            <Printer className="w-3.5 h-3.5" />
+            <Printer className="w-4 h-4" />
             Print Stock Sheet
           </button>
           {canManageStore && (
@@ -547,24 +1062,18 @@ export function StockColdRoomsModule() {
                 type="button"
                 onClick={() => openIssueModal()}
                 disabled={freeBatches.length === 0}
-                className="px-3.5 py-2.5 text-xs vb-btn-secondary inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
+                className="px-4 py-2.5 text-sm font-bold vb-btn-secondary inline-flex items-center gap-2 cursor-pointer disabled:opacity-45"
               >
-                <ArrowRightLeft className="w-3.5 h-3.5" />
-                Issue to Production
+                <ArrowRightLeft className="w-4 h-4" />
+                Give meat to Production
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setReqError(null);
-                  setReqTitle('');
-                  setReqNotes('');
-                  setReqItems([{ productId: products[0]?.id ?? '', requestedKg: 100, purpose: '' }]);
-                  setReqModalOpen(true);
-                }}
-                className="px-3.5 py-2.5 text-xs vb-btn-secondary inline-flex items-center gap-1.5 cursor-pointer"
+                onClick={() => openNewRequestModal(lowStockProducts.length > 0)}
+                className="px-4 py-2.5 text-sm font-bold vb-btn-primary inline-flex items-center gap-2 cursor-pointer"
               >
-                <ClipboardList className="w-3.5 h-3.5" />
-                New Requisition
+                <ClipboardList className="w-4 h-4" />
+                Ask to buy stock
               </button>
             </>
           )}
@@ -572,9 +1081,9 @@ export function StockColdRoomsModule() {
             <button
               type="button"
               onClick={() => setCatalogModal({ product: null })}
-              className="px-4 py-2.5 text-xs vb-btn-secondary inline-flex items-center gap-1.5 cursor-pointer"
+              className="px-4 py-2.5 text-sm font-bold vb-btn-secondary inline-flex items-center gap-2 cursor-pointer"
             >
-              <Plus className="w-3.5 h-3.5" />
+              <Plus className="w-4 h-4" />
               Add Meat Cut
             </button>
           )}
@@ -585,230 +1094,239 @@ export function StockColdRoomsModule() {
               setFormError(null);
               setWastageOpen(true);
             }}
-            className="px-4 py-2.5 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
+            className="px-4 py-2.5 text-sm font-bold vb-btn-secondary inline-flex items-center gap-2 cursor-pointer disabled:opacity-45"
           >
-            <Plus className="w-4 h-4" />
-            Record Wastage / Shrinkage
+            <Flame className="w-4 h-4" style={{ color: 'var(--vb-warning)' }} />
+            Record spoilt / lost meat
           </button>
         </div>
       </div>
 
-      {/* Store Workflow Queues: Approved LPOs awaiting Delivery & Production Returns */}
-      {(openDeliveriesFromSuppliers.length > 0 || pendingReturnsFromProduction.length > 0) && (
-        <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-          {/* Incoming Supplier LPO Deliveries */}
-          <section className="vb-card rounded-[20px] p-5 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Truck className="w-4 h-4" style={{ color: 'var(--vb-accent-strong)' }} />
-                <h3 className="text-[15px] font-bold tracking-tight">
-                  Approved LPOs Awaiting Supplier Delivery
-                </h3>
-              </div>
-              <StatusPill
-                label={`${openDeliveriesFromSuppliers.length} open`}
-                tone={openDeliveriesFromSuppliers.length > 0 ? 'warning' : 'success'}
-              />
+      {/* Store Daily Queues: Supplier Deliveries & Meat Returned From Production */}
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+        {/* Incoming Supplier Deliveries */}
+        <section id="store-receive-section" className="vb-card rounded-[20px] p-5 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Truck className="w-5 h-5" style={{ color: 'var(--vb-accent-strong)' }} />
+              <h3 className="text-base font-extrabold tracking-tight">
+                Supplier Deliveries Ready to Receive
+              </h3>
             </div>
-            {openDeliveriesFromSuppliers.length === 0 ? (
-              <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
-                No approved supplier LPOs waiting at the Store receiving bay.
-              </p>
-            ) : (
-              <div className="space-y-2.5">
-                {openDeliveriesFromSuppliers.map((po) => {
-                  const sup = getSupplier(po.supplierId);
-                  const destBranch = getBranch(po.destinationBranchId);
-                  const poMeta = PO_STATUS_META[po.status];
-                  const orderedKg = po.items.reduce((s, i) => s + i.orderedKg, 0);
-                  const receivedKg = po.items.reduce((s, i) => s + (i.receivedKg ?? 0), 0);
+            <StatusPill
+              label={
+                openDeliveriesFromSuppliers.length > 0
+                  ? `${openDeliveriesFromSuppliers.length} ready`
+                  : 'None waiting'
+              }
+              tone={openDeliveriesFromSuppliers.length > 0 ? 'warning' : 'success'}
+            />
+          </div>
+          {openDeliveriesFromSuppliers.length === 0 ? (
+            <p className="text-sm" style={{ color: 'var(--vb-text-muted)' }}>
+              No approved supplier deliveries are waiting right now. Need more meat? Tap{' '}
+              <strong>Ask to buy stock</strong>.
+            </p>
+          ) : (
+            <div className="space-y-2.5">
+              {openDeliveriesFromSuppliers.map((po) => {
+                const sup = getSupplier(po.supplierId);
+                const destBranch = getBranch(po.destinationBranchId);
+                const poMeta = PO_STATUS_META[po.status];
+                const orderedKg = po.items.reduce((s, i) => s + i.orderedKg, 0);
+                const receivedKg = po.items.reduce((s, i) => s + (i.receivedKg ?? 0), 0);
 
-                  return (
-                    <div
-                      key={po.id}
-                      className="vb-card-solid p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs"
-                    >
-                      <div className="space-y-0.5 min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-mono font-bold">{po.poNumber}</span>
-                          <StatusPill label={poMeta.label} tone={poMeta.tone} />
-                        </div>
-                        <p className="font-semibold truncate">
-                          {sup?.name ?? 'Supplier'} → {destBranch?.name ?? 'Nakuru HQ'}
-                        </p>
-                        <p style={{ color: 'var(--vb-text-muted)' }}>
-                          Ordered {formatKg(orderedKg)} · Received {formatKg(receivedKg)} · Expected{' '}
-                          {po.expectedDate}
-                        </p>
+                return (
+                  <div
+                    key={po.id}
+                    className="vb-card-solid p-4 flex flex-wrap items-center justify-between gap-3 text-sm"
+                  >
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono font-bold">{po.poNumber}</span>
+                        <StatusPill label={poMeta.label} tone={poMeta.tone} />
                       </div>
-                      {canReceiveSupplier && (
+                      <p className="font-bold truncate">
+                        {sup?.name ?? 'Supplier'} → {destBranch?.name ?? 'Nakuru HQ'}
+                      </p>
+                      <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+                        Ordered {formatKg(orderedKg)} · Received so far {formatKg(receivedKg)} ·
+                        Expected {po.expectedDate}
+                      </p>
+                    </div>
+                    {canReceiveSupplier && (
+                      <button
+                        type="button"
+                        onClick={() => openGrnModalForPo(po)}
+                        className="px-4 py-2.5 text-sm font-bold vb-btn-primary inline-flex items-center gap-2 cursor-pointer"
+                      >
+                        <PackageCheck className="w-4 h-4" />
+                        Receive meat
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* Pending Returns from Production for Storage */}
+        <section id="store-returns-section" className="vb-card rounded-[20px] p-5 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <ArrowRightLeft className="w-5 h-5" style={{ color: 'var(--vb-gold)' }} />
+              <h3 className="text-base font-extrabold tracking-tight">
+                Meat Returned From Production
+              </h3>
+            </div>
+            <StatusPill
+              label={
+                pendingReturnsFromProduction.length > 0
+                  ? `${pendingReturnsFromProduction.length} waiting`
+                  : 'None waiting'
+              }
+              tone={pendingReturnsFromProduction.length > 0 ? 'warning' : 'success'}
+            />
+          </div>
+          {pendingReturnsFromProduction.length === 0 ? (
+            <p className="text-sm" style={{ color: 'var(--vb-text-muted)' }}>
+              No meat waiting from Production right now. When Production sends finished meat back,
+              it will appear here.
+            </p>
+          ) : (
+            <div className="space-y-2.5">
+              {pendingReturnsFromProduction.map((mov) => {
+                const prod = getProduct(mov.productId);
+                const chosenRoomId =
+                  returnColdRoomByMovId[mov.id] ?? mov.toColdRoomId ?? coldRooms[0]?.id ?? '';
+                return (
+                  <div
+                    key={mov.id}
+                    className="vb-card-solid p-4 space-y-3 text-sm"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="font-bold">
+                          {prod?.name} — {formatKg(mov.quantityKg)}
+                        </p>
+                        <p className="text-xs mt-0.5" style={{ color: 'var(--vb-text-muted)' }}>
+                          {mov.movementCode} · Sent by {mov.createdByName} · Waited{' '}
+                          {formatWaitDuration(mov.createdAt)}
+                        </p>
+                        {mov.notes && (
+                          <p className="text-xs mt-0.5" style={{ color: 'var(--vb-text-muted)' }}>
+                            Note: {mov.notes}
+                          </p>
+                        )}
+                      </div>
+                      <StatusPill label="Waiting for Store" tone="warning" />
+                    </div>
+                    {canManageStore && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <select
+                          aria-label="Pick cold room for returned meat"
+                          value={chosenRoomId}
+                          onChange={(e) =>
+                            setReturnColdRoomByMovId((prev) => ({
+                              ...prev,
+                              [mov.id]: e.target.value,
+                            }))
+                          }
+                          className="px-3 py-2 rounded-xl border text-sm flex-1 min-w-[170px]"
+                          style={{
+                            backgroundColor: 'var(--vb-bg-elevated)',
+                            borderColor: 'var(--vb-line)',
+                            color: 'var(--vb-text)',
+                          }}
+                        >
+                          {coldRooms.map((cr) => (
+                            <option key={cr.id} value={cr.id}>
+                              Put in: {cr.name}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          disabled={actionBusyId === mov.id}
+                          onClick={async () => {
+                            setActionBusyId(mov.id);
+                            try {
+                              await receiveStoreMovement(mov.id, chosenRoomId);
+                            } finally {
+                              setActionBusyId(null);
+                            }
+                          }}
+                          className="px-4 py-2 text-sm font-bold vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
+                        >
+                          <CheckCircle2 className="w-4 h-4" />
+                          Accept meat
+                        </button>
                         <button
                           type="button"
                           onClick={() => {
-                            const nextItem =
-                              po.items.find((i) => (i.receivedKg ?? 0) < i.orderedKg) ?? po.items[0];
-                            const remKg = nextItem
-                              ? Math.max(
-                                1,
-                                Number((nextItem.orderedKg - (nextItem.receivedKg ?? 0)).toFixed(2))
-                              )
-                              : 200;
-                            setGrnPoItemId(nextItem?.id ?? '');
-                            setGrnWeightKg(remKg);
-                            setGrnColdRoomId(coldRooms[0]?.id ?? '');
-                            setGrnError(null);
-                            setGrnPo(po);
+                            setRejectReason('');
+                            setRejectError(null);
+                            setRejectTarget({ kind: 'movement', movement: mov });
                           }}
-                          className="px-3.5 py-2 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
+                          className="px-3.5 py-2 text-sm rounded-full border font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                          style={{
+                            borderColor: 'var(--vb-danger)',
+                            color: 'var(--vb-danger)',
+                            backgroundColor: 'var(--vb-danger-soft)',
+                          }}
                         >
-                          <PackageCheck className="w-3.5 h-3.5" />
-                          Receive vs LPO
+                          <XCircle className="w-4 h-4" />
+                          Send back
                         </button>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-
-          {/* Pending Returns from Production for Storage */}
-          <section className="vb-card rounded-[20px] p-5 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <ArrowRightLeft className="w-4 h-4" style={{ color: 'var(--vb-gold)' }} />
-                <h3 className="text-[15px] font-bold tracking-tight">
-                  Returns From Production (Store Check-In)
-                </h3>
-              </div>
-              <StatusPill
-                label={`${pendingReturnsFromProduction.length} waiting`}
-                tone={pendingReturnsFromProduction.length > 0 ? 'warning' : 'success'}
-              />
-            </div>
-            {pendingReturnsFromProduction.length === 0 ? (
-              <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
-                No finished products currently awaiting Store storage from Production.
-              </p>
-            ) : (
-              <div className="space-y-2.5">
-                {pendingReturnsFromProduction.map((mov) => {
-                  const prod = getProduct(mov.productId);
-                  const chosenRoomId =
-                    returnColdRoomByMovId[mov.id] ?? mov.toColdRoomId ?? coldRooms[0]?.id ?? '';
-                  return (
-                    <div
-                      key={mov.id}
-                      className="vb-card-solid p-3.5 space-y-2.5 text-xs"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <span className="font-mono font-bold">{mov.movementCode}</span> ·{' '}
-                          <strong>{prod?.name}</strong> ({formatKg(mov.quantityKg)})
-                          <p style={{ color: 'var(--vb-text-muted)' }}>
-                            Sent by {mov.createdByName} · {mov.notes || 'Ready for Store check-in'}
-                          </p>
-                        </div>
-                        <StatusPill label="Pending Check-In" tone="warning" />
                       </div>
-                      {canManageStore && (
-                        <div className="flex flex-wrap items-center gap-2">
-                          <select
-                            value={chosenRoomId}
-                            onChange={(e) =>
-                              setReturnColdRoomByMovId((prev) => ({
-                                ...prev,
-                                [mov.id]: e.target.value,
-                              }))
-                            }
-                            className="px-2.5 py-1.5 rounded-xl border text-xs flex-1 min-w-[170px]"
-                            style={{
-                              backgroundColor: 'var(--vb-bg-elevated)',
-                              borderColor: 'var(--vb-line)',
-                              color: 'var(--vb-text)',
-                            }}
-                          >
-                            {coldRooms.map((cr) => (
-                              <option key={cr.id} value={cr.id}>
-                                {cr.name}
-                              </option>
-                            ))}
-                          </select>
-                          <button
-                            type="button"
-                            disabled={actionBusyId === mov.id}
-                            onClick={async () => {
-                              setActionBusyId(mov.id);
-                              try {
-                                await receiveStoreMovement(mov.id, chosenRoomId);
-                              } finally {
-                                setActionBusyId(null);
-                              }
-                            }}
-                            className="px-3 py-1.5 text-xs vb-btn-primary inline-flex items-center gap-1 cursor-pointer disabled:opacity-45"
-                          >
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                            Check In
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setRejectReason('');
-                              setRejectError(null);
-                              setRejectTarget({ kind: 'movement', movement: mov });
-                            }}
-                            className="px-3 py-1.5 text-xs rounded-full border font-semibold inline-flex items-center gap-1 cursor-pointer"
-                            style={{
-                              borderColor: 'var(--vb-danger)',
-                              color: 'var(--vb-danger)',
-                              backgroundColor: 'var(--vb-danger-soft)',
-                            }}
-                          >
-                            <XCircle className="w-3.5 h-3.5" />
-                            Reject
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-        </div>
-      )}
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      </div>
 
-      {/* FEFO Batch Table */}
+      {/* Meat Batches in Store Cold Rooms */}
+      <div id="store-stock-list">
       {filteredBatches.length === 0 ? (
         <EmptyState
           icon={Snowflake}
-          title="No batches match this filter"
-          description="Clear category or storage bay filters to view all active Nakuru and branch inventory batches."
+          title="No meat found with this filter"
+          description="Clear the search box or cold room filter to see all meat currently in Store."
         />
       ) : (
         <section className="vb-card rounded-[20px] overflow-hidden">
+          <div className="px-5 py-3.5 border-b flex items-center justify-between gap-2" style={{ borderColor: 'var(--vb-line)' }}>
+            <h3 className="text-base font-extrabold">Meat in Store Right Now</h3>
+            <span className="text-xs font-semibold" style={{ color: 'var(--vb-text-muted)' }}>
+              Oldest batches are at the top — give oldest meat first
+            </span>
+          </div>
           <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
+            <table className="w-full text-left border-collapse text-xs sm:text-sm">
               <thead>
                 <tr
-                  className="border-b uppercase tracking-wider text-[10px]"
+                  className="border-b uppercase tracking-wider text-[11px]"
                   style={{
                     borderColor: 'var(--vb-line)',
                     color: 'var(--vb-text-soft)',
                   }}
                 >
-                  <th className="py-3.5 px-4">Batch &amp; Product</th>
-                  <th className="py-3.5 px-4">Storage Bay</th>
+                  <th className="py-3.5 px-4">Meat Cut &amp; Batch</th>
+                  <th className="py-3.5 px-4">Cold Room</th>
                   <th className="py-3.5 px-4">Grade</th>
-                  <th className="py-3.5 px-4 text-right">Remaining</th>
-                  <th className="py-3.5 px-4 text-right">Reserved</th>
-                  <th className="py-3.5 px-4 text-right">Free Stock</th>
+                  <th className="py-3.5 px-4 text-right">Total</th>
+                  <th className="py-3.5 px-4 text-right">Held for Orders</th>
+                  <th className="py-3.5 px-4 text-right">Ready to Use</th>
                   {roleMeta.canViewCompanyProfit && (
                     <th className="py-3.5 px-4 text-right">Cost / kg</th>
                   )}
-                  <th className="py-3.5 px-4">Expiry Date</th>
+                  <th className="py-3.5 px-4">Best Before</th>
                   {canManageStore && (
-                    <th className="py-3.5 px-4 text-right">Store Actions</th>
+                    <th className="py-3.5 px-4 text-right">Actions</th>
                   )}
                 </tr>
               </thead>
@@ -831,19 +1349,20 @@ export function StockColdRoomsModule() {
                             <img
                               src={prod.imageUrl}
                               alt={prod.name}
-                              className="w-9 h-9 rounded-xl object-cover border shrink-0"
+                              className="w-10 h-10 rounded-xl object-cover border shrink-0"
                               style={{ borderColor: 'var(--vb-line-strong)' }}
                             />
                           )}
                           <div>
-                            <p className="font-semibold">{prod?.name}</p>
-                            <p className="font-mono text-[11px]" style={{ color: 'var(--vb-accent-strong)' }}>
-                              {batch.batchCode} · {batch.sourceType.toUpperCase()}
+                            <p className="font-bold">{prod?.name}</p>
+                            <p className="font-mono text-xs" style={{ color: 'var(--vb-accent-strong)' }}>
+                              {batch.batchCode} ·{' '}
+                              {batch.sourceType === 'processing' ? 'From Production' : 'From Supplier'}
                             </p>
                           </div>
                         </div>
                       </td>
-                      <td className="py-3 px-4">{room?.name}</td>
+                      <td className="py-3 px-4 font-medium">{room?.name}</td>
                       <td className="py-3 px-4">
                         <StatusPill label={batch.qualityGrade} tone="gold" />
                       </td>
@@ -865,32 +1384,32 @@ export function StockColdRoomsModule() {
                         <StatusPill
                           label={
                             expDays <= 2
-                              ? `${expDays}d Urgent`
-                              : `${expDays}d (${batch.expiryDate})`
+                              ? `Use today! (${expDays}d)`
+                              : `${expDays} days (${batch.expiryDate})`
                           }
                           tone={expDays <= 2 ? 'danger' : expDays <= 5 ? 'warning' : 'success'}
                         />
                       </td>
                       {canManageStore && (
                         <td className="py-3 px-4 text-right">
-                          <div className="inline-flex items-center justify-end gap-1.5 flex-wrap">
+                          <div className="inline-flex items-center justify-end gap-2 flex-wrap">
                             {freeKg > 0 && (
                               <button
                                 type="button"
                                 onClick={() => openIssueModal(batch)}
-                                className="px-3 py-1.5 rounded-full vb-btn-primary text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                                className="px-3.5 py-2 rounded-full vb-btn-primary text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                               >
-                                <ArrowRightLeft className="w-3 h-3" />
-                                Issue to Prod
+                                <ArrowRightLeft className="w-3.5 h-3.5" />
+                                Give to Production
                               </button>
                             )}
                             <button
                               type="button"
                               onClick={() => openReconcileModal(batch)}
-                              className="px-3 py-1.5 rounded-full vb-btn-secondary text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                              className="px-3.5 py-2 rounded-full vb-btn-secondary text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                             >
-                              <SlidersHorizontal className="w-3 h-3" />
-                              Update Count
+                              <SlidersHorizontal className="w-3.5 h-3.5" />
+                              Count &amp; fix
                             </button>
                           </div>
                         </td>
@@ -903,35 +1422,31 @@ export function StockColdRoomsModule() {
           </div>
         </section>
       )}
+      </div>
 
-      {/* Store Stock Requisitions */}
-      <section className="vb-card rounded-[20px] p-5 space-y-4">
+      {/* Requests to Buy Stock (Official Print Name: Stock Requisition) */}
+      <section id="store-requests-section" className="vb-card rounded-[20px] p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <div className="flex items-center gap-2">
-              <ClipboardList className="w-4 h-4" style={{ color: 'var(--vb-accent-strong)' }} />
-              <h3 className="text-[15px] font-bold tracking-tight">
-                Store Stock Requisitions → Procurement
+              <ClipboardList className="w-5 h-5" style={{ color: 'var(--vb-accent-strong)' }} />
+              <h3 className="text-base font-extrabold tracking-tight">
+                Requests to Buy Stock → Sent to Procurement
               </h3>
             </div>
             <p className="text-xs mt-0.5" style={{ color: 'var(--vb-text-muted)' }}>
-              Draft, submit straight to Procurement, print signed requisition slips, or review returned reasons.
+              Ask Procurement to buy meat when stock is low. Official printouts keep the title
+              &ldquo;Stock Requisition&rdquo;.
             </p>
           </div>
           {canManageStore && (
             <button
               type="button"
-              onClick={() => {
-                setReqError(null);
-                setReqTitle('');
-                setReqNotes('');
-                setReqItems([{ productId: products[0]?.id ?? '', requestedKg: 100, purpose: '' }]);
-                setReqModalOpen(true);
-              }}
-              className="px-4 py-2 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
+              onClick={() => openNewRequestModal(lowStockProducts.length > 0)}
+              className="px-4 py-2.5 text-sm font-bold vb-btn-primary inline-flex items-center gap-2 cursor-pointer"
             >
-              <Plus className="w-3.5 h-3.5" />
-              Create Requisition
+              <Plus className="w-4 h-4" />
+              Ask to buy stock
             </button>
           )}
         </div>
@@ -939,39 +1454,79 @@ export function StockColdRoomsModule() {
         {stockRequisitions.length === 0 ? (
           <EmptyState
             icon={ClipboardList}
-            title="No requisitions created yet"
-            description="Create a Store stock requisition whenever Store balances run low."
+            title="No Requests to Buy yet"
+            description='Tap "Ask to buy stock" whenever meat in Store runs low.'
           />
         ) : (
           <div className="space-y-3">
             {stockRequisitions.map((req) => {
-              const statusMeta = DOC_STATUS_META[req.status];
+              const isSentBack = req.status === 'draft' && Boolean(req.rejectionReason?.trim());
+              const isRejected = req.status === 'rejected';
+              const isPending = req.status === 'pending';
+              const isApproved = req.status === 'approved';
+              const statusMeta = isSentBack
+                ? { label: 'Sent Back — Needs Fix', tone: 'warning' as const }
+                : isPending
+                  ? { label: 'Waiting on Procurement', tone: 'warning' as const }
+                  : isApproved
+                    ? { label: 'Approved', tone: 'success' as const }
+                    : isRejected
+                      ? { label: 'Not Approved', tone: 'danger' as const }
+                      : DOC_STATUS_META[req.status];
               const destBranch = getBranch(req.targetBranchId);
+              const waitedText = formatWaitDuration(req.submittedAt ?? req.createdAt);
+
               return (
-                <div key={req.id} className="vb-card-solid p-4 space-y-2.5 text-xs">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="space-y-0.5">
+                <div key={req.id} className="vb-card-solid p-4 space-y-3 text-sm">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono font-bold text-sm">{req.reqNumber}</span>
+                        <span className="font-mono font-extrabold">{req.reqNumber}</span>
                         <StatusPill label={statusMeta.label} tone={statusMeta.tone} />
+                        {isPending && (
+                          <span
+                            className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold border"
+                            style={{
+                              backgroundColor: 'var(--vb-bg-elevated)',
+                              borderColor: 'var(--vb-line-strong)',
+                              color: 'var(--vb-text-muted)',
+                            }}
+                          >
+                            <Clock className="w-3.5 h-3.5" />
+                            Waited {waitedText}
+                          </span>
+                        )}
                       </div>
-                      <p className="font-semibold">{req.title}</p>
-                      <p style={{ color: 'var(--vb-text-muted)' }}>
-                        Requested by {req.requestedByName} · Branch: {destBranch?.name ?? 'Nakuru HQ'} ·{' '}
+                      <p className="font-bold text-base">{req.title}</p>
+                      <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+                        Asked by {req.requestedByName} · Branch: {destBranch?.name ?? 'Nakuru HQ'} ·{' '}
                         {formatNairobiTime(req.createdAt)}
-                        {req.reviewedByName ? ` · Reviewed by ${req.reviewedByName}` : ''}
+                        {req.reviewedByName ? ` · Checked by ${req.reviewedByName}` : ''}
                       </p>
                     </div>
+
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
                         onClick={() => openDocument({ kind: 'requisition', requisitionId: req.id })}
-                        className="px-3 py-1.5 text-xs vb-btn-secondary inline-flex items-center gap-1 cursor-pointer"
+                        className="px-3.5 py-2 text-xs font-bold vb-btn-secondary inline-flex items-center gap-1.5 cursor-pointer"
                       >
-                        <Printer className="w-3.5 h-3.5" />
-                        Print
+                        <Printer className="w-4 h-4" />
+                        Print official slip
                       </button>
-                      {canManageStore && (req.status === 'draft' || req.status === 'rejected') && (
+
+                      {canManageStore && (isSentBack || isRejected) && (
+                        <button
+                          type="button"
+                          onClick={() => openFixRequestModal(req)}
+                          className="px-4 py-2 text-xs font-bold vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                          Fix &amp; send again
+                        </button>
+                      )}
+
+                      {canManageStore && req.status === 'draft' && !isSentBack && (
                         <button
                           type="button"
                           disabled={actionBusyId === req.id}
@@ -983,13 +1538,14 @@ export function StockColdRoomsModule() {
                               setActionBusyId(null);
                             }
                           }}
-                          className="px-3 py-1.5 text-xs vb-btn-primary inline-flex items-center gap-1 cursor-pointer disabled:opacity-45"
+                          className="px-4 py-2 text-xs font-bold vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
                         >
                           <Send className="w-3.5 h-3.5" />
-                          {req.status === 'rejected' ? 'Resubmit to Procurement' : 'Submit to Procurement'}
+                          Send to Procurement
                         </button>
                       )}
-                      {canReviewRequisition && req.status === 'pending' && (
+
+                      {canReviewRequisition && isPending && (
                         <>
                           <button
                             type="button"
@@ -1002,14 +1558,14 @@ export function StockColdRoomsModule() {
                                 setActionBusyId(null);
                               }
                             }}
-                            className="px-3 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            className="px-3.5 py-2 rounded-full text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                             style={{
                               backgroundColor: 'var(--vb-success-soft)',
                               color: 'var(--vb-success)',
                               border: '1px solid var(--vb-success)',
                             }}
                           >
-                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <CheckCircle2 className="w-4 h-4" />
                             Approve
                           </button>
                           <button
@@ -1017,49 +1573,120 @@ export function StockColdRoomsModule() {
                             onClick={() => {
                               setRejectReason('');
                               setRejectError(null);
-                              setRejectTarget({ kind: 'requisition', requisition: req });
+                              setRejectTarget({
+                                kind: 'requisition',
+                                requisition: req,
+                                decision: 'SENT_BACK',
+                              });
                             }}
-                            className="px-3 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            className="px-3.5 py-2 rounded-full text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                            style={{
+                              backgroundColor: 'var(--vb-warning-soft)',
+                              color: 'var(--vb-warning)',
+                              border: '1px solid var(--vb-warning)',
+                            }}
+                          >
+                            <RotateCcw className="w-4 h-4" />
+                            Send back
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRejectReason('');
+                              setRejectError(null);
+                              setRejectTarget({
+                                kind: 'requisition',
+                                requisition: req,
+                                decision: 'REJECTED',
+                              });
+                            }}
+                            className="px-3.5 py-2 rounded-full text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                             style={{
                               backgroundColor: 'var(--vb-danger-soft)',
                               color: 'var(--vb-danger)',
                               border: '1px solid var(--vb-danger)',
                             }}
                           >
-                            <XCircle className="w-3.5 h-3.5" />
+                            <XCircle className="w-4 h-4" />
                             Reject
                           </button>
                         </>
                       )}
                     </div>
                   </div>
-                  {req.status === 'rejected' && req.rejectionReason && (
+
+                  {/* Plain-language Status Banner */}
+                  {isPending && (
                     <div
-                      className="p-2.5 rounded-xl border text-xs"
+                      className="p-3 rounded-xl border text-xs font-semibold flex items-center gap-2"
                       style={{
-                        backgroundColor: 'var(--vb-danger-soft)',
-                        borderColor: 'var(--vb-danger)',
-                        color: 'var(--vb-danger)',
+                        backgroundColor: 'var(--vb-warning-soft)',
+                        borderColor: 'rgba(154, 91, 0, 0.3)',
+                        color: 'var(--vb-warning)',
                       }}
                     >
-                      <strong>Rejection Reason:</strong> {req.rejectionReason}
+                      <Clock className="w-4 h-4 shrink-0" />
+                      <span>
+                        Sent to Procurement. Please wait. You will be told when it is approved.
+                      </span>
                     </div>
                   )}
+
+                  {isApproved && (
+                    <div
+                      className="p-3 rounded-xl border text-xs font-semibold flex items-center gap-2"
+                      style={{
+                        backgroundColor: 'var(--vb-success-soft)',
+                        borderColor: 'rgba(20, 122, 80, 0.3)',
+                        color: 'var(--vb-success)',
+                      }}
+                    >
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      <span>
+                        Approved! What happens next: Procurement is making the supplier order and
+                        Finance will approve it. You will be told when the meat is on the way.
+                      </span>
+                    </div>
+                  )}
+
+                  {(isSentBack || isRejected) && req.rejectionReason && (
+                    <div
+                      className="p-3 rounded-xl border text-xs space-y-1"
+                      style={{
+                        backgroundColor: isRejected
+                          ? 'var(--vb-danger-soft)'
+                          : 'var(--vb-warning-soft)',
+                        borderColor: isRejected ? 'var(--vb-danger)' : 'var(--vb-warning)',
+                        color: isRejected ? 'var(--vb-danger)' : 'var(--vb-warning)',
+                      }}
+                    >
+                      <p className="font-bold">
+                        {isRejected ? 'Not approved — Reason:' : 'Sent back to you — What to fix:'}{' '}
+                        {req.rejectionReason}
+                      </p>
+                      <p>
+                        What to do now: Tap <strong>Fix &amp; send again</strong> above to update
+                        the weights or note and resend it to Procurement.
+                      </p>
+                    </div>
+                  )}
+
                   <div className="flex flex-wrap gap-2">
                     {req.items.map((item) => {
                       const prod = getProduct(item.productId);
                       return (
                         <span
                           key={item.id}
-                          className="px-2.5 py-1 rounded-lg border text-[11px]"
+                          className="px-3 py-1.5 rounded-xl border text-xs"
                           style={{
                             borderColor: 'var(--vb-line)',
                             backgroundColor: 'var(--vb-bg-elevated)',
                           }}
                         >
-                          <strong>{prod?.name ?? item.productId}</strong>: {formatKg(item.requestedKg)}{' '}
+                          <strong>{prod?.name ?? item.productId}</strong>:{' '}
+                          {formatKg(item.requestedKg)}{' '}
                           <span style={{ color: 'var(--vb-text-muted)' }}>
-                            (Store on hand: {formatKg(item.currentStockKg)})
+                            (In Store now: {formatKg(item.currentStockKg)})
                           </span>
                         </span>
                       );
@@ -1076,18 +1703,18 @@ export function StockColdRoomsModule() {
       <section className="vb-card rounded-[20px] p-5 space-y-3">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <ArrowRightLeft className="w-4 h-4" style={{ color: 'var(--vb-gold)' }} />
-            <h3 className="text-[15px] font-bold tracking-tight">
-              Store Movement Audit Trail
+            <ArrowRightLeft className="w-5 h-5" style={{ color: 'var(--vb-gold)' }} />
+            <h3 className="text-base font-extrabold tracking-tight">
+              Recent Meat Movements
             </h3>
           </div>
           <span className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
-            Supplier GRNs · Store → Production · Returns
+            Received from suppliers · Given to Production · Returns
           </span>
         </div>
         {storeMovements.length === 0 ? (
-          <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
-            No Store stock movements logged yet.
+          <p className="text-sm" style={{ color: 'var(--vb-text-muted)' }}>
+            No meat movements recorded yet today.
           </p>
         ) : (
           <div className="space-y-2">
@@ -1097,17 +1724,18 @@ export function StockColdRoomsModule() {
               return (
                 <div
                   key={mov.id}
-                  className="vb-card-solid p-3 flex flex-wrap items-center justify-between gap-2 text-xs"
+                  className="vb-card-solid p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm"
                 >
                   <div>
-                    <p className="font-semibold">
+                    <p className="font-bold">
                       <span className="font-mono">{mov.movementCode}</span> ·{' '}
-                      {MOVEMENT_TYPE_LABELS[mov.movementType]} · {prod?.name} ({formatKg(mov.quantityKg)})
+                      {MOVEMENT_TYPE_LABELS[mov.movementType]} · {prod?.name} (
+                      {formatKg(mov.quantityKg)})
                     </p>
-                    <p style={{ color: 'var(--vb-text-muted)' }}>
+                    <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
                       By {mov.createdByName} ({formatNairobiTime(mov.createdAt)})
                       {mov.receivedByName ? ` · Confirmed by ${mov.receivedByName}` : ''}
-                      {mov.rejectionReason ? ` · Rejected: ${mov.rejectionReason}` : ''}
+                      {mov.rejectionReason ? ` · Sent back: ${mov.rejectionReason}` : ''}
                     </p>
                   </div>
                   <StatusPill label={meta.label} tone={meta.tone} />
@@ -1118,17 +1746,17 @@ export function StockColdRoomsModule() {
         )}
       </section>
 
-      {/* Wastage & Adjustments Ledger */}
-      <section className="vb-card rounded-[20px] p-5">
-        <div className="flex items-center justify-between mb-3">
+      {/* Spoilt / Lost Meat Log */}
+      <section id="store-wastage-section" className="vb-card rounded-[20px] p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
           <div className="flex items-center gap-2">
-            <Flame className="w-4 h-4" style={{ color: 'var(--vb-warning)' }} />
-            <h3 className="text-[15px] font-bold tracking-tight">
-              Wastage &amp; Stock Adjustments Log
+            <Flame className="w-5 h-5" style={{ color: 'var(--vb-warning)' }} />
+            <h3 className="text-base font-extrabold tracking-tight">
+              Spoilt &amp; Lost Meat Log
             </h3>
           </div>
-          <span className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
-            Threshold: &gt; 15 kg routes to Finance/Admin
+          <span className="text-xs font-medium" style={{ color: 'var(--vb-text-muted)' }}>
+            Over 15 kg is sent to Finance for approval first
           </span>
         </div>
         <div className="space-y-2">
@@ -1137,23 +1765,29 @@ export function StockColdRoomsModule() {
             return (
               <div
                 key={w.id}
-                className="vb-card-solid p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                className="vb-card-solid p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm"
               >
-                <div>
-                  <p className="font-semibold">
+                <div className="space-y-0.5">
+                  <p className="font-bold">
                     {w.code} · {prod?.name} ({formatKg(w.quantityKg)})
                   </p>
-                  <p style={{ color: 'var(--vb-text-muted)' }}>
-                    {w.reason} · By {w.reportedBy} ({formatNairobiTime(w.createdAt)})
+                  <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+                    Reason: {w.reason} · By {w.reportedBy} ({formatNairobiTime(w.createdAt)})
                   </p>
+                  {w.status === 'pending_ops_approval' && (
+                    <p className="text-xs font-semibold" style={{ color: 'var(--vb-warning)' }}>
+                      Sent to Finance. Please wait. You will be told when it is approved. (Waited{' '}
+                      {formatWaitDuration(w.createdAt)})
+                    </p>
+                  )}
                 </div>
                 <StatusPill
                   label={
                     w.status === 'applied'
-                      ? 'Deducted'
+                      ? 'Removed from stock'
                       : w.status === 'pending_ops_approval'
-                        ? 'Pending Finance (>15 kg)'
-                        : 'Rejected'
+                        ? 'Waiting on Finance (>15 kg)'
+                        : 'Not approved'
                   }
                   tone={
                     w.status === 'applied'
@@ -1169,17 +1803,17 @@ export function StockColdRoomsModule() {
         </div>
       </section>
 
-      {/* Record Wastage Modal */}
+      {/* Record Spoilt / Lost Meat Modal */}
       <ModalShell
         open={wastageOpen}
         onClose={() => setWastageOpen(false)}
-        title="Record Wastage / Shrinkage Adjustment"
-        subtitle="Adjustments over 15 kg automatically require Finance/Admin sign-off before deduction."
+        title="Record Spoilt or Lost Meat"
+        subtitle="If it is more than 15 kg, it goes to Finance first. You will be told when it is approved."
       >
         <form onSubmit={handleWastageSubmit} className="space-y-4">
           {formError && (
             <div
-              className="p-3 rounded-xl border text-xs"
+              className="p-3.5 rounded-xl border text-sm font-semibold"
               style={{
                 backgroundColor: 'var(--vb-danger-soft)',
                 borderColor: 'var(--vb-danger)',
@@ -1191,7 +1825,7 @@ export function StockColdRoomsModule() {
           )}
 
           <div>
-            <label className="block text-xs font-semibold mb-1">Select Store Stock Batch</label>
+            <label className="block text-sm font-bold mb-1">Which meat batch?</label>
             <select
               value={effectiveBatchId}
               onChange={(e) => setBatchId(e.target.value)}
@@ -1199,15 +1833,15 @@ export function StockColdRoomsModule() {
             >
               {freeBatches.map((b) => (
                 <option key={b.id} value={b.id}>
-                  {b.batchCode} — {getProduct(b.productId)?.name} (
-                  {formatKg(b.remainingKg - b.reservedKg)} free)
+                  {getProduct(b.productId)?.name} ({b.batchCode} —{' '}
+                  {formatKg(b.remainingKg - b.reservedKg)} ready)
                 </option>
               ))}
             </select>
           </div>
 
           <div>
-            <label className="block text-xs font-semibold mb-1">Wastage Quantity (kg)</label>
+            <label className="block text-sm font-bold mb-1">How many kg was spoilt or lost?</label>
             <input
               type="number"
               step="0.5"
@@ -1215,30 +1849,30 @@ export function StockColdRoomsModule() {
               max={selectedBatch ? selectedBatch.remainingKg - selectedBatch.reservedKg : 1000}
               value={quantityKg}
               onChange={(e) => setQuantityKg(Number(e.target.value))}
-              className="w-full vb-input text-sm tabular-nums"
+              className="w-full vb-input text-base font-bold tabular-nums"
             />
             <p
-              className="text-xs mt-1.5 font-medium"
+              className="text-xs mt-1.5 font-semibold"
               style={{
                 color: quantityKg > 15 ? 'var(--vb-warning)' : 'var(--vb-success)',
               }}
             >
               {quantityKg > 15
                 ? roleMeta.canApproveWastageOver15kg
-                  ? 'Over 15 kg: Applied directly under Finance / Admin authority.'
-                  : 'Over 15 kg: Will be held for Finance/Admin dual-control approval.'
-                : 'Within 15 kg limit: Applied to batch immediately.'}
+                  ? 'Over 15 kg: Saved straight away with your approval.'
+                  : 'Over 15 kg: Will be sent to Finance. Please wait. You will be told when it is approved.'
+                : '15 kg or less: Updated right away.'}
             </p>
           </div>
 
           <div>
-            <label className="block text-xs font-semibold mb-1">Reason / Inspection Note</label>
+            <label className="block text-sm font-bold mb-1">Why was it spoilt or lost?</label>
             <input
               type="text"
               required
               value={reason}
               onChange={(e) => setReason(e.target.value)}
-              placeholder="e.g. Drip shrinkage, bone trim spoilage, seal damage"
+              placeholder="e.g. Water drip loss, torn pack, bad smell"
               className="w-full vb-input text-sm"
             />
           </div>
@@ -1247,16 +1881,16 @@ export function StockColdRoomsModule() {
             <button
               type="button"
               onClick={() => setWastageOpen(false)}
-              className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer"
+              className="px-4 py-2.5 text-sm font-bold vb-btn-secondary cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={wastageBusy}
-              className="px-5 py-2 text-xs vb-btn-primary cursor-pointer disabled:opacity-50"
+              className="px-5 py-2.5 text-sm font-bold vb-btn-primary cursor-pointer disabled:opacity-50"
             >
-              {wastageBusy ? 'Logging...' : 'Log Adjustment'}
+              {wastageBusy ? 'Saving...' : 'Save spoilt / lost meat'}
             </button>
           </div>
         </form>
@@ -1270,21 +1904,21 @@ export function StockColdRoomsModule() {
         />
       )}
 
-      {/* Physical Stock Take / Batch Transfer Modal */}
+      {/* Count & Fix Stock Modal */}
       <ModalShell
         open={Boolean(reconcileBatch)}
         onClose={() => setReconcileBatch(null)}
-        title={`Count & Move Stock · ${reconcileBatch?.batchCode ?? ''}`}
+        title={`Count & Fix Stock · ${reconcileBatch?.batchCode ?? ''}`}
         subtitle={
           reconcileBatch
-            ? `Reserved by active orders: ${formatKg(reconcileBatch.reservedKg)} (minimum allowed physical weight).`
+            ? `Move to another cold room or update after weighing. At least ${formatKg(reconcileBatch.reservedKg)} is already held for orders.`
             : ''
         }
       >
         <form onSubmit={handleReconcileSubmit} className="space-y-4">
           {reconcileError && (
             <div
-              className="p-3 rounded-xl border text-xs"
+              className="p-3.5 rounded-xl border text-sm font-semibold"
               style={{
                 backgroundColor: 'var(--vb-danger-soft)',
                 borderColor: 'var(--vb-danger)',
@@ -1296,7 +1930,7 @@ export function StockColdRoomsModule() {
           )}
 
           <div>
-            <label className="block text-xs font-semibold mb-1">Storage Location</label>
+            <label className="block text-sm font-bold mb-1">Cold Room</label>
             <select
               value={destRoomId}
               onChange={(e) => setDestRoomId(e.target.value)}
@@ -1311,8 +1945,8 @@ export function StockColdRoomsModule() {
           </div>
 
           <div>
-            <label className="block text-xs font-semibold mb-1">
-              Physical Scale Count (Remaining kg)
+            <label className="block text-sm font-bold mb-1">
+              Scale Weight Found Today (kg)
             </label>
             <input
               type="number"
@@ -1321,23 +1955,23 @@ export function StockColdRoomsModule() {
               required
               value={countedKg}
               onChange={(e) => setCountedKg(Number(e.target.value))}
-              className="w-full vb-input text-sm tabular-nums"
+              className="w-full vb-input text-base font-bold tabular-nums"
             />
             {reconcileBatch && !roleMeta.canEditFinance && countedKg > reconcileBatch.remainingKg + 0.001 && (
-              <p className="text-xs mt-1.5 font-medium" style={{ color: 'var(--vb-warning)' }}>
-                Upward gain (+{formatKg(countedKg - reconcileBatch.remainingKg)}): Will be queued for Finance/Admin dual-control approval.
+              <p className="text-xs mt-1.5 font-semibold" style={{ color: 'var(--vb-warning)' }}>
+                Adding +{formatKg(countedKg - reconcileBatch.remainingKg)}: Sent to Finance. Please wait. You will be told when it is approved.
               </p>
             )}
           </div>
 
           <div>
-            <label className="block text-xs font-semibold mb-1">Count / Transfer Reason</label>
+            <label className="block text-sm font-bold mb-1">Reason for update</label>
             <input
               type="text"
               required
               value={reconcileReason}
               onChange={(e) => setReconcileReason(e.target.value)}
-              placeholder="e.g. Evening physical stock count & transfer to dispatch bay"
+              placeholder="e.g. Evening scale count or moved to Chiller 2"
               className="w-full vb-input text-sm"
             />
           </div>
@@ -1346,33 +1980,33 @@ export function StockColdRoomsModule() {
             <button
               type="button"
               onClick={() => setReconcileBatch(null)}
-              className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer"
+              className="px-4 py-2.5 text-sm font-bold vb-btn-secondary cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={reconcileBusy}
-              className="px-5 py-2 text-xs vb-btn-primary cursor-pointer disabled:opacity-50"
+              className="px-5 py-2.5 text-sm font-bold vb-btn-primary cursor-pointer disabled:opacity-50"
             >
-              {reconcileBusy ? 'Saving...' : 'Confirm Stock Take'}
+              {reconcileBusy ? 'Saving...' : 'Save new count'}
             </button>
           </div>
         </form>
       </ModalShell>
 
-      {/* Store Receive Supplier Stock vs LPO (GRN) Modal */}
+      {/* Receive Meat From Supplier Modal */}
       <ModalShell
         open={Boolean(grnPo)}
         onClose={() => setGrnPo(null)}
-        title={`Store Intake vs LPO · ${grnPo?.poNumber ?? ''}`}
-        subtitle="Check delivered stock against the approved LPO, enter weighed intake kg, and store in inventory."
+        title={`Receive Meat · Order ${grnPo?.poNumber ?? ''}`}
+        subtitle="Weigh the meat on the scale, check freshness, and choose which cold room to put it in."
       >
         {grnPo && (
           <form onSubmit={handleGrnSubmit} className="space-y-4">
             {grnError && (
               <div
-                className="p-3 rounded-xl border text-xs"
+                className="p-3.5 rounded-xl border text-sm font-semibold"
                 style={{
                   backgroundColor: 'var(--vb-danger-soft)',
                   borderColor: 'var(--vb-danger)',
@@ -1382,9 +2016,9 @@ export function StockColdRoomsModule() {
                 {grnError}
               </div>
             )}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               <div>
-                <label className="block text-xs font-semibold mb-1">LPO Product Line</label>
+                <label className="block text-sm font-bold mb-1">Which meat cut arrived?</label>
                 <select
                   value={grnPoItemId || grnPo.items[0]?.id || ''}
                   onChange={(e) => {
@@ -1403,14 +2037,14 @@ export function StockColdRoomsModule() {
                     const remaining = Math.max(0, item.orderedKg - (item.receivedKg ?? 0));
                     return (
                       <option key={item.id} value={item.id}>
-                        {prod?.name ?? item.productId} ({formatKg(remaining)} left of {formatKg(item.orderedKg)})
+                        {prod?.name ?? item.productId} ({formatKg(remaining)} still expected)
                       </option>
                     );
                   })}
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-semibold mb-1">Destination Storage Bay</label>
+                <label className="block text-sm font-bold mb-1">Put into which Cold Room?</label>
                 <select
                   value={effectiveGrnColdRoomId}
                   onChange={(e) => setGrnColdRoomId(e.target.value)}
@@ -1424,18 +2058,18 @@ export function StockColdRoomsModule() {
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-semibold mb-1">Actual Quantity Received (kg)</label>
+                <label className="block text-sm font-bold mb-1">Scale Weight Received (kg)</label>
                 <input
                   type="number"
                   min={0.5}
                   step="0.5"
                   value={grnWeightKg}
                   onChange={(e) => setGrnWeightKg(Number(e.target.value))}
-                  className="w-full vb-input text-sm tabular-nums"
+                  className="w-full vb-input text-base font-bold tabular-nums"
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold mb-1">Inspection Grade</label>
+                <label className="block text-sm font-bold mb-1">Meat Quality Grade</label>
                 <select
                   value={grnQualityGrade}
                   onChange={(e) =>
@@ -1443,13 +2077,13 @@ export function StockColdRoomsModule() {
                   }
                   className="w-full vb-input text-sm"
                 >
-                  <option value="Prime A">Prime A</option>
-                  <option value="Choice B">Choice B</option>
+                  <option value="Prime A">Prime A (Best)</option>
+                  <option value="Choice B">Choice B (Good)</option>
                   <option value="Standard">Standard</option>
                 </select>
               </div>
               <div className="sm:col-span-2">
-                <label className="block text-xs font-semibold mb-1">Batch Expiry Date</label>
+                <label className="block text-sm font-bold mb-1">Best Before Date</label>
                 <input
                   type="date"
                   value={grnExpiryDate}
@@ -1459,47 +2093,55 @@ export function StockColdRoomsModule() {
               </div>
             </div>
 
-            <label className="flex items-center gap-2 text-xs font-semibold cursor-pointer">
+            <label
+              className="flex items-center gap-3 p-3.5 rounded-2xl border text-sm font-bold cursor-pointer"
+              style={{
+                backgroundColor: grnQualityPassed ? 'var(--vb-success-soft)' : 'var(--vb-danger-soft)',
+                borderColor: grnQualityPassed ? 'rgba(20, 122, 80, 0.35)' : 'var(--vb-danger)',
+                color: grnQualityPassed ? 'var(--vb-success)' : 'var(--vb-danger)',
+              }}
+            >
               <input
                 type="checkbox"
                 checked={grnQualityPassed}
                 onChange={(e) => setGrnQualityPassed(e.target.checked)}
+                className="w-5 h-5"
               />
-              Veterinary seal &amp; stock quality passed inspection
+              Meat is clean, fresh, and veterinary stamp is OK
             </label>
 
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
                 onClick={() => setGrnPo(null)}
-                className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer"
+                className="px-4 py-2.5 text-sm font-bold vb-btn-secondary cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={grnBusy}
-                className="px-5 py-2 text-xs vb-btn-primary cursor-pointer disabled:opacity-50"
+                className="px-6 py-2.5 text-sm font-bold vb-btn-primary cursor-pointer disabled:opacity-50"
               >
-                {grnBusy ? 'Saving GRN...' : 'Confirm Intake & Stock'}
+                {grnBusy ? 'Saving...' : 'Receive meat into Store'}
               </button>
             </div>
           </form>
         )}
       </ModalShell>
 
-      {/* Issue Supplies from Store to Production Modal */}
+      {/* Give Meat to Production Modal */}
       <ModalShell
         open={issueModalOpen}
         onClose={() => setIssueModalOpen(false)}
-        title="Issue Supplies From Store to Production"
-        subtitle="Select the Store batch and weight to release to Production. Production will confirm receipt."
+        title="Give Meat to Production"
+        subtitle="Pick the meat batch and how many kg to give. Production will confirm when they receive it."
         maxWidthClass="max-w-lg"
       >
         <form onSubmit={handleIssueSubmit} className="space-y-4">
           {issueError && (
             <div
-              className="p-3 rounded-xl border text-xs"
+              className="p-3.5 rounded-xl border text-sm font-semibold"
               style={{
                 backgroundColor: 'var(--vb-danger-soft)',
                 borderColor: 'var(--vb-danger)',
@@ -1510,7 +2152,7 @@ export function StockColdRoomsModule() {
             </div>
           )}
           <div>
-            <label className="block text-xs font-semibold mb-1">Store Stock Batch</label>
+            <label className="block text-sm font-bold mb-1">Pick Meat Batch from Store</label>
             <select
               value={effectiveIssueBatchId}
               onChange={(e) => setIssueBatchId(e.target.value)}
@@ -1518,29 +2160,30 @@ export function StockColdRoomsModule() {
             >
               {freeBatches.map((b) => (
                 <option key={b.id} value={b.id}>
-                  {b.batchCode} — {getProduct(b.productId)?.name} ({formatKg(b.remainingKg - b.reservedKg)} free)
+                  {getProduct(b.productId)?.name} ({b.batchCode} —{' '}
+                  {formatKg(b.remainingKg - b.reservedKg)} ready)
                 </option>
               ))}
             </select>
           </div>
           <div>
-            <label className="block text-xs font-semibold mb-1">Quantity to Issue (kg)</label>
+            <label className="block text-sm font-bold mb-1">How many kg to give?</label>
             <input
               type="number"
               min={0.5}
               step="0.5"
               value={issueQtyKg}
               onChange={(e) => setIssueQtyKg(Number(e.target.value))}
-              className="w-full vb-input text-sm tabular-nums"
+              className="w-full vb-input text-base font-bold tabular-nums"
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold mb-1">Shift / Purpose Note</label>
+            <label className="block text-sm font-bold mb-1">Short Note (optional)</label>
             <input
               type="text"
               value={issueNotes}
               onChange={(e) => setIssueNotes(e.target.value)}
-              placeholder="e.g. Morning Production shift allocation"
+              placeholder="e.g. Morning cutting shift"
               className="w-full vb-input text-sm"
             />
           </div>
@@ -1548,32 +2191,55 @@ export function StockColdRoomsModule() {
             <button
               type="button"
               onClick={() => setIssueModalOpen(false)}
-              className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer"
+              className="px-4 py-2.5 text-sm font-bold vb-btn-secondary cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={issueBusy}
-              className="px-5 py-2 text-xs vb-btn-primary cursor-pointer disabled:opacity-50"
+              className="px-6 py-2.5 text-sm font-bold vb-btn-primary cursor-pointer disabled:opacity-50"
             >
-              {issueBusy ? 'Issuing...' : 'Issue to Production'}
+              {issueBusy ? 'Sending...' : 'Give meat to Production'}
             </button>
           </div>
         </form>
       </ModalShell>
 
-      {/* Create Store Requisition Modal */}
+      {/* Ask to Buy Stock (or Fix & Send Again) Modal */}
       <ModalShell
         open={reqModalOpen}
-        onClose={() => setReqModalOpen(false)}
-        title="New Store Stock Requisition"
-        subtitle="Save as a Draft or submit straight to Procurement with automatic Store on-hand counts."
+        onClose={() => {
+          setReqModalOpen(false);
+          setEditingReq(null);
+        }}
+        title={
+          editingReq
+            ? `Fix & Send Again · ${editingReq.reqNumber}`
+            : 'Ask to Buy Stock'
+        }
+        subtitle={
+          editingReq
+            ? 'Fix the weights or note below, then tap "Send to Procurement" again.'
+            : 'Tell Procurement what meat to buy. Printed slips keep the official title "Stock Requisition".'
+        }
       >
         <div className="space-y-4">
+          {editingReq?.rejectionReason && (
+            <div
+              className="p-3.5 rounded-xl border text-sm font-semibold"
+              style={{
+                backgroundColor: 'var(--vb-warning-soft)',
+                borderColor: 'var(--vb-warning)',
+                color: 'var(--vb-warning)',
+              }}
+            >
+              What to fix: {editingReq.rejectionReason}
+            </div>
+          )}
           {reqError && (
             <div
-              className="p-3 rounded-xl border text-xs"
+              className="p-3.5 rounded-xl border text-sm font-semibold"
               style={{
                 backgroundColor: 'var(--vb-danger-soft)',
                 borderColor: 'var(--vb-danger)',
@@ -1583,23 +2249,24 @@ export function StockColdRoomsModule() {
               {reqError}
             </div>
           )}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div>
-              <label className="block text-xs font-semibold mb-1">Requisition Title</label>
+              <label className="block text-sm font-bold mb-1">What do you need?</label>
               <input
                 type="text"
                 value={reqTitle}
                 onChange={(e) => setReqTitle(e.target.value)}
-                placeholder="e.g. Weekly Carcass & Grill Stock Replenishment"
+                placeholder="e.g. Beef & goat for weekend sales"
                 className="w-full vb-input text-sm"
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold mb-1">Destination Branch</label>
+              <label className="block text-sm font-bold mb-1">Which Branch?</label>
               <select
                 value={effectiveReqBranchId}
                 onChange={(e) => setReqBranchId(e.target.value)}
-                className="w-full vb-input text-sm"
+                disabled={Boolean(editingReq)}
+                className="w-full vb-input text-sm disabled:opacity-60"
               >
                 {branches.map((b) => (
                   <option key={b.id} value={b.id}>
@@ -1612,7 +2279,7 @@ export function StockColdRoomsModule() {
 
           <div className="space-y-2">
             <div className="flex items-center justify-between">
-              <label className="text-xs font-semibold">Requested Stock Items</label>
+              <label className="text-sm font-bold">Meat Cuts &amp; Weight Needed (kg)</label>
               <button
                 type="button"
                 onClick={() =>
@@ -1621,11 +2288,11 @@ export function StockColdRoomsModule() {
                     { productId: products[0]?.id ?? '', requestedKg: 50, purpose: '' },
                   ])
                 }
-                className="text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                style={{ color: 'var(--vb-gold)' }}
+                className="text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                style={{ color: 'var(--vb-accent-strong)' }}
               >
-                <Plus className="w-3.5 h-3.5" />
-                Add Item
+                <Plus className="w-4 h-4" />
+                Add another cut
               </button>
             </div>
             {reqItems.map((line, idx) => (
@@ -1642,7 +2309,7 @@ export function StockColdRoomsModule() {
                         prev.map((it, i) => (i === idx ? { ...it, productId: e.target.value } : it))
                       )
                     }
-                    className="w-full px-2 py-1.5 rounded-lg border text-xs"
+                    className="w-full px-2.5 py-2 rounded-lg border text-xs sm:text-sm"
                     style={{
                       backgroundColor: 'var(--vb-panel)',
                       borderColor: 'var(--vb-line)',
@@ -1670,7 +2337,7 @@ export function StockColdRoomsModule() {
                       )
                     }
                     placeholder="kg"
-                    className="w-full px-2 py-1.5 rounded-lg border text-xs tabular-nums"
+                    className="w-full px-2.5 py-2 rounded-lg border text-xs sm:text-sm font-bold tabular-nums"
                     style={{
                       backgroundColor: 'var(--vb-panel)',
                       borderColor: 'var(--vb-line)',
@@ -1687,8 +2354,8 @@ export function StockColdRoomsModule() {
                         prev.map((it, i) => (i === idx ? { ...it, purpose: e.target.value } : it))
                       )
                     }
-                    placeholder="Reason"
-                    className="w-full px-2 py-1.5 rounded-lg border text-xs"
+                    placeholder="Why needed"
+                    className="w-full px-2.5 py-2 rounded-lg border text-xs sm:text-sm"
                     style={{
                       backgroundColor: 'var(--vb-panel)',
                       borderColor: 'var(--vb-line)',
@@ -1699,12 +2366,13 @@ export function StockColdRoomsModule() {
                 <div className="col-span-1 flex justify-end">
                   <button
                     type="button"
+                    aria-label="Remove item"
                     disabled={reqItems.length === 1}
                     onClick={() => setReqItems((prev) => prev.filter((_, i) => i !== idx))}
-                    className="p-1.5 rounded-lg border disabled:opacity-30 cursor-pointer"
+                    className="p-2 rounded-lg border disabled:opacity-30 cursor-pointer"
                     style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-danger)' }}
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
+                    <Trash2 className="w-4 h-4" />
                   </button>
                 </div>
               </div>
@@ -1712,12 +2380,12 @@ export function StockColdRoomsModule() {
           </div>
 
           <div>
-            <label className="block text-xs font-semibold mb-1">Additional Notes</label>
+            <label className="block text-sm font-bold mb-1">Extra Note (optional)</label>
             <input
               type="text"
               value={reqNotes}
               onChange={(e) => setReqNotes(e.target.value)}
-              placeholder="Optional delivery timing or urgent butchery allocation notes"
+              placeholder="e.g. Needed before Friday morning"
               className="w-full vb-input text-sm"
             />
           </div>
@@ -1725,48 +2393,59 @@ export function StockColdRoomsModule() {
           <div className="flex flex-wrap justify-end gap-2 pt-2">
             <button
               type="button"
-              onClick={() => setReqModalOpen(false)}
-              className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer"
+              onClick={() => {
+                setReqModalOpen(false);
+                setEditingReq(null);
+              }}
+              className="px-4 py-2.5 text-sm font-bold vb-btn-secondary cursor-pointer"
             >
               Cancel
             </button>
-            <button
-              type="button"
-              disabled={reqBusy}
-              onClick={() => void handleCreateRequisition(false)}
-              className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer disabled:opacity-50"
-            >
-              Save Draft
-            </button>
+            {!editingReq && (
+              <button
+                type="button"
+                disabled={reqBusy}
+                onClick={() => void handleCreateRequisition(false)}
+                className="px-4 py-2.5 text-sm font-bold vb-btn-secondary cursor-pointer disabled:opacity-50"
+              >
+                Save for later
+              </button>
+            )}
             <button
               type="button"
               disabled={reqBusy}
               onClick={() => void handleCreateRequisition(true)}
-              className="px-5 py-2 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              className="px-6 py-2.5 text-sm font-bold vb-btn-primary inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
             >
-              <Send className="w-3.5 h-3.5" />
-              {reqBusy ? 'Sending...' : 'Submit to Procurement'}
+              <Send className="w-4 h-4" />
+              {reqBusy
+                ? 'Sending...'
+                : editingReq
+                  ? 'Send fixed request to Procurement'
+                  : 'Send to Procurement'}
             </button>
           </div>
         </div>
       </ModalShell>
 
-      {/* Reject Reason Modal (Production Return or Requisition) */}
+      {/* Send Back or Reject Reason Modal */}
       <ModalShell
         open={Boolean(rejectTarget)}
         onClose={() => setRejectTarget(null)}
         title={
           rejectTarget?.kind === 'movement'
-            ? `Reject Transfer · ${rejectTarget.movement.movementCode}`
-            : `Reject Requisition · ${rejectTarget?.requisition.reqNumber ?? ''}`
+            ? `Send Back Meat Transfer · ${rejectTarget.movement.movementCode}`
+            : rejectTarget?.decision === 'SENT_BACK'
+              ? `Send Back Request to Fix · ${rejectTarget.requisition.reqNumber}`
+              : `Reject Request · ${rejectTarget?.requisition.reqNumber ?? ''}`
         }
-        subtitle="A written reason is required and will be sent back to the originating department."
+        subtitle="Write a clear plain reason so the sender knows exactly what to fix."
         maxWidthClass="max-w-md"
       >
         <form onSubmit={handleRejectConfirm} className="space-y-4">
           {rejectError && (
             <div
-              className="p-3 rounded-xl border text-xs"
+              className="p-3.5 rounded-xl border text-sm font-semibold"
               style={{
                 backgroundColor: 'var(--vb-danger-soft)',
                 borderColor: 'var(--vb-danger)',
@@ -1777,13 +2456,15 @@ export function StockColdRoomsModule() {
             </div>
           )}
           <div>
-            <label className="block text-xs font-semibold mb-1">Rejection Reason (Required)</label>
+            <label className="block text-sm font-bold mb-1">
+              Reason (required)
+            </label>
             <textarea
               rows={3}
               required
               value={rejectReason}
               onChange={(e) => setRejectReason(e.target.value)}
-              placeholder="Explain why this document/transfer is being returned..."
+              placeholder="Write in plain words what is wrong and how to fix it..."
               className="w-full vb-input text-sm"
             />
           </div>
@@ -1791,20 +2472,27 @@ export function StockColdRoomsModule() {
             <button
               type="button"
               onClick={() => setRejectTarget(null)}
-              className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer"
+              className="px-4 py-2.5 text-sm font-bold vb-btn-secondary cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={rejectBusy}
-              className="px-5 py-2 text-xs rounded-full font-semibold cursor-pointer disabled:opacity-50"
+              className="px-5 py-2.5 text-sm rounded-full font-bold cursor-pointer disabled:opacity-50"
               style={{
-                backgroundColor: 'var(--vb-danger)',
+                backgroundColor:
+                  rejectTarget?.kind === 'requisition' && rejectTarget.decision === 'SENT_BACK'
+                    ? 'var(--vb-warning)'
+                    : 'var(--vb-danger)',
                 color: '#fff',
               }}
             >
-              {rejectBusy ? 'Returning...' : 'Confirm Reject & Return'}
+              {rejectBusy
+                ? 'Sending...'
+                : rejectTarget?.kind === 'requisition' && rejectTarget.decision === 'SENT_BACK'
+                  ? 'Send back to Store'
+                  : 'Confirm & Send Back'}
             </button>
           </div>
         </form>

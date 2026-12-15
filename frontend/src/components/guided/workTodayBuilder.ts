@@ -1,0 +1,1747 @@
+import type {
+  ApprovalRequest,
+  ButcheryDailySale,
+  CashTransaction,
+  Customer,
+  DeliveryDispatch,
+  GoodsReceivedNote,
+  ModuleId,
+  MpesaC2bTransactionItem,
+  Order,
+  PaymentRecord,
+  ProcessingRun,
+  Product,
+  PurchaseOrder,
+  RoleId,
+  ShiftHandover,
+  StockBatch,
+  StockRequisition,
+  StoreMovement,
+  SupplierInvoice,
+  WastageAdjustment,
+} from '../../types/domain';
+import { formatKes, formatKg } from '../../utils/formatters';
+
+export interface DoNowTask {
+  title: string;
+  reason: string;
+  buttonLabel: string;
+  targetModule: ModuleId;
+  targetSection: string;
+  referenceId?: string;
+  urgency: 'urgent' | 'normal' | 'done';
+}
+
+export interface ChecklistTask {
+  id: string;
+  label: string;
+  detail: string;
+  done: boolean;
+  targetModule: ModuleId;
+  targetSection: string;
+  actionLabel?: string;
+}
+
+export interface WaitingItem {
+  id: string;
+  title: string;
+  waitingOn: string;
+  message: string;
+  waitedText: string;
+  tone: 'warning' | 'info' | 'danger';
+  targetModule?: ModuleId;
+  targetSection?: string;
+  referenceId?: string;
+}
+
+export interface WorkTodayPlan {
+  greeting: string;
+  todayLabel: string;
+  todayKey: string;
+  rolePlainTitle: string;
+  doNow: DoNowTask;
+  checklist: ChecklistTask[];
+  doneCount: number;
+  totalCount: number;
+  waiting: WaitingItem[];
+  endOfDay: {
+    submitText: string;
+    handTo: string;
+    carryToTomorrow: string[];
+    isSubmittedToday: boolean;
+    submittedAt?: string;
+  };
+}
+
+export function getNairobiTodayKey(now: Date = new Date()): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Africa/Nairobi',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(now);
+}
+
+export function getNairobiGreeting(now: Date = new Date()): string {
+  const hourStr = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Africa/Nairobi',
+    hour: '2-digit',
+    hour12: false,
+  }).format(now);
+  const hour = Number(hourStr);
+  if (hour < 12) return 'Good morning';
+  if (hour < 17) return 'Good afternoon';
+  return 'Good evening';
+}
+
+export function formatNairobiDayLabel(now: Date = new Date()): string {
+  return new Intl.DateTimeFormat('en-KE', {
+    timeZone: 'Africa/Nairobi',
+    weekday: 'long',
+    day: 'numeric',
+    month: 'short',
+  }).format(now);
+}
+
+export function isSameNairobiDay(isoDate?: string | null, todayKey?: string): boolean {
+  if (!isoDate) return false;
+  const parsed = new Date(isoDate);
+  if (Number.isNaN(parsed.getTime())) return false;
+  const key = todayKey ?? getNairobiTodayKey();
+  return getNairobiTodayKey(parsed) === key;
+}
+
+export function formatWaitDuration(isoDate?: string | null, nowMs: number = Date.now()): string {
+  if (!isoDate) return 'Just now';
+  const ts = new Date(isoDate).getTime();
+  if (Number.isNaN(ts)) return 'Just now';
+  const diffMs = Math.max(0, nowMs - ts);
+  const mins = Math.floor(diffMs / 60_000);
+  if (mins < 1) return 'Just now';
+  if (mins === 1) return '1 min';
+  if (mins < 60) return `${mins} mins`;
+  const hours = Math.floor(mins / 60);
+  if (hours === 1) return '1 hour';
+  if (hours < 24) return `${hours} hours`;
+  const days = Math.floor(hours / 24);
+  if (days === 1) return '1 day';
+  return `${days} days`;
+}
+
+export interface BuildWorkTodayInput {
+  role: RoleId;
+  products: Product[];
+  stockBatches: StockBatch[];
+  purchaseOrders: PurchaseOrder[];
+  grns: GoodsReceivedNote[];
+  stockRequisitions: StockRequisition[];
+  storeMovements: StoreMovement[];
+  wastageAdjustments: WastageAdjustment[];
+  approvals: ApprovalRequest[];
+  processingRuns: ProcessingRun[];
+  supplierInvoices: SupplierInvoice[];
+  cashTransactions: CashTransaction[];
+  butcheryDailySales: ButcheryDailySale[];
+  orders: Order[];
+  deliveries: DeliveryDispatch[];
+  customers: Customer[];
+  payments: PaymentRecord[];
+  mpesaC2bInbox: MpesaC2bTransactionItem[];
+  todayHandover: ShiftHandover | null;
+  teamHandoversToday: ShiftHandover[];
+  now?: Date;
+}
+
+export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
+  const now = input.now ?? new Date();
+  const nowMs = now.getTime();
+  const todayKey = getNairobiTodayKey(now);
+  const greeting = getNairobiGreeting(now);
+  const todayLabel = formatNairobiDayLabel(now);
+  const hasHandoverToday = Boolean(
+    input.todayHandover && input.todayHandover.dateKey === todayKey
+  );
+
+  // =========================================================================
+  // ROLE 1: STORE
+  // =========================================================================
+  if (input.role === 'store') {
+    const storeBatches = input.stockBatches.filter((b) => b.locationStage !== 'PRODUCTION');
+    const storeBatchesReady = storeBatches.filter((b) => b.remainingKg - b.reservedKg > 0.05);
+
+    const freeKgByProduct = new Map<string, number>();
+    for (const batch of storeBatches) {
+      const free = Math.max(0, batch.remainingKg - batch.reservedKg);
+      freeKgByProduct.set(batch.productId, (freeKgByProduct.get(batch.productId) ?? 0) + free);
+    }
+
+    const incomingReturns = input.storeMovements.filter(
+      (m) => m.movementType === 'PRODUCTION_TO_STORE' && m.status === 'pending'
+    );
+    const openSupplierDeliveries = input.purchaseOrders.filter(
+      (po) => po.status === 'approved' || po.status === 'partially_received'
+    );
+    const sentBackRequisitions = input.stockRequisitions.filter(
+      (r) =>
+        (r.status === 'draft' && Boolean(r.rejectionReason?.trim())) || r.status === 'rejected'
+    );
+    const draftRequisitions = input.stockRequisitions.filter(
+      (r) => r.status === 'draft' && !r.rejectionReason?.trim()
+    );
+    const pendingRequisitions = input.stockRequisitions.filter((r) => r.status === 'pending');
+    const approvedRequisitions = input.stockRequisitions.filter((r) => r.status === 'approved');
+
+    const coveredProductIds = new Set<string>();
+    for (const req of [...pendingRequisitions, ...approvedRequisitions]) {
+      for (const line of req.items) coveredProductIds.add(line.productId);
+    }
+    for (const po of openSupplierDeliveries) {
+      for (const line of po.items) coveredProductIds.add(line.productId);
+    }
+
+    const lowStockNeedingRequest = input.products.filter((p) => {
+      if (p.reorderLevelKg <= 0) return false;
+      const free = freeKgByProduct.get(p.id) ?? 0;
+      return free <= p.reorderLevelKg && !coveredProductIds.has(p.id);
+    });
+
+    const issuedTodayToProduction = input.storeMovements.filter(
+      (m) => m.movementType === 'STORE_TO_PRODUCTION' && isSameNairobiDay(m.createdAt, todayKey)
+    );
+    const pendingSentToProduction = input.storeMovements.filter(
+      (m) => m.movementType === 'STORE_TO_PRODUCTION' && m.status === 'pending'
+    );
+    const grnsReceivedToday = input.grns.filter((g) => isSameNairobiDay(g.receivedAt, todayKey));
+    const returnsAcceptedToday = input.storeMovements.filter(
+      (m) =>
+        m.movementType === 'PRODUCTION_TO_STORE' &&
+        m.status === 'completed' &&
+        isSameNairobiDay(m.receivedAt ?? m.createdAt, todayKey)
+    );
+    const pendingWastage = input.wastageAdjustments.filter(
+      (w) => w.status === 'pending_ops_approval'
+    );
+    const pendingGainChecks = input.approvals.filter(
+      (a) => a.status === 'pending' && a.type === 'stock_reconcile_gain'
+    );
+
+    let doNow: DoNowTask;
+    if (sentBackRequisitions.length > 0) {
+      const first = sentBackRequisitions[0];
+      doNow = {
+        title: `Fix Request ${first.reqNumber} and send it again`,
+        reason: `Sent back with a note: "${first.rejectionReason ?? 'Please check the items and amounts'}". Tap the button below to fix and send again.`,
+        buttonLabel: 'Fix & send request again',
+        targetModule: 'stock',
+        targetSection: 'fix_requisition',
+        referenceId: first.id,
+        urgency: 'urgent',
+      };
+    } else if (incomingReturns.length > 0) {
+      const first = incomingReturns[0];
+      doNow = {
+        title: `Accept ${incomingReturns.length} meat return${incomingReturns.length > 1 ? 's' : ''} from Production`,
+        reason: `Production sent ${formatKg(first.quantityKg)} back to Store. Check the weight and place it into a cold room.`,
+        buttonLabel: 'Accept returned meat',
+        targetModule: 'stock',
+        targetSection: 'accept_returns',
+        referenceId: first.id,
+        urgency: 'urgent',
+      };
+    } else if (openSupplierDeliveries.length > 0) {
+      const first = openSupplierDeliveries[0];
+      doNow = {
+        title: `Receive meat from supplier (${openSupplierDeliveries.length} order${openSupplierDeliveries.length > 1 ? 's' : ''} ready)`,
+        reason: `Order ${first.poNumber} is approved. Weigh the meat when the truck arrives, check freshness, and put it in the cold room.`,
+        buttonLabel: 'Receive meat',
+        targetModule: 'stock',
+        targetSection: 'receive_meat',
+        referenceId: first.id,
+        urgency: 'urgent',
+      };
+    } else if (draftRequisitions.length > 0) {
+      const first = draftRequisitions[0];
+      doNow = {
+        title: `Send saved Request ${first.reqNumber} to Procurement`,
+        reason: `You saved "${first.title}" as a draft. Send it now so Procurement can order the meat.`,
+        buttonLabel: 'Send request to buy',
+        targetModule: 'stock',
+        targetSection: 'ask_to_buy',
+        referenceId: first.id,
+        urgency: 'normal',
+      };
+    } else if (lowStockNeedingRequest.length > 0) {
+      const preview = lowStockNeedingRequest
+        .slice(0, 3)
+        .map((p) => p.name)
+        .join(', ');
+      doNow = {
+        title: `Ask to buy low stock (${lowStockNeedingRequest.length} cut${lowStockNeedingRequest.length > 1 ? 's' : ''} running low)`,
+        reason: `${preview}${lowStockNeedingRequest.length > 3 ? ' and more' : ''} ${lowStockNeedingRequest.length === 1 ? 'is' : 'are'} running low. Send a Request to buy to Procurement.`,
+        buttonLabel: 'Ask to buy stock',
+        targetModule: 'stock',
+        targetSection: 'ask_to_buy',
+        urgency: 'normal',
+      };
+    } else if (issuedTodayToProduction.length === 0 && storeBatchesReady.length > 0) {
+      doNow = {
+        title: 'Give meat to Production for today',
+        reason: 'Production needs meat from Store cold rooms to cut and pack orders.',
+        buttonLabel: 'Give meat to Production',
+        targetModule: 'stock',
+        targetSection: 'issue_production',
+        urgency: 'normal',
+      };
+    } else if (!hasHandoverToday) {
+      doNow = {
+        title: 'All main Store jobs are up to date',
+        reason: 'When your shift ends, tap "Finish my day" to send your daily report to the Manager.',
+        buttonLabel: 'Finish my day',
+        targetModule: 'dashboard',
+        targetSection: 'finish_day',
+        urgency: 'done',
+      };
+    } else {
+      doNow = {
+        title: 'Your work for today is finished!',
+        reason: 'Your End-of-Day summary was sent to your Manager. You can still check Store meat any time.',
+        buttonLabel: 'View meat in Store',
+        targetModule: 'stock',
+        targetSection: 'stock_list',
+        urgency: 'done',
+      };
+    }
+
+    const checklist: ChecklistTask[] = [
+      {
+        id: 'store_receive_meat',
+        label: 'Receive waiting meat from suppliers',
+        detail:
+          openSupplierDeliveries.length === 0
+            ? grnsReceivedToday.length > 0
+              ? `${grnsReceivedToday.length} delivery received today`
+              : 'No supplier truck waiting right now'
+            : `${openSupplierDeliveries.length} approved supplier order${openSupplierDeliveries.length > 1 ? 's' : ''} waiting`,
+        done: openSupplierDeliveries.length === 0,
+        targetModule: 'stock',
+        targetSection: 'receive_meat',
+        actionLabel: 'Receive meat',
+      },
+      {
+        id: 'store_accept_returns',
+        label: 'Accept meat returned from Production',
+        detail:
+          incomingReturns.length === 0
+            ? returnsAcceptedToday.length > 0
+              ? `${returnsAcceptedToday.length} return checked in today`
+              : 'No meat waiting from Production'
+            : `${incomingReturns.length} return${incomingReturns.length > 1 ? 's' : ''} waiting to be put in a cold room`,
+        done: incomingReturns.length === 0,
+        targetModule: 'stock',
+        targetSection: 'accept_returns',
+        actionLabel: 'Accept returns',
+      },
+      {
+        id: 'store_issue_production',
+        label: "Give today's meat to Production",
+        detail:
+          issuedTodayToProduction.length > 0
+            ? `${issuedTodayToProduction.length} batch${issuedTodayToProduction.length > 1 ? 'es' : ''} given to Production today`
+            : storeBatchesReady.length === 0
+              ? 'No free meat in Store yet — receive meat first'
+              : 'Give meat from cold room to Production',
+        done: issuedTodayToProduction.length > 0 || storeBatchesReady.length === 0,
+        targetModule: 'stock',
+        targetSection: 'issue_production',
+        actionLabel: 'Give meat',
+      },
+      {
+        id: 'store_check_low_stock',
+        label: 'Check low stock & send Request to buy',
+        detail:
+          sentBackRequisitions.length > 0
+            ? `${sentBackRequisitions.length} sent-back request needs fixing`
+            : draftRequisitions.length > 0
+              ? `${draftRequisitions.length} saved draft waiting to be sent`
+              : lowStockNeedingRequest.length > 0
+                ? `${lowStockNeedingRequest.length} cut${lowStockNeedingRequest.length > 1 ? 's' : ''} running low — ask to buy`
+                : 'Stock levels checked and requests up to date',
+        done:
+          lowStockNeedingRequest.length === 0 &&
+          sentBackRequisitions.length === 0 &&
+          draftRequisitions.length === 0,
+        targetModule: 'stock',
+        targetSection: sentBackRequisitions.length > 0 ? 'fix_requisition' : 'ask_to_buy',
+        actionLabel: sentBackRequisitions.length > 0 ? 'Fix request' : 'Ask to buy',
+      },
+      {
+        id: 'store_finish_day',
+        label: 'Send End-of-Day summary to Manager',
+        detail: hasHandoverToday
+          ? 'Sent to Manager today'
+          : 'Tap "Finish my day" before you leave',
+        done: hasHandoverToday,
+        targetModule: 'dashboard',
+        targetSection: 'finish_day',
+        actionLabel: 'Finish my day',
+      },
+    ];
+
+    const waiting: WaitingItem[] = [];
+    for (const req of pendingRequisitions) {
+      waiting.push({
+        id: `req-wait-${req.id}`,
+        title: `Request to buy ${req.reqNumber} — ${req.title}`,
+        waitingOn: 'Procurement',
+        message: 'Sent to Procurement. Please wait. You will be told when it is approved.',
+        waitedText: formatWaitDuration(req.submittedAt ?? req.createdAt, nowMs),
+        tone: 'warning',
+        targetModule: 'stock',
+        targetSection: 'ask_to_buy',
+        referenceId: req.id,
+      });
+    }
+    for (const req of approvedRequisitions) {
+      const hasApprovedPo = input.purchaseOrders.some(
+        (po) =>
+          po.requisitionId === req.id &&
+          (po.status === 'approved' ||
+            po.status === 'partially_received' ||
+            po.status === 'received')
+      );
+      if (!hasApprovedPo) {
+        waiting.push({
+          id: `req-appr-${req.id}`,
+          title: `Approved Request ${req.reqNumber} — ${req.title}`,
+          waitingOn: 'Procurement & Finance',
+          message:
+            'Approved! Procurement is making the supplier order and Finance will approve it. You will be told when meat is on the way.',
+          waitedText: formatWaitDuration(req.reviewedAt ?? req.createdAt, nowMs),
+          tone: 'info',
+          targetModule: 'stock',
+          targetSection: 'ask_to_buy',
+          referenceId: req.id,
+        });
+      }
+    }
+    for (const mov of pendingSentToProduction) {
+      const prodName = input.products.find((p) => p.id === mov.productId)?.name ?? 'Meat batch';
+      waiting.push({
+        id: `mov-wait-${mov.id}`,
+        title: `${formatKg(mov.quantityKg)} ${prodName} sent to Production (${mov.movementCode})`,
+        waitingOn: 'Production',
+        message: 'Sent to Production. Waiting for Production to confirm they received it.',
+        waitedText: formatWaitDuration(mov.createdAt, nowMs),
+        tone: 'info',
+        targetModule: 'stock',
+        targetSection: 'issue_production',
+        referenceId: mov.id,
+      });
+    }
+    for (const w of pendingWastage) {
+      const prodName = input.products.find((p) => p.id === w.productId)?.name ?? 'Meat';
+      waiting.push({
+        id: `wst-wait-${w.id}`,
+        title: `Spoilt / lost meat report (${formatKg(w.quantityKg)} ${prodName})`,
+        waitingOn: 'Finance',
+        message: 'Sent to Finance. Please wait. You will be told when it is approved.',
+        waitedText: formatWaitDuration(w.createdAt, nowMs),
+        tone: 'warning',
+        targetModule: 'stock',
+        targetSection: 'wastage',
+        referenceId: w.id,
+      });
+    }
+    for (const apr of pendingGainChecks) {
+      waiting.push({
+        id: `apr-wait-${apr.id}`,
+        title: `Stock count check (${apr.metricBadge})`,
+        waitingOn: 'Finance',
+        message: 'Sent to Finance. Please wait. You will be told when it is approved.',
+        waitedText: formatWaitDuration(apr.requestedAt, nowMs),
+        tone: 'warning',
+        targetModule: 'stock',
+        targetSection: 'stock_list',
+        referenceId: apr.id,
+      });
+    }
+
+    const carryToTomorrow: string[] = [];
+    if (openSupplierDeliveries.length > 0) {
+      carryToTomorrow.push(`${openSupplierDeliveries.length} approved supplier delivery still expected`);
+    }
+    if (incomingReturns.length > 0) {
+      carryToTomorrow.push(`${incomingReturns.length} meat return from Production still waiting`);
+    }
+    if (pendingRequisitions.length > 0) {
+      carryToTomorrow.push(`${pendingRequisitions.length} Request to buy waiting for Procurement`);
+    }
+    if (pendingSentToProduction.length > 0) {
+      carryToTomorrow.push(`${pendingSentToProduction.length} meat transfer waiting for Production`);
+    }
+    if (pendingWastage.length > 0) {
+      carryToTomorrow.push(`${pendingWastage.length} spoilt meat report waiting for Finance`);
+    }
+    if (lowStockNeedingRequest.length > 0) {
+      carryToTomorrow.push(`${lowStockNeedingRequest.length} low-stock cut still needs a Request to buy`);
+    }
+
+    const doneCount = checklist.filter((c) => c.done).length;
+    return {
+      greeting,
+      todayLabel,
+      todayKey,
+      rolePlainTitle: 'Store & Cold Room',
+      doNow,
+      checklist,
+      doneCount,
+      totalCount: checklist.length,
+      waiting,
+      endOfDay: {
+        submitText: 'Check what you finished today and send your daily report before leaving.',
+        handTo: 'Manager (Operations)',
+        carryToTomorrow,
+        isSubmittedToday: hasHandoverToday,
+        submittedAt: input.todayHandover?.submittedAt,
+      },
+    };
+  }
+
+  // =========================================================================
+  // ROLE 2: PRODUCTION
+  // =========================================================================
+  if (input.role === 'production') {
+    const incomingFromStore = input.storeMovements.filter(
+      (m) => m.movementType === 'STORE_TO_PRODUCTION' && m.status === 'pending'
+    );
+    const prodFloorBatches = input.stockBatches.filter(
+      (b) => b.locationStage === 'PRODUCTION' && b.remainingKg - b.reservedKg > 0.05
+    );
+    const rawFloorBatches = prodFloorBatches.filter((b) => {
+      const p = input.products.find((x) => x.id === b.productId);
+      return p?.isRawInput ?? b.sourceType === 'grn';
+    });
+    const finishedFloorBatches = prodFloorBatches.filter((b) => b.sourceType === 'processing');
+    const runsToday = input.processingRuns.filter((r) => isSameNairobiDay(r.createdAt, todayKey));
+    const sentOutToday = input.storeMovements.filter(
+      (m) =>
+        (m.movementType === 'PRODUCTION_TO_STORE' ||
+          m.movementType === 'PRODUCTION_TO_BUTCHERY' ||
+          m.movementType === 'PRODUCTION_TO_ORDER') &&
+        isSameNairobiDay(m.createdAt, todayKey)
+    );
+    const waitingStoreToAccept = input.storeMovements.filter(
+      (m) => m.movementType === 'PRODUCTION_TO_STORE' && m.status === 'pending'
+    );
+
+    let doNow: DoNowTask;
+    if (incomingFromStore.length > 0) {
+      const first = incomingFromStore[0];
+      doNow = {
+        title: `Accept ${incomingFromStore.length} meat batch${incomingFromStore.length > 1 ? 'es' : ''} from Store`,
+        reason: `Store gave you ${formatKg(first.quantityKg)}. Weigh it and tap "Accept meat" so you can start cutting.`,
+        buttonLabel: 'Accept meat from Store',
+        targetModule: 'processing',
+        targetSection: 'accept_from_store',
+        referenceId: first.id,
+        urgency: 'urgent',
+      };
+    } else if (rawFloorBatches.length > 0 && runsToday.length === 0) {
+      doNow = {
+        title: `Cut & pack meat (${rawFloorBatches.length} batch${rawFloorBatches.length > 1 ? 'es' : ''} ready)`,
+        reason: 'You have meat on the Production floor. Record what you used and the cuts you packed.',
+        buttonLabel: 'Cut & pack meat',
+        targetModule: 'processing',
+        targetSection: 'cut_and_pack',
+        urgency: 'urgent',
+      };
+    } else if (finishedFloorBatches.length > 0) {
+      doNow = {
+        title: `Send finished meat out (${finishedFloorBatches.length} batch${finishedFloorBatches.length > 1 ? 'es' : ''} ready)`,
+        reason: 'Send packed cuts to Butcheries, Customer Orders, or back to Store cold rooms.',
+        buttonLabel: 'Send meat out',
+        targetModule: 'processing',
+        targetSection: 'send_out',
+        urgency: 'normal',
+      };
+    } else if (prodFloorBatches.length > 0) {
+      doNow = {
+        title: 'Cut & pack remaining meat on the floor',
+        reason: `${prodFloorBatches.length} batch(es) are still on the Production floor.`,
+        buttonLabel: 'Cut & pack meat',
+        targetModule: 'processing',
+        targetSection: 'cut_and_pack',
+        urgency: 'normal',
+      };
+    } else if (!hasHandoverToday) {
+      doNow = {
+        title: 'Production floor is clear for now',
+        reason: 'Wait for Store to issue more meat, or tap "Finish my day" when your shift ends.',
+        buttonLabel: 'Finish my day',
+        targetModule: 'dashboard',
+        targetSection: 'finish_day',
+        urgency: 'done',
+      };
+    } else {
+      doNow = {
+        title: 'Your day in Production is finished!',
+        reason: 'Your End-of-Day summary was sent to the Manager.',
+        buttonLabel: 'View Production floor',
+        targetModule: 'processing',
+        targetSection: 'floor_stock',
+        urgency: 'done',
+      };
+    }
+
+    const checklist: ChecklistTask[] = [
+      {
+        id: 'prod_accept_store',
+        label: 'Accept meat sent from Store',
+        detail:
+          incomingFromStore.length === 0
+            ? 'No meat waiting from Store right now'
+            : `${incomingFromStore.length} batch waiting for you to confirm`,
+        done: incomingFromStore.length === 0,
+        targetModule: 'processing',
+        targetSection: 'accept_from_store',
+        actionLabel: 'Accept meat',
+      },
+      {
+        id: 'prod_cut_pack',
+        label: 'Cut & pack meat (record used & produced)',
+        detail:
+          runsToday.length > 0
+            ? `${runsToday.length} cutting log${runsToday.length === 1 ? '' : 's'} recorded today`
+            : prodFloorBatches.length === 0
+              ? 'Waiting for meat from Store first'
+              : 'Record what you cut and packed today',
+        done: runsToday.length > 0 || prodFloorBatches.length === 0,
+        targetModule: 'processing',
+        targetSection: 'cut_and_pack',
+        actionLabel: 'Cut & pack',
+      },
+      {
+        id: 'prod_send_out',
+        label: 'Send finished meat to Butcheries, Orders, or Store',
+        detail:
+          sentOutToday.length > 0
+            ? `${sentOutToday.length} transfer${sentOutToday.length === 1 ? '' : 's'} sent out today`
+            : finishedFloorBatches.length === 0
+              ? 'No finished cuts waiting to send'
+              : `${finishedFloorBatches.length} finished batch waiting to send out`,
+        done: finishedFloorBatches.length === 0 && (sentOutToday.length > 0 || prodFloorBatches.length === 0),
+        targetModule: 'processing',
+        targetSection: 'send_out',
+        actionLabel: 'Send meat out',
+      },
+      {
+        id: 'prod_finish_day',
+        label: 'Send End-of-Day summary to Manager',
+        detail: hasHandoverToday ? 'Sent to Manager today' : 'Tap "Finish my day" before you leave',
+        done: hasHandoverToday,
+        targetModule: 'dashboard',
+        targetSection: 'finish_day',
+        actionLabel: 'Finish my day',
+      },
+    ];
+
+    const waiting: WaitingItem[] = [];
+    for (const mov of waitingStoreToAccept) {
+      const prodName = input.products.find((p) => p.id === mov.productId)?.name ?? 'Meat';
+      waiting.push({
+        id: `prod-ret-${mov.id}`,
+        title: `${formatKg(mov.quantityKg)} ${prodName} returned to Store (${mov.movementCode})`,
+        waitingOn: 'Store',
+        message: 'Sent to Store. Please wait for Store to check it into a cold room.',
+        waitedText: formatWaitDuration(mov.createdAt, nowMs),
+        tone: 'info',
+        targetModule: 'processing',
+        targetSection: 'floor_stock',
+      });
+    }
+    if (incomingFromStore.length === 0 && prodFloorBatches.length === 0) {
+      waiting.push({
+        id: 'prod-wait-store',
+        title: 'Waiting for meat from Store',
+        waitingOn: 'Store',
+        message: 'Production floor has no meat right now. Store needs to give meat to Production first.',
+        waitedText: 'Now',
+        tone: 'info',
+      });
+    }
+
+    const carryToTomorrow: string[] = [];
+    if (incomingFromStore.length > 0) {
+      carryToTomorrow.push(`${incomingFromStore.length} Store meat batch waiting to be accepted`);
+    }
+    if (finishedFloorBatches.length > 0) {
+      carryToTomorrow.push(`${finishedFloorBatches.length} finished batch still on Production floor`);
+    }
+    if (waitingStoreToAccept.length > 0) {
+      carryToTomorrow.push(`${waitingStoreToAccept.length} return waiting for Store check-in`);
+    }
+
+    const doneCount = checklist.filter((c) => c.done).length;
+    return {
+      greeting,
+      todayLabel,
+      todayKey,
+      rolePlainTitle: 'Production & Cutting Floor',
+      doNow,
+      checklist,
+      doneCount,
+      totalCount: checklist.length,
+      waiting,
+      endOfDay: {
+        submitText: 'Send your daily cutting & handover summary before leaving.',
+        handTo: 'Manager (Operations)',
+        carryToTomorrow,
+        isSubmittedToday: hasHandoverToday,
+        submittedAt: input.todayHandover?.submittedAt,
+      },
+    };
+  }
+
+  // =========================================================================
+  // ROLE 3: PROCUREMENT
+  // =========================================================================
+  if (input.role === 'procurement') {
+    const pendingReqs = input.stockRequisitions.filter((r) => r.status === 'pending');
+    const approvedReqs = input.stockRequisitions.filter((r) => r.status === 'approved');
+    const sentBackPos = input.purchaseOrders.filter(
+      (po) =>
+        (po.docStatus === 'draft' && Boolean(po.rejectionReason?.trim())) ||
+        po.status === 'rejected' ||
+        po.docStatus === 'rejected'
+    );
+    const pendingPos = input.purchaseOrders.filter(
+      (po) => po.docStatus === 'pending' || (po.status === 'pending_finance_approval' && po.docStatus !== 'draft')
+    );
+    const approvedNotSentPos = input.purchaseOrders.filter(
+      (po) =>
+        (po.status === 'approved' || po.docStatus === 'approved') &&
+        !po.sentToSupplierAt &&
+        po.status !== 'received'
+    );
+    const sentBackInvoices = input.supplierInvoices.filter(
+      (i) => (i.status === 'draft' && Boolean(i.rejectionReason?.trim())) || i.status === 'rejected'
+    );
+    const pendingInvoices = input.supplierInvoices.filter((i) => i.status === 'pending');
+    const approvedUnpaidInvoices = input.supplierInvoices.filter(
+      (i) => i.status === 'approved' && !i.paidAt
+    );
+    const posNeedingInvoice = input.purchaseOrders.filter(
+      (po) =>
+        (po.status === 'received' || po.status === 'partially_received' || Boolean(po.sentToSupplierAt)) &&
+        po.status !== 'rejected' &&
+        !input.supplierInvoices.some((inv) => inv.poId === po.id && inv.status !== 'rejected')
+    );
+
+    let doNow: DoNowTask;
+    if (sentBackPos.length > 0) {
+      const first = sentBackPos[0];
+      doNow = {
+        title: `Fix Supplier Order ${first.poNumber} and send to Finance again`,
+        reason: `Finance sent it back: "${first.rejectionReason ?? 'Check items or cost'}". Fix it and send again.`,
+        buttonLabel: 'Fix & send order again',
+        targetModule: 'purchases',
+        targetSection: 'orders_list',
+        referenceId: first.id,
+        urgency: 'urgent',
+      };
+    } else if (sentBackInvoices.length > 0) {
+      const first = sentBackInvoices[0];
+      doNow = {
+        title: `Fix Supplier Bill ${first.supplierInvoiceRef} and send again`,
+        reason: `Finance sent it back: "${first.rejectionReason ?? 'Check bill details'}". Fix and resend to Finance.`,
+        buttonLabel: 'Fix & send bill again',
+        targetModule: 'purchases',
+        targetSection: 'invoices_list',
+        referenceId: first.id,
+        urgency: 'urgent',
+      };
+    } else if (pendingReqs.length > 0) {
+      const first = pendingReqs[0];
+      doNow = {
+        title: `Review Store Request ${first.reqNumber} (${pendingReqs.length} waiting)`,
+        reason: `Store asked to buy stock ("${first.title}") ${formatWaitDuration(first.submittedAt ?? first.createdAt, nowMs)} ago. Approve, send back, or reject.`,
+        buttonLabel: 'Review Store request',
+        targetModule: 'purchases',
+        targetSection: 'store_requests',
+        referenceId: first.id,
+        urgency: 'urgent',
+      };
+    } else if (approvedNotSentPos.length > 0) {
+      const first = approvedNotSentPos[0];
+      doNow = {
+        title: `Send Approved Order ${first.poNumber} to Supplier`,
+        reason: 'Finance approved this order! Print it and send it to the supplier so Store can receive meat.',
+        buttonLabel: 'Print & send to supplier',
+        targetModule: 'purchases',
+        targetSection: 'orders_list',
+        referenceId: first.id,
+        urgency: 'urgent',
+      };
+    } else if (approvedReqs.length > 0) {
+      const first = approvedReqs[0];
+      doNow = {
+        title: `Make Supplier Order for Request ${first.reqNumber}`,
+        reason: `"${first.title}" is approved. Create the supplier order and send it to Finance.`,
+        buttonLabel: 'Make supplier order',
+        targetModule: 'purchases',
+        targetSection: 'make_po',
+        referenceId: first.id,
+        urgency: 'normal',
+      };
+    } else if (posNeedingInvoice.length > 0) {
+      const first = posNeedingInvoice[0];
+      doNow = {
+        title: `Upload Supplier Bill for Order ${first.poNumber}`,
+        reason: 'Upload the supplier bill and send it to Finance so the supplier gets paid.',
+        buttonLabel: 'Upload supplier bill',
+        targetModule: 'purchases',
+        targetSection: 'invoices_list',
+        referenceId: first.id,
+        urgency: 'normal',
+      };
+    } else if (!hasHandoverToday) {
+      doNow = {
+        title: 'All buying jobs are up to date',
+        reason: 'Check any orders waiting on Finance, or tap "Finish my day" before you leave.',
+        buttonLabel: 'Finish my day',
+        targetModule: 'dashboard',
+        targetSection: 'finish_day',
+        urgency: 'done',
+      };
+    } else {
+      doNow = {
+        title: 'Your day in Buying is finished!',
+        reason: 'Your End-of-Day summary was sent to your Manager.',
+        buttonLabel: 'View supplier orders',
+        targetModule: 'purchases',
+        targetSection: 'orders_list',
+        urgency: 'done',
+      };
+    }
+
+    const checklist: ChecklistTask[] = [
+      {
+        id: 'proc_review_reqs',
+        label: 'Review waiting Store Requests to buy',
+        detail:
+          pendingReqs.length === 0
+            ? 'All Store requests reviewed'
+            : `${pendingReqs.length} Store request waiting for you`,
+        done: pendingReqs.length === 0,
+        targetModule: 'purchases',
+        targetSection: 'store_requests',
+        actionLabel: 'Review requests',
+      },
+      {
+        id: 'proc_make_po',
+        label: 'Turn approved Requests into Supplier Orders',
+        detail:
+          approvedReqs.length === 0 && sentBackPos.length === 0
+            ? 'No approved request or sent-back order waiting'
+            : sentBackPos.length > 0
+              ? `${sentBackPos.length} sent-back order needs fixing`
+              : `${approvedReqs.length} approved request ready to order`,
+        done: approvedReqs.length === 0 && sentBackPos.length === 0,
+        targetModule: 'purchases',
+        targetSection: 'orders_list',
+        actionLabel: 'Open orders',
+      },
+      {
+        id: 'proc_send_supplier',
+        label: 'Print & send Finance-approved orders to suppliers',
+        detail:
+          approvedNotSentPos.length === 0
+            ? 'All approved orders sent to suppliers'
+            : `${approvedNotSentPos.length} approved order ready to send`,
+        done: approvedNotSentPos.length === 0,
+        targetModule: 'purchases',
+        targetSection: 'orders_list',
+        actionLabel: 'Send to supplier',
+      },
+      {
+        id: 'proc_upload_bills',
+        label: 'Upload supplier bills for Finance payment',
+        detail:
+          posNeedingInvoice.length === 0 && sentBackInvoices.length === 0
+            ? 'All supplier bills up to date'
+            : sentBackInvoices.length > 0
+              ? `${sentBackInvoices.length} sent-back bill needs fixing`
+              : `${posNeedingInvoice.length} order waiting for supplier bill`,
+        done: posNeedingInvoice.length === 0 && sentBackInvoices.length === 0,
+        targetModule: 'purchases',
+        targetSection: 'invoices_list',
+        actionLabel: 'Upload bill',
+      },
+      {
+        id: 'proc_finish_day',
+        label: 'Send End-of-Day summary to Manager',
+        detail: hasHandoverToday ? 'Sent to Manager today' : 'Tap "Finish my day" before you leave',
+        done: hasHandoverToday,
+        targetModule: 'dashboard',
+        targetSection: 'finish_day',
+        actionLabel: 'Finish my day',
+      },
+    ];
+
+    const waiting: WaitingItem[] = [];
+    for (const po of pendingPos) {
+      waiting.push({
+        id: `po-wait-${po.id}`,
+        title: `Supplier Order ${po.poNumber} (${formatKes(po.totalKes)})`,
+        waitingOn: 'Finance',
+        message: 'Sent to Finance. Please wait. You will be told when it is approved.',
+        waitedText: formatWaitDuration(po.submittedAt ?? po.createdAt, nowMs),
+        tone: 'warning',
+        targetModule: 'purchases',
+        targetSection: 'orders_list',
+        referenceId: po.id,
+      });
+    }
+    for (const inv of pendingInvoices) {
+      waiting.push({
+        id: `inv-wait-${inv.id}`,
+        title: `Supplier Bill ${inv.supplierInvoiceRef} (${formatKes(inv.amountKes)})`,
+        waitingOn: 'Finance',
+        message: 'Sent to Finance. Please wait. You will be told when it is approved.',
+        waitedText: formatWaitDuration(inv.submittedAt ?? inv.createdAt, nowMs),
+        tone: 'warning',
+        targetModule: 'purchases',
+        targetSection: 'invoices_list',
+        referenceId: inv.id,
+      });
+    }
+    for (const inv of approvedUnpaidInvoices) {
+      waiting.push({
+        id: `inv-pay-${inv.id}`,
+        title: `Approved Bill ${inv.supplierInvoiceRef} (${formatKes(inv.amountKes)})`,
+        waitingOn: 'Finance',
+        message: 'Approved! Waiting for Finance to send the money to the supplier.',
+        waitedText: formatWaitDuration(inv.reviewedAt ?? inv.createdAt, nowMs),
+        tone: 'info',
+        targetModule: 'purchases',
+        targetSection: 'invoices_list',
+        referenceId: inv.id,
+      });
+    }
+
+    const carryToTomorrow: string[] = [];
+    if (pendingReqs.length > 0) carryToTomorrow.push(`${pendingReqs.length} Store request waiting review`);
+    if (pendingPos.length > 0) carryToTomorrow.push(`${pendingPos.length} supplier order waiting Finance approval`);
+    if (approvedNotSentPos.length > 0) carryToTomorrow.push(`${approvedNotSentPos.length} approved order to send to supplier`);
+    if (pendingInvoices.length > 0) carryToTomorrow.push(`${pendingInvoices.length} supplier bill waiting Finance approval`);
+
+    const doneCount = checklist.filter((c) => c.done).length;
+    return {
+      greeting,
+      todayLabel,
+      todayKey,
+      rolePlainTitle: 'Buying & Suppliers',
+      doNow,
+      checklist,
+      doneCount,
+      totalCount: checklist.length,
+      waiting,
+      endOfDay: {
+        submitText: 'Send your Buying summary to the Manager before you leave.',
+        handTo: 'Manager (Operations)',
+        carryToTomorrow,
+        isSubmittedToday: hasHandoverToday,
+        submittedAt: input.todayHandover?.submittedAt,
+      },
+    };
+  }
+
+  // =========================================================================
+  // ROLE 4: FINANCE & ACCOUNTS
+  // =========================================================================
+  if (input.role === 'finance') {
+    const pendingPos = input.purchaseOrders.filter(
+      (po) => po.docStatus === 'pending' || (po.status === 'pending_finance_approval' && po.docStatus !== 'draft')
+    );
+    const pendingInvoices = input.supplierInvoices.filter((i) => i.status === 'pending');
+    const approvedUnpaidInvoices = input.supplierInvoices.filter(
+      (i) => i.status === 'approved' && !i.paidAt
+    );
+    const pendingCash = input.cashTransactions.filter((c) => c.status === 'pending');
+    const pendingDailySales = input.butcheryDailySales.filter((s) => s.status === 'pending');
+    const pendingGeneralApprovals = input.approvals.filter(
+      (a) => a.status === 'pending' && a.requiredRole === 'finance' && a.type !== 'po_over_250k'
+    );
+    const overdueCustomers = input.customers.filter(
+      (c) => c.overdueDays > 30 && c.currentBalance > 0
+    );
+
+    let doNow: DoNowTask;
+    if (pendingPos.length > 0) {
+      const first = pendingPos[0];
+      doNow = {
+        title: `Approve Supplier Order ${first.poNumber} (${formatKes(first.totalKes)})`,
+        reason: `Waiting ${formatWaitDuration(first.submittedAt ?? first.createdAt, nowMs)}. Procurement cannot send this order to the supplier until you decide.`,
+        buttonLabel: 'Review supplier order',
+        targetModule: 'purchases',
+        targetSection: 'orders_list',
+        referenceId: first.id,
+        urgency: 'urgent',
+      };
+    } else if (pendingInvoices.length > 0) {
+      const first = pendingInvoices[0];
+      doNow = {
+        title: `Approve Supplier Bill ${first.supplierInvoiceRef} (${formatKes(first.amountKes)})`,
+        reason: `Waiting ${formatWaitDuration(first.submittedAt ?? first.createdAt, nowMs)}. Approve, send back, or reject.`,
+        buttonLabel: 'Review supplier bill',
+        targetModule: 'purchases',
+        targetSection: 'invoices_list',
+        referenceId: first.id,
+        urgency: 'urgent',
+      };
+    } else if (approvedUnpaidInvoices.length > 0) {
+      const first = approvedUnpaidInvoices[0];
+      doNow = {
+        title: `Pay Approved Supplier Bill ${first.supplierInvoiceRef} (${formatKes(first.amountKes)})`,
+        reason: 'This supplier bill is already approved. Pick a cash or bank account to pay it.',
+        buttonLabel: 'Pay supplier bill',
+        targetModule: 'purchases',
+        targetSection: 'invoices_list',
+        referenceId: first.id,
+        urgency: 'normal',
+      };
+    } else if (pendingCash.length > 0 || pendingDailySales.length > 0) {
+      const totalItems = pendingCash.length + pendingDailySales.length;
+      doNow = {
+        title: `Approve ${totalItems} Cashier entry${totalItems > 1 ? 'ies' : ''} (Money / Daily Sales)`,
+        reason: 'Cashier sent Money In/Out or Daily Sales sheets. Review and approve or send back.',
+        buttonLabel: 'Review Cashier entries',
+        targetModule: 'reports',
+        targetSection: 'approvals_section',
+        urgency: 'urgent',
+      };
+    } else if (pendingGeneralApprovals.length > 0) {
+      const first = pendingGeneralApprovals[0];
+      doNow = {
+        title: `Review: ${first.title}`,
+        reason: `Waiting ${formatWaitDuration(first.requestedAt, nowMs)}. Approve or reject below.`,
+        buttonLabel: 'Open Approvals Inbox',
+        targetModule: 'dashboard',
+        targetSection: 'approvals_inbox',
+        referenceId: first.id,
+        urgency: 'urgent',
+      };
+    } else if (overdueCustomers.length > 0) {
+      doNow = {
+        title: `Follow up ${overdueCustomers.length} overdue customer${overdueCustomers.length > 1 ? 's' : ''}`,
+        reason: 'Send a WhatsApp or PDF payment reminder to clients over 30 days overdue.',
+        buttonLabel: 'View overdue clients',
+        targetModule: 'customers',
+        targetSection: 'overdue',
+        urgency: 'normal',
+      };
+    } else if (!hasHandoverToday) {
+      doNow = {
+        title: 'All Finance approvals are cleared!',
+        reason: 'Check your daily cash flow or tap "Finish my day" when your shift ends.',
+        buttonLabel: 'Finish my day',
+        targetModule: 'dashboard',
+        targetSection: 'finish_day',
+        urgency: 'done',
+      };
+    } else {
+      doNow = {
+        title: 'Your day in Finance is finished!',
+        reason: 'Your End-of-Day summary was sent to Manager & CEO.',
+        buttonLabel: 'View Money & Reports',
+        targetModule: 'reports',
+        targetSection: 'reports_top',
+        urgency: 'done',
+      };
+    }
+
+    const checklist: ChecklistTask[] = [
+      {
+        id: 'fin_po_approvals',
+        label: 'Decide waiting Supplier Orders',
+        detail:
+          pendingPos.length === 0
+            ? 'No supplier order waiting'
+            : `${pendingPos.length} order waiting for Finance`,
+        done: pendingPos.length === 0,
+        targetModule: 'purchases',
+        targetSection: 'orders_list',
+        actionLabel: 'Review orders',
+      },
+      {
+        id: 'fin_bill_approvals',
+        label: 'Approve & pay Supplier Bills',
+        detail:
+          pendingInvoices.length === 0 && approvedUnpaidInvoices.length === 0
+            ? 'All supplier bills handled'
+            : `${pendingInvoices.length} to approve · ${approvedUnpaidInvoices.length} ready to pay`,
+        done: pendingInvoices.length === 0 && approvedUnpaidInvoices.length === 0,
+        targetModule: 'purchases',
+        targetSection: 'invoices_list',
+        actionLabel: 'Open bills',
+      },
+      {
+        id: 'fin_cashier_approvals',
+        label: 'Approve Cashier Money In/Out & Daily Sales',
+        detail:
+          pendingCash.length === 0 && pendingDailySales.length === 0
+            ? 'All Cashier entries handled'
+            : `${pendingCash.length + pendingDailySales.length} Cashier entry waiting`,
+        done: pendingCash.length === 0 && pendingDailySales.length === 0,
+        targetModule: 'reports',
+        targetSection: 'approvals_section',
+        actionLabel: 'Review entries',
+      },
+      {
+        id: 'fin_other_approvals',
+        label: 'Decide Credit Overrides & Wastage (>15 kg)',
+        detail:
+          pendingGeneralApprovals.length === 0
+            ? 'No credit or wastage requests waiting'
+            : `${pendingGeneralApprovals.length} request waiting`,
+        done: pendingGeneralApprovals.length === 0,
+        targetModule: 'dashboard',
+        targetSection: 'approvals_inbox',
+        actionLabel: 'Open inbox',
+      },
+      {
+        id: 'fin_finish_day',
+        label: 'Send End-of-Day summary to Manager / CEO',
+        detail: hasHandoverToday ? 'Sent today' : 'Tap "Finish my day" before you leave',
+        done: hasHandoverToday,
+        targetModule: 'dashboard',
+        targetSection: 'finish_day',
+        actionLabel: 'Finish my day',
+      },
+    ];
+
+    const waiting: WaitingItem[] = [];
+    for (const po of input.purchaseOrders.filter((p) => p.docStatus === 'draft' && Boolean(p.rejectionReason))) {
+      waiting.push({
+        id: `fin-sb-po-${po.id}`,
+        title: `Sent-back Order ${po.poNumber}`,
+        waitingOn: 'Procurement',
+        message: `Sent back to Procurement to fix: "${po.rejectionReason}".`,
+        waitedText: formatWaitDuration(po.reviewedAt ?? po.createdAt, nowMs),
+        tone: 'info',
+      });
+    }
+    for (const c of input.cashTransactions.filter((x) => x.status === 'draft' && Boolean(x.rejectionReason))) {
+      waiting.push({
+        id: `fin-sb-csh-${c.id}`,
+        title: `Sent-back Money Entry ${c.txCode}`,
+        waitingOn: 'Cashier',
+        message: `Sent back to Cashier to fix: "${c.rejectionReason}".`,
+        waitedText: formatWaitDuration(c.reviewedAt ?? c.createdAt, nowMs),
+        tone: 'info',
+      });
+    }
+
+    const carryToTomorrow: string[] = [];
+    if (pendingPos.length > 0) carryToTomorrow.push(`${pendingPos.length} supplier order still waiting approval`);
+    if (pendingInvoices.length > 0) carryToTomorrow.push(`${pendingInvoices.length} supplier bill still waiting approval`);
+    if (approvedUnpaidInvoices.length > 0) carryToTomorrow.push(`${approvedUnpaidInvoices.length} approved supplier bill ready to pay`);
+    if (pendingCash.length + pendingDailySales.length > 0) {
+      carryToTomorrow.push(`${pendingCash.length + pendingDailySales.length} Cashier entry waiting review`);
+    }
+
+    const doneCount = checklist.filter((c) => c.done).length;
+    return {
+      greeting,
+      todayLabel,
+      todayKey,
+      rolePlainTitle: 'Finance & Accounts',
+      doNow,
+      checklist,
+      doneCount,
+      totalCount: checklist.length,
+      waiting,
+      endOfDay: {
+        submitText: 'Send your Finance check-out summary before leaving.',
+        handTo: 'CEO & Manager',
+        carryToTomorrow,
+        isSubmittedToday: hasHandoverToday,
+        submittedAt: input.todayHandover?.submittedAt,
+      },
+    };
+  }
+
+  // =========================================================================
+  // ROLE 5: CASHIER
+  // =========================================================================
+  if (input.role === 'cashier') {
+    const sentBackCash = input.cashTransactions.filter(
+      (c) => (c.status === 'draft' && Boolean(c.rejectionReason?.trim())) || c.status === 'rejected'
+    );
+    const sentBackSales = input.butcheryDailySales.filter(
+      (s) => (s.status === 'draft' && Boolean(s.rejectionReason?.trim())) || s.status === 'rejected'
+    );
+    const unmatchedPaybill = input.mpesaC2bInbox.filter((m) => m.status === 'UNMATCHED');
+    const pendingCash = input.cashTransactions.filter((c) => c.status === 'pending');
+    const pendingSales = input.butcheryDailySales.filter((s) => s.status === 'pending');
+    const salesSubmittedToday = input.butcheryDailySales.filter(
+      (s) => isSameNairobiDay(s.createdAt, todayKey) || s.saleDate === todayKey
+    );
+    const paymentsToday = input.payments.filter((p) => isSameNairobiDay(p.recordedAt, todayKey));
+
+    let doNow: DoNowTask;
+    if (sentBackCash.length > 0) {
+      const first = sentBackCash[0];
+      doNow = {
+        title: `Fix Money Entry ${first.txCode} and send again`,
+        reason: `Finance sent it back: "${first.rejectionReason ?? 'Please check amount and note'}". Fix and send to Finance again.`,
+        buttonLabel: 'Fix & send money entry',
+        targetModule: 'payments',
+        targetSection: 'money_in_out',
+        referenceId: first.id,
+        urgency: 'urgent',
+      };
+    } else if (sentBackSales.length > 0) {
+      const first = sentBackSales[0];
+      doNow = {
+        title: `Fix Daily Sales ${first.saleCode} and send again`,
+        reason: `Finance sent it back: "${first.rejectionReason ?? 'Please check daily totals'}". Fix and send to Finance again.`,
+        buttonLabel: 'Fix & send sales sheet',
+        targetModule: 'payments',
+        targetSection: 'daily_sales',
+        referenceId: first.id,
+        urgency: 'urgent',
+      };
+    } else if (unmatchedPaybill.length > 0) {
+      doNow = {
+        title: `Match ${unmatchedPaybill.length} M-Pesa Paybill payment${unmatchedPaybill.length > 1 ? 's' : ''}`,
+        reason: 'Money arrived on M-Pesa Paybill. Link each slip to the right customer so their balance updates.',
+        buttonLabel: 'Match M-Pesa payments',
+        targetModule: 'payments',
+        targetSection: 'mpesa_inbox',
+        urgency: 'urgent',
+      };
+    } else if (salesSubmittedToday.length === 0) {
+      doNow = {
+        title: "Take counter sales or submit today's Daily Sales",
+        reason: 'Record walk-in payments, or submit your Daily Butchery Sales sheet to Finance when ready.',
+        buttonLabel: 'Open Cashier Counter',
+        targetModule: 'payments',
+        targetSection: 'daily_sales',
+        urgency: 'normal',
+      };
+    } else if (!hasHandoverToday) {
+      doNow = {
+        title: 'Cashier tasks are up to date',
+        reason: 'Tap "Finish my day" before closing your till to send your summary to the Manager.',
+        buttonLabel: 'Finish my day',
+        targetModule: 'dashboard',
+        targetSection: 'finish_day',
+        urgency: 'done',
+      };
+    } else {
+      doNow = {
+        title: 'Your Cashier shift is finished!',
+        reason: 'Your End-of-Day summary was sent to your Manager.',
+        buttonLabel: 'Open Cashier & M-Pesa',
+        targetModule: 'payments',
+        targetSection: 'take_payment',
+        urgency: 'done',
+      };
+    }
+
+    const checklist: ChecklistTask[] = [
+      {
+        id: 'cash_match_mpesa',
+        label: 'Match incoming M-Pesa Paybill payments',
+        detail:
+          unmatchedPaybill.length === 0
+            ? 'All M-Pesa Paybill payments matched'
+            : `${unmatchedPaybill.length} M-Pesa slip waiting to be matched`,
+        done: unmatchedPaybill.length === 0,
+        targetModule: 'payments',
+        targetSection: 'mpesa_inbox',
+        actionLabel: 'Match M-Pesa',
+      },
+      {
+        id: 'cash_fix_returned',
+        label: 'Fix any entries sent back by Finance',
+        detail:
+          sentBackCash.length + sentBackSales.length === 0
+            ? 'Nothing sent back right now'
+            : `${sentBackCash.length + sentBackSales.length} sent-back item needs fixing`,
+        done: sentBackCash.length + sentBackSales.length === 0,
+        targetModule: 'payments',
+        targetSection: sentBackCash.length > 0 ? 'money_in_out' : 'daily_sales',
+        actionLabel: 'Fix now',
+      },
+      {
+        id: 'cash_daily_sales',
+        label: "Submit today's Daily Sales sheet to Finance",
+        detail:
+          salesSubmittedToday.length > 0
+            ? `${salesSubmittedToday.length} sales sheet submitted today`
+            : `${paymentsToday.length} receipt recorded today — submit sales sheet before leaving`,
+        done: salesSubmittedToday.length > 0,
+        targetModule: 'payments',
+        targetSection: 'daily_sales',
+        actionLabel: 'Submit sales',
+      },
+      {
+        id: 'cash_finish_day',
+        label: 'Send End-of-Day summary to Manager',
+        detail: hasHandoverToday ? 'Sent to Manager today' : 'Tap "Finish my day" before you leave',
+        done: hasHandoverToday,
+        targetModule: 'dashboard',
+        targetSection: 'finish_day',
+        actionLabel: 'Finish my day',
+      },
+    ];
+
+    const waiting: WaitingItem[] = [];
+    for (const c of pendingCash) {
+      waiting.push({
+        id: `csh-wait-${c.id}`,
+        title: `${c.direction === 'IN' ? 'Money In' : 'Money Out'} ${c.txCode} (${formatKes(c.amountKes)})`,
+        waitingOn: 'Finance',
+        message: 'Sent to Finance. Please wait. You will be told when it is approved.',
+        waitedText: formatWaitDuration(c.submittedAt ?? c.createdAt, nowMs),
+        tone: 'warning',
+        targetModule: 'payments',
+        targetSection: 'money_in_out',
+        referenceId: c.id,
+      });
+    }
+    for (const s of pendingSales) {
+      waiting.push({
+        id: `sls-wait-${s.id}`,
+        title: `Daily Sales Sheet ${s.saleCode} (${formatKes(s.totalSalesKes)})`,
+        waitingOn: 'Finance',
+        message: 'Sent to Finance. Please wait. You will be told when it is approved.',
+        waitedText: formatWaitDuration(s.submittedAt ?? s.createdAt, nowMs),
+        tone: 'warning',
+        targetModule: 'payments',
+        targetSection: 'daily_sales',
+        referenceId: s.id,
+      });
+    }
+
+    const carryToTomorrow: string[] = [];
+    if (unmatchedPaybill.length > 0) carryToTomorrow.push(`${unmatchedPaybill.length} M-Pesa Paybill payment still unmatched`);
+    if (pendingCash.length > 0) carryToTomorrow.push(`${pendingCash.length} Money In/Out waiting Finance approval`);
+    if (pendingSales.length > 0) carryToTomorrow.push(`${pendingSales.length} Daily Sales sheet waiting Finance approval`);
+
+    const doneCount = checklist.filter((c) => c.done).length;
+    return {
+      greeting,
+      todayLabel,
+      todayKey,
+      rolePlainTitle: 'Cashier & M-Pesa Counter',
+      doNow,
+      checklist,
+      doneCount,
+      totalCount: checklist.length,
+      waiting,
+      endOfDay: {
+        submitText: 'Check your till summary and send it to your Manager before leaving.',
+        handTo: 'Manager (Operations)',
+        carryToTomorrow,
+        isSubmittedToday: hasHandoverToday,
+        submittedAt: input.todayHandover?.submittedAt,
+      },
+    };
+  }
+
+  // =========================================================================
+  // ROLE 6: BUTCHERY SALESPERSON (GILGIL COUNTER)
+  // =========================================================================
+  if (input.role === 'butchery_salesperson') {
+    const incomingToButchery = input.storeMovements.filter(
+      (m) => m.movementType === 'PRODUCTION_TO_BUTCHERY' && m.status === 'pending'
+    );
+    const doNow: DoNowTask =
+      incomingToButchery.length > 0
+        ? {
+            title: `Accept ${incomingToButchery.length} meat delivery from Plant`,
+            reason: 'Nakuru Plant sent meat to your butchery counter. Weigh it and put it in counter stock.',
+            buttonLabel: 'Accept meat delivery',
+            targetModule: 'butchery_hub',
+            targetSection: 'stock',
+            urgency: 'urgent',
+          }
+        : !hasHandoverToday
+          ? {
+              title: 'Sell meat at the Gilgil Counter',
+              reason: 'Weigh cuts, take Cash / M-Pesa / Credit payment, and print receipts for customers.',
+              buttonLabel: 'Sell meat now',
+              targetModule: 'butchery_hub',
+              targetSection: 'pos',
+              urgency: 'normal',
+            }
+          : {
+              title: 'Your Butchery shift is finished!',
+              reason: 'Your End-of-Day summary was sent to your Manager.',
+              buttonLabel: 'Open Butchery Counter',
+              targetModule: 'butchery_hub',
+              targetSection: 'pos',
+              urgency: 'done',
+            };
+
+    const checklist: ChecklistTask[] = [
+      {
+        id: 'btch_accept_stock',
+        label: 'Accept meat delivered from Nakuru Plant',
+        detail:
+          incomingToButchery.length === 0
+            ? 'No Plant delivery waiting right now'
+            : `${incomingToButchery.length} meat delivery waiting to be accepted`,
+        done: incomingToButchery.length === 0,
+        targetModule: 'butchery_hub',
+        targetSection: 'stock',
+        actionLabel: 'Receive stock',
+      },
+      {
+        id: 'btch_sell_pos',
+        label: 'Sell meat at counter & collect Cash / M-Pesa',
+        detail: 'Use Counter POS for every customer sale',
+        done: hasHandoverToday,
+        targetModule: 'butchery_hub',
+        targetSection: 'pos',
+        actionLabel: 'Open POS',
+      },
+      {
+        id: 'btch_eod_count',
+        label: 'Count remaining meat at end of day',
+        detail: 'Weigh remaining cuts in the Stock tab before closing',
+        done: hasHandoverToday,
+        targetModule: 'butchery_hub',
+        targetSection: 'stock',
+        actionLabel: 'Count stock',
+      },
+      {
+        id: 'btch_finish_day',
+        label: 'Send End-of-Day summary to Manager',
+        detail: hasHandoverToday ? 'Sent to Manager today' : 'Tap "Finish my day" before you leave',
+        done: hasHandoverToday,
+        targetModule: 'dashboard',
+        targetSection: 'finish_day',
+        actionLabel: 'Finish my day',
+      },
+    ];
+
+    const doneCount = checklist.filter((c) => c.done).length;
+    return {
+      greeting,
+      todayLabel,
+      todayKey,
+      rolePlainTitle: 'Gilgil Butchery Counter',
+      doNow,
+      checklist,
+      doneCount,
+      totalCount: checklist.length,
+      waiting: [],
+      endOfDay: {
+        submitText: 'Send your counter closing summary to the Manager before leaving.',
+        handTo: 'Manager (Operations)',
+        carryToTomorrow:
+          incomingToButchery.length > 0
+            ? [`${incomingToButchery.length} Plant meat delivery still waiting`]
+            : [],
+        isSubmittedToday: hasHandoverToday,
+        submittedAt: input.todayHandover?.submittedAt,
+      },
+    };
+  }
+
+  // =========================================================================
+  // ROLE 7: MANAGER (OPS) & ROLE 8: CEO / ADMIN
+  // =========================================================================
+  const ordersToWeigh = input.orders.filter(
+    (o) => o.status === 'approved' && !o.catchWeightRecordedAt
+  );
+  const ordersReadyForTruck = input.orders.filter((o) => o.status === 'packing');
+  const trucksInTransit = input.deliveries.filter((d) => d.status === 'in_transit');
+
+  const pendingBackupReqs = input.stockRequisitions.filter((r) => r.status === 'pending');
+  const pendingBackupPos = input.purchaseOrders.filter(
+    (po) => po.docStatus === 'pending' || (po.status === 'pending_finance_approval' && po.docStatus !== 'draft')
+  );
+  const pendingBackupBills = input.supplierInvoices.filter((i) => i.status === 'pending');
+  const pendingBackupCash = input.cashTransactions.filter((c) => c.status === 'pending');
+  const pendingBackupSales = input.butcheryDailySales.filter((s) => s.status === 'pending');
+  const pendingOtherApprovals = input.approvals.filter(
+    (a) => a.status === 'pending' && a.type !== 'po_over_250k'
+  );
+
+  const totalBackupWaiting =
+    pendingBackupReqs.length +
+    pendingBackupPos.length +
+    pendingBackupBills.length +
+    pendingBackupCash.length +
+    pendingBackupSales.length +
+    pendingOtherApprovals.length;
+
+  const handoversWithUnfinished = input.teamHandoversToday.filter(
+    (h) => h.unfinishedItems.length > 0
+  );
+
+  const isAdmin = input.role === 'admin';
+  let doNow: DoNowTask;
+
+  if (!isAdmin && ordersToWeigh.length > 0) {
+    const first = ordersToWeigh[0];
+    doNow = {
+      title: `Weigh & pack Order ${first.orderNumber} (${ordersToWeigh.length} waiting)`,
+      reason: 'Enter the scale weight so the invoice is final and the order can be loaded onto a truck.',
+      buttonLabel: 'Weigh & pack order',
+      targetModule: 'orders',
+      targetSection: 'weigh_order',
+      referenceId: first.id,
+      urgency: 'urgent',
+    };
+  } else if (!isAdmin && ordersReadyForTruck.length > 0) {
+    const first = ordersReadyForTruck[0];
+    doNow = {
+      title: `Send delivery truck for Order ${first.orderNumber} (${ordersReadyForTruck.length} ready)`,
+      reason: 'Meat is weighed and packed. Assign a driver and truck to deliver it.',
+      buttonLabel: 'Assign delivery truck',
+      targetModule: 'deliveries',
+      targetSection: 'assign_truck',
+      referenceId: first.id,
+      urgency: 'urgent',
+    };
+  } else if (totalBackupWaiting > 0) {
+    doNow = {
+      title: `${totalBackupWaiting} item${totalBackupWaiting > 1 ? 's' : ''} waiting for approval`,
+      reason: isAdmin
+        ? 'As CEO you can backup-approve anything held up across Finance, Procurement, Store, or Cashier.'
+        : 'As Manager you can backup-approve waiting requests, supplier orders, bills, or Cashier entries.',
+      buttonLabel: 'Open Approvals Inbox',
+      targetModule: 'dashboard',
+      targetSection: 'approvals_inbox',
+      urgency: 'urgent',
+    };
+  } else if (!isAdmin && trucksInTransit.length > 0) {
+    doNow = {
+      title: `Confirm delivery for ${trucksInTransit.length} truck${trucksInTransit.length > 1 ? 's' : ''} on the road`,
+      reason: 'Mark each truck delivered once the buyer signs for the meat.',
+      buttonLabel: 'Track trucks',
+      targetModule: 'deliveries',
+      targetSection: 'confirm_delivery',
+      urgency: 'normal',
+    };
+  } else if (handoversWithUnfinished.length > 0) {
+    doNow = {
+      title: `Check ${handoversWithUnfinished.length} staff End-of-Day report${handoversWithUnfinished.length > 1 ? 's' : ''} with unfinished work`,
+      reason: 'Staff noted why some jobs could not be finished today. Review below.',
+      buttonLabel: 'View team reports',
+      targetModule: 'dashboard',
+      targetSection: 'team_handovers',
+      urgency: 'normal',
+    };
+  } else if (!hasHandoverToday) {
+    doNow = {
+      title: isAdmin ? 'All approvals are clear today' : 'Plant operations are running smoothly',
+      reason: 'Review today’s numbers or tap "Finish my day" at the end of your shift.',
+      buttonLabel: 'Finish my day',
+      targetModule: 'dashboard',
+      targetSection: 'finish_day',
+      urgency: 'done',
+    };
+  } else {
+    doNow = {
+      title: 'Your day is finished!',
+      reason: 'Your End-of-Day summary is saved.',
+      buttonLabel: isAdmin ? 'View Money & Reports' : 'Check Orders',
+      targetModule: isAdmin ? 'reports' : 'orders',
+      targetSection: 'top',
+      urgency: 'done',
+    };
+  }
+
+  const checklist: ChecklistTask[] = isAdmin
+    ? [
+        {
+          id: 'adm_approvals',
+          label: 'Check waiting approvals (backup sign-off)',
+          detail:
+            totalBackupWaiting === 0
+              ? 'No items waiting across any team'
+              : `${totalBackupWaiting} item waiting across teams`,
+          done: totalBackupWaiting === 0,
+          targetModule: 'dashboard',
+          targetSection: 'approvals_inbox',
+          actionLabel: 'Open inbox',
+        },
+        {
+          id: 'adm_handovers',
+          label: 'Review team End-of-Day reports',
+          detail:
+            input.teamHandoversToday.length === 0
+              ? 'No staff End-of-Day reports sent yet today'
+              : `${input.teamHandoversToday.length} staff member${input.teamHandoversToday.length === 1 ? '' : 's'} reported today`,
+          done: input.teamHandoversToday.length > 0 && handoversWithUnfinished.length === 0,
+          targetModule: 'dashboard',
+          targetSection: 'team_handovers',
+          actionLabel: 'View reports',
+        },
+        {
+          id: 'adm_pnl',
+          label: 'Check company cash & profit',
+          detail: 'Review daily sales, cash accounts, and branch margin',
+          done: hasHandoverToday,
+          targetModule: 'reports',
+          targetSection: 'reports_top',
+          actionLabel: 'Open reports',
+        },
+        {
+          id: 'adm_finish_day',
+          label: 'Record CEO End-of-Day sign-off',
+          detail: hasHandoverToday ? 'Saved today' : 'Tap "Finish my day" when closing',
+          done: hasHandoverToday,
+          targetModule: 'dashboard',
+          targetSection: 'finish_day',
+          actionLabel: 'Finish my day',
+        },
+      ]
+    : [
+        {
+          id: 'ops_weigh_orders',
+          label: 'Weigh & pack approved customer orders',
+          detail:
+            ordersToWeigh.length === 0
+              ? 'All approved orders weighed'
+              : `${ordersToWeigh.length} order waiting for scale weight`,
+          done: ordersToWeigh.length === 0,
+          targetModule: 'orders',
+          targetSection: 'weigh_order',
+          actionLabel: 'Weigh orders',
+        },
+        {
+          id: 'ops_dispatch',
+          label: 'Assign trucks & confirm deliveries',
+          detail:
+            ordersReadyForTruck.length === 0 && trucksInTransit.length === 0
+              ? 'No trucks waiting right now'
+              : `${ordersReadyForTruck.length} to load · ${trucksInTransit.length} on the road`,
+          done: ordersReadyForTruck.length === 0 && trucksInTransit.length === 0,
+          targetModule: 'deliveries',
+          targetSection: 'assign_truck',
+          actionLabel: 'Open trucks',
+        },
+        {
+          id: 'ops_backup_approvals',
+          label: 'Check waiting approvals (backup)',
+          detail:
+            totalBackupWaiting === 0
+              ? 'Nothing held up right now'
+              : `${totalBackupWaiting} item waiting — you can approve as backup`,
+          done: totalBackupWaiting === 0,
+          targetModule: 'dashboard',
+          targetSection: 'approvals_inbox',
+          actionLabel: 'Review inbox',
+        },
+        {
+          id: 'ops_team_handovers',
+          label: 'Review team End-of-Day reports',
+          detail:
+            input.teamHandoversToday.length === 0
+              ? 'Waiting for staff to tap "Finish my day"'
+              : `${input.teamHandoversToday.length} staff report${input.teamHandoversToday.length === 1 ? '' : 's'} received today`,
+          done: input.teamHandoversToday.length > 0,
+          targetModule: 'dashboard',
+          targetSection: 'team_handovers',
+          actionLabel: 'Read reports',
+        },
+        {
+          id: 'ops_finish_day',
+          label: 'Send Manager End-of-Day summary to CEO',
+          detail: hasHandoverToday ? 'Sent today' : 'Tap "Finish my day" before you leave',
+          done: hasHandoverToday,
+          targetModule: 'dashboard',
+          targetSection: 'finish_day',
+          actionLabel: 'Finish my day',
+        },
+      ];
+
+  const waiting: WaitingItem[] = [];
+  for (const po of pendingBackupPos) {
+    waiting.push({
+      id: `mgr-po-${po.id}`,
+      title: `Supplier Order ${po.poNumber} (${formatKes(po.totalKes)})`,
+      waitingOn: 'Finance (or Manager/CEO backup)',
+      message: 'Waiting for Finance approval before Procurement can send to supplier.',
+      waitedText: formatWaitDuration(po.submittedAt ?? po.createdAt, nowMs),
+      tone: 'warning',
+      targetModule: 'purchases',
+      targetSection: 'orders_list',
+      referenceId: po.id,
+    });
+  }
+  for (const req of pendingBackupReqs) {
+    waiting.push({
+      id: `mgr-req-${req.id}`,
+      title: `Store Request ${req.reqNumber} — ${req.title}`,
+      waitingOn: 'Procurement (or Manager/CEO backup)',
+      message: 'Store asked to buy meat. Waiting for Procurement review.',
+      waitedText: formatWaitDuration(req.submittedAt ?? req.createdAt, nowMs),
+      tone: 'warning',
+      targetModule: 'purchases',
+      targetSection: 'store_requests',
+      referenceId: req.id,
+    });
+  }
+  for (const inv of pendingBackupBills) {
+    waiting.push({
+      id: `mgr-inv-${inv.id}`,
+      title: `Supplier Bill ${inv.supplierInvoiceRef} (${formatKes(inv.amountKes)})`,
+      waitingOn: 'Finance (or Manager/CEO backup)',
+      message: 'Waiting for payment approval.',
+      waitedText: formatWaitDuration(inv.submittedAt ?? inv.createdAt, nowMs),
+      tone: 'warning',
+      targetModule: 'purchases',
+      targetSection: 'invoices_list',
+      referenceId: inv.id,
+    });
+  }
+  for (const c of pendingBackupCash) {
+    waiting.push({
+      id: `mgr-csh-${c.id}`,
+      title: `Cashier ${c.direction === 'IN' ? 'Money In' : 'Money Out'} ${c.txCode} (${formatKes(c.amountKes)})`,
+      waitingOn: 'Finance (or Manager/CEO backup)',
+      message: 'Waiting for Finance approval.',
+      waitedText: formatWaitDuration(c.submittedAt ?? c.createdAt, nowMs),
+      tone: 'warning',
+      targetModule: 'reports',
+      targetSection: 'approvals_section',
+      referenceId: c.id,
+    });
+  }
+
+  const carryToTomorrow: string[] = [];
+  if (ordersToWeigh.length > 0) carryToTomorrow.push(`${ordersToWeigh.length} order still needs weighing`);
+  if (ordersReadyForTruck.length > 0) carryToTomorrow.push(`${ordersReadyForTruck.length} packed order waiting for truck`);
+  if (totalBackupWaiting > 0) carryToTomorrow.push(`${totalBackupWaiting} approval still waiting`);
+
+  const doneCount = checklist.filter((c) => c.done).length;
+  return {
+    greeting,
+    todayLabel,
+    todayKey,
+    rolePlainTitle: isAdmin ? 'CEO / Owner Overview' : 'Manager (Operations)',
+    doNow,
+    checklist,
+    doneCount,
+    totalCount: checklist.length,
+    waiting,
+    endOfDay: {
+      submitText: isAdmin
+        ? 'Save your daily CEO check-out notes.'
+        : 'Send your Manager shift summary to the CEO.',
+      handTo: isAdmin ? 'Management Log' : 'CEO / Owner',
+      carryToTomorrow,
+      isSubmittedToday: hasHandoverToday,
+      submittedAt: input.todayHandover?.submittedAt,
+    },
+  };
+}

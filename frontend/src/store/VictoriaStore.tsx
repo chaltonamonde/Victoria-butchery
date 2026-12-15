@@ -55,6 +55,8 @@ import {
   type SettleClientDebtInput,
   type SimulateMpesaC2bInput,
   type SubmitPOInput,
+  type SubmitRequisitionPatchInput,
+  type SubmitShiftHandoverInput,
   type UpdateColdRoomInput,
   type UpdateProductPricesInput,
   type UploadSupplierInvoiceInput,
@@ -111,6 +113,7 @@ import type {
   DeliveryStatus,
   ExpenseRecord,
   GoodsReceivedNote,
+  GuidedFocusTarget,
   ModuleId,
   MpesaC2bTransactionItem,
   MpesaStkRequestItem,
@@ -128,6 +131,7 @@ import type {
   PurchaseOrderItem,
   RoleId,
   RoleNotification,
+  ShiftHandover,
   StaffUser,
   StockBatch,
   StockRequisition,
@@ -275,6 +279,9 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
   const [butcheryDailySales, setButcheryDailySales] = useState<ButcheryDailySale[]>(
     IS_DEMO_MODE_ALLOWED ? INITIAL_BUTCHERY_DAILY_SALES : []
   );
+  const [todayHandover, setTodayHandover] = useState<ShiftHandover | null>(null);
+  const [teamHandoversToday, setTeamHandoversToday] = useState<ShiftHandover[]>([]);
+  const [guidedFocus, setGuidedFocus] = useState<GuidedFocusTarget | null>(null);
   const [pnlSummary, setPnlSummary] = useState<PnlSummaryReport | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [activeDocument, setActiveDocument] = useState<PrintableDocument | null>(null);
@@ -343,6 +350,8 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
     setCashTransactions(data.cashTransactions ?? []);
     setClientDebts(data.clientDebts ?? []);
     setButcheryDailySales(data.butcheryDailySales ?? []);
+    setTodayHandover(data.todayHandover ?? null);
+    setTeamHandoversToday(data.teamHandoversToday ?? []);
   }, []);
 
   const setRole = useCallback(
@@ -390,6 +399,28 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
     },
     [pushToast, roleMeta]
   );
+
+  const openGuidedTask = useCallback(
+    (mod: ModuleId, section?: string, referenceId?: string) => {
+      if (!roleMeta.allowedModules.includes(mod)) {
+        pushToast({
+          tone: 'warning',
+          title: 'This screen is not for your role',
+          description: 'Please open a task from your own work list.',
+        });
+        return;
+      }
+      setActiveModuleState(mod);
+      if (section) {
+        setGuidedFocus({ section, referenceId, nonce: Date.now() });
+      }
+    },
+    [pushToast, roleMeta]
+  );
+
+  const clearGuidedFocus = useCallback(() => {
+    setGuidedFocus(null);
+  }, []);
 
   const appendAudit = useCallback(
     (entry: Omit<AuditEntry, 'id' | 'timestamp' | 'actorRole' | 'actorName'>) => {
@@ -2384,6 +2415,9 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
     setCashTransactions(IS_DEMO_MODE_ALLOWED ? INITIAL_CASH_TRANSACTIONS : []);
     setClientDebts(IS_DEMO_MODE_ALLOWED ? INITIAL_CLIENT_DEBTS : []);
     setButcheryDailySales(IS_DEMO_MODE_ALLOWED ? INITIAL_BUTCHERY_DAILY_SALES : []);
+    setTodayHandover(null);
+    setTeamHandoversToday([]);
+    setGuidedFocus(null);
     setPnlSummary(null);
     setActiveDocument(null);
     setRoleState('ops');
@@ -2436,6 +2470,9 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         setCashTransactions([]);
         setClientDebts([]);
         setButcheryDailySales([]);
+        setTodayHandover(null);
+        setTeamHandoversToday([]);
+        setGuidedFocus(null);
         setPnlSummary(null);
       }
       setLiveUser(res.user);
@@ -3412,17 +3449,44 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
   );
 
   const submitRequisitionDemo = useCallback(
-    (requisitionId: string): ActionResult => {
+    (requisitionId: string, patch?: SubmitRequisitionPatchInput): ActionResult => {
       if (!roleMeta.canManageStore && !roleMeta.canEditStockAndOrders) {
-        return { ok: false, message: 'Only Store Officer, Manager, or CEO can submit requisitions.' };
+        return { ok: false, message: 'Only Store Officer, Manager, or CEO can send requests to buy.' };
       }
       const existing = stockRequisitions.find((r) => r.id === requisitionId);
-      if (!existing) return { ok: false, message: 'Requisition not found.' };
+      if (!existing) return { ok: false, message: 'Request to buy was not found.' };
       const now = new Date().toISOString();
+      const nextTitle = patch?.title?.trim() || existing.title;
+      const nextNotes = patch?.notes !== undefined ? patch.notes.trim() || undefined : existing.notes;
+      const nextItems =
+        patch?.items && patch.items.length > 0
+          ? patch.items.map((line) => {
+              const freeKg = stockBatches
+                .filter((b) => b.productId === line.productId && b.locationStage !== 'PRODUCTION')
+                .reduce((s, b) => s + Math.max(0, b.remainingKg - b.reservedKg), 0);
+              return {
+                id: makeId('reqi'),
+                requisitionId,
+                productId: line.productId,
+                requestedKg: line.requestedKg,
+                currentStockKg: Number(freeKg.toFixed(2)),
+                purpose: line.purpose?.trim() || undefined,
+              };
+            })
+          : existing.items;
       setStockRequisitions((prev) =>
         prev.map((r) =>
           r.id === requisitionId
-            ? { ...r, status: 'pending', rejectionReason: undefined, submittedAt: now, updatedAt: now }
+            ? {
+                ...r,
+                title: nextTitle,
+                notes: nextNotes,
+                items: nextItems,
+                status: 'pending',
+                rejectionReason: undefined,
+                submittedAt: now,
+                updatedAt: now,
+              }
             : r
         )
       );
@@ -3430,8 +3494,8 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         {
           id: makeId('ntf'),
           targetRole: 'procurement',
-          title: `Store Requisition ${existing.reqNumber} Ready`,
-          message: `${roleMeta.userName} submitted ${existing.reqNumber} (${existing.title}) to Procurement.`,
+          title: `Request to buy ${existing.reqNumber} is waiting for you`,
+          message: `${roleMeta.userName} sent ${existing.reqNumber} (${nextTitle}) to Procurement.`,
           module: 'purchases',
           referenceType: 'requisition',
           referenceId: existing.id,
@@ -3449,36 +3513,41 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       });
       pushToast({
         tone: 'success',
-        title: `${existing.reqNumber} Submitted`,
-        description: 'Routed straight to Procurement.',
+        title: `Sent to Procurement (${existing.reqNumber})`,
+        description: 'Please wait. You will be told when it is approved.',
       });
       return { ok: true, message: existing.reqNumber };
     },
-    [appendAudit, pushToast, roleMeta, stockRequisitions]
+    [appendAudit, pushToast, roleMeta, stockBatches, stockRequisitions]
   );
 
   const decideRequisitionDemo = useCallback(
     (
       requisitionId: string,
-      decision: 'APPROVED' | 'REJECTED',
+      decision: 'APPROVED' | 'REJECTED' | 'SENT_BACK',
       rejectionReason?: string
     ): ActionResult => {
       if (!roleMeta.canEditPurchases && role !== 'admin' && role !== 'ops') {
-        return { ok: false, message: 'Only Procurement, Manager, or CEO can review requisitions.' };
+        return { ok: false, message: 'Only Procurement, Manager, or CEO can review requests to buy.' };
       }
-      if (decision === 'REJECTED' && (!rejectionReason || rejectionReason.trim().length < 3)) {
-        return { ok: false, message: 'Enter a clear rejection reason before returning to Store.' };
+      if (
+        (decision === 'REJECTED' || decision === 'SENT_BACK') &&
+        (!rejectionReason || rejectionReason.trim().length < 3)
+      ) {
+        return { ok: false, message: 'Write a clear reason so Store knows what to fix.' };
       }
       const existing = stockRequisitions.find((r) => r.id === requisitionId);
-      if (!existing) return { ok: false, message: 'Requisition not found.' };
+      if (!existing) return { ok: false, message: 'Request to buy was not found.' };
       const now = new Date().toISOString();
+      const nextStatus =
+        decision === 'APPROVED' ? 'approved' : decision === 'SENT_BACK' ? 'draft' : 'rejected';
       setStockRequisitions((prev) =>
         prev.map((r) =>
           r.id === requisitionId
             ? {
                 ...r,
-                status: decision === 'APPROVED' ? 'approved' : 'rejected',
-                rejectionReason: decision === 'REJECTED' ? rejectionReason!.trim() : undefined,
+                status: nextStatus,
+                rejectionReason: decision === 'APPROVED' ? undefined : rejectionReason!.trim(),
                 reviewedByName: roleMeta.userName,
                 reviewedAt: now,
                 updatedAt: now,
@@ -3492,12 +3561,16 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
           targetRole: 'store',
           title:
             decision === 'APPROVED'
-              ? `Requisition ${existing.reqNumber} Approved`
-              : `Requisition ${existing.reqNumber} Rejected`,
+              ? `Request ${existing.reqNumber} Approved`
+              : decision === 'SENT_BACK'
+                ? `Fix & Send Again: Request ${existing.reqNumber}`
+                : `Request ${existing.reqNumber} Not Approved`,
           message:
             decision === 'APPROVED'
-              ? `${roleMeta.userName} approved ${existing.reqNumber} for LPO sourcing.`
-              : `Returned by ${roleMeta.userName}: ${rejectionReason!.trim()}`,
+              ? `${roleMeta.userName} approved ${existing.reqNumber}. Procurement is now ordering the meat. You will be told when it is on the way.`
+              : decision === 'SENT_BACK'
+                ? `${roleMeta.userName} sent back ${existing.reqNumber}: "${rejectionReason!.trim()}". Open Store & Stock to fix and send again.`
+                : `${roleMeta.userName} did not approve ${existing.reqNumber}: "${rejectionReason!.trim()}". Fix the details and send again if still needed.`,
           module: 'stock',
           referenceType: 'requisition',
           referenceId: existing.id,
@@ -3508,19 +3581,98 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       ]);
       appendAudit({
         module: 'purchases',
-        action: decision === 'APPROVED' ? 'REQUISITION_APPROVED' : 'REQUISITION_REJECTED',
+        action:
+          decision === 'APPROVED'
+            ? 'REQUISITION_APPROVED'
+            : decision === 'SENT_BACK'
+              ? 'REQUISITION_SENT_BACK'
+              : 'REQUISITION_REJECTED',
         summary: `${decision} ${existing.reqNumber}${rejectionReason ? ` (${rejectionReason.trim()})` : ''}.`,
         oldValue: existing.status.toUpperCase(),
-        newValue: decision,
+        newValue: nextStatus.toUpperCase(),
       });
       pushToast({
         tone: decision === 'APPROVED' ? 'success' : 'warning',
-        title: `${existing.reqNumber} ${decision === 'APPROVED' ? 'Approved' : 'Returned to Store'}`,
-        description: decision === 'REJECTED' ? rejectionReason!.trim() : 'Store notified.',
+        title:
+          decision === 'APPROVED'
+            ? `${existing.reqNumber} Approved`
+            : decision === 'SENT_BACK'
+              ? `${existing.reqNumber} Sent Back to Store`
+              : `${existing.reqNumber} Rejected`,
+        description: decision === 'APPROVED' ? 'Store has been notified.' : rejectionReason!.trim(),
       });
       return { ok: true, message: existing.reqNumber };
     },
     [appendAudit, pushToast, role, roleMeta, stockRequisitions]
+  );
+
+  const submitShiftHandoverDemo = useCallback(
+    (input: SubmitShiftHandoverInput): ActionResult => {
+      if (
+        input.unfinishedItems.length > 0 &&
+        (!input.unfinishedReason || input.unfinishedReason.trim().length < 5)
+      ) {
+        return {
+          ok: false,
+          message:
+            'Please write why some work is not finished today (at least 5 characters) so your Manager knows what to follow up.',
+        };
+      }
+      const now = new Date().toISOString();
+      const dateKey = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Africa/Nairobi',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(new Date());
+      const created: ShiftHandover = {
+        id: makeId('hnd'),
+        actorId: liveUser?.id ?? role,
+        actorName: roleMeta.userName,
+        actorRole: role,
+        dateKey,
+        doneItems: input.doneItems,
+        unfinishedItems: input.unfinishedItems,
+        carryToTomorrow: input.carryToTomorrow,
+        unfinishedReason: input.unfinishedReason?.trim() || null,
+        notes: input.notes?.trim() || null,
+        submittedAt: now,
+      };
+      setTodayHandover(created);
+      setTeamHandoversToday((prev) => [created, ...prev.filter((h) => h.actorId !== created.actorId)]);
+      const total = input.doneItems.length + input.unfinishedItems.length;
+      setNotifications((prev) => [
+        {
+          id: makeId('ntf'),
+          targetRole: 'ops',
+          title: `End of Day: ${roleMeta.userName} (${input.doneItems.length}/${total} done)`,
+          message:
+            input.unfinishedItems.length > 0
+              ? `Not finished: ${input.unfinishedItems.join(', ')}. Reason: ${created.unfinishedReason}`
+              : 'All tasks for today are done.',
+          module: 'dashboard',
+          referenceType: 'shift_handover',
+          referenceId: created.id,
+          isRead: false,
+          createdAt: now,
+        },
+        ...prev,
+      ]);
+      appendAudit({
+        module: 'dashboard',
+        action: 'SHIFT_HANDOVER',
+        summary: `${roleMeta.userName} finished their day (${input.doneItems.length} of ${total} done).`,
+        oldValue: `${input.doneItems.length}/${total} done`,
+        newValue: JSON.stringify(created),
+      });
+      pushToast({
+        tone: 'success',
+        title: 'Your day is finished',
+        description: 'Summary sent to your Manager. See you tomorrow!',
+      });
+      return { ok: true, message: 'Summary sent to Manager.' };
+    },
+    [appendAudit, liveUser?.id, pushToast, role, roleMeta.userName]
   );
 
   const issueToProductionDemo = useCallback(
@@ -4228,7 +4380,11 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
   );
 
   const decidePurchaseOrderDemo = useCallback(
-    (poId: string, decision: 'APPROVED' | 'REJECTED', rejectionReason?: string): ActionResult => {
+    (
+      poId: string,
+      decision: 'APPROVED' | 'REJECTED' | 'SENT_BACK',
+      rejectionReason?: string
+    ): ActionResult => {
       const allowed =
         Boolean(roleMeta.canApproveLpoAndPayment) ||
         roleMeta.canApprovePOOver250k ||
@@ -4237,17 +4393,17 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       if (!allowed) {
         return {
           ok: false,
-          message: 'Only Finance & Accounts (or CEO / Manager backup) can approve or reject LPOs.',
+          message: 'Only Finance & Accounts (or CEO / Manager backup) can approve or return supplier orders.',
         };
       }
       const po = purchaseOrders.find((p) => p.id === poId);
-      if (!po) return { ok: false, message: 'Purchase Order not found.' };
+      if (!po) return { ok: false, message: 'Supplier order not found.' };
       if ((po.docStatus ?? 'pending') !== 'pending' && po.status !== 'pending_finance_approval') {
-        return { ok: false, message: 'This LPO is not pending Finance review.' };
+        return { ok: false, message: 'This supplier order is not waiting for Finance review.' };
       }
       const cleanReason = rejectionReason?.trim() ?? '';
-      if (decision === 'REJECTED' && cleanReason.length < 3) {
-        return { ok: false, message: 'Rejection reason (at least 3 characters) is required.' };
+      if ((decision === 'REJECTED' || decision === 'SENT_BACK') && cleanReason.length < 3) {
+        return { ok: false, message: 'Please write a clear reason (at least 3 letters) so Procurement knows what to fix.' };
       }
 
       const now = new Date().toISOString();
@@ -4258,12 +4414,22 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
           p.id === poId
             ? {
                 ...p,
-                status: decision === 'APPROVED' ? 'approved' : 'rejected',
-                docStatus: decision === 'APPROVED' ? 'approved' : 'rejected',
+                status:
+                  decision === 'APPROVED'
+                    ? 'approved'
+                    : decision === 'SENT_BACK'
+                      ? 'pending_finance_approval'
+                      : 'rejected',
+                docStatus:
+                  decision === 'APPROVED'
+                    ? 'approved'
+                    : decision === 'SENT_BACK'
+                      ? 'draft'
+                      : 'rejected',
                 approvedBy: decision === 'APPROVED' ? `${roleMeta.userName}${backupTag}` : undefined,
                 reviewedByName: `${roleMeta.userName}${backupTag}`,
                 reviewedAt: now,
-                rejectionReason: decision === 'REJECTED' ? cleanReason : null,
+                rejectionReason: decision === 'APPROVED' ? null : cleanReason,
               }
             : p
         )
@@ -4281,10 +4447,15 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         {
           id: makeId('ntf'),
           targetRole: 'procurement',
-          title: decision === 'APPROVED' ? `LPO ${po.poNumber} Approved` : `LPO ${po.poNumber} Rejected`,
+          title:
+            decision === 'APPROVED'
+              ? `Supplier Order ${po.poNumber} Approved`
+              : decision === 'SENT_BACK'
+                ? `Fix & Send Again: ${po.poNumber}`
+                : `Supplier Order ${po.poNumber} Not Approved`,
           message:
             decision === 'APPROVED'
-              ? `Approved by ${roleMeta.userName}${backupTag}. Ready to print & send to supplier.`
+              ? `Approved by ${roleMeta.userName}${backupTag}. Next step: print and send to supplier.`
               : `Returned by ${roleMeta.userName}${backupTag}: ${cleanReason}`,
           module: 'purchases',
           referenceType: 'purchase_order',
@@ -4297,17 +4468,22 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
 
       appendAudit({
         module: 'purchases',
-        action: decision === 'APPROVED' ? 'PO_APPROVED' : 'PO_REJECTED',
-        summary: `${po.poNumber} ${decision.toLowerCase()} by ${roleMeta.userName}${backupTag}${decision === 'REJECTED' ? `: ${cleanReason}` : ''}.`,
+        action:
+          decision === 'APPROVED'
+            ? 'PO_APPROVED'
+            : decision === 'SENT_BACK'
+              ? 'PO_SENT_BACK'
+              : 'PO_REJECTED',
+        summary: `${po.poNumber} ${decision.toLowerCase()} by ${roleMeta.userName}${backupTag}${decision !== 'APPROVED' ? `: ${cleanReason}` : ''}.`,
         oldValue: 'Pending Finance Approval',
-        newValue: decision === 'APPROVED' ? 'Approved' : 'Rejected',
+        newValue: decision === 'APPROVED' ? 'Approved' : decision === 'SENT_BACK' ? 'Sent Back' : 'Rejected',
       });
       pushToast({
         tone: decision === 'APPROVED' ? 'success' : 'warning',
-        title: `${po.poNumber} ${decision === 'APPROVED' ? 'Approved' : 'Rejected'}`,
+        title: `${po.poNumber} ${decision === 'APPROVED' ? 'Approved' : decision === 'SENT_BACK' ? 'Sent Back to Procurement' : 'Rejected'}`,
         description:
           decision === 'APPROVED'
-            ? 'Procurement can now print and dispatch this LPO to the supplier.'
+            ? 'Procurement can now print and send this order to the supplier.'
             : `Returned to Procurement: ${cleanReason}`,
       });
       return { ok: true, message: `${po.poNumber} updated.` };
@@ -4480,20 +4656,34 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
   );
 
   const submitSupplierInvoiceDemo = useCallback(
-    (invoiceId: string): ActionResult => {
+    (
+      invoiceId: string,
+      patch?: { supplierInvoiceRef?: string; amountKes?: number; notes?: string }
+    ): ActionResult => {
       if (!(roleMeta.canEditPurchases ?? roleMeta.canEditStockAndOrders)) {
-        return { ok: false, message: 'Only Procurement can submit supplier invoices.' };
+        return { ok: false, message: 'Only Procurement can send supplier bills to Finance.' };
       }
       const inv = supplierInvoices.find((i) => i.id === invoiceId);
-      if (!inv) return { ok: false, message: 'Supplier invoice not found.' };
+      if (!inv) return { ok: false, message: 'Supplier bill not found.' };
       if (inv.status !== 'draft' && inv.status !== 'rejected') {
-        return { ok: false, message: 'Only Draft or Rejected invoices can be submitted.' };
+        return { ok: false, message: 'Only saved drafts or sent-back bills can be sent again.' };
       }
       const now = new Date().toISOString();
+      const nextRef = patch?.supplierInvoiceRef?.trim() || inv.supplierInvoiceRef;
+      const nextAmount = patch?.amountKes ?? inv.amountKes;
+      const nextNotes = patch?.notes !== undefined ? patch.notes.trim() || null : inv.notes;
       setSupplierInvoices((prev) =>
         prev.map((i) =>
           i.id === inv.id
-            ? { ...i, status: 'pending', submittedAt: now, rejectionReason: null }
+            ? {
+                ...i,
+                supplierInvoiceRef: nextRef,
+                amountKes: nextAmount,
+                notes: nextNotes,
+                status: 'pending',
+                submittedAt: now,
+                rejectionReason: null,
+              }
             : i
         )
       );
@@ -4501,8 +4691,8 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         {
           id: makeId('ntf'),
           targetRole: 'finance',
-          title: `Supplier Invoice ${inv.voucherNumber} Submitted`,
-          message: `${roleMeta.userName} submitted ${inv.supplierInvoiceRef} (${formatKes(inv.amountKes)}) for payment approval.`,
+          title: `Supplier Bill ${inv.voucherNumber} Waiting for Payment Approval`,
+          message: `${roleMeta.userName} sent ${nextRef} (${formatKes(nextAmount)}) for payment approval.`,
           module: 'purchases',
           referenceType: 'supplier_invoice',
           referenceId: inv.id,
@@ -4514,17 +4704,21 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       appendAudit({
         module: 'purchases',
         action: 'SUPPLIER_INVOICE_SUBMITTED',
-        summary: `Submitted ${inv.voucherNumber} (${formatKes(inv.amountKes)}) for payment approval.`,
+        summary: `Submitted ${inv.voucherNumber} (${formatKes(nextAmount)}) for payment approval.`,
         oldValue: inv.status,
         newValue: 'Pending Payment Approval',
       });
-      return { ok: true, message: `${inv.voucherNumber} submitted.` };
+      return { ok: true, message: `${inv.voucherNumber} sent to Finance.` };
     },
     [appendAudit, roleMeta, supplierInvoices]
   );
 
   const decideSupplierInvoiceDemo = useCallback(
-    (invoiceId: string, decision: 'APPROVED' | 'REJECTED', rejectionReason?: string): ActionResult => {
+    (
+      invoiceId: string,
+      decision: 'APPROVED' | 'REJECTED' | 'SENT_BACK',
+      rejectionReason?: string
+    ): ActionResult => {
       const allowed =
         Boolean(roleMeta.canApproveLpoAndPayment) ||
         role === 'finance' ||
@@ -4533,30 +4727,32 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       if (!allowed) {
         return {
           ok: false,
-          message: 'Only Finance & Accounts (or CEO / Manager backup) can approve/reject supplier invoices.',
+          message: 'Only Finance & Accounts (or CEO / Manager backup) can review supplier bills.',
         };
       }
       const inv = supplierInvoices.find((i) => i.id === invoiceId);
-      if (!inv) return { ok: false, message: 'Supplier invoice not found.' };
+      if (!inv) return { ok: false, message: 'Supplier bill not found.' };
       if (inv.status !== 'pending') {
-        return { ok: false, message: 'Invoice is not pending payment approval.' };
+        return { ok: false, message: 'Supplier bill is not waiting for approval.' };
       }
       const cleanReason = rejectionReason?.trim() ?? '';
-      if (decision === 'REJECTED' && cleanReason.length < 3) {
-        return { ok: false, message: 'Rejection reason (at least 3 characters) is required.' };
+      if ((decision === 'REJECTED' || decision === 'SENT_BACK') && cleanReason.length < 3) {
+        return { ok: false, message: 'Please write a clear reason (at least 3 letters) so Procurement knows what to fix.' };
       }
       const now = new Date().toISOString();
       const backupTag = role === 'admin' || role === 'ops' ? ' [Backup Approver]' : '';
+      const nextStatus =
+        decision === 'APPROVED' ? 'approved' : decision === 'SENT_BACK' ? 'draft' : 'rejected';
 
       setSupplierInvoices((prev) =>
         prev.map((i) =>
           i.id === inv.id
             ? {
                 ...i,
-                status: decision === 'APPROVED' ? 'approved' : 'rejected',
+                status: nextStatus,
                 reviewedByName: `${roleMeta.userName}${backupTag}`,
                 reviewedAt: now,
-                rejectionReason: decision === 'REJECTED' ? cleanReason : null,
+                rejectionReason: decision === 'APPROVED' ? null : cleanReason,
               }
             : i
         )
@@ -4568,11 +4764,13 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
           title:
             decision === 'APPROVED'
               ? `Payment Approved: ${inv.voucherNumber}`
-              : `Invoice Returned: ${inv.voucherNumber}`,
+              : decision === 'SENT_BACK'
+                ? `Fix & Send Again: ${inv.voucherNumber}`
+                : `Supplier Bill Not Approved: ${inv.voucherNumber}`,
           message:
             decision === 'APPROVED'
               ? `${inv.supplierInvoiceRef} (${formatKes(inv.amountKes)}) approved by ${roleMeta.userName}${backupTag}.`
-              : `Rejected by ${roleMeta.userName}${backupTag}: ${cleanReason}`,
+              : `Returned by ${roleMeta.userName}${backupTag}: ${cleanReason}`,
           module: 'purchases',
           referenceType: 'supplier_invoice',
           referenceId: inv.id,
@@ -4583,14 +4781,19 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       ]);
       appendAudit({
         module: 'purchases',
-        action: decision === 'APPROVED' ? 'SUPPLIER_INVOICE_APPROVED' : 'SUPPLIER_INVOICE_REJECTED',
+        action:
+          decision === 'APPROVED'
+            ? 'SUPPLIER_INVOICE_APPROVED'
+            : decision === 'SENT_BACK'
+              ? 'SUPPLIER_INVOICE_SENT_BACK'
+              : 'SUPPLIER_INVOICE_REJECTED',
         summary: `${inv.voucherNumber} (${formatKes(inv.amountKes)}) ${decision.toLowerCase()} by ${roleMeta.userName}${backupTag}.`,
         oldValue: 'Pending Payment Approval',
-        newValue: decision === 'APPROVED' ? 'Approved' : 'Rejected',
+        newValue: decision === 'APPROVED' ? 'Approved' : decision === 'SENT_BACK' ? 'Sent Back' : 'Rejected',
       });
       pushToast({
         tone: decision === 'APPROVED' ? 'success' : 'warning',
-        title: `${inv.voucherNumber} ${decision === 'APPROVED' ? 'Payment Approved' : 'Rejected'}`,
+        title: `${inv.voucherNumber} ${decision === 'APPROVED' ? 'Payment Approved' : decision === 'SENT_BACK' ? 'Sent Back to Procurement' : 'Rejected'}`,
         description: decision === 'APPROVED' ? `${formatKes(inv.amountKes)} cleared for payment.` : cleanReason,
       });
       return { ok: true, message: `${inv.voucherNumber} updated.` };
@@ -4860,17 +5063,21 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
   );
 
   const decideCashTransactionDemo = useCallback(
-    (id: string, decision: 'APPROVED' | 'REJECTED', rejectionReason?: string): ActionResult => {
+    (
+      id: string,
+      decision: 'APPROVED' | 'REJECTED' | 'SENT_BACK',
+      rejectionReason?: string
+    ): ActionResult => {
       if (role !== 'finance' && role !== 'admin' && role !== 'ops') {
         return { ok: false, message: 'Only Finance & Accounts (or CEO/Manager backup) can decide.' };
       }
       const existing = cashTransactions.find((c) => c.id === id);
       if (!existing || existing.status !== 'pending') {
-        return { ok: false, message: 'Entry is not pending approval.' };
+        return { ok: false, message: 'Entry is not waiting for approval.' };
       }
       const cleanReason = rejectionReason?.trim() ?? '';
-      if (decision === 'REJECTED' && cleanReason.length < 3) {
-        return { ok: false, message: 'Enter at least 3 characters explaining rejection.' };
+      if ((decision === 'REJECTED' || decision === 'SENT_BACK') && cleanReason.length < 3) {
+        return { ok: false, message: 'Write a clear reason (at least 3 letters) so the sender knows what to fix.' };
       }
       const acc = cashAccounts.find((a) => a.id === existing.cashAccountId);
       if (decision === 'APPROVED' && existing.direction === 'OUT' && acc && existing.amountKes > acc.balanceKes) {
@@ -4881,6 +5088,8 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       }
       const now = new Date().toISOString();
       const backupTag = role !== 'finance' ? ' [Backup Approver]' : '';
+      const nextStatus =
+        decision === 'APPROVED' ? 'completed' : decision === 'SENT_BACK' ? 'draft' : 'rejected';
       if (decision === 'APPROVED' && acc) {
         setCashAccounts((prev) =>
           prev.map((a) =>
@@ -4901,10 +5110,10 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
           c.id === id
             ? {
                 ...c,
-                status: decision === 'APPROVED' ? 'completed' : 'rejected',
+                status: nextStatus,
                 reviewedByName: `${roleMeta.userName}${backupTag}`,
                 reviewedAt: now,
-                rejectionReason: decision === 'REJECTED' ? cleanReason : null,
+                rejectionReason: decision === 'APPROVED' ? null : cleanReason,
               }
             : c
         )
@@ -4915,8 +5124,10 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
           targetRole: existing.submittedByRole,
           title:
             decision === 'APPROVED'
-              ? `Cash Entry ${existing.txCode} Approved`
-              : `Cash Entry ${existing.txCode} Rejected`,
+              ? `Money Entry ${existing.txCode} Approved`
+              : decision === 'SENT_BACK'
+                ? `Fix & Send Again: ${existing.txCode}`
+                : `Money Entry ${existing.txCode} Rejected`,
           message:
             decision === 'APPROVED'
               ? `${roleMeta.userName}${backupTag} approved ${formatKes(existing.amountKes)}.`
@@ -4931,14 +5142,19 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       ]);
       appendAudit({
         module: 'reports',
-        action: decision === 'APPROVED' ? 'CASH_TX_APPROVED' : 'CASH_TX_REJECTED',
+        action:
+          decision === 'APPROVED'
+            ? 'CASH_TX_APPROVED'
+            : decision === 'SENT_BACK'
+              ? 'CASH_TX_SENT_BACK'
+              : 'CASH_TX_REJECTED',
         summary: `${existing.txCode} ${decision.toLowerCase()} by ${roleMeta.userName}${backupTag}.`,
         oldValue: 'Pending',
-        newValue: decision === 'APPROVED' ? 'Completed' : 'Rejected',
+        newValue: decision === 'APPROVED' ? 'Completed' : decision === 'SENT_BACK' ? 'Sent Back' : 'Rejected',
       });
       pushToast({
         tone: decision === 'APPROVED' ? 'success' : 'warning',
-        title: `${existing.txCode} ${decision === 'APPROVED' ? 'Approved' : 'Rejected'}`,
+        title: `${existing.txCode} ${decision === 'APPROVED' ? 'Approved' : decision === 'SENT_BACK' ? 'Sent Back' : 'Rejected'}`,
         description: decision === 'APPROVED' ? formatKes(existing.amountKes) : cleanReason,
       });
       return { ok: true, message: existing.txCode };
@@ -5441,25 +5657,31 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
   );
 
   const decideButcheryDailySaleDemo = useCallback(
-    (id: string, decision: 'APPROVED' | 'REJECTED', rejectionReason?: string): ActionResult => {
+    (
+      id: string,
+      decision: 'APPROVED' | 'REJECTED' | 'SENT_BACK',
+      rejectionReason?: string
+    ): ActionResult => {
       if (role !== 'finance' && role !== 'admin' && role !== 'ops') {
         return { ok: false, message: 'Only Finance & Accounts (or CEO/Manager backup) can decide.' };
       }
       const s = butcheryDailySales.find((x) => x.id === id);
-      if (!s || s.status !== 'pending') return { ok: false, message: 'Not pending approval.' };
-      if (decision === 'REJECTED' && (!rejectionReason || rejectionReason.trim().length < 3)) {
-        return { ok: false, message: 'Enter rejection reason (min 3 chars).' };
+      if (!s || s.status !== 'pending') return { ok: false, message: 'Not waiting for approval.' };
+      if ((decision === 'REJECTED' || decision === 'SENT_BACK') && (!rejectionReason || rejectionReason.trim().length < 3)) {
+        return { ok: false, message: 'Write a clear reason (at least 3 letters) so Cashier knows what to fix.' };
       }
       const now = new Date().toISOString();
+      const nextStatus =
+        decision === 'APPROVED' ? 'completed' : decision === 'SENT_BACK' ? 'draft' : 'rejected';
       setButcheryDailySales((prev) =>
         prev.map((x) =>
           x.id === id
             ? {
                 ...x,
-                status: decision === 'APPROVED' ? 'completed' : 'rejected',
+                status: nextStatus,
                 reviewedByName: roleMeta.userName,
                 reviewedAt: now,
-                rejectionReason: decision === 'REJECTED' ? rejectionReason!.trim() : null,
+                rejectionReason: decision === 'APPROVED' ? null : rejectionReason!.trim(),
               }
             : x
         )
@@ -5558,6 +5780,11 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         cashTransactions,
         clientDebts,
         butcheryDailySales,
+        todayHandover,
+        teamHandoversToday,
+        guidedFocus,
+        openGuidedTask,
+        clearGuidedFocus,
         toasts,
         activeDocument,
         openDocument,
@@ -5831,14 +6058,19 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         ),
         submitRequisition: liveWrap(
           submitRequisitionDemo,
-          (requisitionId) => victoriaApi.submitRequisition(requisitionId),
-          'Requisition Sent to Procurement'
+          (requisitionId, patch) => victoriaApi.submitRequisition(requisitionId, patch),
+          'Sent to Procurement — Please Wait'
         ),
         decideRequisition: liveWrap(
           decideRequisitionDemo,
           (requisitionId, decision, rejectionReason) =>
             victoriaApi.decideRequisition(requisitionId, decision, rejectionReason),
-          'Requisition Reviewed'
+          'Request Decision Saved'
+        ),
+        submitShiftHandover: liveWrap(
+          submitShiftHandoverDemo,
+          (input) => victoriaApi.submitShiftHandover(input),
+          'Your Day Is Finished — Sent to Manager'
         ),
         issueToProduction: liveWrap(
           issueToProductionDemo,
@@ -5900,8 +6132,8 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         ),
         submitSupplierInvoice: liveWrap(
           submitSupplierInvoiceDemo,
-          (invoiceId) => victoriaApi.submitSupplierInvoice(invoiceId),
-          'Supplier Invoice Sent for Payment Approval'
+          (invoiceId, patch) => victoriaApi.submitSupplierInvoice(invoiceId, patch),
+          'Supplier Bill Sent to Finance — Please Wait'
         ),
         decideSupplierInvoice: liveWrap(
           decideSupplierInvoiceDemo,
@@ -6005,6 +6237,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       cashSummary,
       cashTransactions,
       changeOwnPassword,
+      clearGuidedFocus,
       clientDebts,
       closeDocument,
       coldRoomReadings,
@@ -6033,6 +6266,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       getSupplier,
       getTotalStockKg,
       grns,
+      guidedFocus,
       adminResetUserPin,
       authSession,
       deviceTrustMeta,
@@ -6053,6 +6287,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       mpesaRequests,
       notifications,
       openDocument,
+      openGuidedTask,
       orderGuideItems,
       orders,
       paySupplierBalance,
@@ -6101,12 +6336,15 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       submitCashTransactionDemo,
       submitPurchaseOrderDemo,
       submitRequisitionDemo,
+      submitShiftHandoverDemo,
       submitSupplierInvoiceDemo,
       sendPoToSupplierDemo,
       supplierInvoices,
       suppliers,
+      teamHandoversToday,
       theme,
       toasts,
+      todayHandover,
       toggleStaffActive,
       toggleTheme,
       unlockScreen,

@@ -2,6 +2,7 @@ import {
   ArrowRightLeft,
   CheckCircle2,
   ClipboardList,
+  Clock,
   PackageCheck,
   Plus,
   Send,
@@ -9,7 +10,7 @@ import {
   Trash2,
   XCircle,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useVictoriaStore } from '../../store/storeContext';
 import type { StockBatch, StoreMovement } from '../../types/domain';
 import {
@@ -20,6 +21,12 @@ import {
   formatNairobiTime,
   resolveOptionId,
 } from '../../utils/formatters';
+import { StepFlowBar, type GuidedStepItem } from '../guided/StepFlowBar';
+import {
+  formatWaitDuration,
+  getNairobiTodayKey,
+  isSameNairobiDay,
+} from '../guided/workTodayBuilder';
 import { EmptyState, ModalShell, StatusPill } from '../ui/MotionPrimitives';
 
 export function ProcessingPackagingModule() {
@@ -33,6 +40,8 @@ export function ProcessingPackagingModule() {
     coldRooms,
     processingRuns,
     storeMovements,
+    guidedFocus,
+    clearGuidedFocus,
     getProduct,
     getBranch,
     getCustomer,
@@ -141,6 +150,187 @@ export function ProcessingPackagingModule() {
 
   const latestRun = processingRuns[0];
 
+  useEffect(() => {
+    if (!guidedFocus) return;
+    const { section } = guidedFocus;
+    const timer = window.setTimeout(() => {
+      if (section === 'accept_from_store') {
+        document
+          .getElementById('prod-incoming-section')
+          ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      } else if (section === 'cut_and_pack') {
+        if (canManageProd && rawBatches.length > 0) {
+          const first = rawBatches[0];
+          const free = Math.max(1, Number((first.remainingKg - first.reservedKg).toFixed(2)));
+          setInputBatchId(first.id);
+          setInputWeightKg(Math.min(100, free));
+          setFormError(null);
+          setModalOpen(true);
+        } else {
+          document
+            .getElementById('prod-incoming-section')
+            ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      } else if (section === 'send_out' || section === 'floor_stock') {
+        document
+          .getElementById('prod-floor-section')
+          ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+      clearGuidedFocus();
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [canManageProd, clearGuidedFocus, guidedFocus, rawBatches]);
+
+  const todayKey = getNairobiTodayKey();
+  const acceptedToday = storeMovements.filter(
+    (m) =>
+      m.movementType === 'STORE_TO_PRODUCTION' &&
+      m.status === 'completed' &&
+      isSameNairobiDay(m.receivedAt ?? m.createdAt, todayKey)
+  );
+  const runsToday = processingRuns.filter((r) => isSameNairobiDay(r.createdAt, todayKey));
+  const sentOutToday = storeMovements.filter(
+    (m) =>
+      (m.movementType === 'PRODUCTION_TO_STORE' ||
+        m.movementType === 'PRODUCTION_TO_BUTCHERY' ||
+        m.movementType === 'PRODUCTION_TO_ORDER') &&
+      isSameNairobiDay(m.createdAt, todayKey)
+  );
+
+  const productionSteps: GuidedStepItem[] = (() => {
+    const hasIncoming = pendingIncomingSupplies.length > 0;
+    const hasRaw = rawBatches.length > 0;
+    const hasFloor = productionFloorBatches.length > 0;
+    const firstFinished =
+      productionFloorBatches.find((b) => b.sourceType === 'processing') ??
+      productionFloorBatches[0];
+
+    const step1: GuidedStepItem = hasIncoming
+      ? {
+          stepNumber: 1,
+          title: 'Accept meat from Store',
+          description: 'Check the meat Store gave you and tap Accept meat to move it onto your floor.',
+          status: 'current',
+          statusNote: `${pendingIncomingSupplies.length} batch waiting (${formatWaitDuration(pendingIncomingSupplies[0].createdAt)})`,
+          actionLabel: 'Accept meat from Store',
+          onAction: () => {
+            document
+              .getElementById('prod-incoming-section')
+              ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          },
+        }
+      : acceptedToday.length > 0 || hasFloor
+        ? {
+            stepNumber: 1,
+            title: 'Accept meat from Store',
+            description: 'Meat from Store has been confirmed onto the Production floor.',
+            status: 'done',
+            statusNote:
+              acceptedToday.length > 0
+                ? `${acceptedToday.length} accepted today`
+                : `${productionFloorBatches.length} batch on floor`,
+          }
+        : {
+            stepNumber: 1,
+            title: 'Accept meat from Store',
+            description: 'Confirm meat released by Store before you start cutting.',
+            status: 'locked',
+            lockReason: 'Locked: Wait for Store to give meat to Production first.',
+          };
+
+    const step2: GuidedStepItem = !hasRaw
+      ? {
+          stepNumber: 2,
+          title: 'Cut & pack meat',
+          description: 'Record how many kg you used and what cuts you produced.',
+          status: runsToday.length > 0 ? 'done' : 'locked',
+          statusNote: runsToday.length > 0 ? `${runsToday.length} log done today` : undefined,
+          lockReason:
+            runsToday.length > 0
+              ? undefined
+              : 'Locked: Accept raw meat from Store in Step 1 first.',
+        }
+      : runsToday.length > 0
+        ? {
+            stepNumber: 2,
+            title: 'Cut & pack meat',
+            description: 'Cutting log saved. You can cut more meat whenever needed.',
+            status: 'done',
+            statusNote: `${runsToday.length} cutting log saved today`,
+            actionLabel: canManageProd ? 'Cut more meat' : undefined,
+            onAction: canManageProd
+              ? () => {
+                  setFormError(null);
+                  const first = rawBatches[0];
+                  if (first) {
+                    const free = Math.max(1, Number((first.remainingKg - first.reservedKg).toFixed(2)));
+                    setInputBatchId(first.id);
+                    setInputWeightKg(Math.min(100, free));
+                  }
+                  setModalOpen(true);
+                }
+              : undefined,
+          }
+        : {
+            stepNumber: 2,
+            title: 'Cut & pack meat',
+            description: 'Weigh what you cut and pack so Store & Butcheries get exact weights.',
+            status: hasIncoming ? 'next' : 'current',
+            statusNote: `${rawBatches.length} raw batch ready`,
+            actionLabel: canManageProd ? 'Cut & pack meat' : undefined,
+            onAction: canManageProd
+              ? () => {
+                  setFormError(null);
+                  const first = rawBatches[0];
+                  if (first) {
+                    const free = Math.max(1, Number((first.remainingKg - first.reservedKg).toFixed(2)));
+                    setInputBatchId(first.id);
+                    setInputWeightKg(Math.min(100, free));
+                  }
+                  setModalOpen(true);
+                }
+              : undefined,
+          };
+
+    const step3: GuidedStepItem = !hasFloor
+      ? {
+          stepNumber: 3,
+          title: 'Send finished meat out',
+          description: 'Send packed cuts to Butcheries, Customer Orders, or back to Store.',
+          status: sentOutToday.length > 0 ? 'done' : 'locked',
+          statusNote: sentOutToday.length > 0 ? `${sentOutToday.length} sent today` : undefined,
+          lockReason:
+            sentOutToday.length > 0
+              ? undefined
+              : 'Locked: Cut & pack meat in Step 2 first before sending it out.',
+        }
+      : {
+          stepNumber: 3,
+          title: 'Send finished meat out',
+          description: 'Send packed cuts to Butcheries, Customer Orders, or back to Store.',
+          status: firstFinished?.sourceType === 'processing' ? 'current' : 'next',
+          statusNote: `${productionFloorBatches.length} batch on floor`,
+          actionLabel: canManageProd && firstFinished ? 'Send meat out' : undefined,
+          onAction:
+            canManageProd && firstFinished
+              ? () => {
+                  const prod = getProduct(firstFinished.productId);
+                  const freeKg = Math.max(
+                    0.5,
+                    Number((firstFinished.remainingKg - firstFinished.reservedKg).toFixed(2))
+                  );
+                  setSendBatch(firstFinished);
+                  setSendDestination(prod?.isRawInput ? 'STORE' : 'BUTCHERY');
+                  setSendQtyKg(Math.min(25, freeKg));
+                  setSendNotes('');
+                  setSendError(null);
+                }
+              : undefined,
+        };
+
+    return [step1, step2, step3];
+  })();
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (runBusy) return;
@@ -224,6 +414,15 @@ export function ProcessingPackagingModule() {
 
   return (
     <div className="space-y-6">
+      {/* Guided Step-by-Step Flow for Production */}
+      {canManageProd && (
+        <StepFlowBar
+          heading="Today's Production Steps (1 to 3)"
+          subheading="Follow the steps in order: Accept meat from Store → Cut & pack → Send out."
+          steps={productionSteps}
+        />
+      )}
+
       {/* Top Production Summary Hero */}
       <section className="vb-card-gold rounded-2xl p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
         <div className="space-y-1.5">
@@ -232,17 +431,17 @@ export function ProcessingPackagingModule() {
             {latestRun && <StatusPill label={`Latest: ${latestRun.runCode}`} tone="info" />}
             <StatusPill label={`${productionFloorBatches.length} On Floor`} tone="success" />
           </div>
-          <h2 className="font-display text-2xl font-semibold">
-            Production
+          <h2 className="font-display text-2xl font-extrabold">
+            Production &amp; Cutting Floor
           </h2>
-          <p className="text-xs max-w-xl" style={{ color: 'var(--vb-text-muted)' }}>
-            Confirm supplies issued from Store, record what was used and produced, and send finished products to Butcheries, Customer Orders, or back to Store.
+          <p className="text-sm max-w-xl" style={{ color: 'var(--vb-text-muted)' }}>
+            Accept meat given by Store, record what you cut and packed, and send finished cuts to Butcheries, Orders, or back to Store.
           </p>
         </div>
 
         <div className="flex items-center gap-3 shrink-0">
           {!canManageProd && (
-            <StatusPill label="View-Only for Role" tone="info" />
+            <StatusPill label="View Only" tone="info" />
           )}
           <button
             type="button"
@@ -256,48 +455,56 @@ export function ProcessingPackagingModule() {
               }
               setModalOpen(true);
             }}
-            className="px-4 py-2.5 text-xs vb-btn-primary inline-flex items-center gap-2 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+            className="px-5 py-3 text-sm font-bold vb-btn-primary inline-flex items-center gap-2 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
           >
             <ClipboardList className="w-4 h-4" />
-            Record Used &amp; Produced
+            Cut &amp; pack meat
           </button>
         </div>
       </section>
 
       {/* Incoming Store Supplies & Active Production Floor Stock */}
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-        <section className="vb-card rounded-[20px] p-5 space-y-3">
+        <section id="prod-incoming-section" className="vb-card rounded-[20px] p-5 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <PackageCheck className="w-4 h-4" style={{ color: 'var(--vb-accent-strong)' }} />
-              <h3 className="text-[15px] font-bold tracking-tight">
-                Incoming Supplies Issued From Store
+              <PackageCheck className="w-5 h-5" style={{ color: 'var(--vb-accent-strong)' }} />
+              <h3 className="text-base font-extrabold tracking-tight">
+                Step 1: Meat Coming From Store
               </h3>
             </div>
             <StatusPill
-              label={`${pendingIncomingSupplies.length} waiting`}
+              label={pendingIncomingSupplies.length > 0 ? `${pendingIncomingSupplies.length} waiting` : 'None waiting'}
               tone={pendingIncomingSupplies.length > 0 ? 'warning' : 'success'}
             />
           </div>
           {pendingIncomingSupplies.length === 0 ? (
-            <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
-              No supplies awaiting Production confirmation right now.
+            <p className="text-sm" style={{ color: 'var(--vb-text-muted)' }}>
+              No meat waiting from Store right now. When Store gives you a batch, it will show up here.
             </p>
           ) : (
             <div className="space-y-2.5">
               {pendingIncomingSupplies.map((mov) => {
                 const prod = getProduct(mov.productId);
                 return (
-                  <div key={mov.id} className="vb-card-solid p-3.5 space-y-2.5 text-xs">
+                  <div key={mov.id} className="vb-card-solid p-4 space-y-3 text-sm">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
-                        <span className="font-mono font-bold">{mov.movementCode}</span> ·{' '}
-                        <strong>{prod?.name}</strong> ({formatKg(mov.quantityKg)})
-                        <p style={{ color: 'var(--vb-text-muted)' }}>
-                          Issued by {mov.createdByName} · {mov.notes || 'Issued from Store'}
+                        <p className="font-bold">
+                          {prod?.name} — {formatKg(mov.quantityKg)}
                         </p>
+                        <p className="text-xs mt-0.5 flex items-center gap-1.5" style={{ color: 'var(--vb-text-muted)' }}>
+                          <Clock className="w-3.5 h-3.5" />
+                          {mov.movementCode} · Given by {mov.createdByName} · Waited{' '}
+                          {formatWaitDuration(mov.createdAt)}
+                        </p>
+                        {mov.notes && (
+                          <p className="text-xs mt-0.5" style={{ color: 'var(--vb-text-muted)' }}>
+                            Note: {mov.notes}
+                          </p>
+                        )}
                       </div>
-                      <StatusPill label="Pending Receipt" tone="warning" />
+                      <StatusPill label="Waiting for You" tone="warning" />
                     </div>
                     {canManageProd && (
                       <div className="flex flex-wrap gap-2">
@@ -312,10 +519,10 @@ export function ProcessingPackagingModule() {
                               setMovActionBusyId(null);
                             }
                           }}
-                          className="px-3 py-1.5 text-xs vb-btn-primary inline-flex items-center gap-1 cursor-pointer disabled:opacity-45"
+                          className="px-4 py-2 text-sm font-bold vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
                         >
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          Confirm Receipt
+                          <CheckCircle2 className="w-4 h-4" />
+                          Accept meat
                         </button>
                         <button
                           type="button"
@@ -324,15 +531,15 @@ export function ProcessingPackagingModule() {
                             setRejectError(null);
                             setRejectMovement(mov);
                           }}
-                          className="px-3 py-1.5 text-xs rounded-full border font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          className="px-4 py-2 text-sm rounded-full border font-bold inline-flex items-center gap-1.5 cursor-pointer"
                           style={{
                             borderColor: 'var(--vb-danger)',
                             color: 'var(--vb-danger)',
                             backgroundColor: 'var(--vb-danger-soft)',
                           }}
                         >
-                          <XCircle className="w-3.5 h-3.5" />
-                          Reject
+                          <XCircle className="w-4 h-4" />
+                          Send back to Store
                         </button>
                       </div>
                     )}
@@ -343,21 +550,21 @@ export function ProcessingPackagingModule() {
           )}
         </section>
 
-        <section className="vb-card rounded-[20px] p-5 space-y-3">
+        <section id="prod-floor-section" className="vb-card rounded-[20px] p-5 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <Store className="w-4 h-4" style={{ color: 'var(--vb-gold)' }} />
-              <h3 className="text-[15px] font-bold tracking-tight">
-                Production Floor Batches &amp; Outward Dispatch
+              <Store className="w-5 h-5" style={{ color: 'var(--vb-gold)' }} />
+              <h3 className="text-base font-extrabold tracking-tight">
+                Step 3: Meat on Floor — Send Out
               </h3>
             </div>
-            <StatusPill label={`${productionFloorBatches.length} active`} tone="gold" />
+            <StatusPill label={`${productionFloorBatches.length} ready`} tone="gold" />
           </div>
           {productionFloorBatches.length === 0 ? (
             <EmptyState
               icon={PackageCheck}
-              title="No stock currently on Production floor"
-              description="Confirm incoming Store supplies or record usage & output to dispatch products to Butcheries, Orders, or Store."
+              title="No meat on the Production floor right now"
+              description="Accept meat from Store in Step 1, then cut & pack in Step 2."
             />
           ) : (
             <div className="space-y-2.5">
@@ -367,19 +574,19 @@ export function ProcessingPackagingModule() {
                 return (
                   <div
                     key={batch.id}
-                    className="vb-card-solid p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs"
+                    className="vb-card-solid p-4 flex flex-wrap items-center justify-between gap-3 text-sm"
                   >
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-mono font-bold">{batch.batchCode}</span>
                         <StatusPill
-                          label={prod?.isRawInput ? 'Raw Supply' : 'Processed Cut'}
+                          label={prod?.isRawInput ? 'Raw Meat' : 'Ready Cut'}
                           tone={prod?.isRawInput ? 'info' : 'success'}
                         />
                       </div>
-                      <p className="font-semibold mt-0.5">{prod?.name}</p>
-                      <p style={{ color: 'var(--vb-text-muted)' }}>
-                        Free on floor: <strong>{formatKg(freeKg)}</strong> · Expiry {batch.expiryDate}
+                      <p className="font-bold mt-0.5">{prod?.name}</p>
+                      <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+                        Ready to send: <strong>{formatKg(freeKg)}</strong> · Best before {batch.expiryDate}
                       </p>
                     </div>
                     {canManageProd && (
@@ -392,10 +599,10 @@ export function ProcessingPackagingModule() {
                           setSendNotes('');
                           setSendError(null);
                         }}
-                        className="px-3.5 py-2 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
+                        className="px-4 py-2 text-sm font-bold vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
                       >
-                        <Send className="w-3.5 h-3.5" />
-                        Send Products
+                        <Send className="w-4 h-4" />
+                        Send meat out
                       </button>
                     )}
                   </div>

@@ -21,6 +21,7 @@ import type {
   ExpenseCategory,
   ExpenseRecord,
   GoodsReceivedNote,
+  GuidedFocusTarget,
   ModuleId,
   MpesaC2bTransactionItem,
   MpesaStkRequestItem,
@@ -38,6 +39,7 @@ import type {
   RoleId,
   RoleNotification,
   SellingUnit,
+  ShiftHandover,
   StaffUser,
   StockBatch,
   StockRequisition,
@@ -273,6 +275,20 @@ export interface CreateRequisitionInput {
   items: { productId: string; requestedKg: number; purpose?: string }[];
 }
 
+export interface SubmitRequisitionPatchInput {
+  title?: string;
+  notes?: string;
+  items?: { productId: string; requestedKg: number; purpose?: string }[];
+}
+
+export interface SubmitShiftHandoverInput {
+  doneItems: string[];
+  unfinishedItems: string[];
+  carryToTomorrow: string[];
+  unfinishedReason?: string;
+  notes?: string;
+}
+
 export interface IssueToProductionInput {
   batchId: string;
   quantityKg: number;
@@ -410,6 +426,11 @@ export interface VictoriaStoreContextValue {
   cashTransactions: CashTransaction[];
   clientDebts: ClientDebt[];
   butcheryDailySales: ButcheryDailySale[];
+  todayHandover: ShiftHandover | null;
+  teamHandoversToday: ShiftHandover[];
+  guidedFocus: GuidedFocusTarget | null;
+  openGuidedTask: (module: ModuleId, section?: string, referenceId?: string) => void;
+  clearGuidedFocus: () => void;
   toasts: ToastItem[];
   activeDocument: PrintableDocument | null;
   openDocument: (doc: PrintableDocument) => void;
@@ -469,12 +490,16 @@ export interface VictoriaStoreContextValue {
   saveCustomerOrderGuide: (input: SaveOrderGuideInput) => Promise<ActionResult>;
   acknowledgeColdRoomReading: (input: AcknowledgeReadingInput) => Promise<ActionResult>;
   createRequisition: (input: CreateRequisitionInput) => Promise<ActionResult>;
-  submitRequisition: (requisitionId: string) => Promise<ActionResult>;
+  submitRequisition: (
+    requisitionId: string,
+    patch?: SubmitRequisitionPatchInput
+  ) => Promise<ActionResult>;
   decideRequisition: (
     requisitionId: string,
-    decision: 'APPROVED' | 'REJECTED',
+    decision: 'APPROVED' | 'REJECTED' | 'SENT_BACK',
     rejectionReason?: string
   ) => Promise<ActionResult>;
+  submitShiftHandover: (input: SubmitShiftHandoverInput) => Promise<ActionResult>;
   issueToProduction: (input: IssueToProductionInput) => Promise<ActionResult>;
   sendFromProduction: (input: SendFromProductionInput) => Promise<ActionResult>;
   receiveStoreMovement: (
@@ -488,7 +513,7 @@ export interface VictoriaStoreContextValue {
   submitPurchaseOrder: (input: SubmitPOInput) => Promise<ActionResult>;
   decidePurchaseOrder: (
     poId: string,
-    decision: 'APPROVED' | 'REJECTED',
+    decision: 'APPROVED' | 'REJECTED' | 'SENT_BACK',
     rejectionReason?: string
   ) => Promise<ActionResult>;
   printApprovedPurchaseOrder: (poId: string) => Promise<ActionResult>;
@@ -497,10 +522,13 @@ export interface VictoriaStoreContextValue {
     channel: 'WhatsApp' | 'Email' | 'Printed Hand-off'
   ) => Promise<ActionResult>;
   uploadSupplierInvoice: (input: UploadSupplierInvoiceInput) => Promise<ActionResult>;
-  submitSupplierInvoice: (invoiceId: string) => Promise<ActionResult>;
+  submitSupplierInvoice: (
+    invoiceId: string,
+    patch?: { supplierInvoiceRef?: string; amountKes?: number; notes?: string }
+  ) => Promise<ActionResult>;
   decideSupplierInvoice: (
     invoiceId: string,
-    decision: 'APPROVED' | 'REJECTED',
+    decision: 'APPROVED' | 'REJECTED' | 'SENT_BACK',
     rejectionReason?: string
   ) => Promise<ActionResult>;
   paySupplierInvoice: (input: PaySupplierInvoiceInput) => Promise<ActionResult>;
@@ -517,7 +545,7 @@ export interface VictoriaStoreContextValue {
   ) => Promise<ActionResult>;
   decideCashTransaction: (
     id: string,
-    decision: 'APPROVED' | 'REJECTED',
+    decision: 'APPROVED' | 'REJECTED' | 'SENT_BACK',
     rejectionReason?: string
   ) => Promise<ActionResult>;
   recordClientDebt: (input: CreateClientDebtInput) => Promise<ActionResult>;
@@ -549,7 +577,7 @@ export interface VictoriaStoreContextValue {
   ) => Promise<ActionResult>;
   decideButcheryDailySale: (
     id: string,
-    decision: 'APPROVED' | 'REJECTED',
+    decision: 'APPROVED' | 'REJECTED' | 'SENT_BACK',
     rejectionReason?: string
   ) => Promise<ActionResult>;
   resetDemoData: () => void;

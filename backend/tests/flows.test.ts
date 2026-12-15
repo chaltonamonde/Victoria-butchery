@@ -208,12 +208,14 @@ const dbState = {
   createdCashTxs: [] as Array<Record<string, unknown>>,
   createdClientDebts: [] as Array<Record<string, unknown>>,
   createdDailySales: [] as Array<Record<string, unknown>>,
-  createdBatches: [] as unknown[],
+  createdBatches: [] as Array<Record<string, unknown>>,
   createdPayments: [] as unknown[],
   createdLedger: [] as unknown[],
   createdRequisitions: [] as Array<Record<string, unknown>>,
   createdMovements: [] as Array<Record<string, unknown>>,
   createdNotifications: [] as Array<Record<string, unknown>>,
+  createdRuns: [] as Array<Record<string, unknown>>,
+  createdDispatches: [] as Array<Record<string, unknown>>,
   auditEntries: [] as unknown[],
 };
 
@@ -300,7 +302,12 @@ const txMock = {
   },
   stockBatch: {
     findMany: vi.fn(async ({ where }: { where?: { productId?: string; locationStage?: string } } = {}) => {
-      const list = [dbState.batch, dbState.prodBatch].filter(
+      const all = [
+        dbState.batch,
+        dbState.prodBatch,
+        ...(dbState.createdBatches as Array<typeof dbState.batch>),
+      ];
+      const list = all.filter(
         (b) =>
           (!where?.productId || b.productId === where.productId) &&
           (!where?.locationStage || b.locationStage === where.locationStage)
@@ -308,7 +315,10 @@ const txMock = {
       return list;
     }),
     findUniqueOrThrow: vi.fn(async ({ where }: { where?: { id?: string } } = {}) => {
-      const b = where?.id === 'bat-prod-1' ? dbState.prodBatch : dbState.batch;
+      const createdMatch = where?.id
+        ? (dbState.createdBatches.find((x) => x.id === where.id) as typeof dbState.batch | undefined)
+        : undefined;
+      const b = createdMatch ?? (where?.id === 'bat-prod-1' ? dbState.prodBatch : dbState.batch);
       return {
         ...b,
         product: dbState.product,
@@ -316,36 +326,79 @@ const txMock = {
       };
     }),
     update: vi.fn(async ({ where, data }: { where?: { id?: string }; data: Partial<typeof dbState.batch> }) => {
-      const target = where?.id === 'bat-prod-1' ? dbState.prodBatch : dbState.batch;
+      const createdMatch = where?.id
+        ? (dbState.createdBatches.find((x) => x.id === where.id) as typeof dbState.batch | undefined)
+        : undefined;
+      const target = createdMatch ?? (where?.id === 'bat-prod-1' ? dbState.prodBatch : dbState.batch);
       Object.assign(target, data);
       return target;
     }),
-    create: vi.fn(async ({ data }: { data: unknown }) => {
-      dbState.createdBatches.push(data);
-      return data;
+    create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+      const row = {
+        id: `bat-gen-${dbState.createdBatches.length + 1}`,
+        reservedKg: 0,
+        ...data,
+      };
+      dbState.createdBatches.push(row);
+      return row;
     }),
-    count: vi.fn(async () => 2),
+    count: vi.fn(async () => 2 + dbState.createdBatches.length),
   },
   order: {
-    count: vi.fn(async () => 0),
-    findUniqueOrThrow: vi.fn(async () => ({ ...dbState.order, customer: dbState.customer })),
+    count: vi.fn(async () => dbState.createdOrders.length),
+    findUniqueOrThrow: vi.fn(async ({ where }: { where?: { id?: string } } = {}) => {
+      const createdMatch = where?.id
+        ? (dbState.createdOrders as Array<typeof dbState.order>).find((o) => o.id === where.id)
+        : undefined;
+      const base = createdMatch ?? dbState.order;
+      return { ...base, customer: dbState.customer };
+    }),
     create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
-      const created = { id: 'ord-new', ...data };
+      const id = `ord-new-${dbState.createdOrders.length + 1}`;
+      const rawItems = (data.items as { create?: Array<Record<string, unknown>> } | undefined)?.create ?? [];
+      const items = rawItems.map((it, idx) => ({
+        id: `oi-${id}-${idx + 1}`,
+        orderId: id,
+        orderedWeightKg: (it.orderedWeightKg as number | null | undefined) ?? null,
+        actualWeightKg: (it.actualWeightKg as number | null | undefined) ?? null,
+        ...it,
+        product: dbState.product,
+      }));
+      const created = { id, ...data, items };
       dbState.createdOrders.push(created);
       return created;
     }),
-    update: vi.fn(async ({ data }: { data: Partial<typeof dbState.order> }) => {
-      Object.assign(dbState.order, data);
-      return dbState.order;
+    update: vi.fn(async ({ where, data }: { where?: { id?: string }; data: Partial<typeof dbState.order> }) => {
+      const createdMatch = where?.id
+        ? (dbState.createdOrders as Array<typeof dbState.order>).find((o) => o.id === where.id)
+        : undefined;
+      const target = createdMatch ?? dbState.order;
+      Object.assign(target, data);
+      return target;
     }),
   },
   orderItem: {
     update: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+      for (const ord of dbState.createdOrders as Array<typeof dbState.order>) {
+        const match = ord.items?.find((i) => i.id === where.id);
+        if (match) {
+          Object.assign(match, data);
+          return match;
+        }
+      }
       const row = dbState.order.items.find((i) => i.id === where.id)!;
       Object.assign(row, data);
       return row;
     }),
-    findMany: vi.fn(async () => dbState.order.items),
+    findMany: vi.fn(async ({ where }: { where?: { orderId?: string } } = {}) => {
+      if (where?.orderId) {
+        const match = (dbState.createdOrders as Array<typeof dbState.order>).find(
+          (o) => o.id === where.orderId
+        );
+        if (match) return match.items;
+      }
+      return dbState.order.items;
+    }),
   },
   wastageAdjustment: {
     count: vi.fn(async () => 0),
@@ -371,13 +424,19 @@ const txMock = {
   },
   purchaseOrder: {
     count: vi.fn(async () => dbState.createdPos.length),
-    findMany: vi.fn(async () =>
-      dbState.createdPos.filter(
-        (p) =>
+    findMany: vi.fn(async ({ where }: { where?: { docStatus?: { notIn?: DocumentStatus[] } } } = {}) =>
+      dbState.createdPos.filter((p) => {
+        const activeStatus =
           p.status === PurchaseOrderStatus.PENDING_FINANCE_APPROVAL ||
           p.status === PurchaseOrderStatus.APPROVED ||
-          p.status === PurchaseOrderStatus.PARTIALLY_RECEIVED
-      )
+          p.status === PurchaseOrderStatus.PARTIALLY_RECEIVED;
+        if (!activeStatus) return false;
+        const excludedDocs = where?.docStatus?.notIn ?? [];
+        if (excludedDocs.length > 0 && excludedDocs.includes(p.docStatus as DocumentStatus)) {
+          return false;
+        }
+        return true;
+      })
     ),
     findUniqueOrThrow: vi.fn(async ({ where }: { where: { id: string } }) => {
       const createdMatch = dbState.createdPos.find((p) => p.id === where.id);
@@ -394,7 +453,11 @@ const txMock = {
       const created = {
         id,
         ...data,
-        items: itemsRaw.map((it, idx) => ({ id: `poi-${idx + 2}`, ...(it as object) })),
+        items: itemsRaw.map((it, idx) => ({
+          id: `poi-${id}-${idx + 1}`,
+          receivedKg: 0,
+          ...(it as object),
+        })),
       };
       dbState.createdPos.push(created);
       return created;
@@ -408,9 +471,57 @@ const txMock = {
   },
   purchaseOrderItem: {
     update: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+      for (const po of dbState.createdPos) {
+        const items = po.items as Array<Record<string, unknown>> | undefined;
+        const match = items?.find((i) => i.id === where.id);
+        if (match) {
+          Object.assign(match, data);
+          return match;
+        }
+      }
       const row = dbState.po.items.find((i) => i.id === where.id);
       if (row) Object.assign(row, data);
       return row;
+    }),
+  },
+  processingRun: {
+    count: vi.fn(async () => dbState.createdRuns.length),
+    create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+      const row = {
+        id: `run-${dbState.createdRuns.length + 1}`,
+        createdAt: new Date(),
+        ...data,
+        outputs: (data.outputs as { create?: unknown[] } | undefined)?.create ?? [],
+      };
+      dbState.createdRuns.push(row);
+      return row;
+    }),
+  },
+  deliveryDispatch: {
+    count: vi.fn(async () => dbState.createdDispatches.length),
+    findUnique: vi.fn(async ({ where }: { where: { orderId?: string; id?: string } }) =>
+      dbState.createdDispatches.find(
+        (d) => (where.orderId && d.orderId === where.orderId) || (where.id && d.id === where.id)
+      ) ?? null
+    ),
+    findUniqueOrThrow: vi.fn(async ({ where }: { where: { id: string } }) => {
+      const found = dbState.createdDispatches.find((d) => d.id === where.id);
+      if (!found) throw new Error('Dispatch not found');
+      return found;
+    }),
+    create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+      const row = {
+        id: `dsp-${dbState.createdDispatches.length + 1}`,
+        departureTime: new Date(),
+        ...data,
+      };
+      dbState.createdDispatches.push(row);
+      return row;
+    }),
+    update: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+      const found = dbState.createdDispatches.find((d) => d.id === where.id)!;
+      Object.assign(found, data);
+      return found;
     }),
   },
   goodsReceivedNote: {
@@ -452,9 +563,14 @@ const txMock = {
     }),
   },
   auditLog: {
-    create: vi.fn(async ({ data }: { data: unknown }) => {
-      dbState.auditEntries.push(data);
-      return data;
+    create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+      const row = {
+        id: `aud-${dbState.auditEntries.length + 1}`,
+        createdAt: new Date(),
+        ...data,
+      };
+      dbState.auditEntries.push(row);
+      return row;
     }),
   },
   branch: {
@@ -486,6 +602,22 @@ const txMock = {
       const found = dbState.createdRequisitions.find((r) => r.id === where.id);
       if (found) Object.assign(found, data);
       return { count: found ? 1 : 0 };
+    }),
+  },
+  stockRequisitionItem: {
+    deleteMany: vi.fn(async ({ where }: { where: { requisitionId: string } }) => {
+      const found = dbState.createdRequisitions.find((r) => r.id === where.requisitionId);
+      if (found) found.items = [];
+      return { count: 1 };
+    }),
+    create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+      const found = dbState.createdRequisitions.find((r) => r.id === data.requisitionId);
+      const item = { id: `reqi-${Math.random().toString(36).slice(2, 6)}`, ...data };
+      if (found) {
+        if (!Array.isArray(found.items)) found.items = [];
+        (found.items as Array<Record<string, unknown>>).push(item);
+      }
+      return item;
     }),
   },
   cashAccount: {
@@ -679,7 +811,23 @@ vi.mock('../src/lib/prisma.js', () => ({
         }))
       ),
     },
-    cashAccount: {
+    stockRequisitionItem: {
+    deleteMany: vi.fn(async ({ where }: { where: { requisitionId: string } }) => {
+      const found = dbState.createdRequisitions.find((r) => r.id === where.requisitionId);
+      if (found) found.items = [];
+      return { count: 1 };
+    }),
+    create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+      const found = dbState.createdRequisitions.find((r) => r.id === data.requisitionId);
+      const item = { id: `reqi-${Math.random().toString(36).slice(2, 6)}`, ...data };
+      if (found) {
+        if (!Array.isArray(found.items)) found.items = [];
+        (found.items as Array<Record<string, unknown>>).push(item);
+      }
+      return item;
+    }),
+  },
+  cashAccount: {
       findMany: vi.fn(async () => dbState.cashAccounts),
     },
     cashTransaction: {
@@ -807,6 +955,8 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
     dbState.createdRequisitions = [];
     dbState.createdMovements = [];
     dbState.createdNotifications = [];
+    dbState.createdRuns = [];
+    dbState.createdDispatches = [];
     dbState.auditEntries = [];
     mockSessions.clear();
   });
@@ -1985,6 +2135,491 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
     expect(approveTx.status).toBe(200);
     expect(approveTx.body.cashTransaction.status).toBe(DocumentStatus.COMPLETED);
     expect(dbState.cashAccounts[1].balanceKes).toBe(167000);
+  });
+
+  it('Guided Store workflow: supports SENT_BACK request -> edit & resubmit, enforces Finish My Day unfinished reason, and blocks unapproved GRN', async () => {
+    const storeAuth = authHeadersFor(Role.STORE);
+    const procAuth = authHeadersFor(Role.PROCUREMENT);
+    const opsAuth = authHeadersFor(Role.OPS);
+
+    // 1. Store creates & sends Request to buy -> Procurement sends back (SENT_BACK)
+    const createReq = await request(app)
+      .post('/api/store/requisitions')
+      .set(storeAuth)
+      .send({
+        title: 'Need ribeye for weekend',
+        targetBranchId: 'br-1',
+        submitNow: true,
+        items: [{ productId: 'prd-ribeye', requestedKg: 120, purpose: 'Low stock' }],
+      });
+    expect(createReq.status).toBe(201);
+    const reqId = createReq.body.requisition.id as string;
+    expect(createReq.body.requisition.status).toBe(DocumentStatus.PENDING);
+
+    // Send back without reason -> 400
+    const sendBackNoReason = await request(app)
+      .post(`/api/store/requisitions/${reqId}/decision`)
+      .set(procAuth)
+      .send({ decision: 'SENT_BACK', rejectionReason: '' });
+    expect(sendBackNoReason.status).toBe(400);
+    expect(sendBackNoReason.body.error.code).toBe('REJECTION_REASON_REQUIRED');
+
+    // Send back with plain reason -> returns to DRAFT and notifies Store
+    const sendBackOk = await request(app)
+      .post(`/api/store/requisitions/${reqId}/decision`)
+      .set(procAuth)
+      .send({ decision: 'SENT_BACK', rejectionReason: 'Reduce from 120 kg to 80 kg' });
+    expect(sendBackOk.status).toBe(200);
+    expect(sendBackOk.body.requisition.status).toBe(DocumentStatus.DRAFT);
+    expect(sendBackOk.body.requisition.rejectionReason).toBe('Reduce from 120 kg to 80 kg');
+    expect(
+      dbState.createdNotifications.some(
+        (n) => n.targetRole === Role.STORE && String(n.title).includes('Fix & Send Again')
+      )
+    ).toBe(true);
+
+    // Store fixes title & weight and resubmits in place
+    const resubmitFixed = await request(app)
+      .patch(`/api/store/requisitions/${reqId}/submit`)
+      .set(storeAuth)
+      .send({
+        title: 'Need ribeye for weekend (80 kg)',
+        notes: 'Adjusted as requested',
+        items: [{ productId: 'prd-ribeye', requestedKg: 80, purpose: 'Updated kg' }],
+      });
+    expect(resubmitFixed.status).toBe(200);
+    expect(resubmitFixed.body.requisition.status).toBe(DocumentStatus.PENDING);
+    expect(resubmitFixed.body.requisition.rejectionReason).toBeNull();
+    expect(resubmitFixed.body.requisition.title).toBe('Need ribeye for weekend (80 kg)');
+
+    // Manager (OPS) backup approves
+    const opsApproveReq = await request(app)
+      .post(`/api/store/requisitions/${reqId}/decision`)
+      .set(opsAuth)
+      .send({ decision: 'APPROVED' });
+    expect(opsApproveReq.status).toBe(200);
+    expect(opsApproveReq.body.requisition.status).toBe(DocumentStatus.APPROVED);
+
+    // 2. Server-side approval lock: unapproved PO cannot be received by Store
+    dbState.po.status = PurchaseOrderStatus.PENDING_FINANCE_APPROVAL;
+    const blockedGrn = await request(app)
+      .post('/api/purchases/grn')
+      .set(storeAuth)
+      .send({
+        poId: 'po-1',
+        coldRoomId: 'cr-1',
+        receivedWeightKg: 100,
+        tempAtIntakeC: 1.5,
+        qualityGrade: 'Prime A',
+        qualityPassed: true,
+        expiryDate: '2026-12-22',
+      });
+    expect(blockedGrn.status).toBe(409);
+    expect(blockedGrn.body.error.code).toBe('PO_NOT_APPROVED');
+
+    // 3. Finish My Day handover: unfinished items without reason -> 400 HANDOVER_REASON_REQUIRED
+    const missingReasonHandover = await request(app)
+      .post('/api/store/handover')
+      .set(storeAuth)
+      .send({
+        doneItems: ['Accept meat returned from Production'],
+        unfinishedItems: ['Receive waiting meat from suppliers'],
+        carryToTomorrow: ['1 approved supplier delivery still expected'],
+      });
+    expect(missingReasonHandover.status).toBe(400);
+    expect(missingReasonHandover.body.error.code).toBe('HANDOVER_REASON_REQUIRED');
+
+    // Finish My Day with clear reason -> 201, persists audit handover, notifies OPS (Manager) & ADMIN (CEO)
+    const okHandover = await request(app)
+      .post('/api/store/handover')
+      .set(storeAuth)
+      .send({
+        doneItems: ['Accept meat returned from Production', 'Give today\'s meat to Production'],
+        unfinishedItems: ['Receive waiting meat from suppliers'],
+        carryToTomorrow: ['1 approved supplier delivery still expected'],
+        unfinishedReason: 'Supplier truck was delayed on Nakuru road',
+        notes: 'Chillers locked at 5:30 PM',
+      });
+    expect(okHandover.status).toBe(201);
+    expect(okHandover.body.handover.unfinishedReason).toBe('Supplier truck was delayed on Nakuru road');
+    expect(
+      dbState.createdNotifications.some(
+        (n) => n.targetRole === Role.OPS && n.referenceType === 'shift_handover'
+      )
+    ).toBe(true);
+    expect(
+      dbState.createdNotifications.some(
+        (n) => n.targetRole === Role.ADMIN && n.referenceType === 'shift_handover'
+      )
+    ).toBe(true);
+  });
+
+  it('Full End-to-End Guided Flow: Restocking (with Send Back) -> Store GRN -> Production -> Customer Order -> Truck Delivery -> Payment -> Cashier Send Back -> Finish My Day', async () => {
+    const storeAuth = authHeadersFor(Role.STORE);
+    const procAuth = authHeadersFor(Role.PROCUREMENT);
+    const finAuth = authHeadersFor(Role.FINANCE);
+    const prodAuth = authHeadersFor(Role.PRODUCTION);
+    const opsAuth = authHeadersFor(Role.OPS);
+    const cashierAuth = authHeadersFor(Role.CASHIER);
+    const adminAuth = authHeadersFor(Role.ADMIN);
+
+    // ------------------------------------------------------------------
+    // STAGE 1: Store creates Request to buy -> Procurement sends back -> Store fixes & resends -> Procurement approves
+    // ------------------------------------------------------------------
+    const reqCreate = await request(app)
+      .post('/api/store/requisitions')
+      .set(storeAuth)
+      .send({
+        title: 'Weekend beef restock',
+        targetBranchId: 'br-1',
+        submitNow: true,
+        items: [{ productId: 'prd-ribeye', requestedKg: 150, purpose: 'Low chiller stock' }],
+      });
+    expect(reqCreate.status).toBe(201);
+    const reqId = reqCreate.body.requisition.id as string;
+
+    const reqSendBack = await request(app)
+      .post(`/api/store/requisitions/${reqId}/decision`)
+      .set(procAuth)
+      .send({ decision: 'SENT_BACK', rejectionReason: 'Change quantity to 100 kg for today' });
+    expect(reqSendBack.status).toBe(200);
+    expect(reqSendBack.body.requisition.status).toBe(DocumentStatus.DRAFT);
+
+    const reqResubmit = await request(app)
+      .patch(`/api/store/requisitions/${reqId}/submit`)
+      .set(storeAuth)
+      .send({
+        title: 'Weekend beef restock (100 kg)',
+        items: [{ productId: 'prd-ribeye', requestedKg: 100, purpose: 'Adjusted to 100 kg' }],
+      });
+    expect(reqResubmit.status).toBe(200);
+    expect(reqResubmit.body.requisition.status).toBe(DocumentStatus.PENDING);
+
+    const reqApprove = await request(app)
+      .post(`/api/store/requisitions/${reqId}/decision`)
+      .set(procAuth)
+      .send({ decision: 'APPROVED' });
+    expect(reqApprove.status).toBe(200);
+    expect(reqApprove.body.requisition.status).toBe(DocumentStatus.APPROVED);
+
+    // ------------------------------------------------------------------
+    // STAGE 2: Procurement raises Supplier Order (LPO) -> Finance sends back (SENT_BACK) -> Print/Send/GRN blocked -> Resubmit -> Finance approves -> Send to Supplier
+    // ------------------------------------------------------------------
+    const poCreate = await request(app)
+      .post('/api/purchases/orders')
+      .set(procAuth)
+      .send({
+        supplierId: 'sup-1',
+        destinationBranchId: 'br-1',
+        expectedDate: '2026-12-18',
+        requisitionId: reqId,
+        saveAsDraft: false,
+        items: [{ productId: 'prd-ribeye', orderedKg: 100, unitCostPerKg: 500 }],
+      });
+    expect(poCreate.status).toBe(201);
+    const poId = poCreate.body.purchaseOrder.id as string;
+    expect(poCreate.body.purchaseOrder.docStatus).toBe(DocumentStatus.PENDING);
+
+    // Finance sends LPO back for correction (returns to DRAFT)
+    const poSendBack = await request(app)
+      .post(`/api/purchases/orders/${poId}/decision`)
+      .set(finAuth)
+      .send({ decision: 'SENT_BACK', rejectionReason: 'Negotiate down to KSh 480/kg' });
+    expect(poSendBack.status).toBe(200);
+    expect(poSendBack.body.purchaseOrder.docStatus).toBe(DocumentStatus.DRAFT);
+    expect(
+      dbState.createdNotifications.some(
+        (n) => n.targetRole === Role.PROCUREMENT && String(n.title).includes('Fix & Send Again')
+      )
+    ).toBe(true);
+
+    // Server-enforced approval gate: cannot send draft LPO to supplier or receive GRN before Finance approves
+    const blockedSend = await request(app)
+      .post(`/api/purchases/orders/${poId}/send-to-supplier`)
+      .set(procAuth)
+      .send({ channel: 'WhatsApp' });
+    expect(blockedSend.status).toBe(403);
+    expect(blockedSend.body.error.code).toBe('LPO_NOT_APPROVED');
+
+    const blockedGrn = await request(app)
+      .post('/api/purchases/grn')
+      .set(storeAuth)
+      .send({
+        poId,
+        coldRoomId: 'cr-1',
+        receivedWeightKg: 100,
+        tempAtIntakeC: 1.5,
+        qualityGrade: 'Prime A',
+        qualityPassed: true,
+        expiryDate: '2026-12-25',
+      });
+    expect(blockedGrn.status).toBe(409);
+    expect(blockedGrn.body.error.code).toBe('PO_NOT_APPROVED');
+
+    // Procurement resubmits LPO -> Finance approves -> Procurement sends to supplier
+    const poResubmit = await request(app)
+      .patch(`/api/purchases/orders/${poId}/submit`)
+      .set(procAuth)
+      .send({});
+    expect(poResubmit.status).toBe(200);
+    expect(poResubmit.body.purchaseOrder.docStatus).toBe(DocumentStatus.PENDING);
+
+    const poApprove = await request(app)
+      .post(`/api/purchases/orders/${poId}/decision`)
+      .set(finAuth)
+      .send({ decision: 'APPROVED' });
+    expect(poApprove.status).toBe(200);
+    expect(poApprove.body.purchaseOrder.docStatus).toBe(DocumentStatus.APPROVED);
+    expect(poApprove.body.purchaseOrder.status).toBe(PurchaseOrderStatus.APPROVED);
+
+    const sendToSup = await request(app)
+      .post(`/api/purchases/orders/${poId}/send-to-supplier`)
+      .set(procAuth)
+      .send({ channel: 'WhatsApp' });
+    expect(sendToSup.status).toBe(200);
+    expect(sendToSup.body.purchaseOrder.supplierDispatchChannel).toBe('WhatsApp');
+
+    // ------------------------------------------------------------------
+    // STAGE 3: Store receives meat (GRN) + Procurement uploads Supplier Bill -> Finance sends back -> Procurement fixes -> CEO backup approves -> Finance pays
+    // ------------------------------------------------------------------
+    const grnRes = await request(app)
+      .post('/api/purchases/grn')
+      .set(storeAuth)
+      .send({
+        poId,
+        coldRoomId: 'cr-1',
+        receivedWeightKg: 100,
+        tempAtIntakeC: 1.6,
+        qualityGrade: 'Prime A',
+        qualityPassed: true,
+        expiryDate: '2026-12-25',
+      });
+    expect(grnRes.status).toBe(201);
+    const receivedBatch = dbState.createdBatches[dbState.createdBatches.length - 1];
+    const receivedBatchId = receivedBatch.id as string;
+    expect(receivedBatch.locationStage).toBe('STORE');
+
+    const invUpload = await request(app)
+      .post(`/api/purchases/orders/${poId}/invoices`)
+      .set(procAuth)
+      .send({
+        supplierInvoiceRef: 'SUP-INV-9901',
+        amountKes: 50000,
+        invoiceDate: '2026-12-16',
+        submitNow: true,
+      });
+    expect(invUpload.status).toBe(201);
+    const invId = invUpload.body.invoice.id as string;
+
+    const invSendBack = await request(app)
+      .post(`/api/purchases/invoices/${invId}/decision`)
+      .set(finAuth)
+      .send({ decision: 'SENT_BACK', rejectionReason: 'Match invoice ref to paper copy SUP-INV-9901A' });
+    expect(invSendBack.status).toBe(200);
+    expect(invSendBack.body.invoice.status).toBe(DocumentStatus.DRAFT);
+
+    const invFixResubmit = await request(app)
+      .patch(`/api/purchases/invoices/${invId}/submit`)
+      .set(procAuth)
+      .send({ supplierInvoiceRef: 'SUP-INV-9901A', notes: 'Matched paper bill' });
+    expect(invFixResubmit.status).toBe(200);
+    expect(invFixResubmit.body.invoice.status).toBe(DocumentStatus.PENDING);
+    expect(invFixResubmit.body.invoice.supplierInvoiceRef).toBe('SUP-INV-9901A');
+
+    // CEO backup-approves the supplier bill, then Finance pays it
+    const invApprove = await request(app)
+      .post(`/api/purchases/invoices/${invId}/decision`)
+      .set(adminAuth)
+      .send({ decision: 'APPROVED' });
+    expect(invApprove.status).toBe(200);
+    expect(invApprove.body.invoice.status).toBe(DocumentStatus.APPROVED);
+
+    const invPay = await request(app)
+      .post(`/api/purchases/invoices/${invId}/pay`)
+      .set(finAuth)
+      .send({
+        cashAccountId: 'acc-1',
+        paymentMethod: 'BANK',
+        paymentReference: 'KCB-EFT-7788',
+      });
+    expect(invPay.status).toBe(201);
+    expect(invPay.body.invoice.status).toBe(DocumentStatus.COMPLETED);
+    expect(dbState.cashAccounts[0].balanceKes).toBe(450000);
+
+    // ------------------------------------------------------------------
+    // STAGE 4: Store issues meat to Production -> Production accepts -> Cuts & packs -> Returns finished cuts to Store -> Store accepts
+    // ------------------------------------------------------------------
+    const issueRes = await request(app)
+      .post('/api/store/movements/issue-to-production')
+      .set(storeAuth)
+      .send({
+        batchId: receivedBatchId,
+        quantityKg: 80,
+        notes: 'Morning cut run',
+      });
+    expect(issueRes.status).toBe(201);
+    const issueMovId = issueRes.body.movement.id as string;
+
+    const prodReceive = await request(app)
+      .post(`/api/store/movements/${issueMovId}/receive`)
+      .set(prodAuth)
+      .send({});
+    expect(prodReceive.status).toBe(200);
+    expect(prodReceive.body.movement.status).toBe(DocumentStatus.COMPLETED);
+    const prodFloorBatch = dbState.createdBatches[dbState.createdBatches.length - 1];
+    const prodFloorBatchId = prodFloorBatch.id as string;
+    expect(prodFloorBatch.locationStage).toBe('PRODUCTION');
+
+    const cutRun = await request(app)
+      .post('/api/processing/runs')
+      .set(prodAuth)
+      .send({
+        inputBatchId: prodFloorBatchId,
+        inputWeightKg: 80,
+        targetColdRoomId: 'cr-1',
+        trimWasteKg: 5,
+        outputs: [{ productId: 'prd-ribeye', outputWeightKg: 72, trayCount: 18 }],
+        notes: 'Packed 18 trays of Prime Ribeye',
+      });
+    expect(cutRun.status).toBe(201);
+    const finishedBatch = dbState.createdBatches[dbState.createdBatches.length - 1];
+    const finishedBatchId = finishedBatch.id as string;
+    expect(finishedBatch.locationStage).toBe('PRODUCTION');
+
+    const sendBackToStore = await request(app)
+      .post('/api/store/movements/from-production')
+      .set(prodAuth)
+      .send({
+        batchId: finishedBatchId,
+        quantityKg: 70,
+        destination: 'STORE',
+        toColdRoomId: 'cr-1',
+        notes: 'Ready for customer order',
+      });
+    expect(sendBackToStore.status).toBe(201);
+    const returnMovId = sendBackToStore.body.movement.id as string;
+
+    const storeAcceptReturn = await request(app)
+      .post(`/api/store/movements/${returnMovId}/receive`)
+      .set(storeAuth)
+      .send({ toColdRoomId: 'cr-1' });
+    expect(storeAcceptReturn.status).toBe(200);
+    expect(storeAcceptReturn.body.movement.status).toBe(DocumentStatus.COMPLETED);
+    const returnedStoreBatch = dbState.createdBatches[dbState.createdBatches.length - 1];
+    expect(returnedStoreBatch.locationStage).toBe('STORE');
+
+    // ------------------------------------------------------------------
+    // STAGE 5: Manager (OPS) creates Customer Order -> Enters scale weight -> Assigns truck -> Confirms delivery -> Cashier records payment
+    // ------------------------------------------------------------------
+    const orderCreate = await request(app)
+      .post('/api/orders')
+      .set(opsAuth)
+      .send({
+        customerId: 'cust-1',
+        branchId: 'br-1',
+        deliveryDate: '2026-12-18',
+        paymentMode: 'CREDIT',
+        lines: [{ productId: 'prd-ribeye', quantityUnits: 40 }],
+      });
+    expect(orderCreate.status).toBe(201);
+    const newOrderId = orderCreate.body.order.id as string;
+    const newOrderItemId = orderCreate.body.order.items[0].id as string;
+    expect(orderCreate.body.order.status).toBe(OrderStatus.APPROVED);
+
+    const weighRes = await request(app)
+      .post(`/api/orders/${newOrderId}/catch-weight`)
+      .set(opsAuth)
+      .send({
+        lines: [{ orderItemId: newOrderItemId, productId: 'prd-ribeye', actualWeightKg: 41.5 }],
+        notes: 'Scale verified',
+      });
+    expect(weighRes.status).toBe(200);
+    expect(Number(weighRes.body.order.totalKes)).toBe(41500);
+
+    const truckAssign = await request(app)
+      .post('/api/deliveries')
+      .set(opsAuth)
+      .send({
+        orderId: newOrderId,
+        vehicleReg: 'KDP 618L',
+        driverName: 'Peter Kamau',
+        driverPhone: '+254 722 908 114',
+        coldBoxTempC: 1.4,
+        etaText: '15:00 EAT Today',
+      });
+    expect(truckAssign.status).toBe(201);
+    const dispatchId = truckAssign.body.dispatch.id as string;
+    expect(truckAssign.body.dispatch.status).toBe('IN_TRANSIT');
+
+    const confirmDelivered = await request(app)
+      .patch(`/api/deliveries/${dispatchId}/status`)
+      .set(opsAuth)
+      .send({ status: 'DELIVERED', receiverName: 'Naivas Receiving Clerk' });
+    expect(confirmDelivered.status).toBe(200);
+    expect(confirmDelivered.body.dispatch.status).toBe('DELIVERED');
+
+    const paymentRes = await request(app)
+      .post('/api/payments')
+      .set(cashierAuth)
+      .send({
+        customerId: 'cust-1',
+        orderId: newOrderId,
+        amountKes: 41500,
+        method: 'MPESA',
+        referenceCode: 'SJK8E2E991',
+      });
+    expect(paymentRes.status).toBe(201);
+
+    // ------------------------------------------------------------------
+    // STAGE 6: Cashier Money Out -> Finance sends back (SENT_BACK) -> Cashier fixes -> Manager backup approves -> Staff Finish My Day
+    // ------------------------------------------------------------------
+    const cashOut = await request(app)
+      .post('/api/finance/cash-transactions')
+      .set(cashierAuth)
+      .send({
+        direction: 'OUT',
+        category: 'PETTY_CASH',
+        cashAccountId: 'acc-2',
+        amountKes: 5000,
+        description: 'Packaging bags purchase',
+        submitNow: true,
+      });
+    expect(cashOut.status).toBe(201);
+    const cashTxId = cashOut.body.cashTransaction.id as string;
+
+    const cashSendBack = await request(app)
+      .post(`/api/finance/cash-transactions/${cashTxId}/decision`)
+      .set(finAuth)
+      .send({ decision: 'SENT_BACK', rejectionReason: 'Add receipt number from shop' });
+    expect(cashSendBack.status).toBe(200);
+    expect(cashSendBack.body.cashTransaction.status).toBe(DocumentStatus.DRAFT);
+
+    const cashFix = await request(app)
+      .patch(`/api/finance/cash-transactions/${cashTxId}/submit`)
+      .set(cashierAuth)
+      .send({ description: 'Packaging bags purchase — Receipt #442' });
+    expect(cashFix.status).toBe(200);
+    expect(cashFix.body.cashTransaction.status).toBe(DocumentStatus.PENDING);
+
+    const cashOpsApprove = await request(app)
+      .post(`/api/finance/cash-transactions/${cashTxId}/decision`)
+      .set(opsAuth)
+      .send({ decision: 'APPROVED' });
+    expect(cashOpsApprove.status).toBe(200);
+    expect(cashOpsApprove.body.cashTransaction.status).toBe(DocumentStatus.COMPLETED);
+
+    // Finish my day for Cashier (all done)
+    const eodRes = await request(app)
+      .post('/api/store/handover')
+      .set(cashierAuth)
+      .send({
+        doneItems: ['Match M-Pesa Paybill payments', 'Submit Daily Sales sheet', 'Fix sent-back cash entry'],
+        unfinishedItems: [],
+        carryToTomorrow: [],
+        notes: 'Till balanced to KSh 0 difference',
+      });
+    expect(eodRes.status).toBe(201);
+    expect(eodRes.body.handover.doneItems.length).toBe(3);
   });
 });
 

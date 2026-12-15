@@ -184,10 +184,10 @@ export function AppShell({ children }: { children: ReactNode }) {
     isSwitchingRole,
     activeModule,
     setActiveModule,
+    openGuidedTask,
     theme,
     toggleTheme,
     approvals,
-    deliveries,
     auditLog,
     stockRequisitions,
     storeMovements,
@@ -219,20 +219,99 @@ export function AppShell({ children }: { children: ReactNode }) {
     (m) => m.movementType === 'PRODUCTION_TO_STORE' && m.status === 'pending'
   ).length;
   const pendingReqForProcCount = stockRequisitions.filter((r) => r.status === 'pending').length;
-  const activeDeliveriesCount = deliveries.filter((d) => d.status === 'in_transit').length;
   const activeUserName = liveUser?.name ?? roleMeta.userName;
   const firstName = activeUserName.split(' ')[0] || 'Team';
 
   const activeNavMeta = NAV_ITEMS.find((n) => n.id === activeModule) ?? NAV_ITEMS[0];
+  const isGuidedSimpleRole =
+    role === 'store' ||
+    role === 'production' ||
+    role === 'procurement' ||
+    role === 'cashier' ||
+    role === 'butchery_salesperson';
 
-  const primaryHeaderCta: { label: string; module: ModuleId } = (() => {
-    if (role === 'store') return { label: 'Store & Stock', module: 'stock' };
-    if (role === 'production') return { label: 'Production', module: 'processing' };
-    if (role === 'procurement') return { label: 'Order Stock', module: 'purchases' };
-    if (role === 'finance') return { label: 'View Reports', module: 'reports' };
-    if (role === 'cashier') return { label: 'Quick Sale', module: 'payments' };
-    if (role === 'butchery_salesperson') return { label: 'Butchery POS', module: 'butchery_hub' };
-    return { label: 'New Order', module: 'orders' };
+  const getRoleNavDisplay = (item: NavItem) => {
+    if (item.id === 'dashboard') {
+      return {
+        label: 'My Home',
+        shortHint: 'My work today',
+        summary: 'Your tasks for today, checklist, waiting items, and end-of-day handover',
+        stepsHint: 'Start at the top with your Do Now task.',
+      };
+    }
+    if (item.id === 'stock') {
+      return {
+        label: 'Store & Meat Stock',
+        shortHint: 'Receive, give & buy',
+        summary: 'Receive meat from suppliers, give meat to Production, and ask to buy stock',
+        stepsHint: 'Follow Steps 1 to 4 below. Tap the big red button on the step marked "You are here".',
+      };
+    }
+    if (item.id === 'processing') {
+      return {
+        label: 'Production Floor',
+        shortHint: 'Accept, cut & send',
+        summary: 'Accept meat from Store, cut & pack meat, and send finished cuts out',
+        stepsHint: 'Follow Steps 1 to 3 below: 1. Accept meat from Store → 2. Cut & pack → 3. Send out.',
+      };
+    }
+    if (item.id === 'purchases') {
+      return {
+        label: 'Buying & Suppliers',
+        shortHint: 'Orders & bills',
+        summary: 'Review Store Requests to buy, create supplier orders, send approved orders, and upload bills',
+        stepsHint: 'Follow Steps 1 to 6 below. Nothing goes to a supplier before Finance approves.',
+      };
+    }
+    if (item.id === 'payments') {
+      return {
+        label: 'Cashier & M-Pesa',
+        shortHint: 'Sales, cash & Paybill',
+        summary: 'Take customer payments, match M-Pesa Paybill, log Money In/Out, and submit daily sales',
+        stepsHint: 'Follow Steps 1 to 4 below. Send Money In/Out and Daily Sales to Finance before leaving.',
+      };
+    }
+    if (item.id === 'orders') {
+      return {
+        label: 'Customer Orders',
+        shortHint: 'Take & weigh',
+        summary: 'Take customer orders, enter scale weight, and get meat ready for delivery',
+        stepsHint: '1. Take Order → 2. Enter Scale Weight → 3. Mark Ready for Truck.',
+      };
+    }
+    if (item.id === 'deliveries') {
+      return {
+        label: 'Truck Deliveries',
+        shortHint: 'Load & deliver',
+        summary: 'Pick a packed order, assign a truck & driver, mark Left Plant, and confirm delivery',
+        stepsHint: '1. Assign Truck → 2. Mark Left Plant → 3. Confirm Delivered.',
+      };
+    }
+    if (item.id === 'butchery_hub') {
+      return {
+        label: 'Gilgil Butchery',
+        shortHint: 'Sell meat & stock',
+        summary: 'Accept meat from Plant, sell at the counter, log trim loss, and count stock at closing',
+        stepsHint: '1. Accept Plant meat → 2. Sell at Counter → 3. Count stock at end of day.',
+      };
+    }
+    return {
+      label: item.label,
+      shortHint: item.shortHint,
+      summary: item.summary,
+      stepsHint: item.stepsHint,
+    };
+  };
+  const activeNavDisplay = getRoleNavDisplay(activeNavMeta);
+
+  const primaryHeaderCta: { label: string; module: ModuleId; section?: string } = (() => {
+    if (role === 'store') return { label: 'Receive meat', module: 'stock', section: 'receive_meat' };
+    if (role === 'production') return { label: 'Cut & pack meat', module: 'processing', section: 'cut_and_pack' };
+    if (role === 'procurement') return { label: 'Make supplier order', module: 'purchases', section: 'make_po' };
+    if (role === 'finance') return { label: 'Money & Approvals', module: 'reports', section: 'approvals_section' };
+    if (role === 'cashier') return { label: 'Take payment / Sale', module: 'payments', section: 'take_payment' };
+    if (role === 'butchery_salesperson') return { label: 'Sell meat', module: 'butchery_hub', section: 'pos' };
+    return { label: 'New Order', module: 'orders', section: 'new_order' };
   })();
 
   const handleThemeSwitch = (target: 'light' | 'dark') => {
@@ -276,6 +355,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <nav className="flex-1 overflow-y-auto space-y-1 pr-0.5" aria-label="Primary modules">
           {visibleNav.map((item) => {
             const Icon = item.icon;
+            const navDisplay = getRoleNavDisplay(item);
             const isActive = item.id === activeModule;
             const badgeCount =
               item.id === 'dashboard' && pendingForRole + unreadNotifCount > 0
@@ -299,8 +379,10 @@ export function AppShell({ children }: { children: ReactNode }) {
                   onNavigate?.();
                 }}
                 aria-current={isActive ? 'page' : undefined}
-                title={item.summary}
-                className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-2xl text-[13px] font-semibold transition-all duration-200 cursor-pointer border ${isActive ? 'vb-nav-active' : 'border-transparent hover:bg-[var(--vb-panel-hover)]'
+                title={navDisplay.summary}
+                className={`w-full flex items-center justify-between gap-2 px-3 ${
+                  isGuidedSimpleRole ? 'py-3 text-sm' : 'py-2.5 text-[13px]'
+                } rounded-2xl font-semibold transition-all duration-200 cursor-pointer border ${isActive ? 'vb-nav-active' : 'border-transparent hover:bg-[var(--vb-panel-hover)]'
                   }`}
                 style={{
                   color: isActive ? '#ffffff' : 'var(--vb-text)',
@@ -308,19 +390,19 @@ export function AppShell({ children }: { children: ReactNode }) {
               >
                 <span className="flex items-center gap-3 min-w-0">
                   <Icon
-                    className="w-4 h-4 shrink-0"
-                    strokeWidth={1.65}
+                    className={isGuidedSimpleRole ? 'w-5 h-5 shrink-0' : 'w-4 h-4 shrink-0'}
+                    strokeWidth={1.75}
                     style={{ color: isActive ? '#ffffff' : 'var(--vb-text-muted)' }}
                   />
                   <span className="min-w-0 text-left">
-                    <span className="block truncate leading-tight">{item.label}</span>
+                    <span className="block truncate leading-tight">{navDisplay.label}</span>
                     <span
-                      className="block truncate text-[10px] font-normal mt-0.5"
+                      className={`block truncate ${isGuidedSimpleRole ? 'text-[11px]' : 'text-[10px]'} font-normal mt-0.5`}
                       style={{
                         color: isActive ? 'rgba(255,255,255,0.82)' : 'var(--vb-text-soft)',
                       }}
                     >
-                      {item.shortHint}
+                      {navDisplay.shortHint}
                     </span>
                   </span>
                 </span>
@@ -522,8 +604,8 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <div className="flex items-center gap-2.5 flex-wrap">
                   <h1 className="text-lg sm:text-[22px] font-bold tracking-tight leading-snug truncate">
                     {activeModule === 'dashboard'
-                      ? `Welcome back, ${firstName}!`
-                      : activeNavMeta.label}
+                      ? `Hello, ${firstName}!`
+                      : activeNavDisplay.label}
                   </h1>
                   {sessionMode === 'live' && (
                     <StatusPill
@@ -535,11 +617,8 @@ export function AppShell({ children }: { children: ReactNode }) {
                 </div>
                 <p className="text-xs truncate" style={{ color: 'var(--vb-text-muted)' }}>
                   {activeModule === 'dashboard'
-                    ? `${pendingForRole > 0
-                      ? `${pendingForRole} approval(s) waiting for you`
-                      : 'No approvals waiting'
-                    } · ${activeDeliveriesCount} truck(s) on the road · ${roleMeta.branchName}`
-                    : activeNavMeta.summary}
+                    ? `${roleMeta.shortLabel} · ${roleMeta.branchName} · Start with your "Do Now" job below`
+                    : activeNavDisplay.summary}
                 </p>
               </div>
             </div>
@@ -685,7 +764,35 @@ export function AppShell({ children }: { children: ReactNode }) {
                             onClick={() => {
                               if (!n.isRead) void markNotificationRead(n.id);
                               if (roleMeta.allowedModules.includes(n.module)) {
-                                setActiveModule(n.module);
+                                const section =
+                                  n.module === 'stock'
+                                    ? n.referenceType === 'requisition'
+                                      ? 'ask_to_buy'
+                                      : n.referenceType === 'movement'
+                                        ? 'accept_returns'
+                                        : n.referenceType === 'purchase_order'
+                                          ? 'receive_meat'
+                                          : 'stock_list'
+                                    : n.module === 'processing'
+                                      ? 'accept_from_store'
+                                      : n.module === 'purchases'
+                                        ? n.referenceType === 'requisition'
+                                          ? 'store_requests'
+                                          : n.referenceType === 'supplier_invoice'
+                                            ? 'invoices_list'
+                                            : 'orders_list'
+                                        : n.module === 'payments'
+                                          ? n.referenceType === 'butchery_sale'
+                                            ? 'daily_sales'
+                                            : 'money_in_out'
+                                          : n.module === 'reports'
+                                            ? 'approvals_section'
+                                            : undefined;
+                                if (section) {
+                                  openGuidedTask(n.module, section, n.referenceId);
+                                } else {
+                                  setActiveModule(n.module);
+                                }
                               }
                               setNotifOpen(false);
                             }}
@@ -746,8 +853,14 @@ export function AppShell({ children }: { children: ReactNode }) {
               {/* Single Prominent Pill Primary CTA */}
               <button
                 type="button"
-                onClick={() => setActiveModule(primaryHeaderCta.module)}
-                className="vb-btn-primary px-4 sm:px-5 h-10 text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                onClick={() =>
+                  primaryHeaderCta.section
+                    ? openGuidedTask(primaryHeaderCta.module, primaryHeaderCta.section)
+                    : setActiveModule(primaryHeaderCta.module)
+                }
+                className={`vb-btn-primary px-4 sm:px-5 ${
+                  isGuidedSimpleRole ? 'h-11 text-sm font-bold' : 'h-10 text-xs font-bold'
+                } inline-flex items-center gap-1.5 cursor-pointer`}
               >
                 <Plus className="w-4 h-4" strokeWidth={2} />
                 <span>{primaryHeaderCta.label}</span>
@@ -773,7 +886,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                   <span style={{ color: 'var(--vb-text)' }}>
                     <strong className="font-semibold">What to do here:</strong>{' '}
                     <span style={{ color: 'var(--vb-text-muted)' }}>
-                      {activeNavMeta.stepsHint}
+                      {activeNavDisplay.stepsHint}
                     </span>
                   </span>
                 </div>

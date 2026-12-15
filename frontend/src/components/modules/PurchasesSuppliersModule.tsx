@@ -2,6 +2,7 @@ import {
   Check,
   CheckCircle2,
   ClipboardCheck,
+  Clock,
   Edit3,
   FileText,
   Lock,
@@ -9,6 +10,7 @@ import {
   Paperclip,
   Plus,
   Printer,
+  RotateCcw,
   Send,
   Star,
   Truck,
@@ -16,7 +18,7 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { victoriaApi } from '../../api/victoriaApi';
 import { useVictoriaStore } from '../../store/storeContext';
 import type {
@@ -34,6 +36,8 @@ import {
   PO_STATUS_META,
   resolveOptionId,
 } from '../../utils/formatters';
+import { StepFlowBar, type GuidedStepItem } from '../guided/StepFlowBar';
+import { formatWaitDuration } from '../guided/workTodayBuilder';
 import { ModalShell, StatusPill } from '../ui/MotionPrimitives';
 
 export function PurchasesSuppliersModule() {
@@ -50,6 +54,8 @@ export function PurchasesSuppliersModule() {
     products,
     branches,
     coldRooms,
+    guidedFocus,
+    clearGuidedFocus,
     getSupplier,
     getProduct,
     getBranch,
@@ -97,8 +103,8 @@ export function PurchasesSuppliersModule() {
   const [poBusy, setPoBusy] = useState(false);
   const [poActionBusyId, setPoActionBusyId] = useState<string | null>(null);
 
-  // Reject LPO modal
-  const [rejectPo, setRejectPo] = useState<PurchaseOrder | null>(null);
+  // Reject or Send back LPO modal
+  const [rejectPo, setRejectPo] = useState<{ po: PurchaseOrder; decision: 'REJECTED' | 'SENT_BACK' } | null>(null);
   const [rejectPoReason, setRejectPoReason] = useState('');
   const [rejectPoError, setRejectPoError] = useState<string | null>(null);
 
@@ -123,8 +129,8 @@ export function PurchasesSuppliersModule() {
   const [invError, setInvError] = useState<string | null>(null);
   const [invBusy, setInvBusy] = useState(false);
 
-  // Reject supplier invoice modal
-  const [rejectInv, setRejectInv] = useState<SupplierInvoice | null>(null);
+  // Reject or Send back supplier invoice modal
+  const [rejectInv, setRejectInv] = useState<{ inv: SupplierInvoice; decision: 'REJECTED' | 'SENT_BACK' } | null>(null);
   const [rejectInvReason, setRejectInvReason] = useState('');
   const [rejectInvError, setRejectInvError] = useState<string | null>(null);
   const [invActionBusyId, setInvActionBusyId] = useState<string | null>(null);
@@ -138,7 +144,7 @@ export function PurchasesSuppliersModule() {
   const [payInvError, setPayInvError] = useState<string | null>(null);
   const [payInvBusy, setPayInvBusy] = useState(false);
 
-  const [rejectReq, setRejectReq] = useState<StockRequisition | null>(null);
+  const [rejectReq, setRejectReq] = useState<{ req: StockRequisition; decision: 'REJECTED' | 'SENT_BACK' } | null>(null);
   const [rejectReqReason, setRejectReqReason] = useState('');
   const [rejectReqError, setRejectReqError] = useState<string | null>(null);
   const [reqActionBusyId, setReqActionBusyId] = useState<string | null>(null);
@@ -421,8 +427,251 @@ export function PurchasesSuppliersModule() {
     }
   };
 
+  useEffect(() => {
+    if (!guidedFocus) return;
+    const { section, referenceId } = guidedFocus;
+    const timer = window.setTimeout(() => {
+      if (section === 'store_requests') {
+        document
+          .getElementById('proc-requests-section')
+          ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      } else if (section === 'orders_list') {
+        document
+          .getElementById('proc-orders-section')
+          ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      } else if (section === 'invoices_list') {
+        document
+          .getElementById('proc-invoices-section')
+          ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      } else if (section === 'make_po' && canProcure) {
+        const matchedReq = referenceId
+          ? stockRequisitions.find((r) => r.id === referenceId)
+          : stockRequisitions.find((r) => r.status === 'approved');
+        setPoError(null);
+        setEditingPoId(null);
+        setSourceReq(matchedReq ?? null);
+        setSupplierId(suppliers[0]?.id ?? '');
+        setDestinationBranchId(matchedReq?.targetBranchId ?? branches[0]?.id ?? '');
+        setExpectedDate(new Date().toISOString().slice(0, 10));
+        if (matchedReq && matchedReq.items.length > 0) {
+          setPoLines(
+            matchedReq.items.map((item) => {
+              const prod = getProduct(item.productId);
+              return {
+                productId: item.productId,
+                orderedKg: item.requestedKg,
+                unitCostPerKg: prod?.standardCostPerKg ?? 495,
+              };
+            })
+          );
+          setPoNotes(`Fulfilling Store Request ${matchedReq.reqNumber}: ${matchedReq.title}`);
+        } else if (defaultRawProd) {
+          setPoLines([
+            {
+              productId: defaultRawProd.id,
+              orderedKg: 400,
+              unitCostPerKg: defaultRawProd.standardCostPerKg,
+            },
+          ]);
+          setPoNotes('');
+        }
+        setPoModalOpen(true);
+      }
+      clearGuidedFocus();
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [
+    branches,
+    canProcure,
+    clearGuidedFocus,
+    defaultRawProd,
+    getProduct,
+    guidedFocus,
+    stockRequisitions,
+    suppliers,
+  ]);
+
+  // Guided 6-step Restocking Flow for Procurement & Finance
+  const pendingReqList = stockRequisitions.filter((r) => r.status === 'pending');
+  const approvedReqList = stockRequisitions.filter((r) => r.status === 'approved');
+  const pendingPoList = purchaseOrders.filter(
+    (po) => po.docStatus === 'pending' || (po.status === 'pending_finance_approval' && po.docStatus !== 'draft')
+  );
+  const approvedNotSentPoList = purchaseOrders.filter(
+    (po) =>
+      (po.status === 'approved' || po.docStatus === 'approved') &&
+      !po.sentToSupplierAt &&
+      po.status !== 'received'
+  );
+  const posWaitingInvoiceList = purchaseOrders.filter(
+    (po) =>
+      (po.status === 'approved' || po.status === 'partially_received' || po.status === 'received') &&
+      Boolean(po.sentToSupplierAt) &&
+      !supplierInvoices.some((inv) => inv.poId === po.id && inv.status !== 'rejected')
+  );
+  const pendingInvList = supplierInvoices.filter((i) => i.status === 'pending');
+  const approvedUnpaidInvList = supplierInvoices.filter((i) => i.status === 'approved' && !i.paidAt);
+
+  const buyingFlowSteps: GuidedStepItem[] = [
+    {
+      stepNumber: 1,
+      title: 'Store request to buy',
+      description: 'Review Store requests and approve, send back, or reject.',
+      status: pendingReqList.length > 0 ? 'current' : 'done',
+      statusNote:
+        pendingReqList.length > 0
+          ? `${pendingReqList.length} waiting (${formatWaitDuration(pendingReqList[0].submittedAt ?? pendingReqList[0].createdAt)})`
+          : 'All Store requests reviewed',
+      actionLabel: pendingReqList.length > 0 ? 'Review Store requests' : undefined,
+      onAction:
+        pendingReqList.length > 0
+          ? () =>
+              document
+                .getElementById('proc-requests-section')
+                ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+          : undefined,
+    },
+    {
+      stepNumber: 2,
+      title: 'Make supplier order',
+      description: 'Create a supplier order within available cash and send it to Finance.',
+      status:
+        approvedReqList.length > 0
+          ? 'current'
+          : purchaseOrders.length > 0
+            ? 'done'
+            : 'next',
+      statusNote:
+        approvedReqList.length > 0
+          ? `${approvedReqList.length} approved request ready`
+          : `${purchaseOrders.length} supplier order(s)`,
+      actionLabel: canProcure ? 'Make supplier order' : undefined,
+      onAction: canProcure ? () => openNewPoModal(approvedReqList[0]) : undefined,
+    },
+    {
+      stepNumber: 3,
+      title: 'Finance approves order',
+      description: 'Finance (or CEO/Manager backup) checks cash and approves before sending.',
+      status:
+        pendingPoList.length > 0
+          ? 'current'
+          : purchaseOrders.some((p) => p.status === 'approved' || p.status === 'received')
+            ? 'done'
+            : 'locked',
+      statusNote:
+        pendingPoList.length > 0
+          ? `${pendingPoList.length} waiting on Finance (${formatWaitDuration(pendingPoList[0].submittedAt ?? pendingPoList[0].createdAt)})`
+          : 'Approved',
+      lockReason: 'Locked: Submit a supplier order in Step 2 first.',
+      actionLabel:
+        pendingPoList.length > 0 && canApproveLpoFinanceBackup ? 'Approve waiting order' : undefined,
+      onAction:
+        pendingPoList.length > 0 && canApproveLpoFinanceBackup
+          ? () =>
+              document
+                .getElementById('proc-orders-section')
+                ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+          : undefined,
+    },
+    {
+      stepNumber: 4,
+      title: 'Send order to supplier',
+      description: 'Print and send the approved order to the supplier (WhatsApp, Email, or Paper).',
+      status:
+        approvedNotSentPoList.length > 0
+          ? 'current'
+          : purchaseOrders.some((p) => Boolean(p.sentToSupplierAt))
+            ? 'done'
+            : 'locked',
+      statusNote:
+        approvedNotSentPoList.length > 0
+          ? `${approvedNotSentPoList.length} approved order ready to send`
+          : undefined,
+      lockReason: 'Locked: Finance must approve the order in Step 3 before printing or sending.',
+      actionLabel:
+        approvedNotSentPoList.length > 0 && canProcure ? 'Send to supplier' : undefined,
+      onAction:
+        approvedNotSentPoList.length > 0 && canProcure
+          ? () => {
+              setSendError(null);
+              setSendChannel('WhatsApp');
+              setSendPoTarget(approvedNotSentPoList[0]);
+            }
+          : undefined,
+    },
+    {
+      stepNumber: 5,
+      title: 'Upload supplier bill',
+      description: 'Store receives the meat and Procurement uploads the supplier bill for payment.',
+      status:
+        posWaitingInvoiceList.length > 0
+          ? 'current'
+          : supplierInvoices.length > 0
+            ? 'done'
+            : 'locked',
+      statusNote:
+        posWaitingInvoiceList.length > 0
+          ? `${posWaitingInvoiceList.length} order ready for supplier bill`
+          : undefined,
+      lockReason: 'Locked: Order must be approved and sent to supplier first.',
+      actionLabel:
+        posWaitingInvoiceList.length > 0 && canProcure ? 'Upload supplier bill' : undefined,
+      onAction:
+        posWaitingInvoiceList.length > 0 && canProcure
+          ? () => {
+              const target = posWaitingInvoiceList[0];
+              setInvError(null);
+              setInvRef('');
+              setInvAmountKes(target.totalKes);
+              setInvDate(new Date().toISOString().slice(0, 10));
+              setInvDueDate('');
+              setInvNotes('');
+              setInvFileMeta(null);
+              setInvoicePoTarget(target);
+            }
+          : undefined,
+    },
+    {
+      stepNumber: 6,
+      title: 'Finance approves payment',
+      description: 'Finance approves the supplier bill and pays from the chosen bank/M-Pesa/cash account.',
+      status:
+        pendingInvList.length > 0 || approvedUnpaidInvList.length > 0
+          ? 'current'
+          : supplierInvoices.some((i) => Boolean(i.paidAt))
+            ? 'done'
+            : 'locked',
+      statusNote:
+        pendingInvList.length > 0
+          ? `${pendingInvList.length} bill waiting approval (${formatWaitDuration(pendingInvList[0].submittedAt ?? pendingInvList[0].createdAt)})`
+          : approvedUnpaidInvList.length > 0
+            ? `${approvedUnpaidInvList.length} approved bill ready to pay`
+            : undefined,
+      lockReason: 'Locked: Upload and submit the supplier bill in Step 5 first.',
+      actionLabel:
+        (pendingInvList.length > 0 || approvedUnpaidInvList.length > 0) &&
+        canApproveLpoFinanceBackup
+          ? 'Review & pay bills'
+          : undefined,
+      onAction:
+        (pendingInvList.length > 0 || approvedUnpaidInvList.length > 0) &&
+        canApproveLpoFinanceBackup
+          ? () =>
+              document
+                .getElementById('proc-invoices-section')
+                ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+          : undefined,
+    },
+  ];
+
   return (
     <div className="space-y-6">
+      {/* Guided 6-Step Buying & Restocking Flow */}
+      <StepFlowBar
+        heading="Buying Meat Step by Step (Steps 1 to 6)"
+        subheading="Nothing moves to a supplier or gets paid without Finance approval (Backup: CEO / Manager)."
+        steps={buyingFlowSteps}
+      />
       {/* Available Cash in Accounts Strip (Procurement, Finance, CEO & Manager; hidden for Store) */}
       {cashSummary && role !== 'store' && (
         <section className="vb-card rounded-2xl p-5 space-y-3">
@@ -543,62 +792,82 @@ export function PurchasesSuppliersModule() {
         ))}
       </section>
 
-      {/* Incoming Store Requisitions Queue */}
+      {/* Incoming Store Requests to Buy Queue */}
       {stockRequisitions.length > 0 && (
-        <section className="vb-card rounded-2xl p-5 space-y-3">
+        <section id="proc-requests-section" className="vb-card rounded-2xl p-5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h3 className="font-display text-lg font-semibold">Incoming Store Requisitions</h3>
+              <h3 className="font-display text-lg font-extrabold">
+                Step 1: Requests to Buy From Store
+              </h3>
               <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
-                Submitted directly from Store. Approve to raise LPOs or reject with a reason back to Store.
+                Sent directly from Store. Approve to make a supplier order, or Send back / Reject with a plain reason.
               </p>
             </div>
             <StatusPill
-              label={`${stockRequisitions.filter((r) => r.status === 'pending').length} pending`}
+              label={`${stockRequisitions.filter((r) => r.status === 'pending').length} waiting`}
               tone={stockRequisitions.some((r) => r.status === 'pending') ? 'warning' : 'success'}
             />
           </div>
           <div className="space-y-2.5">
             {stockRequisitions.slice(0, 6).map((req) => {
-              const meta = DOC_STATUS_META[req.status];
+              const isSentBack = req.status === 'draft' && Boolean(req.rejectionReason?.trim());
+              const meta = isSentBack
+                ? { label: 'Sent Back to Store', tone: 'warning' as const }
+                : DOC_STATUS_META[req.status];
               return (
                 <div
                   key={req.id}
-                  className="vb-card-solid rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs"
+                  className="vb-card-solid rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm"
                 >
-                  <div className="space-y-0.5">
+                  <div className="space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-mono font-bold">{req.reqNumber}</span>
                       <StatusPill label={meta.label} tone={meta.tone} />
+                      {req.status === 'pending' && (
+                        <span
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold border"
+                          style={{
+                            backgroundColor: 'var(--vb-bg-elevated)',
+                            borderColor: 'var(--vb-line-strong)',
+                            color: 'var(--vb-text-muted)',
+                          }}
+                        >
+                          <Clock className="w-3 h-3" />
+                          Waited {formatWaitDuration(req.submittedAt ?? req.createdAt)}
+                        </span>
+                      )}
                     </div>
-                    <p className="font-semibold">{req.title}</p>
-                    <p style={{ color: 'var(--vb-text-muted)' }}>
+                    <p className="font-bold">{req.title}</p>
+                    <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
                       From {req.requestedByName} ·{' '}
                       {req.items
                         .map((i) => `${getProduct(i.productId)?.name ?? i.productId} (${formatKg(i.requestedKg)})`)
                         .join(', ')}
                     </p>
-                    {req.status === 'rejected' && req.rejectionReason && (
-                      <p style={{ color: 'var(--vb-danger)' }}>Reason: {req.rejectionReason}</p>
+                    {(req.status === 'rejected' || isSentBack) && req.rejectionReason && (
+                      <p className="text-xs font-semibold" style={{ color: 'var(--vb-danger)' }}>
+                        Reason: {req.rejectionReason}
+                      </p>
                     )}
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
                       onClick={() => openDocument({ kind: 'requisition', requisitionId: req.id })}
-                      className="px-3 py-1.5 text-xs vb-btn-secondary inline-flex items-center gap-1 cursor-pointer"
+                      className="px-3 py-1.5 text-xs font-bold vb-btn-secondary inline-flex items-center gap-1 cursor-pointer"
                     >
                       <Printer className="w-3.5 h-3.5" />
-                      Print
+                      Print slip
                     </button>
                     {req.status === 'approved' && canProcure && (
                       <button
                         type="button"
                         onClick={() => openNewPoModal(req)}
-                        className="px-3 py-1.5 text-xs vb-btn-primary inline-flex items-center gap-1 cursor-pointer"
+                        className="px-3.5 py-2 text-xs font-bold vb-btn-primary inline-flex items-center gap-1 cursor-pointer"
                       >
                         <Plus className="w-3.5 h-3.5" />
-                        Convert to LPO
+                        Make supplier order
                       </button>
                     )}
                     {req.status === 'pending' &&
@@ -615,7 +884,7 @@ export function PurchasesSuppliersModule() {
                                 setReqActionBusyId(null);
                               }
                             }}
-                            className="px-3 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            className="px-3.5 py-2 rounded-full text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
                             style={{
                               backgroundColor: 'var(--vb-success-soft)',
                               color: 'var(--vb-success)',
@@ -630,9 +899,26 @@ export function PurchasesSuppliersModule() {
                             onClick={() => {
                               setRejectReqReason('');
                               setRejectReqError(null);
-                              setRejectReq(req);
+                              setRejectReq({ req, decision: 'SENT_BACK' });
                             }}
-                            className="px-3 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            className="px-3.5 py-2 rounded-full text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                            style={{
+                              backgroundColor: 'var(--vb-warning-soft)',
+                              color: 'var(--vb-warning)',
+                              border: '1px solid var(--vb-warning)',
+                            }}
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            Send back
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRejectReqReason('');
+                              setRejectReqError(null);
+                              setRejectReq({ req, decision: 'REJECTED' });
+                            }}
+                            className="px-3.5 py-2 rounded-full text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
                             style={{
                               backgroundColor: 'var(--vb-danger-soft)',
                               color: 'var(--vb-danger)',
@@ -653,11 +939,13 @@ export function PurchasesSuppliersModule() {
       )}
 
       {/* Toolbar */}
-      <div className="vb-card rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+      <div id="proc-orders-section" className="vb-card rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h3 className="font-display text-lg font-semibold">Local Purchase Orders (LPOs)</h3>
+          <h3 className="font-display text-lg font-extrabold">
+            Steps 2–4: Supplier Orders (Official print: LPO)
+          </h3>
           <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
-            Every LPO must be approved by Finance &amp; Accounts (Backup: CEO / Manager) before printing or sending to supplier. Delivery &amp; payment are tracked separately.
+            Finance (or CEO / Manager backup) must approve every order before printing or sending to a supplier.
           </p>
         </div>
 
@@ -669,7 +957,7 @@ export function PurchasesSuppliersModule() {
               setSupError(null);
               setSupplierModalOpen(true);
             }}
-            className="px-3.5 py-2.5 rounded-xl text-xs font-semibold border inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+            className="px-4 py-2.5 rounded-full text-xs font-bold border inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
             style={{
               borderColor: 'var(--vb-line-gold)',
               backgroundColor: 'var(--vb-gold-soft)',
@@ -684,10 +972,10 @@ export function PurchasesSuppliersModule() {
             type="button"
             disabled={!canProcure}
             onClick={() => openNewPoModal()}
-            className="px-4 py-2.5 text-xs vb-btn-primary inline-flex items-center gap-2 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+            className="px-5 py-2.5 text-sm font-bold vb-btn-primary inline-flex items-center gap-2 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
           >
             <Plus className="w-4 h-4" />
-            Create LPO
+            Make supplier order
           </button>
         </div>
       </div>
@@ -758,11 +1046,56 @@ export function PurchasesSuppliersModule() {
                         ? ` · ${po.approvedBy}`
                         : ''}
                   </p>
-                  {docKey === 'rejected' && po.rejectionReason && (
-                    <p className="text-xs font-medium" style={{ color: 'var(--vb-danger)' }}>
-                      Returned by Finance/Approver: {po.rejectionReason}
-                    </p>
+                  {docKey === 'pending' && (
+                    <div
+                      className="mt-1.5 p-2.5 rounded-xl border text-xs font-semibold flex items-center gap-2"
+                      style={{
+                        backgroundColor: 'var(--vb-warning-soft)',
+                        borderColor: 'rgba(154, 91, 0, 0.3)',
+                        color: 'var(--vb-warning)',
+                      }}
+                    >
+                      <Clock className="w-4 h-4 shrink-0" />
+                      <span>
+                        Sent to Finance. Please wait. You will be told when it is approved. (Waited{' '}
+                        {formatWaitDuration(po.submittedAt ?? po.createdAt)})
+                      </span>
+                    </div>
                   )}
+                  {isPoApproved && !po.sentToSupplierAt && (
+                    <div
+                      className="mt-1.5 p-2.5 rounded-xl border text-xs font-semibold flex items-center gap-2"
+                      style={{
+                        backgroundColor: 'var(--vb-success-soft)',
+                        borderColor: 'rgba(20, 122, 80, 0.3)',
+                        color: 'var(--vb-success)',
+                      }}
+                    >
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      <span>
+                        Approved! Next step: Print the order and tap &ldquo;Send to Supplier&rdquo;.
+                      </span>
+                    </div>
+                  )}
+                  {(docKey === 'rejected' || (docKey === 'draft' && Boolean(po.rejectionReason))) &&
+                    po.rejectionReason && (
+                      <div
+                        className="mt-1.5 p-2.5 rounded-xl border text-xs font-semibold"
+                        style={{
+                          backgroundColor:
+                            docKey === 'rejected'
+                              ? 'var(--vb-danger-soft)'
+                              : 'var(--vb-warning-soft)',
+                          borderColor:
+                            docKey === 'rejected' ? 'var(--vb-danger)' : 'var(--vb-warning)',
+                          color: docKey === 'rejected' ? 'var(--vb-danger)' : 'var(--vb-warning)',
+                        }}
+                      >
+                        {docKey === 'rejected' ? 'Not approved' : 'Sent back to fix'} by{' '}
+                        {po.reviewedByName ?? 'Finance'}: {po.rejectionReason}. Tap{' '}
+                        <strong>Edit &amp; Resubmit</strong> below to fix and send again.
+                      </div>
+                    )}
                 </div>
 
                 <div className="text-left md:text-right">
@@ -940,7 +1273,25 @@ export function PurchasesSuppliersModule() {
                         onClick={() => {
                           setRejectPoError(null);
                           setRejectPoReason('');
-                          setRejectPo(po);
+                          setRejectPo({ po, decision: 'SENT_BACK' });
+                        }}
+                        className="px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                        style={{
+                          backgroundColor: 'var(--vb-warning-soft)',
+                          color: 'var(--vb-warning)',
+                          border: '1px solid var(--vb-warning)',
+                        }}
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        Send back
+                      </button>
+                      <button
+                        type="button"
+                        disabled={poActionBusyId === po.id}
+                        onClick={() => {
+                          setRejectPoError(null);
+                          setRejectPoReason('');
+                          setRejectPo({ po, decision: 'REJECTED' });
                         }}
                         className="px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
                         style={{
@@ -984,20 +1335,20 @@ export function PurchasesSuppliersModule() {
         })}
       </section>
 
-      {/* Supplier Invoices & Payment Approvals Queue */}
+      {/* Supplier Bills & Payment Approvals Queue */}
       {role !== 'store' && (
-        <section className="vb-card rounded-2xl p-5 space-y-3">
+        <section id="proc-invoices-section" className="vb-card rounded-2xl p-5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h3 className="font-display text-lg font-semibold">
-                Supplier Invoices &amp; Payment Approvals
+              <h3 className="font-display text-lg font-extrabold">
+                Steps 5–6: Supplier Bills &amp; Payments
               </h3>
               <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
-                Invoices uploaded by Procurement route to Finance &amp; Accounts (Backup: CEO / Manager) separately from physical delivery.
+                Upload supplier bills and send them to Finance (Backup: CEO / Manager) to approve and pay.
               </p>
             </div>
             <StatusPill
-              label={`${supplierInvoices.filter((i) => i.status === 'pending').length} pending approval`}
+              label={`${supplierInvoices.filter((i) => i.status === 'pending').length} waiting approval`}
               tone={supplierInvoices.some((i) => i.status === 'pending') ? 'warning' : 'success'}
             />
           </div>
@@ -1032,11 +1383,20 @@ export function PurchasesSuppliersModule() {
                         Uploaded by {inv.uploadedByName}
                         {inv.reviewedByName ? ` · Reviewed by ${inv.reviewedByName}` : ''}
                       </p>
-                      {inv.status === 'rejected' && inv.rejectionReason && (
-                        <p className="font-medium" style={{ color: 'var(--vb-danger)' }}>
-                          Rejection reason: {inv.rejectionReason}
+                      {inv.status === 'pending' && (
+                        <p className="font-semibold flex items-center gap-1.5 mt-1" style={{ color: 'var(--vb-warning)' }}>
+                          <Clock className="w-3.5 h-3.5 shrink-0" />
+                          Sent to Finance. Please wait. You will be told when it is approved. (Waited{' '}
+                          {formatWaitDuration(inv.submittedAt ?? inv.createdAt)})
                         </p>
                       )}
+                      {(inv.status === 'rejected' || (inv.status === 'draft' && Boolean(inv.rejectionReason))) &&
+                        inv.rejectionReason && (
+                          <p className="font-semibold mt-1" style={{ color: 'var(--vb-danger)' }}>
+                            {inv.status === 'rejected' ? 'Not approved' : 'Sent back to fix'}:{' '}
+                            {inv.rejectionReason}
+                          </p>
+                        )}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
@@ -1117,7 +1477,25 @@ export function PurchasesSuppliersModule() {
                             onClick={() => {
                               setRejectInvError(null);
                               setRejectInvReason('');
-                              setRejectInv(inv);
+                              setRejectInv({ inv, decision: 'SENT_BACK' });
+                            }}
+                            className="px-3 py-1.5 rounded-full text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                            style={{
+                              backgroundColor: 'var(--vb-warning-soft)',
+                              color: 'var(--vb-warning)',
+                              border: '1px solid var(--vb-warning)',
+                            }}
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            Send back
+                          </button>
+                          <button
+                            type="button"
+                            disabled={invActionBusyId === inv.id}
+                            onClick={() => {
+                              setRejectInvError(null);
+                              setRejectInvReason('');
+                              setRejectInv({ inv, decision: 'REJECTED' });
                             }}
                             className="px-3 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
                             style={{
@@ -1976,12 +2354,16 @@ export function PurchasesSuppliersModule() {
         </form>
       </ModalShell>
 
-      {/* Reject Requisition Modal */}
+      {/* Send Back / Reject Requisition Modal */}
       <ModalShell
         open={Boolean(rejectReq)}
         onClose={() => setRejectReq(null)}
-        title={`Reject Requisition · ${rejectReq?.reqNumber ?? ''}`}
-        subtitle="Enter a clear reason before returning this requisition to Store."
+        title={
+          rejectReq?.decision === 'SENT_BACK'
+            ? `Send Back Request to Fix · ${rejectReq.req.reqNumber}`
+            : `Reject Request · ${rejectReq?.req.reqNumber ?? ''}`
+        }
+        subtitle="Write a clear plain reason so Store knows exactly what to fix."
         maxWidthClass="max-w-md"
       >
         <form
@@ -1990,12 +2372,16 @@ export function PurchasesSuppliersModule() {
             if (!rejectReq) return;
             setRejectReqError(null);
             if (rejectReqReason.trim().length < 3) {
-              setRejectReqError('Enter a reason (at least 3 characters).');
+              setRejectReqError('Please write a reason (at least 3 letters) so Store knows what to fix.');
               return;
             }
-            setReqActionBusyId(rejectReq.id);
+            setReqActionBusyId(rejectReq.req.id);
             try {
-              const res = await decideRequisition(rejectReq.id, 'REJECTED', rejectReqReason.trim());
+              const res = await decideRequisition(
+                rejectReq.req.id,
+                rejectReq.decision,
+                rejectReqReason.trim()
+              );
               if (!res.ok) {
                 setRejectReqError(res.message);
                 return;
@@ -2021,13 +2407,13 @@ export function PurchasesSuppliersModule() {
             </div>
           )}
           <div>
-            <label className="block text-xs font-semibold mb-1">Rejection Reason (Required)</label>
+            <label className="block text-xs font-semibold mb-1">Reason (Required)</label>
             <textarea
               rows={3}
               required
               value={rejectReqReason}
               onChange={(e) => setRejectReqReason(e.target.value)}
-              placeholder="Explain why this Store requisition cannot proceed yet..."
+              placeholder="Write in plain words what Store needs to fix..."
               className="w-full vb-input text-sm"
             />
           </div>
@@ -2041,37 +2427,45 @@ export function PurchasesSuppliersModule() {
             </button>
             <button
               type="submit"
-              disabled={reqActionBusyId === rejectReq?.id}
+              disabled={reqActionBusyId === rejectReq?.req.id}
               className="px-5 py-2 text-xs rounded-full font-semibold cursor-pointer disabled:opacity-50"
-              style={{ backgroundColor: 'var(--vb-danger)', color: '#fff' }}
+              style={{
+                backgroundColor:
+                  rejectReq?.decision === 'SENT_BACK' ? 'var(--vb-warning)' : 'var(--vb-danger)',
+                color: '#fff',
+              }}
             >
-              Confirm Reject &amp; Return
+              {rejectReq?.decision === 'SENT_BACK' ? 'Send back to Store' : 'Confirm Reject & Return'}
             </button>
           </div>
         </form>
       </ModalShell>
 
-      {/* Reject LPO Modal (Mandatory Reason) */}
+      {/* Send Back / Reject LPO Modal (Mandatory Reason) */}
       <ModalShell
         open={Boolean(rejectPo)}
         onClose={() => setRejectPo(null)}
-        title={`Reject LPO — ${rejectPo?.poNumber ?? ''}`}
-        subtitle="Provide a written reason so Procurement can revise and resubmit."
+        title={
+          rejectPo?.decision === 'SENT_BACK'
+            ? `Send Back Order to Fix — ${rejectPo.po.poNumber}`
+            : `Reject Supplier Order — ${rejectPo?.po.poNumber ?? ''}`
+        }
+        subtitle="Write a clear plain reason so Procurement knows what to fix."
       >
         <form
           onSubmit={async (e) => {
             e.preventDefault();
             if (!rejectPo) return;
             if (rejectPoReason.trim().length < 3) {
-              setRejectPoError('Please enter at least 3 characters explaining why this LPO is rejected.');
+              setRejectPoError('Please write at least 3 letters explaining what to fix.');
               return;
             }
-            setPoActionBusyId(rejectPo.id);
+            setPoActionBusyId(rejectPo.po.id);
             setRejectPoError(null);
             try {
               const res = await decidePurchaseOrder(
-                rejectPo.id,
-                'REJECTED',
+                rejectPo.po.id,
+                rejectPo.decision,
                 rejectPoReason.trim()
               );
               if (!res.ok) {
@@ -2099,13 +2493,13 @@ export function PurchasesSuppliersModule() {
             </div>
           )}
           <div>
-            <label className="block text-xs font-semibold mb-1">Rejection Reason (Required)</label>
+            <label className="block text-xs font-semibold mb-1">Reason (Required)</label>
             <textarea
               rows={3}
               required
               value={rejectPoReason}
               onChange={(e) => setRejectPoReason(e.target.value)}
-              placeholder="e.g. Price per kg above market quote or insufficient cash headroom"
+              placeholder="e.g. Price per kg is too high — reduce to KSh 490/kg and resend"
               className="w-full vb-input text-sm"
             />
           </div>
@@ -2119,11 +2513,15 @@ export function PurchasesSuppliersModule() {
             </button>
             <button
               type="submit"
-              disabled={poActionBusyId === rejectPo?.id}
+              disabled={poActionBusyId === rejectPo?.po.id}
               className="px-5 py-2 text-xs rounded-full font-semibold cursor-pointer disabled:opacity-50"
-              style={{ backgroundColor: 'var(--vb-danger)', color: '#fff' }}
+              style={{
+                backgroundColor:
+                  rejectPo?.decision === 'SENT_BACK' ? 'var(--vb-warning)' : 'var(--vb-danger)',
+                color: '#fff',
+              }}
             >
-              Confirm Reject &amp; Return
+              {rejectPo?.decision === 'SENT_BACK' ? 'Send back to Procurement' : 'Confirm Reject & Return'}
             </button>
           </div>
         </form>
@@ -2382,27 +2780,31 @@ export function PurchasesSuppliersModule() {
         </form>
       </ModalShell>
 
-      {/* Reject Supplier Invoice Modal */}
+      {/* Send Back / Reject Supplier Invoice Modal */}
       <ModalShell
         open={Boolean(rejectInv)}
         onClose={() => setRejectInv(null)}
-        title={`Reject Supplier Invoice — ${rejectInv?.voucherNumber ?? ''}`}
-        subtitle="Enter a written reason; returns the invoice voucher to Procurement."
+        title={
+          rejectInv?.decision === 'SENT_BACK'
+            ? `Send Back Supplier Bill — ${rejectInv.inv.voucherNumber}`
+            : `Reject Supplier Bill — ${rejectInv?.inv.voucherNumber ?? ''}`
+        }
+        subtitle="Write a clear plain reason so Procurement knows what to fix."
       >
         <form
           onSubmit={async (e) => {
             e.preventDefault();
             if (!rejectInv) return;
             if (rejectInvReason.trim().length < 3) {
-              setRejectInvError('Enter at least 3 characters for rejection reason.');
+              setRejectInvError('Please write at least 3 letters explaining what to fix.');
               return;
             }
-            setInvActionBusyId(rejectInv.id);
+            setInvActionBusyId(rejectInv.inv.id);
             setRejectInvError(null);
             try {
               const res = await decideSupplierInvoice(
-                rejectInv.id,
-                'REJECTED',
+                rejectInv.inv.id,
+                rejectInv.decision,
                 rejectInvReason.trim()
               );
               if (!res.ok) {
@@ -2430,13 +2832,13 @@ export function PurchasesSuppliersModule() {
             </div>
           )}
           <div>
-            <label className="block text-xs font-semibold mb-1">Rejection Reason (Required)</label>
+            <label className="block text-xs font-semibold mb-1">Reason (Required)</label>
             <textarea
               rows={3}
               required
               value={rejectInvReason}
               onChange={(e) => setRejectInvReason(e.target.value)}
-              placeholder="e.g. Amount does not match approved LPO total or missing tax pin"
+              placeholder="e.g. Amount does not match the order — fix and send again"
               className="w-full vb-input text-sm"
             />
           </div>
@@ -2450,11 +2852,17 @@ export function PurchasesSuppliersModule() {
             </button>
             <button
               type="submit"
-              disabled={invActionBusyId === rejectInv?.id}
+              disabled={invActionBusyId === rejectInv?.inv.id}
               className="px-5 py-2 text-xs rounded-full font-semibold cursor-pointer disabled:opacity-50"
-              style={{ backgroundColor: 'var(--vb-danger)', color: '#fff' }}
+              style={{
+                backgroundColor:
+                  rejectInv?.decision === 'SENT_BACK' ? 'var(--vb-warning)' : 'var(--vb-danger)',
+                color: '#fff',
+              }}
             >
-              Confirm Reject &amp; Return
+              {rejectInv?.decision === 'SENT_BACK'
+                ? 'Send back to Procurement'
+                : 'Confirm Reject & Return'}
             </button>
           </div>
         </form>

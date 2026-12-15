@@ -538,11 +538,21 @@ butcheryPosRouter.post(
             mpesaReceiptCode: existingSale.mpesaReceiptCode,
             mpesaPhone: existingSale.mpesaPhone,
             syncState: existingSale.syncState,
-            offlineCreatedAt: existingSale.offlineCreatedAt
-              ? existingSale.offlineCreatedAt.toISOString()
-              : null,
+            offlineCreatedAt:
+              existingSale.offlineCreatedAt instanceof Date
+                ? existingSale.offlineCreatedAt.toISOString()
+                : (existingSale.offlineCreatedAt ?? null),
+            soldAt:
+              existingSale.soldAt instanceof Date
+                ? existingSale.soldAt.toISOString()
+                : String(existingSale.soldAt ?? ''),
             notes: existingSale.notes,
-            createdAt: existingSale.createdAt.toISOString(),
+            createdAt:
+              existingSale.createdAt instanceof Date
+                ? existingSale.createdAt.toISOString()
+                : existingSale.soldAt instanceof Date
+                  ? existingSale.soldAt.toISOString()
+                  : String(existingSale.createdAt ?? existingSale.soldAt ?? ''),
             items: existingSale.items.map((it) => ({
               id: it.id,
               productId: it.productId,

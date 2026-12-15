@@ -5,6 +5,7 @@ import { LockScreenGate } from './components/auth/LockScreenGate';
 import { VICTORIA_BRAND } from './components/brand/brandConstants';
 import { BrandedAuthBackdrop, VictoriaCrest } from './components/brand/VictoriaCrest';
 import { RoleDashboard } from './components/dashboard/RoleDashboard';
+import { FirstLoginWorkOverlay } from './components/guided/MyWorkTodayPanel';
 import { AppShell } from './components/layout/AppShell';
 import { SkeletonDashboard, ToastStack } from './components/ui/MotionPrimitives';
 import { VictoriaStoreProvider } from './store/VictoriaStore';
@@ -161,6 +162,18 @@ function AppContent() {
           <ActiveModuleView />
         </Suspense>
       </AppShell>
+      <FirstLoginWorkOverlay
+        enabledForRoles={[
+          'store',
+          'production',
+          'procurement',
+          'finance',
+          'cashier',
+          'butchery_salesperson',
+          'ops',
+          'admin',
+        ]}
+      />
       <Suspense fallback={null}>
         <BrandedDocumentModal />
       </Suspense>

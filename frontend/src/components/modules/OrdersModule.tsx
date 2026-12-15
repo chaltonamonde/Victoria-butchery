@@ -13,7 +13,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useVictoriaStore } from '../../store/storeContext';
 import type { Order, OrderStatus, PaymentMode } from '../../types/domain';
 import {
@@ -24,6 +24,7 @@ import {
   resolveOptionId,
   TIER_LABELS,
 } from '../../utils/formatters';
+import { StepFlowBar, type GuidedStepItem } from '../guided/StepFlowBar';
 import { EmptyState, ModalShell, StatusPill } from '../ui/MotionPrimitives';
 
 export function OrdersModule() {
@@ -31,6 +32,7 @@ export function OrdersModule() {
     role,
     roleMeta,
     orders,
+    deliveries,
     orderGuideItems,
     customers,
     branches,
@@ -45,6 +47,9 @@ export function OrdersModule() {
     resolveApproval,
     approvals,
     openDocument,
+    guidedFocus,
+    clearGuidedFocus,
+    openGuidedTask,
   } = useVictoriaStore();
 
   const [search, setSearch] = useState('');
@@ -106,6 +111,142 @@ export function OrdersModule() {
     setWeighNotes(ord.notes ?? '');
     setWeighTarget(ord);
   };
+
+  const ordersToWeigh = useMemo(
+    () => orders.filter((o) => o.status === 'approved' && !o.catchWeightRecordedAt),
+    [orders]
+  );
+  const ordersReadyForTruck = useMemo(
+    () =>
+      orders.filter(
+        (o) => o.status === 'packing' && !deliveries.some((d) => d.orderId === o.id)
+      ),
+    [deliveries, orders]
+  );
+  const trucksInTransitCount = useMemo(
+    () => deliveries.filter((d) => d.status === 'in_transit').length,
+    [deliveries]
+  );
+
+  useEffect(() => {
+    if (!guidedFocus) return;
+    const section = guidedFocus.section;
+    if (section !== 'new_order' && section !== 'weigh_order') return;
+    const refId = guidedFocus.referenceId;
+    const timer = window.setTimeout(() => {
+      if (section === 'new_order' && canCreate) {
+        setFormError(null);
+        setCreateOpen(true);
+      } else if (section === 'weigh_order') {
+        const target =
+          (refId ? orders.find((o) => o.id === refId) : undefined) ?? ordersToWeigh[0];
+        if (target) {
+          setWeighError(null);
+          const map: Record<string, number> = {};
+          target.items.forEach((it, idx) => {
+            map[it.id ?? `${it.productId}-${idx}`] = it.actualWeightKg ?? it.weightKg;
+          });
+          setWeighedMap(map);
+          setWeighNotes(target.notes ?? '');
+          setWeighTarget(target);
+        }
+      }
+      clearGuidedFocus();
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [canCreate, clearGuidedFocus, guidedFocus, orders, ordersToWeigh]);
+
+  const orderSteps: GuidedStepItem[] = useMemo(() => {
+    const hasOrders = orders.length > 0;
+    const hasDeliveries = deliveries.length > 0;
+    return [
+      {
+        stepNumber: 1,
+        title: 'Take customer order',
+        description: `${orders.length} order${orders.length === 1 ? '' : 's'} on file`,
+        status: !hasOrders ? 'current' : 'done',
+        actionLabel: canCreate ? 'New Customer Order' : undefined,
+        onAction: canCreate
+          ? () => {
+              setFormError(null);
+              setCreateOpen(true);
+            }
+          : undefined,
+      },
+      {
+        stepNumber: 2,
+        title: 'Enter scale weight',
+        description:
+          ordersToWeigh.length > 0
+            ? `${ordersToWeigh.length} order waiting for scale weight`
+            : 'All approved orders weighed',
+        status: !hasOrders
+          ? 'locked'
+          : ordersToWeigh.length > 0
+            ? 'current'
+            : 'done',
+        lockReason: !hasOrders ? 'Create a customer order in Step 1 first.' : undefined,
+        actionLabel: ordersToWeigh.length > 0 && canCreate ? 'Weigh & pack order' : undefined,
+        onAction:
+          ordersToWeigh.length > 0 && canCreate
+            ? () => openWeighModal(ordersToWeigh[0])
+            : undefined,
+      },
+      {
+        stepNumber: 3,
+        title: 'Send truck',
+        description:
+          ordersReadyForTruck.length > 0
+            ? `${ordersReadyForTruck.length} packed order ready for a truck`
+            : 'No packed orders waiting for a truck',
+        status:
+          !hasOrders || (ordersToWeigh.length > 0 && ordersReadyForTruck.length === 0 && !hasDeliveries)
+            ? 'locked'
+            : ordersReadyForTruck.length > 0
+              ? 'current'
+              : hasDeliveries
+                ? 'done'
+                : 'next',
+        lockReason:
+          !hasOrders
+            ? 'Take a customer order first.'
+            : 'Enter scale weight in Step 2 before assigning a truck.',
+        actionLabel:
+          ordersReadyForTruck.length > 0 ? 'Assign delivery truck' : undefined,
+        onAction:
+          ordersReadyForTruck.length > 0
+            ? () => openGuidedTask('deliveries', 'assign_truck', ordersReadyForTruck[0].id)
+            : undefined,
+      },
+      {
+        stepNumber: 4,
+        title: 'Confirm delivery',
+        description:
+          trucksInTransitCount > 0
+            ? `${trucksInTransitCount} truck on the road waiting customer sign-off`
+            : 'Track trucks until customer signs',
+        status: !hasDeliveries
+          ? 'locked'
+          : trucksInTransitCount > 0
+            ? 'current'
+            : 'done',
+        lockReason: !hasDeliveries ? 'Send a truck in Step 3 first.' : undefined,
+        actionLabel: trucksInTransitCount > 0 ? 'Track trucks' : undefined,
+        onAction:
+          trucksInTransitCount > 0
+            ? () => openGuidedTask('deliveries', 'confirm_delivery')
+            : undefined,
+      },
+    ];
+  }, [
+    canCreate,
+    deliveries.length,
+    openGuidedTask,
+    orders.length,
+    ordersReadyForTruck,
+    ordersToWeigh,
+    trucksInTransitCount,
+  ]);
 
   const handleSaveCatchWeight = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -218,6 +359,12 @@ export function OrdersModule() {
 
   return (
     <div className="space-y-6">
+      <StepFlowBar
+        heading="Customer Order to Delivery Steps"
+        subheading="Follow steps 1 to 4 from taking an order to confirming the customer signed."
+        steps={orderSteps}
+      />
+
       {/* Header Bar */}
       <div className="vb-card rounded-2xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-3 flex-1">

@@ -5,12 +5,14 @@ import {
   BarChart3,
   Calendar,
   Check,
+  Clock,
   Download,
   FileText,
   Landmark,
   Plus,
   Receipt,
   RefreshCw,
+  RotateCcw,
   Send,
   TrendingUp,
   Wallet,
@@ -34,6 +36,7 @@ import {
   formatNairobiTime,
   resolveOptionId,
 } from '../../utils/formatters';
+import { formatWaitDuration } from '../guided/workTodayBuilder';
 import { AnimatedNumber } from '../ui/AnimatedNumber';
 import { ModalShell, StatusPill } from '../ui/MotionPrimitives';
 
@@ -56,6 +59,8 @@ export function AccountsReportsModule() {
     cashTransactions,
     butcheryDailySales,
     pnlSummary,
+    guidedFocus,
+    clearGuidedFocus,
     getCustomer,
     getProduct,
     getBranch,
@@ -142,8 +147,8 @@ export function AccountsReportsModule() {
   const [cashBusy, setCashBusy] = useState(false);
   const [cashBusyId, setCashBusyId] = useState<string | null>(null);
 
-  // Reject Cash Transaction modal
-  const [rejectCashTx, setRejectCashTx] = useState<CashTransaction | null>(null);
+  // Send back / Reject Cash Transaction modal
+  const [rejectCashTx, setRejectCashTx] = useState<{ tx: CashTransaction; decision: 'REJECTED' | 'SENT_BACK' } | null>(null);
   const [rejectCashReason, setRejectCashReason] = useState('');
   const [rejectCashErr, setRejectCashErr] = useState<string | null>(null);
 
@@ -164,9 +169,26 @@ export function AccountsReportsModule() {
   const [saleBusy, setSaleBusy] = useState(false);
   const [saleBusyId, setSaleBusyId] = useState<string | null>(null);
 
-  const [rejectSaleTarget, setRejectSaleTarget] = useState<ButcheryDailySale | null>(null);
+  const [rejectSaleTarget, setRejectSaleTarget] = useState<{ sale: ButcheryDailySale; decision: 'REJECTED' | 'SENT_BACK' } | null>(null);
   const [rejectSaleReason, setRejectSaleReason] = useState('');
   const [rejectSaleErr, setRejectSaleErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!guidedFocus) return;
+    const { section } = guidedFocus;
+    const timer = window.setTimeout(() => {
+      if (section === 'approvals_section') {
+        if (cashTransactions.some((c) => c.status === 'pending')) {
+          setMainTab('cash_register');
+          setCashFilter('pending');
+        } else {
+          setMainTab('pnl_sales');
+        }
+      }
+      clearGuidedFocus();
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [cashTransactions, clearGuidedFocus, guidedFocus]);
 
   const canApproveFinanceBackup = role === 'finance' || role === 'admin' || role === 'ops';
   const canPostDirectFinance = role === 'finance' || role === 'admin';
@@ -886,6 +908,19 @@ export function AccountsReportsModule() {
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="font-mono font-bold">{s.saleCode}</span>
                           <StatusPill label={meta.label} tone={meta.tone} />
+                          {s.status === 'pending' && (
+                            <span
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold border"
+                              style={{
+                                backgroundColor: 'var(--vb-bg-elevated)',
+                                borderColor: 'var(--vb-line-strong)',
+                                color: 'var(--vb-text-muted)',
+                              }}
+                            >
+                              <Clock className="w-3 h-3" />
+                              Waited {formatWaitDuration(s.submittedAt ?? s.createdAt)}
+                            </span>
+                          )}
                           <span className="font-semibold">{br?.name ?? s.branchId}</span>
                           <span style={{ color: 'var(--vb-text-muted)' }}>· {s.saleDate}</span>
                         </div>
@@ -951,7 +986,20 @@ export function AccountsReportsModule() {
                               onClick={() => {
                                 setRejectSaleErr(null);
                                 setRejectSaleReason('');
-                                setRejectSaleTarget(s);
+                                setRejectSaleTarget({ sale: s, decision: 'SENT_BACK' });
+                              }}
+                              className="px-3 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                              style={{ backgroundColor: 'var(--vb-warning-soft)', color: 'var(--vb-warning)', border: '1px solid var(--vb-warning)' }}
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
+                              Send back
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRejectSaleErr(null);
+                                setRejectSaleReason('');
+                                setRejectSaleTarget({ sale: s, decision: 'REJECTED' });
                               }}
                               className="px-3 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
                               style={{ backgroundColor: 'var(--vb-danger-soft)', color: 'var(--vb-danger)', border: '1px solid var(--vb-danger)' }}
@@ -1293,6 +1341,19 @@ export function AccountsReportsModule() {
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-mono font-bold">{c.txCode}</span>
                         <StatusPill label={meta.label} tone={meta.tone} />
+                        {c.status === 'pending' && (
+                          <span
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold border"
+                            style={{
+                              backgroundColor: 'var(--vb-bg-elevated)',
+                              borderColor: 'var(--vb-line-strong)',
+                              color: 'var(--vb-text-muted)',
+                            }}
+                          >
+                            <Clock className="w-3 h-3" />
+                            Waited {formatWaitDuration(c.submittedAt ?? c.createdAt)}
+                          </span>
+                        )}
                         <StatusPill
                           label={c.direction === 'IN' ? 'Money In' : 'Money Out'}
                           tone={c.direction === 'IN' ? 'success' : 'warning'}
@@ -1365,7 +1426,20 @@ export function AccountsReportsModule() {
                             onClick={() => {
                               setRejectCashErr(null);
                               setRejectCashReason('');
-                              setRejectCashTx(c);
+                              setRejectCashTx({ tx: c, decision: 'SENT_BACK' });
+                            }}
+                            className="px-3 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            style={{ backgroundColor: 'var(--vb-warning-soft)', color: 'var(--vb-warning)', border: '1px solid var(--vb-warning)' }}
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            Send back
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRejectCashErr(null);
+                              setRejectCashReason('');
+                              setRejectCashTx({ tx: c, decision: 'REJECTED' });
                             }}
                             className="px-3 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
                             style={{ backgroundColor: 'var(--vb-danger-soft)', color: 'var(--vb-danger)', border: '1px solid var(--vb-danger)' }}
@@ -1664,25 +1738,33 @@ export function AccountsReportsModule() {
         </form>
       </ModalShell>
 
-      {/* Reject Money In/Out Modal */}
+      {/* Send Back / Reject Money In/Out Modal */}
       <ModalShell
         open={Boolean(rejectCashTx)}
         onClose={() => setRejectCashTx(null)}
-        title={`Reject Cash Entry — ${rejectCashTx?.txCode ?? ''}`}
-        subtitle="Requires a reason; returns to the submitter."
+        title={
+          rejectCashTx?.decision === 'SENT_BACK'
+            ? `Send Back Money Entry — ${rejectCashTx.tx.txCode}`
+            : `Reject Money Entry — ${rejectCashTx?.tx.txCode ?? ''}`
+        }
+        subtitle="Write a clear plain reason so the sender knows what to fix."
       >
         <form
           onSubmit={async (e) => {
             e.preventDefault();
             if (!rejectCashTx) return;
             if (rejectCashReason.trim().length < 3) {
-              setRejectCashErr('Enter at least 3 characters.');
+              setRejectCashErr('Please write at least 3 letters explaining what to fix.');
               return;
             }
-            setCashBusyId(rejectCashTx.id);
+            setCashBusyId(rejectCashTx.tx.id);
             setRejectCashErr(null);
             try {
-              const res = await decideCashTransaction(rejectCashTx.id, 'REJECTED', rejectCashReason.trim());
+              const res = await decideCashTransaction(
+                rejectCashTx.tx.id,
+                rejectCashTx.decision,
+                rejectCashReason.trim()
+              );
               if (!res.ok) {
                 setRejectCashErr(res.message);
                 return;
@@ -1704,7 +1786,7 @@ export function AccountsReportsModule() {
             required
             value={rejectCashReason}
             onChange={(e) => setRejectCashReason(e.target.value)}
-            placeholder="Reason for rejecting this cash entry..."
+            placeholder="Write in plain words what is wrong and how to fix it..."
             className="w-full vb-input text-sm"
           />
           <div className="flex justify-end gap-2">
@@ -1713,11 +1795,15 @@ export function AccountsReportsModule() {
             </button>
             <button
               type="submit"
-              disabled={cashBusyId === rejectCashTx?.id}
+              disabled={cashBusyId === rejectCashTx?.tx.id}
               className="px-5 py-2 text-xs rounded-full font-semibold cursor-pointer"
-              style={{ backgroundColor: 'var(--vb-danger)', color: '#fff' }}
+              style={{
+                backgroundColor:
+                  rejectCashTx?.decision === 'SENT_BACK' ? 'var(--vb-warning)' : 'var(--vb-danger)',
+                color: '#fff',
+              }}
             >
-              Confirm Reject
+              {rejectCashTx?.decision === 'SENT_BACK' ? 'Send back to fix' : 'Confirm Reject'}
             </button>
           </div>
         </form>
@@ -1856,25 +1942,33 @@ export function AccountsReportsModule() {
         </form>
       </ModalShell>
 
-      {/* Reject Butchery Daily Sale Modal */}
+      {/* Send Back / Reject Butchery Daily Sale Modal */}
       <ModalShell
         open={Boolean(rejectSaleTarget)}
         onClose={() => setRejectSaleTarget(null)}
-        title={`Reject Daily Sale — ${rejectSaleTarget?.saleCode ?? ''}`}
-        subtitle="Provide a reason so the Cashier / submitter can correct and resubmit."
+        title={
+          rejectSaleTarget?.decision === 'SENT_BACK'
+            ? `Send Back Daily Sale — ${rejectSaleTarget.sale.saleCode}`
+            : `Reject Daily Sale — ${rejectSaleTarget?.sale.saleCode ?? ''}`
+        }
+        subtitle="Write a clear plain reason so the Cashier knows what to fix."
       >
         <form
           onSubmit={async (e) => {
             e.preventDefault();
             if (!rejectSaleTarget) return;
             if (rejectSaleReason.trim().length < 3) {
-              setRejectSaleErr('Enter at least 3 characters.');
+              setRejectSaleErr('Please write at least 3 letters explaining what to fix.');
               return;
             }
-            setSaleBusyId(rejectSaleTarget.id);
+            setSaleBusyId(rejectSaleTarget.sale.id);
             setRejectSaleErr(null);
             try {
-              const res = await decideButcheryDailySale(rejectSaleTarget.id, 'REJECTED', rejectSaleReason.trim());
+              const res = await decideButcheryDailySale(
+                rejectSaleTarget.sale.id,
+                rejectSaleTarget.decision,
+                rejectSaleReason.trim()
+              );
               if (!res.ok) {
                 setRejectSaleErr(res.message);
                 return;
@@ -1896,7 +1990,7 @@ export function AccountsReportsModule() {
             required
             value={rejectSaleReason}
             onChange={(e) => setRejectSaleReason(e.target.value)}
-            placeholder="Reason for returning daily sales sheet..."
+            placeholder="Write in plain words what is wrong and how to fix it..."
             className="w-full vb-input text-sm"
           />
           <div className="flex justify-end gap-2">
@@ -1905,11 +1999,15 @@ export function AccountsReportsModule() {
             </button>
             <button
               type="submit"
-              disabled={saleBusyId === rejectSaleTarget?.id}
+              disabled={saleBusyId === rejectSaleTarget?.sale.id}
               className="px-5 py-2 text-xs rounded-full font-semibold cursor-pointer"
-              style={{ backgroundColor: 'var(--vb-danger)', color: '#fff' }}
+              style={{
+                backgroundColor:
+                  rejectSaleTarget?.decision === 'SENT_BACK' ? 'var(--vb-warning)' : 'var(--vb-danger)',
+                color: '#fff',
+              }}
             >
-              Confirm Reject
+              {rejectSaleTarget?.decision === 'SENT_BACK' ? 'Send back to Cashier' : 'Confirm Reject'}
             </button>
           </div>
         </form>

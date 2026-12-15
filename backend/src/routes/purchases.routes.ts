@@ -70,9 +70,17 @@ const submitPoSchema = z.object({
 });
 
 const lpoDecisionSchema = z.object({
-  decision: z.enum(['APPROVED', 'REJECTED']),
+  decision: z.enum(['APPROVED', 'REJECTED', 'SENT_BACK']),
   rejectionReason: z.string().max(400).optional(),
 });
+
+const submitInvoicePatchSchema = z
+  .object({
+    supplierInvoiceRef: z.string().trim().min(2).max(80).optional(),
+    amountKes: z.number().positive().optional(),
+    notes: z.string().max(400).optional(),
+  })
+  .optional();
 
 const sendToSupplierSchema = z.object({
   channel: z.enum(['WhatsApp', 'Email', 'Printed Hand-off']).default('Printed Hand-off'),
@@ -491,11 +499,14 @@ purchasesRouter.post(
       const actor = req.user!;
       const { decision, rejectionReason } = req.body as z.infer<typeof lpoDecisionSchema>;
 
-      if (decision === 'REJECTED' && (!rejectionReason || rejectionReason.trim().length < 3)) {
+      if (
+        (decision === 'REJECTED' || decision === 'SENT_BACK') &&
+        (!rejectionReason || rejectionReason.trim().length < 3)
+      ) {
         throw new AppError(
           400,
           'REJECTION_REASON_REQUIRED',
-          'Provide a clear rejection reason before returning an LPO to Procurement.'
+          'Please write a clear reason so Procurement knows what to fix.'
         );
       }
 
@@ -511,24 +522,33 @@ purchasesRouter.post(
           throw new AppError(
             409,
             'PO_ALREADY_DECIDED',
-            `LPO ${existing.poNumber} is already ${existing.docStatus}.`
+            `Order ${existing.poNumber} was already handled (${existing.docStatus}).`
           );
         }
 
         const now = new Date();
+        const nextPoStatus =
+          decision === 'APPROVED'
+            ? PurchaseOrderStatus.APPROVED
+            : decision === 'SENT_BACK'
+              ? PurchaseOrderStatus.PENDING_FINANCE_APPROVAL
+              : PurchaseOrderStatus.REJECTED;
+        const nextDocStatus =
+          decision === 'APPROVED'
+            ? DocumentStatus.APPROVED
+            : decision === 'SENT_BACK'
+              ? DocumentStatus.DRAFT
+              : DocumentStatus.REJECTED;
+
         const saved = await tx.purchaseOrder.update({
           where: { id },
           data: {
-            status:
-              decision === 'APPROVED'
-                ? PurchaseOrderStatus.APPROVED
-                : PurchaseOrderStatus.REJECTED,
-            docStatus:
-              decision === 'APPROVED' ? DocumentStatus.APPROVED : DocumentStatus.REJECTED,
+            status: nextPoStatus,
+            docStatus: nextDocStatus,
             approvedByName: decision === 'APPROVED' ? actor.name : existing.approvedByName,
             reviewedByName: actor.name,
             reviewedAt: now,
-            rejectionReason: decision === 'REJECTED' ? rejectionReason!.trim() : null,
+            rejectionReason: decision === 'APPROVED' ? null : rejectionReason!.trim(),
           },
           include: { items: true },
         });
@@ -554,12 +574,16 @@ purchasesRouter.post(
             targetRole: Role.PROCUREMENT,
             title:
               decision === 'APPROVED'
-                ? `LPO ${saved.poNumber} Approved`
-                : `LPO ${saved.poNumber} Rejected`,
+                ? `Supplier Order ${saved.poNumber} Approved`
+                : decision === 'SENT_BACK'
+                  ? `Fix & Send Again: Order ${saved.poNumber}`
+                  : `Supplier Order ${saved.poNumber} Not Approved`,
             message:
               decision === 'APPROVED'
-                ? `${actor.name} approved ${saved.poNumber} (${existing.supplier.name}). Ready to print & send to supplier.`
-                : `Returned by ${actor.name}: ${rejectionReason!.trim()}`,
+                ? `${actor.name} approved ${saved.poNumber} (${existing.supplier.name}). Next step: print and send this order to the supplier.`
+                : decision === 'SENT_BACK'
+                  ? `${actor.name} sent back ${saved.poNumber} to fix: "${rejectionReason!.trim()}". Open Buying & Suppliers to fix and send again.`
+                  : `${actor.name} did not approve ${saved.poNumber}: "${rejectionReason!.trim()}".`,
             module: 'purchases',
             referenceType: 'purchase_order',
             referenceId: saved.id,
@@ -572,7 +596,12 @@ purchasesRouter.post(
           actorRole: actor.role,
           actorName: actor.name,
           module: 'purchases',
-          action: decision === 'APPROVED' ? 'PO_APPROVED' : 'PO_REJECTED',
+          action:
+            decision === 'APPROVED'
+              ? 'PO_APPROVED'
+              : decision === 'SENT_BACK'
+                ? 'PO_SENT_BACK'
+                : 'PO_REJECTED',
           summary: `${actor.name}${backupTag} ${decision.toLowerCase()} LPO ${saved.poNumber}${rejectionReason ? `: ${rejectionReason.trim()}` : ''}.`,
           oldValue: existing.docStatus,
           newValue: saved.docStatus,
@@ -820,6 +849,8 @@ purchasesRouter.patch(
     try {
       const id = String(req.params.id);
       const actor = req.user!;
+      const rawBody = req.body && Object.keys(req.body as object).length > 0 ? req.body : undefined;
+      const patch = rawBody ? submitInvoicePatchSchema.parse(rawBody) : undefined;
 
       const updated = await prisma.$transaction(async (tx) => {
         const existing = await tx.supplierInvoice.findUniqueOrThrow({
@@ -833,13 +864,16 @@ purchasesRouter.patch(
           throw new AppError(
             409,
             'INVOICE_NOT_SUBMITTABLE',
-            `Invoice ${existing.voucherNumber} is already ${existing.status}.`
+            `Supplier bill ${existing.voucherNumber} was already sent or handled (${existing.status}).`
           );
         }
 
         const saved = await tx.supplierInvoice.update({
           where: { id },
           data: {
+            ...(patch?.supplierInvoiceRef ? { supplierInvoiceRef: patch.supplierInvoiceRef.trim() } : {}),
+            ...(patch?.amountKes !== undefined ? { amountKes: patch.amountKes } : {}),
+            ...(patch?.notes !== undefined ? { notes: patch.notes.trim() || null } : {}),
             status: DocumentStatus.PENDING,
             rejectionReason: null,
             submittedAt: new Date(),
@@ -1080,11 +1114,14 @@ purchasesRouter.post(
       const actor = req.user!;
       const { decision, rejectionReason } = req.body as z.infer<typeof lpoDecisionSchema>;
 
-      if (decision === 'REJECTED' && (!rejectionReason || rejectionReason.trim().length < 3)) {
+      if (
+        (decision === 'REJECTED' || decision === 'SENT_BACK') &&
+        (!rejectionReason || rejectionReason.trim().length < 3)
+      ) {
         throw new AppError(
           400,
           'REJECTION_REASON_REQUIRED',
-          'Provide a clear rejection reason before returning an invoice to Procurement.'
+          'Please write a clear reason so Procurement knows what to fix on the supplier bill.'
         );
       }
 
@@ -1097,18 +1134,24 @@ purchasesRouter.post(
           throw new AppError(
             409,
             'INVOICE_ALREADY_DECIDED',
-            `Invoice ${existing.voucherNumber} is already ${existing.status}.`
+            `Supplier bill ${existing.voucherNumber} was already handled (${existing.status}).`
           );
         }
+
+        const nextStatus =
+          decision === 'APPROVED'
+            ? DocumentStatus.APPROVED
+            : decision === 'SENT_BACK'
+              ? DocumentStatus.DRAFT
+              : DocumentStatus.REJECTED;
 
         const saved = await tx.supplierInvoice.update({
           where: { id },
           data: {
-            status:
-              decision === 'APPROVED' ? DocumentStatus.APPROVED : DocumentStatus.REJECTED,
+            status: nextStatus,
             reviewedByName: actor.name,
             reviewedAt: new Date(),
-            rejectionReason: decision === 'REJECTED' ? rejectionReason!.trim() : null,
+            rejectionReason: decision === 'APPROVED' ? null : rejectionReason!.trim(),
           },
           select: {
             id: true,
@@ -1139,12 +1182,16 @@ purchasesRouter.post(
             targetRole: Role.PROCUREMENT,
             title:
               decision === 'APPROVED'
-                ? `Invoice ${saved.supplierInvoiceRef} Payment Approved`
-                : `Invoice ${saved.supplierInvoiceRef} Rejected`,
+                ? `Supplier Bill ${saved.supplierInvoiceRef} Approved`
+                : decision === 'SENT_BACK'
+                  ? `Fix & Send Again: Bill ${saved.supplierInvoiceRef}`
+                  : `Supplier Bill ${saved.supplierInvoiceRef} Not Approved`,
             message:
               decision === 'APPROVED'
-                ? `${actor.name} approved payment of KSh ${Number(saved.amountKes).toLocaleString()} for ${existing.po.poNumber}.`
-                : `Returned by ${actor.name}: ${rejectionReason!.trim()}`,
+                ? `${actor.name} approved payment of KSh ${Number(saved.amountKes).toLocaleString()} for ${existing.po.poNumber}. Finance will pay the supplier next.`
+                : decision === 'SENT_BACK'
+                  ? `${actor.name} sent back bill ${saved.supplierInvoiceRef} to fix: "${rejectionReason!.trim()}". Open Buying & Suppliers to fix and resend.`
+                  : `${actor.name} did not approve bill ${saved.supplierInvoiceRef}: "${rejectionReason!.trim()}".`,
             module: 'purchases',
             referenceType: 'supplier_invoice',
             referenceId: saved.id,
@@ -1157,7 +1204,12 @@ purchasesRouter.post(
           actorRole: actor.role,
           actorName: actor.name,
           module: 'purchases',
-          action: decision === 'APPROVED' ? 'SUPPLIER_INVOICE_APPROVED' : 'SUPPLIER_INVOICE_REJECTED',
+          action:
+            decision === 'APPROVED'
+              ? 'SUPPLIER_INVOICE_APPROVED'
+              : decision === 'SENT_BACK'
+                ? 'SUPPLIER_INVOICE_SENT_BACK'
+                : 'SUPPLIER_INVOICE_REJECTED',
           summary: `${actor.name}${backupTag} ${decision.toLowerCase()} invoice ${saved.voucherNumber} (${existing.supplier.name})${rejectionReason ? `: ${rejectionReason.trim()}` : ''}.`,
           oldValue: existing.status,
           newValue: saved.status,
@@ -1207,7 +1259,7 @@ purchasesRouter.post(
         throw new AppError(
           422,
           'QC_FAILED',
-          'Quality check failed — reject batch at dock or quarantine before stocking.'
+          'This meat did not pass quality check. Do not put it in the chiller — turn it away at the dock and tell your Manager.'
         );
       }
 
@@ -1223,7 +1275,7 @@ purchasesRouter.post(
           throw new AppError(
             409,
             'PO_NOT_APPROVED',
-            'Only Finance-approved or partially received Purchase Orders can accept deliveries.'
+            'You cannot receive meat on this order yet because Finance has not approved it. Please wait for Finance approval.'
           );
         }
 
@@ -1242,7 +1294,7 @@ purchasesRouter.post(
           throw new AppError(
             422,
             'GRN_VARIANCE_EXCEEDED',
-            `Cumulative received weight (${nextReceivedKg} kg) exceeds ordered ${orderedKg} kg by more than +10% dock tolerance (max ${maxAllowedKg} kg).`
+            `Total received (${nextReceivedKg} kg) is more than 10% above what was ordered (${orderedKg} kg, max ${maxAllowedKg} kg). Check the scale weight or call Procurement.`
           );
         }
 

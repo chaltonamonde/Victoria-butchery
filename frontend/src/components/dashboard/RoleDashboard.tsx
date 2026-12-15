@@ -7,6 +7,8 @@ import {
   Building2,
   Check,
   ChevronRight,
+  ClipboardCheck,
+  Clock,
   Compass,
   CreditCard,
   DollarSign,
@@ -16,6 +18,7 @@ import {
   Minus,
   Package,
   Plus,
+  RotateCcw,
   Scale,
   ShieldAlert,
   ShoppingBag,
@@ -25,7 +28,7 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useVictoriaStore } from '../../store/storeContext';
 import type { ModuleId } from '../../types/domain';
 import {
@@ -43,6 +46,8 @@ import {
   MiniRangeChart,
   StatusPill,
 } from '../ui/MotionPrimitives';
+import { MyWorkTodayPanel } from '../guided/MyWorkTodayPanel';
+import { formatWaitDuration } from '../guided/workTodayBuilder';
 import { SupplyChainPulse } from './SupplyChainPulse';
 
 function getCityShortCode(cityOrBranch?: string): string {
@@ -96,8 +101,13 @@ export function RoleDashboard() {
     butcheryDailySales,
     payments,
     pnlSummary,
+    teamHandoversToday,
+    guidedFocus,
+    clearGuidedFocus,
     resolveApproval,
+    decidePurchaseOrder,
     setActiveModule,
+    openGuidedTask,
     openDocument,
     getCustomer,
     getBranch,
@@ -107,8 +117,24 @@ export function RoleDashboard() {
   const [selectedOrderId, setSelectedOrderId] = useState<string>('');
   const [mapZoom, setMapZoom] = useState<1 | 1.15>(1);
   const [rejectingApprovalId, setRejectingApprovalId] = useState<string | null>(null);
+  const [rejectingMode, setRejectingMode] = useState<'rejected' | 'sent_back'>('rejected');
   const [rejectReasonText, setRejectReasonText] = useState('');
   const [rejectReasonErr, setRejectReasonErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!guidedFocus) return;
+    const section = guidedFocus.section;
+    if (section !== 'approvals_inbox' && section !== 'team_handovers') return;
+    const timer = window.setTimeout(() => {
+      if (section === 'approvals_inbox') {
+        document.getElementById('dashboard-approvals')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      } else if (section === 'team_handovers') {
+        document.getElementById('dashboard-team-handovers')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+      clearGuidedFocus();
+    }, 80);
+    return () => window.clearTimeout(timer);
+  }, [clearGuidedFocus, guidedFocus]);
 
   const totalColdKg = stockBatches.reduce((s, b) => s + b.remainingKg, 0);
   const totalReservedKg = stockBatches.reduce((s, b) => s + b.reservedKg, 0);
@@ -850,9 +876,356 @@ export function RoleDashboard() {
     ];
   })();
 
+  if (role === 'store') {
+    const storeBatches = stockBatches.filter(
+      (b) => b.locationStage !== 'PRODUCTION' && b.remainingKg > 0
+    );
+    const freeStoreKg = storeBatches.reduce(
+      (s, b) => s + Math.max(0, b.remainingKg - b.reservedKg),
+      0
+    );
+    const pendingDeliveriesCount = purchaseOrders.filter(
+      (po) => po.status === 'approved' || po.status === 'partially_received'
+    ).length;
+    const pendingReturnsCount = storeMovements.filter(
+      (m) => m.movementType === 'PRODUCTION_TO_STORE' && m.status === 'pending'
+    ).length;
+    const openRequestsCount = stockRequisitions.filter(
+      (r) => r.status === 'pending' || r.status === 'draft' || r.status === 'rejected'
+    ).length;
+    const storeExpiringSoon = storeBatches
+      .filter((b) => daysUntil(b.expiryDate) <= 4)
+      .sort((a, b) => daysUntil(a.expiryDate) - daysUntil(b.expiryDate));
+
+    const storeQuickButtons = [
+      {
+        title: 'Receive meat',
+        subtitle:
+          pendingDeliveriesCount > 0
+            ? `${pendingDeliveriesCount} approved supplier order${pendingDeliveriesCount > 1 ? 's' : ''} ready`
+            : 'Check supplier deliveries',
+        badge: pendingDeliveriesCount > 0 ? `${pendingDeliveriesCount} ready` : undefined,
+        tone: pendingDeliveriesCount > 0 ? ('warning' as const) : ('neutral' as const),
+        icon: Truck,
+        section: 'receive_meat',
+      },
+      {
+        title: 'Give meat to Production',
+        subtitle: `${formatKg(freeStoreKg, 0)} ready in Store cold rooms`,
+        badge: undefined,
+        tone: 'neutral' as const,
+        icon: Package,
+        section: 'issue_production',
+      },
+      {
+        title: 'Accept returned meat',
+        subtitle:
+          pendingReturnsCount > 0
+            ? `${pendingReturnsCount} waiting from Production`
+            : 'No meat waiting right now',
+        badge: pendingReturnsCount > 0 ? `${pendingReturnsCount} waiting` : undefined,
+        tone: pendingReturnsCount > 0 ? ('warning' as const) : ('neutral' as const),
+        icon: Snowflake,
+        section: 'accept_returns',
+      },
+      {
+        title: 'Ask to buy stock',
+        subtitle:
+          openRequestsCount > 0
+            ? `${openRequestsCount} open Request to buy`
+            : 'Send a new Request to buy to Procurement',
+        badge: openRequestsCount > 0 ? `${openRequestsCount} open` : undefined,
+        tone: openRequestsCount > 0 ? ('gold' as const) : ('neutral' as const),
+        icon: FileText,
+        section: 'ask_to_buy',
+      },
+    ];
+
+    return (
+      <div className="space-y-6">
+        {/* 1. Pinned Top Panel — My Work Today */}
+        <MyWorkTodayPanel />
+
+        {/* 2. Big Plain-Language Store Action Buttons */}
+        <section className="vb-card p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-lg font-extrabold tracking-tight">Quick Store Jobs</h2>
+              <p className="text-sm" style={{ color: 'var(--vb-text-muted)' }}>
+                Tap any big button below to open that exact job.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => openDocument({ kind: 'stock_sheet' })}
+              className="vb-btn-secondary px-4 py-2.5 text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
+            >
+              <FileText className="w-4 h-4" />
+              Print Stock Sheet
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
+            {storeQuickButtons.map((btn) => {
+              const Icon = btn.icon;
+              return (
+                <button
+                  key={btn.title}
+                  type="button"
+                  onClick={() => openGuidedTask('stock', btn.section)}
+                  className="vb-card-solid rounded-2xl p-4 sm:p-5 text-left border-2 transition-all hover:border-[var(--vb-accent)] hover:bg-[var(--vb-panel-hover)] cursor-pointer flex flex-col justify-between gap-3"
+                  style={{ borderColor: 'var(--vb-line-strong)' }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div
+                      className="w-11 h-11 rounded-2xl flex items-center justify-center shrink-0"
+                      style={{
+                        backgroundColor: 'var(--vb-accent-soft)',
+                        color: 'var(--vb-accent-strong)',
+                      }}
+                    >
+                      <Icon className="w-6 h-6" />
+                    </div>
+                    {btn.badge && <StatusPill label={btn.badge} tone={btn.tone} />}
+                  </div>
+                  <div>
+                    <p className="text-base font-extrabold leading-snug">{btn.title}</p>
+                    <p className="text-xs mt-1 leading-relaxed" style={{ color: 'var(--vb-text-muted)' }}>
+                      {btn.subtitle}
+                    </p>
+                  </div>
+                  <span
+                    className="text-sm font-bold inline-flex items-center gap-1.5"
+                    style={{ color: 'var(--vb-accent-strong)' }}
+                  >
+                    Open job
+                    <ArrowRight className="w-4 h-4" />
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* 3. Cold Rooms Overview + Use Soon Alert */}
+        <section className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+          <div className="xl:col-span-7 vb-card p-5 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-lg font-extrabold tracking-tight">Meat in Cold Rooms</h2>
+                <p className="text-sm" style={{ color: 'var(--vb-text-muted)' }}>
+                  Total ready to use in Store: <strong>{formatKg(freeStoreKg, 0)}</strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => openGuidedTask('stock', 'stock_list')}
+                className="vb-btn-secondary px-4 py-2 text-xs font-bold cursor-pointer"
+              >
+                See all meat
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {coldRooms.map((cr) => {
+                const roomBatches = storeBatches.filter((b) => b.coldRoomId === cr.id);
+                const kg = roomBatches.reduce((s, b) => s + b.remainingKg, 0);
+                const fillPct = cr.capacityKg > 0 ? Math.min(100, Math.round((kg / cr.capacityKg) * 100)) : 0;
+                return (
+                  <button
+                    key={cr.id}
+                    type="button"
+                    onClick={() => openGuidedTask('stock', 'stock_list')}
+                    className="vb-card-solid p-4 rounded-2xl border text-left hover:border-[var(--vb-accent)] transition-colors cursor-pointer space-y-2"
+                    style={{ borderColor: 'var(--vb-line)' }}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-bold">{cr.name}</span>
+                      <Snowflake className="w-4 h-4" style={{ color: 'var(--vb-accent-strong)' }} />
+                    </div>
+                    <p className="text-2xl font-extrabold tabular-nums">{formatKg(kg, 0)}</p>
+                    <div className="flex items-center justify-between text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+                      <span>{roomBatches.length} batch{roomBatches.length === 1 ? '' : 'es'}</span>
+                      <span>{fillPct}% full</span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="xl:col-span-5 vb-card p-5 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-lg font-extrabold tracking-tight">Use First (Short Shelf Life)</h2>
+              <StatusPill
+                label={
+                  storeExpiringSoon.length === 0
+                    ? 'All fresh'
+                    : `${storeExpiringSoon.length} use soon`
+                }
+                tone={storeExpiringSoon.length === 0 ? 'success' : 'warning'}
+              />
+            </div>
+            {storeExpiringSoon.length === 0 ? (
+              <div
+                className="rounded-2xl p-4 text-sm font-medium border"
+                style={{
+                  backgroundColor: 'var(--vb-success-soft)',
+                  borderColor: 'rgba(20, 122, 80, 0.25)',
+                  color: 'var(--vb-success)',
+                }}
+              >
+                All meat in Store has plenty of shelf life left.
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {storeExpiringSoon.slice(0, 5).map((b) => {
+                  const prod = getProduct(b.productId);
+                  const days = daysUntil(b.expiryDate);
+                  return (
+                    <div
+                      key={b.id}
+                      className="vb-card-solid p-3.5 rounded-2xl border flex items-center justify-between gap-3"
+                      style={{ borderColor: 'var(--vb-line)' }}
+                    >
+                      <div className="min-w-0">
+                        <p className="text-sm font-bold truncate">{prod?.name ?? b.batchCode}</p>
+                        <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+                          {b.batchCode} · {formatKg(b.remainingKg)} left
+                        </p>
+                      </div>
+                      <StatusPill
+                        label={days <= 0 ? 'Check today!' : `${days} day${days === 1 ? '' : 's'} left`}
+                        tone={days <= 2 ? 'danger' : 'warning'}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </section>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-5">
-      {/* Start Here: Plain-English Role Quick Tasks */}
+      {/* Pinned Top Panel — My Work Today (visible for every role) */}
+      <MyWorkTodayPanel />
+
+      {/* Team End-of-Day Handovers Today (Manager / CEO view) */}
+      {(role === 'ops' || role === 'admin') && (
+        <section
+          id="dashboard-team-handovers"
+          className="vb-card rounded-[20px] p-5 space-y-3.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <div
+                className="w-10 h-10 rounded-2xl flex items-center justify-center shrink-0"
+                style={{
+                  backgroundColor: 'var(--vb-accent-soft)',
+                  color: 'var(--vb-accent-strong)',
+                }}
+              >
+                <ClipboardCheck className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="text-base font-extrabold tracking-tight">
+                  Team End-of-Day Reports Today
+                </h2>
+                <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+                  Every staff member sends a closing summary when they tap &ldquo;Finish my day&rdquo;.
+                </p>
+              </div>
+            </div>
+            <StatusPill
+              label={`${teamHandoversToday.length} submitted today`}
+              tone={
+                teamHandoversToday.some((h) => h.unfinishedItems.length > 0)
+                  ? 'warning'
+                  : teamHandoversToday.length > 0
+                    ? 'success'
+                    : 'neutral'
+              }
+            />
+          </div>
+
+          {teamHandoversToday.length === 0 ? (
+            <div
+              className="vb-card-solid rounded-2xl p-4 text-sm"
+              style={{ color: 'var(--vb-text-muted)' }}
+            >
+              No staff have tapped &ldquo;Finish my day&rdquo; yet today. Reports will appear here as shifts close.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {teamHandoversToday.map((h) => {
+                const hasMissing = h.unfinishedItems.length > 0;
+                return (
+                  <div
+                    key={h.id}
+                    className="vb-card-solid rounded-2xl p-4 border space-y-2.5"
+                    style={{
+                      borderColor: hasMissing ? 'var(--vb-warning)' : 'var(--vb-line)',
+                    }}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <p className="text-sm font-extrabold">{h.actorName}</p>
+                        <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+                          {h.actorRole.toUpperCase()} · Sent at {formatNairobiTime(h.submittedAt)}
+                        </p>
+                      </div>
+                      <StatusPill
+                        label={`${h.doneItems.length} of ${h.doneItems.length + h.unfinishedItems.length} done`}
+                        tone={hasMissing ? 'warning' : 'success'}
+                      />
+                    </div>
+
+                    {hasMissing && (
+                      <div
+                        className="rounded-xl p-3 border text-xs space-y-1.5"
+                        style={{
+                          backgroundColor: 'var(--vb-warning-soft)',
+                          borderColor: 'var(--vb-warning)',
+                        }}
+                      >
+                        <p className="font-bold" style={{ color: 'var(--vb-warning)' }}>
+                          Not finished today ({h.unfinishedItems.length}):
+                        </p>
+                        <ul className="list-disc pl-4 space-y-0.5">
+                          {h.unfinishedItems.map((item, idx) => (
+                            <li key={idx}>{item}</li>
+                          ))}
+                        </ul>
+                        {h.unfinishedReason && (
+                          <p className="pt-1 border-t" style={{ borderColor: 'rgba(180,83,9,0.25)' }}>
+                            <strong>Staff reason:</strong> {h.unfinishedReason}
+                          </p>
+                        )}
+                      </div>
+                    )}
+
+                    {h.carryToTomorrow.length > 0 && (
+                      <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+                        <strong>Carries to tomorrow:</strong> {h.carryToTomorrow.join(' · ')}
+                      </p>
+                    )}
+                    {h.notes && (
+                      <p className="text-xs italic" style={{ color: 'var(--vb-text-soft)' }}>
+                        Note: {h.notes}
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Quick Tasks for Role */}
       <section className="vb-card rounded-[20px] p-4 sm:p-5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
@@ -1279,48 +1652,6 @@ export function RoleDashboard() {
               )}
             </div>
           </div>
-        ) : role === 'store' ? (
-          <div className="xl:col-span-4 vb-card rounded-[20px] p-5 flex flex-col justify-between gap-4">
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <h2 className="text-[15px] font-bold tracking-tight">Store Storage Bays</h2>
-                <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
-                  Stock quantities &amp; active batches by bay
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setActiveModule('stock')}
-                className="text-xs font-semibold inline-flex items-center gap-0.5 cursor-pointer hover:underline"
-                style={{ color: 'var(--vb-accent-strong)' }}
-              >
-                Open Store
-                <ArrowUpRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
-            <div className="space-y-2.5 flex-1">
-              {coldRooms.slice(0, 4).map((cr) => {
-                const bayBatches = stockBatches.filter(
-                  (b) => b.coldRoomId === cr.id && b.locationStage !== 'PRODUCTION' && b.remainingKg > 0
-                );
-                const bayKg = bayBatches.reduce((s, b) => s + b.remainingKg, 0);
-                return (
-                  <div
-                    key={cr.id}
-                    className="vb-card-solid rounded-2xl p-3 flex items-center justify-between gap-2 text-xs"
-                  >
-                    <div className="min-w-0">
-                      <p className="font-bold truncate">{cr.name}</p>
-                      <p className="text-[11px]" style={{ color: 'var(--vb-text-muted)' }}>
-                        {bayBatches.length} active batch(es)
-                      </p>
-                    </div>
-                    <StatusPill label={formatKg(bayKg, 0)} tone="gold" />
-                  </div>
-                );
-              })}
-            </div>
-          </div>
         ) : role === 'production' ? (
           <div className="xl:col-span-4 vb-card rounded-[20px] p-5 flex flex-col justify-between gap-4">
             <div className="flex items-center justify-between gap-2">
@@ -1583,56 +1914,6 @@ export function RoleDashboard() {
               ))}
             </div>
           </div>
-        ) : role === 'store' ? (
-          <div className="xl:col-span-4 vb-card rounded-[20px] p-5 flex flex-col justify-between gap-4">
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <h2 className="text-[15px] font-bold tracking-tight">Store Requisitions</h2>
-                <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
-                  Replenishment requests &amp; supplier LPOs
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setActiveModule('stock')}
-                className="text-xs font-semibold inline-flex items-center gap-0.5 cursor-pointer hover:underline"
-                style={{ color: 'var(--vb-accent-strong)' }}
-              >
-                Requisitions
-                <ArrowUpRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
-            <div className="space-y-2.5 flex-1">
-              {stockRequisitions.slice(0, 4).map((req) => (
-                <div
-                  key={req.id}
-                  className="vb-card-solid rounded-2xl p-3 flex items-center justify-between gap-2 text-xs"
-                >
-                  <div className="min-w-0">
-                    <p className="font-bold truncate">{req.reqNumber}</p>
-                    <p className="text-[11px] truncate" style={{ color: 'var(--vb-text-muted)' }}>
-                      {req.title}
-                    </p>
-                  </div>
-                  <StatusPill
-                    label={req.status.toUpperCase()}
-                    tone={
-                      req.status === 'approved' || req.status === 'completed'
-                        ? 'success'
-                        : req.status === 'rejected'
-                          ? 'danger'
-                          : 'warning'
-                    }
-                  />
-                </div>
-              ))}
-              {stockRequisitions.length === 0 && (
-                <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
-                  No requisitions created yet.
-                </p>
-              )}
-            </div>
-          </div>
         ) : role === 'production' ? (
           <div className="xl:col-span-4 vb-card rounded-[20px] p-5 flex flex-col justify-between gap-4">
             <div className="flex items-center justify-between gap-2">
@@ -1721,9 +2002,9 @@ export function RoleDashboard() {
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
         {/* Left 7 cols */}
         <div className="xl:col-span-7 space-y-5">
-          {(role === 'admin' || role === 'finance' || myPendingApprovals.length > 0) && (
+          {(role === 'admin' || role === 'finance' || role === 'ops' || myPendingApprovals.length > 0) && (
             <section id="dashboard-approvals" className="vb-card rounded-[20px] p-5">
-              <div className="flex items-center justify-between gap-3 mb-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
                 <div className="flex items-center gap-2.5">
                   <div className="w-9 h-9 rounded-full vb-icon-circle flex items-center justify-center shrink-0">
                     <ShieldAlert className="w-4 h-4" strokeWidth={1.65} />
@@ -1732,26 +2013,58 @@ export function RoleDashboard() {
                     <h3 className="text-[15px] font-bold tracking-tight">Waiting for Approval</h3>
                     <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
                       {role === 'finance'
-                        ? 'All supplier LPOs, supplier invoices, credit overrides, wastage > 15 kg & stock gains'
+                        ? 'Supplier orders, supplier bills, credit limits, spoilt meat > 15 kg & stock checks'
                         : role === 'ops'
-                          ? 'Operations items & backup LPO approvals (when Finance is away)'
-                          : 'All LPO approvals, supplier invoices, credit overrides, wastage > 15 kg & stock gains'}
+                          ? 'Manager backup approvals (you can approve if Finance or Procurement is away)'
+                          : 'CEO backup approvals across Finance, Procurement, Store & Cashier'}
                     </p>
                   </div>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   {(role === 'finance' || role === 'admin' || role === 'ops') &&
                     pendingSupplierInvoices.length > 0 && (
                       <button
                         type="button"
-                        onClick={() => setActiveModule('purchases')}
+                        onClick={() => openGuidedTask('purchases', 'invoices_list')}
                         className="px-2.5 py-1 rounded-full text-[11px] font-semibold cursor-pointer"
                         style={{
                           backgroundColor: 'rgba(179, 13, 21, 0.12)',
                           color: '#d94c52',
                         }}
                       >
-                        {pendingSupplierInvoices.length} Supplier Invoice(s) →
+                        {pendingSupplierInvoices.length} Supplier Bill(s) →
+                      </button>
+                    )}
+                  {(role === 'ops' || role === 'admin') &&
+                    stockRequisitions.filter((r) => r.status === 'pending').length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => openGuidedTask('purchases', 'store_requests')}
+                        className="px-2.5 py-1 rounded-full text-[11px] font-semibold cursor-pointer"
+                        style={{
+                          backgroundColor: 'var(--vb-warning-soft)',
+                          color: 'var(--vb-warning)',
+                        }}
+                      >
+                        {stockRequisitions.filter((r) => r.status === 'pending').length} Store Request(s) →
+                      </button>
+                    )}
+                  {(role === 'finance' || role === 'admin' || role === 'ops') &&
+                    cashTransactions.filter((c) => c.status === 'pending').length +
+                      butcheryDailySales.filter((s) => s.status === 'pending').length >
+                      0 && (
+                      <button
+                        type="button"
+                        onClick={() => openGuidedTask('reports', 'approvals_section')}
+                        className="px-2.5 py-1 rounded-full text-[11px] font-semibold cursor-pointer"
+                        style={{
+                          backgroundColor: 'var(--vb-gold-soft)',
+                          color: 'var(--vb-gold-bright)',
+                        }}
+                      >
+                        {cashTransactions.filter((c) => c.status === 'pending').length +
+                          butcheryDailySales.filter((s) => s.status === 'pending').length}{' '}
+                        Cashier Item(s) →
                       </button>
                     )}
                   <StatusPill
@@ -1781,14 +2094,24 @@ export function RoleDashboard() {
                           <div className="flex flex-wrap items-center gap-2">
                             <StatusPill label={req.metricBadge} tone="gold" />
                             <span
+                              className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full"
+                              style={{
+                                backgroundColor: 'var(--vb-warning-soft)',
+                                color: 'var(--vb-warning)',
+                              }}
+                            >
+                              <Clock className="w-3 h-3" />
+                              Waited {formatWaitDuration(req.requestedAt)}
+                            </span>
+                            <span
                               className="text-[11px] uppercase tracking-wider font-semibold"
                               style={{ color: 'var(--vb-text-soft)' }}
                             >
                               {req.type === 'po_over_250k'
-                                ? 'Finance & Accounts (Backup: CEO / Manager)'
+                                ? 'Finance (Backup: CEO / Manager)'
                                 : req.requiredRole === 'finance'
-                                  ? 'Requires Finance & Accounts'
-                                  : 'Requires Ops Manager'}
+                                  ? 'Finance (Backup: CEO)'
+                                  : 'Manager'}
                             </span>
                           </div>
                           <p className="text-sm font-semibold mt-1.5">{req.title}</p>
@@ -1797,11 +2120,11 @@ export function RoleDashboard() {
                           </p>
                         </div>
 
-                        <div className="flex items-center gap-2 shrink-0">
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
                           <button
                             type="button"
                             onClick={() => void resolveApproval(req.id, 'approved')}
-                            className="px-3.5 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            className="px-3.5 py-2 rounded-full text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
                             style={{
                               backgroundColor: 'var(--vb-success-soft)',
                               color: 'var(--vb-success)',
@@ -1809,20 +2132,43 @@ export function RoleDashboard() {
                             }}
                           >
                             <Check className="w-3.5 h-3.5" />
-                            Approve
+                            {role === 'admin' || (role === 'ops' && req.requiredRole === 'finance')
+                              ? 'Backup Approve'
+                              : 'Approve'}
                           </button>
+                          {req.type === 'po_over_250k' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRejectingApprovalId(req.id);
+                                setRejectingMode('sent_back');
+                                setRejectReasonText('');
+                                setRejectReasonErr(null);
+                              }}
+                              className="px-3.5 py-2 rounded-full text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                              style={{
+                                backgroundColor: 'var(--vb-warning-soft)',
+                                color: 'var(--vb-warning)',
+                                border: '1px solid rgba(180, 83, 9, 0.28)',
+                              }}
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
+                              Send back
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => {
                               if (req.type === 'po_over_250k') {
                                 setRejectingApprovalId(req.id);
+                                setRejectingMode('rejected');
                                 setRejectReasonText('');
                                 setRejectReasonErr(null);
                               } else {
                                 void resolveApproval(req.id, 'rejected');
                               }
                             }}
-                            className="px-3.5 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            className="px-3.5 py-2 rounded-full text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
                             style={{
                               backgroundColor: 'var(--vb-danger-soft)',
                               color: 'var(--vb-danger)',
@@ -1841,28 +2187,41 @@ export function RoleDashboard() {
                           style={{ borderColor: 'var(--vb-line)' }}
                         >
                           <p className="text-xs font-semibold">
-                            Rejection Reason (returned to Procurement)
+                            {rejectingMode === 'sent_back'
+                              ? 'Tell Procurement what to fix (sends order back as draft so they can edit and resubmit):'
+                              : 'Reason for rejecting this supplier order (shown in plain words to Procurement):'}
                           </p>
                           <div className="flex flex-col sm:flex-row gap-2">
                             <input
                               type="text"
                               value={rejectReasonText}
                               onChange={(e) => setRejectReasonText(e.target.value)}
-                              placeholder="Explain why this LPO is rejected..."
+                              placeholder={
+                                rejectingMode === 'sent_back'
+                                  ? 'e.g. Price per kg is too high — check supplier quote and resend'
+                                  : 'Explain why this supplier order is rejected...'
+                              }
                               className="vb-input flex-1 px-3 py-1.5 text-xs"
                             />
                             <button
                               type="button"
                               onClick={async () => {
                                 if (rejectReasonText.trim().length < 3) {
-                                  setRejectReasonErr('Enter at least 3 characters.');
+                                  setRejectReasonErr('Enter at least 3 characters so staff know how to fix it.');
                                   return;
                                 }
-                                const res = await resolveApproval(
-                                  req.id,
-                                  'rejected',
-                                  rejectReasonText.trim()
-                                );
+                                const res =
+                                  rejectingMode === 'sent_back'
+                                    ? await decidePurchaseOrder(
+                                        req.referenceId,
+                                        'SENT_BACK',
+                                        rejectReasonText.trim()
+                                      )
+                                    : await resolveApproval(
+                                        req.id,
+                                        'rejected',
+                                        rejectReasonText.trim()
+                                      );
                                 if (res.ok) {
                                   setRejectingApprovalId(null);
                                   setRejectReasonText('');
@@ -1871,10 +2230,16 @@ export function RoleDashboard() {
                                   setRejectReasonErr(res.message);
                                 }
                               }}
-                              className="px-3 py-1.5 rounded-full text-xs font-semibold cursor-pointer"
-                              style={{ backgroundColor: 'var(--vb-danger)', color: '#fff' }}
+                              className="px-3.5 py-1.5 rounded-full text-xs font-bold cursor-pointer"
+                              style={{
+                                backgroundColor:
+                                  rejectingMode === 'sent_back'
+                                    ? 'var(--vb-warning)'
+                                    : 'var(--vb-danger)',
+                                color: '#fff',
+                              }}
                             >
-                              Confirm Reject
+                              {rejectingMode === 'sent_back' ? 'Confirm Send Back' : 'Confirm Reject'}
                             </button>
                             <button
                               type="button"
