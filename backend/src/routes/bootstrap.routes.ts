@@ -3,6 +3,10 @@ import { Router } from 'express';
 import { env } from '../config/env.js';
 import { getAccountCashSummary } from '../lib/cashAccounts.js';
 import { prisma } from '../lib/prisma.js';
+import {
+  LPO_STORE_VISIBLE_STATUSES,
+  resolveLpoWorkflowStatus,
+} from '../lib/purchasingWorkflow.js';
 import { hasCapability } from '../lib/rbac.js';
 import { getNairobiDateKey, isDefaultSeedPassword } from '../lib/sessions.js';
 import { requireAuth, requireAuthPassive } from '../middleware/auth.js';
@@ -53,12 +57,10 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
 
     const approvalWhere =
       actor.role === Role.FINANCE
-        ? { requiredRole: Role.FINANCE }
+        ? { requiredRole: Role.FINANCE, type: { not: ApprovalType.PO_OVER_250K } }
         : actor.role === Role.OPS
-          ? {
-              OR: [{ requiredRole: Role.OPS }, { type: ApprovalType.PO_OVER_250K }],
-            }
-          : undefined;
+          ? { requiredRole: Role.OPS, type: { not: ApprovalType.PO_OVER_250K } }
+          : { type: { not: ApprovalType.PO_OVER_250K } };
 
     const [branches, coldRooms, products] = await Promise.all([
       prisma.branch.findMany({ orderBy: { isCentralPlant: 'desc' } }),
@@ -233,14 +235,19 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
               invoiceDate: true,
               dueDate: true,
               status: true,
+              workflowStatus: true,
               notes: true,
               rejectionReason: true,
+              reviewComment: true,
+              sentBackByName: true,
+              sentBackAt: true,
               fileName: true,
               mimeType: true,
               fileSizeBytes: true,
               uploadedById: true,
               uploadedByName: true,
               submittedAt: true,
+              reviewedById: true,
               reviewedByName: true,
               reviewedAt: true,
               paidFromAccountId: true,
@@ -322,12 +329,7 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
     const sanitizedPurchaseOrders =
       actor.role === Role.STORE
         ? purchaseOrders
-            .filter(
-              (p) =>
-                p.status === 'APPROVED' ||
-                p.status === 'PARTIALLY_RECEIVED' ||
-                p.status === 'RECEIVED'
-            )
+            .filter((p) => LPO_STORE_VISIBLE_STATUSES.includes(resolveLpoWorkflowStatus(p)))
             .map((p) => ({
               ...p,
               totalKes: 0,

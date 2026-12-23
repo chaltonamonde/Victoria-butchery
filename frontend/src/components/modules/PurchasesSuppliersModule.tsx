@@ -20,12 +20,37 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { victoriaApi } from '../../api/victoriaApi';
+import {
+  canLpoUploadInvoice,
+  computeAvailableCashForLpo,
+  getInvoicesDraft,
+  getInvoicesReadyToPay,
+  getInvoicesSentBackToProcurement,
+  getInvoicesWaitingFinanceApproval,
+  getLposDraft,
+  getLposReadyForInvoiceUpload,
+  getLposReadyForStoreGrn,
+  getLposReadyToSendSupplier,
+  getLposSentBackToProcurement,
+  getLposWaitingDirectorApproval,
+  getLposWaitingFinanceApproval,
+  getLposWaitingFinanceRelease,
+  getLposWaitingManagerApproval,
+  getRequisitionsApprovedForLpo,
+  getRequisitionsWaitingProcurement,
+  INV_PLAIN_LABELS,
+  isLpoPrintable,
+  LPO_PLAIN_LABELS,
+  REQ_PLAIN_LABELS,
+  resolveInvoiceStatus,
+  resolveLpoStatus,
+  resolveRequisitionStatus,
+  rolePlainLabel,
+} from '../../lib/purchasingWorkflow';
 import { useVictoriaStore } from '../../store/storeContext';
 import type {
-  DocumentStatus,
   PurchaseOrder,
   StockRequisition,
-  Supplier,
   SupplierInvoice,
 } from '../../types/domain';
 import {
@@ -36,6 +61,7 @@ import {
   PO_STATUS_META,
   resolveOptionId,
 } from '../../utils/formatters';
+import { PurchasingProgressTracker } from '../guided/PurchasingProgressTracker';
 import { StepFlowBar, type GuidedStepItem } from '../guided/StepFlowBar';
 import { formatWaitDuration } from '../guided/workTodayBuilder';
 import { ModalShell, StatusPill } from '../ui/MotionPrimitives';
@@ -63,6 +89,7 @@ export function PurchasesSuppliersModule() {
     createPurchaseOrder,
     submitPurchaseOrder,
     decidePurchaseOrder,
+    releasePurchaseOrder,
     printApprovedPurchaseOrder,
     sendPoToSupplier,
     uploadSupplierInvoice,
@@ -72,7 +99,6 @@ export function PurchasesSuppliersModule() {
     recordGoodsReceived,
     decideRequisition,
     addSupplier,
-    paySupplierBalance,
     openDocument,
     pushToast,
   } = useVictoriaStore();
@@ -80,22 +106,25 @@ export function PurchasesSuppliersModule() {
   const [poModalOpen, setPoModalOpen] = useState(false);
   const [editingPoId, setEditingPoId] = useState<string | null>(null);
   const [sourceReq, setSourceReq] = useState<StockRequisition | null>(null);
+  const [selectedReqId, setSelectedReqId] = useState<string>('');
   const [supplierModalOpen, setSupplierModalOpen] = useState(false);
   const [grnPo, setGrnPo] = useState<PurchaseOrder | null>(null);
-  const [payTarget, setPayTarget] = useState<Supplier | null>(null);
   const [reqTabOverride, setReqTabOverride] = useState<'waiting' | 'ready_draft' | 'history' | 'all' | null>(null);
   const [poTabOverride, setPoTabOverride] = useState<'waiting' | 'active' | 'history' | 'all' | null>(null);
   const [invTabOverride, setInvTabOverride] = useState<'waiting' | 'draft' | 'history' | 'all' | null>(null);
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
+  const [poCommentById, setPoCommentById] = useState<Record<string, string>>({});
 
   const rawProducts = useMemo(() => products.filter((p) => p.isRawInput), [products]);
 
-  const canProcure = Boolean(roleMeta.canEditPurchases ?? roleMeta.canEditStockAndOrders);
-  const canApproveLpoFinanceBackup =
-    Boolean(roleMeta.canApproveLpoAndPayment) ||
-    role === 'finance' ||
-    role === 'admin' ||
-    role === 'ops';
+  // Strict role capabilities matching the 8-step server state machine
+  const isProcurement = role === 'procurement';
+  const isFinance = role === 'finance';
+  const isManager = role === 'ops';
+  const isDirector = role === 'admin';
+  const isStore = role === 'store';
+  const canProcure = isProcurement;
+  const canOnboardSupplier = isProcurement || isManager || isDirector;
 
   // Create / Edit PO form state
   const [supplierId, setSupplierId] = useState('');
@@ -162,14 +191,6 @@ export function PurchasesSuppliersModule() {
   const [supError, setSupError] = useState<string | null>(null);
   const [supBusy, setSupBusy] = useState(false);
 
-  // Pay Supplier form state
-  const [payAmountKes, setPayAmountKes] = useState(0);
-  const [payMethod, setPayMethod] = useState<'bank' | 'mpesa' | 'cash'>('bank');
-  const [payReference, setPayReference] = useState('');
-  const [payNote, setPayNote] = useState('');
-  const [payError, setPayError] = useState<string | null>(null);
-  const [payBusy, setPayBusy] = useState(false);
-
   // GRN form state
   const [grnPoItemId, setGrnPoItemId] = useState('');
   const [coldRoomId, setColdRoomId] = useState('');
@@ -209,15 +230,18 @@ export function PurchasesSuppliersModule() {
   );
 
   const openNewPoModal = (fromReq?: StockRequisition) => {
+    const chosenReq =
+      fromReq ?? getRequisitionsApprovedForLpo(stockRequisitions)[0] ?? null;
     setPoError(null);
     setEditingPoId(null);
-    setSourceReq(fromReq ?? null);
+    setSourceReq(chosenReq);
+    setSelectedReqId(chosenReq?.id ?? '');
     setSupplierId(suppliers[0]?.id ?? '');
-    setDestinationBranchId(fromReq?.targetBranchId ?? branches[0]?.id ?? '');
+    setDestinationBranchId(chosenReq?.targetBranchId ?? branches[0]?.id ?? '');
     setExpectedDate(new Date().toISOString().slice(0, 10));
-    if (fromReq && fromReq.items.length > 0) {
+    if (chosenReq && chosenReq.items.length > 0) {
       setPoLines(
-        fromReq.items.map((item) => {
+        chosenReq.items.map((item) => {
           const prod = getProduct(item.productId);
           return {
             productId: item.productId,
@@ -226,7 +250,7 @@ export function PurchasesSuppliersModule() {
           };
         })
       );
-      setPoNotes(`Fulfilling Store Requisition ${fromReq.reqNumber}: ${fromReq.title}`);
+      setPoNotes(`Fulfilling Store Requisition ${chosenReq.reqNumber}: ${chosenReq.title}`);
     } else if (defaultRawProd) {
       setPoLines([
         {
@@ -244,6 +268,7 @@ export function PurchasesSuppliersModule() {
     setPoError(null);
     setEditingPoId(po.id);
     setSourceReq(null);
+    setSelectedReqId(po.requisitionId ?? '');
     setSupplierId(po.supplierId);
     setDestinationBranchId(po.destinationBranchId);
     setExpectedDate(po.expectedDate);
@@ -266,6 +291,11 @@ export function PurchasesSuppliersModule() {
       setPoError('Add at least one meat cut line with positive weight (kg) and cost per kg.');
       return;
     }
+    const targetReqId = sourceReq?.id || selectedReqId;
+    if (!editingPoId && !targetReqId) {
+      setPoError('Select an approved Store Request first. Every LPO must link to a Store Request approved in Step 2.');
+      return;
+    }
     setPoBusy(true);
     try {
       const res = editingPoId
@@ -281,7 +311,7 @@ export function PurchasesSuppliersModule() {
           supplierId: effectiveSupplierId,
           destinationBranchId: effectiveDestBranchId,
           expectedDate,
-          requisitionId: sourceReq?.id,
+          requisitionId: targetReqId,
           saveAsDraft,
           notes: poNotes,
           items: cleanedLines,
@@ -293,6 +323,7 @@ export function PurchasesSuppliersModule() {
       setPoModalOpen(false);
       setEditingPoId(null);
       setSourceReq(null);
+      setSelectedReqId('');
       setPoNotes('');
     } finally {
       setPoBusy(false);
@@ -363,48 +394,6 @@ export function PurchasesSuppliersModule() {
     }
   };
 
-  const openPaySupplierModal = (sup: Supplier) => {
-    setPayError(null);
-    setPayAmountKes(sup.payableBalanceKes);
-    setPayMethod('bank');
-    setPayReference('');
-    setPayNote('');
-    setPayTarget(sup);
-  };
-
-  const handlePaySupplierSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!payTarget || payBusy) return;
-    setPayError(null);
-    if (payAmountKes <= 0 || payAmountKes > payTarget.payableBalanceKes) {
-      setPayError(
-        `Amount must be between KSh 1 and ${formatKes(payTarget.payableBalanceKes)}.`
-      );
-      return;
-    }
-    if (payReference.trim().length < 2) {
-      setPayError('Enter bank EFT / M-Pesa / voucher reference code.');
-      return;
-    }
-    setPayBusy(true);
-    try {
-      const res = await paySupplierBalance({
-        supplierId: payTarget.id,
-        amountKes: payAmountKes,
-        method: payMethod,
-        referenceCode: payReference,
-        note: payNote || undefined,
-      });
-      if (!res.ok) {
-        setPayError(res.message);
-        return;
-      }
-      setPayTarget(null);
-    } finally {
-      setPayBusy(false);
-    }
-  };
-
   const handleGrnSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!grnPo || grnBusy) return;
@@ -431,15 +420,17 @@ export function PurchasesSuppliersModule() {
     }
   };
 
-  // Single source of truth for counts & lists (sorted newest action first, NEVER truncated)
+  // SINGLE SOURCE OF TRUTH SELECTORS (exact match with Daily Reminder & Role Dashboard)
   const sortedRequisitions = useMemo(() => {
     const rank = (r: StockRequisition) => {
-      if (r.status === 'pending') return 0;
-      if (r.status === 'draft' && r.rejectionReason?.trim()) return 1;
-      if (r.status === 'approved') return 2;
-      if (r.status === 'draft') return 3;
-      if (r.status === 'rejected') return 4;
-      return 5;
+      const wf = resolveRequisitionStatus(r);
+      if (wf === 'PENDING_PROCUREMENT') return 0;
+      if (wf === 'APPROVED_FOR_LPO') return 1;
+      if (wf === 'SENT_BACK_TO_STORE') return 2;
+      if (wf === 'DRAFT') return 3;
+      if (wf === 'LPO_CREATED') return 4;
+      if (wf === 'REJECTED') return 5;
+      return 6;
     };
     return [...stockRequisitions].sort((a, b) => {
       const diff = rank(a) - rank(b);
@@ -451,19 +442,27 @@ export function PurchasesSuppliersModule() {
   }, [stockRequisitions]);
 
   const pendingReqList = useMemo(
-    () => sortedRequisitions.filter((r) => r.status === 'pending'),
+    () => getRequisitionsWaitingProcurement(sortedRequisitions),
     [sortedRequisitions]
   );
   const approvedReqList = useMemo(
-    () => sortedRequisitions.filter((r) => r.status === 'approved'),
+    () => getRequisitionsApprovedForLpo(sortedRequisitions),
     [sortedRequisitions]
   );
   const readyDraftReqList = useMemo(
-    () => sortedRequisitions.filter((r) => r.status === 'approved' || r.status === 'draft'),
+    () =>
+      sortedRequisitions.filter((r) => {
+        const wf = resolveRequisitionStatus(r);
+        return wf === 'APPROVED_FOR_LPO' || wf === 'DRAFT' || wf === 'SENT_BACK_TO_STORE';
+      }),
     [sortedRequisitions]
   );
   const historyReqList = useMemo(
-    () => sortedRequisitions.filter((r) => r.status === 'completed' || r.status === 'rejected'),
+    () =>
+      sortedRequisitions.filter((r) => {
+        const wf = resolveRequisitionStatus(r);
+        return wf === 'LPO_CREATED' || wf === 'FULFILLED' || wf === 'REJECTED';
+      }),
     [sortedRequisitions]
   );
 
@@ -479,58 +478,104 @@ export function PurchasesSuppliersModule() {
 
   const sortedPurchaseOrders = useMemo(() => {
     const rank = (po: PurchaseOrder) => {
-      const isPending =
-        po.docStatus === 'pending' ||
-        (po.status === 'pending_finance_approval' && po.docStatus !== 'draft');
-      if (isPending) return 0;
-      if (po.docStatus === 'draft' && po.rejectionReason?.trim()) return 1;
-      if ((po.status === 'approved' || po.docStatus === 'approved') && !po.sentToSupplierAt && po.status !== 'received') return 2;
-      if (po.status === 'approved' || po.status === 'partially_received') return 3;
-      if (po.docStatus === 'draft') return 4;
-      if (po.status === 'rejected' || po.docStatus === 'rejected') return 5;
-      return 6;
+      const wf = resolveLpoStatus(po);
+      // Put items requiring THIS role's immediate action at the very top!
+      if (isFinance && (wf === 'PENDING_FINANCE_RELEASE' || wf === 'PENDING_FINANCE_APPROVAL')) return 0;
+      if (isManager && wf === 'PENDING_MANAGER_APPROVAL') return 0;
+      if (isDirector && wf === 'PENDING_DIRECTOR_APPROVAL') return 0;
+      if (isProcurement && (wf === 'SENT_BACK_TO_PROCUREMENT' || wf === 'READY_TO_SEND_SUPPLIER')) return 0;
+      if (wf === 'PENDING_FINANCE_RELEASE') return 1;
+      if (wf === 'PENDING_FINANCE_APPROVAL') return 2;
+      if (wf === 'PENDING_MANAGER_APPROVAL') return 3;
+      if (wf === 'PENDING_DIRECTOR_APPROVAL') return 4;
+      if (wf === 'SENT_BACK_TO_PROCUREMENT') return 5;
+      if (wf === 'READY_TO_SEND_SUPPLIER') return 6;
+      if (wf === 'SENT_TO_SUPPLIER' || wf === 'PARTIALLY_RECEIVED') return 7;
+      if (wf === 'GOODS_RECEIVED') return 8;
+      if (wf === 'DRAFT') return 9;
+      if (wf === 'REJECTED') return 10;
+      return 11;
     };
     return [...purchaseOrders].sort((a, b) => {
       const diff = rank(a) - rank(b);
       if (diff !== 0) return diff;
-      const ta = new Date(a.submittedAt ?? a.createdAt).getTime();
-      const tb = new Date(b.submittedAt ?? b.createdAt).getTime();
+      const ta = new Date(a.reviewedAt ?? a.submittedAt ?? a.createdAt).getTime();
+      const tb = new Date(b.reviewedAt ?? b.submittedAt ?? b.createdAt).getTime();
       return tb - ta;
     });
-  }, [purchaseOrders]);
+  }, [isDirector, isFinance, isManager, isProcurement, purchaseOrders]);
 
-  const pendingPoList = useMemo(
-    () =>
-      sortedPurchaseOrders.filter(
-        (po) => po.docStatus === 'pending' || (po.status === 'pending_finance_approval' && po.docStatus !== 'draft')
-      ),
+  const step4FinancePoList = useMemo(
+    () => getLposWaitingFinanceApproval(sortedPurchaseOrders),
     [sortedPurchaseOrders]
   );
+  const step5ManagerPoList = useMemo(
+    () => getLposWaitingManagerApproval(sortedPurchaseOrders),
+    [sortedPurchaseOrders]
+  );
+  const step6DirectorPoList = useMemo(
+    () => getLposWaitingDirectorApproval(sortedPurchaseOrders),
+    [sortedPurchaseOrders]
+  );
+  const step7ReleasePoList = useMemo(
+    () => getLposWaitingFinanceRelease(sortedPurchaseOrders),
+    [sortedPurchaseOrders]
+  );
+  const readyToSendPoList = useMemo(
+    () => getLposReadyToSendSupplier(sortedPurchaseOrders),
+    [sortedPurchaseOrders]
+  );
+  const sentBackPoList = useMemo(
+    () => getLposSentBackToProcurement(sortedPurchaseOrders),
+    [sortedPurchaseOrders]
+  );
+  const draftPoList = useMemo(
+    () => getLposDraft(sortedPurchaseOrders),
+    [sortedPurchaseOrders]
+  );
+  const receivablePoList = useMemo(
+    () => getLposReadyForStoreGrn(sortedPurchaseOrders),
+    [sortedPurchaseOrders]
+  );
+  const posWaitingInvoiceList = useMemo(
+    () => getLposReadyForInvoiceUpload(sortedPurchaseOrders, grns, supplierInvoices),
+    [grns, sortedPurchaseOrders, supplierInvoices]
+  );
+
   const waitingActionPoList = useMemo(
     () =>
-      sortedPurchaseOrders.filter(
-        (po) =>
-          po.docStatus === 'pending' ||
-          (po.status === 'pending_finance_approval' && po.docStatus !== 'draft') ||
-          (po.docStatus === 'draft' && Boolean(po.rejectionReason?.trim()))
-      ),
+      sortedPurchaseOrders.filter((po) => {
+        const wf = resolveLpoStatus(po);
+        return (
+          wf === 'PENDING_FINANCE_APPROVAL' ||
+          wf === 'PENDING_MANAGER_APPROVAL' ||
+          wf === 'PENDING_DIRECTOR_APPROVAL' ||
+          wf === 'PENDING_FINANCE_RELEASE' ||
+          wf === 'SENT_BACK_TO_PROCUREMENT'
+        );
+      }),
     [sortedPurchaseOrders]
   );
   const activeOpenPoList = useMemo(
     () =>
-      sortedPurchaseOrders.filter(
-        (po) =>
-          po.status === 'approved' ||
-          po.status === 'partially_received' ||
-          (po.docStatus === 'draft' && !po.rejectionReason?.trim())
-      ),
+      sortedPurchaseOrders.filter((po) => {
+        const wf = resolveLpoStatus(po);
+        return (
+          wf === 'READY_TO_SEND_SUPPLIER' ||
+          wf === 'SENT_TO_SUPPLIER' ||
+          wf === 'PARTIALLY_RECEIVED' ||
+          wf === 'GOODS_RECEIVED' ||
+          wf === 'DRAFT'
+        );
+      }),
     [sortedPurchaseOrders]
   );
   const historyPoList = useMemo(
     () =>
-      sortedPurchaseOrders.filter(
-        (po) => po.status === 'received' || po.status === 'rejected' || po.docStatus === 'rejected'
-      ),
+      sortedPurchaseOrders.filter((po) => {
+        const wf = resolveLpoStatus(po);
+        return wf === 'CLOSED_PAID' || wf === 'REJECTED';
+      }),
     [sortedPurchaseOrders]
   );
 
@@ -544,34 +589,14 @@ export function PurchasesSuppliersModule() {
     return sortedPurchaseOrders;
   }, [activeOpenPoList, activePoTab, historyPoList, sortedPurchaseOrders, waitingActionPoList]);
 
-  const approvedNotSentPoList = useMemo(
-    () =>
-      sortedPurchaseOrders.filter(
-        (po) =>
-          (po.status === 'approved' || po.docStatus === 'approved') &&
-          !po.sentToSupplierAt &&
-          po.status !== 'received'
-      ),
-    [sortedPurchaseOrders]
-  );
-  const posWaitingInvoiceList = useMemo(
-    () =>
-      sortedPurchaseOrders.filter(
-        (po) =>
-          (po.status === 'approved' || po.status === 'partially_received' || po.status === 'received') &&
-          Boolean(po.sentToSupplierAt) &&
-          !supplierInvoices.some((inv) => inv.poId === po.id && inv.status !== 'rejected')
-      ),
-    [sortedPurchaseOrders, supplierInvoices]
-  );
-
   const sortedInvoices = useMemo(() => {
     const rank = (inv: SupplierInvoice) => {
-      if (inv.status === 'pending') return 0;
-      if (inv.status === 'approved' && !inv.paidAt) return 1;
-      if (inv.status === 'draft' && inv.rejectionReason?.trim()) return 2;
-      if (inv.status === 'draft') return 3;
-      if (inv.status === 'rejected') return 4;
+      const wf = resolveInvoiceStatus(inv);
+      if (wf === 'PENDING_FINANCE_APPROVAL') return 0;
+      if (wf === 'APPROVED_FOR_PAYMENT') return 1;
+      if (wf === 'SENT_BACK_TO_PROCUREMENT') return 2;
+      if (wf === 'DRAFT') return 3;
+      if (wf === 'REJECTED') return 4;
       return 5;
     };
     return [...supplierInvoices].sort((a, b) => {
@@ -584,23 +609,27 @@ export function PurchasesSuppliersModule() {
   }, [supplierInvoices]);
 
   const pendingInvList = useMemo(
-    () => sortedInvoices.filter((i) => i.status === 'pending'),
+    () => getInvoicesWaitingFinanceApproval(sortedInvoices),
     [sortedInvoices]
   );
   const approvedUnpaidInvList = useMemo(
-    () => sortedInvoices.filter((i) => i.status === 'approved' && !i.paidAt),
+    () => getInvoicesReadyToPay(sortedInvoices),
     [sortedInvoices]
   );
   const waitingInvList = useMemo(
-    () => sortedInvoices.filter((i) => i.status === 'pending' || (i.status === 'approved' && !i.paidAt)),
-    [sortedInvoices]
+    () => [...pendingInvList, ...approvedUnpaidInvList],
+    [approvedUnpaidInvList, pendingInvList]
   );
   const draftInvList = useMemo(
-    () => sortedInvoices.filter((i) => i.status === 'draft'),
+    () => [...getInvoicesSentBackToProcurement(sortedInvoices), ...getInvoicesDraft(sortedInvoices)],
     [sortedInvoices]
   );
   const historyInvList = useMemo(
-    () => sortedInvoices.filter((i) => i.status === 'completed' || Boolean(i.paidAt) || i.status === 'rejected'),
+    () =>
+      sortedInvoices.filter((i) => {
+        const wf = resolveInvoiceStatus(i);
+        return wf === 'PAID' || wf === 'REJECTED';
+      }),
     [sortedInvoices]
   );
 
@@ -676,10 +705,11 @@ export function PurchasesSuppliersModule() {
       } else if (section === 'make_po' && canProcure) {
         const matchedReq = referenceId
           ? stockRequisitions.find((r) => r.id === referenceId)
-          : stockRequisitions.find((r) => r.status === 'approved');
+          : getRequisitionsApprovedForLpo(stockRequisitions)[0];
         setPoError(null);
         setEditingPoId(null);
         setSourceReq(matchedReq ?? null);
+        setSelectedReqId(matchedReq?.id ?? '');
         setSupplierId(suppliers[0]?.id ?? '');
         setDestinationBranchId(matchedReq?.targetBranchId ?? branches[0]?.id ?? '');
         setExpectedDate(new Date().toISOString().slice(0, 10));
@@ -729,8 +759,8 @@ export function PurchasesSuppliersModule() {
   const buyingFlowSteps: GuidedStepItem[] = [
     {
       stepNumber: 1,
-      title: 'Store request to buy',
-      description: 'Review Store requests and approve, send back, or reject.',
+      title: 'Store Request → Procurement',
+      description: 'Store requests stock; Procurement approves, sends back, or rejects (Steps 1–2).',
       status: pendingReqList.length > 0 ? 'current' : 'done',
       statusNote:
         pendingReqList.length > 0
@@ -751,40 +781,47 @@ export function PurchasesSuppliersModule() {
     },
     {
       stepNumber: 2,
-      title: 'Make supplier order',
-      description: 'Create a supplier order within available cash and send it to Finance.',
+      title: 'Procurement Makes LPO (Step 3)',
+      description: 'Turn an approved Store request into an LPO and send it to Finance.',
       status:
-        approvedReqList.length > 0
+        approvedReqList.length > 0 || sentBackPoList.length > 0 || draftPoList.length > 0
           ? 'current'
           : purchaseOrders.length > 0
             ? 'done'
             : 'next',
       statusNote:
-        approvedReqList.length > 0
-          ? `${approvedReqList.length} approved request ready`
-          : `${purchaseOrders.length} supplier order(s)`,
-      actionLabel: canProcure ? 'Make supplier order' : undefined,
-      onAction: canProcure ? () => openNewPoModal(approvedReqList[0]) : undefined,
+        sentBackPoList.length > 0
+          ? `${sentBackPoList.length} sent back to fix`
+          : approvedReqList.length > 0
+            ? `${approvedReqList.length} approved request ready`
+            : `${purchaseOrders.length} LPO(s)`,
+      actionLabel: isProcurement && approvedReqList.length > 0 ? 'Make supplier order' : undefined,
+      onAction:
+        isProcurement && approvedReqList.length > 0
+          ? () => openNewPoModal(approvedReqList[0])
+          : undefined,
     },
     {
       stepNumber: 3,
-      title: 'Finance approves order',
-      description: 'Finance (or CEO/Manager backup) checks cash and approves before sending.',
+      title: 'Finance Funds Check (Step 4)',
+      description: 'Finance checks available KSh cash in accounts. Blocked if cash is short.',
       status:
-        pendingPoList.length > 0
+        step4FinancePoList.length > 0
           ? 'current'
-          : purchaseOrders.some((p) => p.status === 'approved' || p.status === 'received')
+          : step5ManagerPoList.length > 0 ||
+              step6DirectorPoList.length > 0 ||
+              step7ReleasePoList.length > 0 ||
+              activeOpenPoList.length > 0
             ? 'done'
             : 'locked',
       statusNote:
-        pendingPoList.length > 0
-          ? `${pendingPoList.length} waiting on Finance (${formatWaitDuration(pendingPoList[0].submittedAt ?? pendingPoList[0].createdAt)})`
-          : 'Approved',
-      lockReason: 'Locked: Submit a supplier order in Step 2 first.',
-      actionLabel:
-        pendingPoList.length > 0 && canApproveLpoFinanceBackup ? 'Approve waiting order' : undefined,
+        step4FinancePoList.length > 0
+          ? `${step4FinancePoList.length} waiting on Finance (${formatWaitDuration(step4FinancePoList[0].submittedAt ?? step4FinancePoList[0].createdAt)})`
+          : 'Funds checked',
+      lockReason: 'Locked: Submit an LPO from an approved Store request first.',
+      actionLabel: step4FinancePoList.length > 0 && isFinance ? 'Check funds & approve' : undefined,
       onAction:
-        pendingPoList.length > 0 && canApproveLpoFinanceBackup
+        step4FinancePoList.length > 0 && isFinance
           ? () => {
               setPoTabOverride('waiting');
               window.setTimeout(() => {
@@ -797,49 +834,107 @@ export function PurchasesSuppliersModule() {
     },
     {
       stepNumber: 4,
-      title: 'Send order to supplier',
-      description: 'Print and send the approved order to the supplier (WhatsApp, Email, or Paper).',
+      title: 'Manager & Director Approve (Steps 5–6)',
+      description: 'Manager signs Step 5 first, then Director signs Step 6. No skipping.',
       status:
-        approvedNotSentPoList.length > 0
+        step5ManagerPoList.length > 0 || step6DirectorPoList.length > 0
           ? 'current'
-          : purchaseOrders.some((p) => Boolean(p.sentToSupplierAt))
+          : step7ReleasePoList.length > 0 || readyToSendPoList.length > 0 || receivablePoList.length > 0
             ? 'done'
             : 'locked',
       statusNote:
-        approvedNotSentPoList.length > 0
-          ? `${approvedNotSentPoList.length} approved order ready to send`
-          : undefined,
-      lockReason: 'Locked: Finance must approve the order in Step 3 before printing or sending.',
+        step5ManagerPoList.length > 0 && step6DirectorPoList.length > 0
+          ? `${step5ManagerPoList.length} Manager · ${step6DirectorPoList.length} Director`
+          : step5ManagerPoList.length > 0
+            ? `${step5ManagerPoList.length} waiting on Manager`
+            : step6DirectorPoList.length > 0
+              ? `${step6DirectorPoList.length} waiting on Director`
+              : 'Manager & Director signed',
+      lockReason: 'Locked: Finance must confirm funds in Step 4 first.',
       actionLabel:
-        approvedNotSentPoList.length > 0 && canProcure ? 'Send to supplier' : undefined,
+        (isManager && step5ManagerPoList.length > 0) || (isDirector && step6DirectorPoList.length > 0)
+          ? isManager
+            ? 'Manager review'
+            : 'Director sign-off'
+          : undefined,
       onAction:
-        approvedNotSentPoList.length > 0 && canProcure
+        (isManager && step5ManagerPoList.length > 0) || (isDirector && step6DirectorPoList.length > 0)
           ? () => {
-              setSendError(null);
-              setSendChannel('WhatsApp');
-              setSendPoTarget(approvedNotSentPoList[0]);
+              setPoTabOverride('waiting');
+              window.setTimeout(() => {
+                document
+                  .getElementById('proc-orders-section')
+                  ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              }, 30);
             }
           : undefined,
     },
     {
       stepNumber: 5,
-      title: 'Upload supplier bill',
-      description: 'Store receives the meat and Procurement uploads the supplier bill for payment.',
+      title: 'Finance Releases → Send (Steps 7–8a)',
+      description: 'After Director approves, Finance releases LPO back to Procurement to print & send.',
       status:
-        posWaitingInvoiceList.length > 0
+        step7ReleasePoList.length > 0 || readyToSendPoList.length > 0
           ? 'current'
-          : supplierInvoices.length > 0
+          : purchaseOrders.some((p) => Boolean(p.sentToSupplierAt))
             ? 'done'
             : 'locked',
       statusNote:
-        posWaitingInvoiceList.length > 0
-          ? `${posWaitingInvoiceList.length} order ready for supplier bill`
-          : undefined,
-      lockReason: 'Locked: Order must be approved and sent to supplier first.',
+        step7ReleasePoList.length > 0
+          ? `${step7ReleasePoList.length} waiting Finance release`
+          : readyToSendPoList.length > 0
+            ? `${readyToSendPoList.length} released — ready to send`
+            : undefined,
+      lockReason: 'Locked: Director approval and Finance release must complete first.',
       actionLabel:
-        posWaitingInvoiceList.length > 0 && canProcure ? 'Upload supplier bill' : undefined,
+        isFinance && step7ReleasePoList.length > 0
+          ? 'Release to Procurement'
+          : isProcurement && readyToSendPoList.length > 0
+            ? 'Send to supplier'
+            : undefined,
       onAction:
-        posWaitingInvoiceList.length > 0 && canProcure
+        isFinance && step7ReleasePoList.length > 0
+          ? () => {
+              setPoTabOverride('waiting');
+              window.setTimeout(() => {
+                document
+                  .getElementById('proc-orders-section')
+                  ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              }, 30);
+            }
+          : isProcurement && readyToSendPoList.length > 0
+            ? () => {
+                setSendError(null);
+                setSendChannel('WhatsApp');
+                setSendPoTarget(readyToSendPoList[0]);
+              }
+            : undefined,
+    },
+    {
+      stepNumber: 6,
+      title: 'Store GRN → Bill → Pay (Step 8b–e)',
+      description: 'Store receives meat (GRN), Procurement uploads bill, Finance approves & pays.',
+      status:
+        posWaitingInvoiceList.length > 0 || waitingInvList.length > 0
+          ? 'current'
+          : supplierInvoices.some((i) => resolveInvoiceStatus(i) === 'PAID')
+            ? 'done'
+            : 'locked',
+      statusNote:
+        waitingInvList.length > 0
+          ? `${pendingInvList.length} bill to approve · ${approvedUnpaidInvList.length} ready to pay`
+          : posWaitingInvoiceList.length > 0
+            ? `${posWaitingInvoiceList.length} received order ready for bill`
+            : undefined,
+      lockReason: 'Locked: Store must receive the meat (GRN) before bill upload and payment.',
+      actionLabel:
+        isProcurement && posWaitingInvoiceList.length > 0
+          ? 'Upload supplier bill'
+          : isFinance && waitingInvList.length > 0
+            ? 'Review & pay bills'
+            : undefined,
+      onAction:
+        isProcurement && posWaitingInvoiceList.length > 0
           ? () => {
               const target = posWaitingInvoiceList[0];
               setInvError(null);
@@ -851,51 +946,25 @@ export function PurchasesSuppliersModule() {
               setInvFileMeta(null);
               setInvoicePoTarget(target);
             }
-          : undefined,
-    },
-    {
-      stepNumber: 6,
-      title: 'Finance approves payment',
-      description: 'Finance approves the supplier bill and pays from the chosen bank/M-Pesa/cash account.',
-      status:
-        pendingInvList.length > 0 || approvedUnpaidInvList.length > 0
-          ? 'current'
-          : supplierInvoices.some((i) => Boolean(i.paidAt))
-            ? 'done'
-            : 'locked',
-      statusNote:
-        pendingInvList.length > 0
-          ? `${pendingInvList.length} bill waiting approval (${formatWaitDuration(pendingInvList[0].submittedAt ?? pendingInvList[0].createdAt)})`
-          : approvedUnpaidInvList.length > 0
-            ? `${approvedUnpaidInvList.length} approved bill ready to pay`
+          : isFinance && waitingInvList.length > 0
+            ? () => {
+                setInvTabOverride('waiting');
+                window.setTimeout(() => {
+                  document
+                    .getElementById('proc-invoices-section')
+                    ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }, 30);
+              }
             : undefined,
-      lockReason: 'Locked: Upload and submit the supplier bill in Step 5 first.',
-      actionLabel:
-        (pendingInvList.length > 0 || approvedUnpaidInvList.length > 0) &&
-        canApproveLpoFinanceBackup
-          ? 'Review & pay bills'
-          : undefined,
-      onAction:
-        (pendingInvList.length > 0 || approvedUnpaidInvList.length > 0) &&
-        canApproveLpoFinanceBackup
-          ? () => {
-              setInvTabOverride('waiting');
-              window.setTimeout(() => {
-                document
-                  .getElementById('proc-invoices-section')
-                  ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-              }, 30);
-            }
-          : undefined,
     },
   ];
 
   return (
     <div className="space-y-6">
-      {/* Guided 6-Step Buying & Restocking Flow */}
+      {/* Guided Strict 8-Step Buying & Approval Flow */}
       <StepFlowBar
-        heading="Buying Meat Step by Step (Steps 1 to 6)"
-        subheading="Nothing moves to a supplier or gets paid without Finance approval (Backup: CEO / Manager)."
+        heading="Strict Stock Purchasing Flow (Store → Proc → Finance → Manager → Director → Finance Release → Supplier)"
+        subheading="No skipping steps: every role signs its own step in exact order. Director approval & Finance release are required before printing or sending."
         steps={buyingFlowSteps}
       />
       {/* Available Cash in Accounts Strip (Procurement, Finance, CEO & Manager; hidden for Store) */}
@@ -998,20 +1067,15 @@ export function PurchasesSuppliersModule() {
                 </span>
               </div>
               {roleMeta.canEditFinance && (
-                <button
-                  type="button"
-                  disabled={sup.payableBalanceKes <= 0}
-                  onClick={() => openPaySupplierModal(sup)}
-                  className="px-3 py-1.5 rounded-xl border text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                <span
+                  className="text-[11px] font-semibold px-2.5 py-1 rounded-full border"
                   style={{
-                    borderColor: 'var(--vb-line-gold)',
-                    backgroundColor: 'var(--vb-gold-soft)',
-                    color: 'var(--vb-gold-bright)',
+                    borderColor: 'var(--vb-line)',
+                    color: 'var(--vb-text-muted)',
                   }}
                 >
-                  <Wallet className="w-3.5 h-3.5" />
-                  Settle
-                </button>
+                  Pay via Supplier Bills below
+                </span>
               )}
             </div>
           </div>
@@ -1098,10 +1162,19 @@ export function PurchasesSuppliersModule() {
           ) : (
             <div className="space-y-2.5">
               {visibleRequisitions.map((req) => {
-                const isSentBack = req.status === 'draft' && Boolean(req.rejectionReason?.trim());
+                const reqWf = resolveRequisitionStatus(req);
+                const isSentBack = reqWf === 'SENT_BACK_TO_STORE';
+                const isPending = reqWf === 'PENDING_PROCUREMENT';
+                const isApprovedForLpo = reqWf === 'APPROVED_FOR_LPO';
                 const meta = isSentBack
                   ? { label: 'Sent Back to Store', tone: 'warning' as const }
-                  : DOC_STATUS_META[req.status];
+                  : isPending
+                    ? { label: 'Waiting Procurement', tone: 'warning' as const }
+                    : isApprovedForLpo
+                      ? { label: REQ_PLAIN_LABELS[reqWf], tone: 'success' as const }
+                      : reqWf === 'REJECTED'
+                        ? { label: 'Rejected & Closed', tone: 'danger' as const }
+                        : DOC_STATUS_META[req.status];
                 const isHighlighted = highlightedId === req.id;
                 return (
                   <div
@@ -1111,7 +1184,7 @@ export function PurchasesSuppliersModule() {
                     style={{
                       borderColor: isHighlighted
                         ? 'var(--vb-accent)'
-                        : req.status === 'pending'
+                        : isPending
                           ? 'var(--vb-line-gold)'
                           : 'var(--vb-line)',
                       boxShadow: isHighlighted ? '0 0 0 3px var(--vb-accent-soft)' : undefined,
@@ -1121,7 +1194,7 @@ export function PurchasesSuppliersModule() {
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-mono font-bold">{req.reqNumber}</span>
                       <StatusPill label={meta.label} tone={meta.tone} />
-                      {req.status === 'pending' && (
+                      {isPending && (
                         <span
                           className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold border"
                           style={{
@@ -1142,7 +1215,7 @@ export function PurchasesSuppliersModule() {
                         .map((i) => `${getProduct(i.productId)?.name ?? i.productId} (${formatKg(i.requestedKg)})`)
                         .join(', ')}
                     </p>
-                    {(req.status === 'rejected' || isSentBack) && req.rejectionReason && (
+                    {(reqWf === 'REJECTED' || isSentBack) && req.rejectionReason && (
                       <p className="text-xs font-semibold" style={{ color: 'var(--vb-danger)' }}>
                         Reason: {req.rejectionReason}
                       </p>
@@ -1157,18 +1230,17 @@ export function PurchasesSuppliersModule() {
                       <Printer className="w-3.5 h-3.5" />
                       Print slip
                     </button>
-                    {req.status === 'approved' && canProcure && (
+                    {isApprovedForLpo && isProcurement && (
                       <button
                         type="button"
                         onClick={() => openNewPoModal(req)}
                         className="px-3.5 py-2 text-xs font-bold vb-btn-primary inline-flex items-center gap-1 cursor-pointer"
                       >
                         <Plus className="w-3.5 h-3.5" />
-                        Make supplier order
+                        Make LPO (Step 3)
                       </button>
                     )}
-                    {req.status === 'pending' &&
-                      (roleMeta.canEditPurchases || role === 'admin' || role === 'ops') && (
+                    {isPending && isProcurement && (
                         <>
                           <button
                             type="button"
@@ -1240,17 +1312,17 @@ export function PurchasesSuppliersModule() {
       <div id="proc-orders-section" className="vb-card rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
         <div>
           <h3 className="font-display text-lg font-extrabold">
-            Steps 2–4: Supplier Orders (Official print: LPO)
+            Steps 3–8: Supplier Orders (Official print: LPO)
           </h3>
           <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
-            Finance (or CEO / Manager backup) must approve every order before printing or sending to a supplier.
+            Exact order: Finance funds check (Step 4) → Manager (Step 5) → Director (Step 6) → Finance Release (Step 7) → Print &amp; Send.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
-            disabled={!canProcure}
+            disabled={!canOnboardSupplier}
             onClick={() => {
               setSupError(null);
               setSupplierModalOpen(true);
@@ -1268,8 +1340,15 @@ export function PurchasesSuppliersModule() {
 
           <button
             type="button"
-            disabled={!canProcure}
-            onClick={() => openNewPoModal()}
+            disabled={!isProcurement || approvedReqList.length === 0}
+            title={
+              !isProcurement
+                ? 'Only Procurement can create LPOs (Step 3)'
+                : approvedReqList.length === 0
+                  ? 'Approve a Store Request in Step 2 first before creating an LPO'
+                  : 'Create LPO from an approved Store Request'
+            }
+            onClick={() => openNewPoModal(approvedReqList[0])}
             className="px-5 py-2.5 text-sm font-bold vb-btn-primary inline-flex items-center gap-2 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
           >
             <Plus className="w-4 h-4" />
@@ -1340,42 +1419,56 @@ export function PurchasesSuppliersModule() {
         visiblePurchaseOrders.map((po) => {
           const sup = getSupplier(po.supplierId);
           const branch = getBranch(po.destinationBranchId);
+          const wf = resolveLpoStatus(po);
+          const printableNow = isLpoPrintable(po);
+          const invoiceableNow = canLpoUploadInvoice(po, grns);
           const deliveryMeta = PO_STATUS_META[po.status];
-          const docKey: DocumentStatus =
-            po.docStatus ??
-            (po.status === 'rejected'
-              ? 'rejected'
-              : po.status === 'pending_finance_approval'
-                ? 'pending'
-                : po.status === 'received'
-                  ? 'completed'
-                  : 'approved');
-          const docMeta = DOC_STATUS_META[docKey];
-          const isPoApproved =
-            (docKey === 'approved' || docKey === 'completed') &&
-            po.status !== 'pending_finance_approval' &&
-            po.status !== 'rejected';
           const linkedReq = po.requisitionId
             ? stockRequisitions.find((r) => r.id === po.requisitionId)
             : undefined;
           const poInvoices = supplierInvoices.filter((inv) => inv.poId === po.id);
-          const paymentStatusLabel = poInvoices.some((i) => i.status === 'completed' || Boolean(i.paidAt))
-            ? { label: 'Paid', tone: 'success' as const }
-            : poInvoices.some((i) => i.status === 'approved')
-              ? { label: 'Payment Approved', tone: 'success' as const }
-              : poInvoices.some((i) => i.status === 'pending')
-                ? { label: 'Invoice Pending Approval', tone: 'warning' as const }
-                : poInvoices.some((i) => i.status === 'rejected')
-                  ? { label: 'Invoice Rejected', tone: 'danger' as const }
-                  : { label: 'Uninvoiced', tone: 'neutral' as const };
+          const paymentStatusLabel =
+            wf === 'CLOSED_PAID' || poInvoices.some((i) => resolveInvoiceStatus(i) === 'PAID')
+              ? { label: 'Paid', tone: 'success' as const }
+              : poInvoices.some((i) => resolveInvoiceStatus(i) === 'APPROVED_FOR_PAYMENT')
+                ? { label: 'Payment Approved', tone: 'success' as const }
+                : poInvoices.some((i) => resolveInvoiceStatus(i) === 'PENDING_FINANCE_APPROVAL')
+                  ? { label: 'Bill Waiting Finance', tone: 'warning' as const }
+                  : poInvoices.some((i) => resolveInvoiceStatus(i) === 'SENT_BACK_TO_PROCUREMENT')
+                    ? { label: 'Bill Sent Back', tone: 'warning' as const }
+                    : { label: 'Uninvoiced', tone: 'neutral' as const };
+
+          const fundsCheck =
+            wf === 'PENDING_FINANCE_APPROVAL'
+              ? computeAvailableCashForLpo(cashSummary, purchaseOrders, supplierInvoices, po)
+              : null;
+
+          const isMyApprovalTurn =
+            (wf === 'PENDING_FINANCE_APPROVAL' && isFinance) ||
+            (wf === 'PENDING_MANAGER_APPROVAL' && isManager) ||
+            (wf === 'PENDING_DIRECTOR_APPROVAL' && isDirector);
+
+          const isMyReleaseTurn = wf === 'PENDING_FINANCE_RELEASE' && isFinance;
+
+          const wfTone =
+            wf === 'REJECTED'
+              ? ('danger' as const)
+              : wf === 'CLOSED_PAID' || wf === 'GOODS_RECEIVED' || wf === 'READY_TO_SEND_SUPPLIER'
+                ? ('success' as const)
+                : wf === 'SENT_TO_SUPPLIER' || wf === 'PARTIALLY_RECEIVED'
+                  ? ('info' as const)
+                  : ('warning' as const);
 
           return (
             <div
               key={po.id}
               id={`po-card-${po.id}`}
-              className="vb-card rounded-2xl p-5 space-y-3 transition-all"
+              className="vb-card rounded-2xl p-5 space-y-3.5 transition-all"
               style={{
-                borderColor: highlightedId === po.id ? 'var(--vb-accent)' : undefined,
+                borderColor:
+                  highlightedId === po.id || isMyApprovalTurn || isMyReleaseTurn
+                    ? 'var(--vb-accent)'
+                    : undefined,
                 boxShadow: highlightedId === po.id ? '0 0 0 3px var(--vb-accent-soft)' : undefined,
               }}
             >
@@ -1383,11 +1476,11 @@ export function PurchasesSuppliersModule() {
                 <div className="space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-display text-lg font-bold">{po.poNumber}</span>
-                    <StatusPill label={`Doc: ${docMeta.label}`} tone={docMeta.tone} />
-                    {isPoApproved && (
+                    <StatusPill label={LPO_PLAIN_LABELS[wf]} tone={wfTone} />
+                    {printableNow && (
                       <StatusPill label={`Delivery: ${deliveryMeta.label}`} tone={deliveryMeta.tone} />
                     )}
-                    {role !== 'store' && (
+                    {!isStore && (
                       <StatusPill label={`Pay: ${paymentStatusLabel.label}`} tone={paymentStatusLabel.tone} />
                     )}
                     {po.sentToSupplierAt && (
@@ -1403,67 +1496,12 @@ export function PurchasesSuppliersModule() {
                   </p>
                   <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
                     Raised by {po.createdBy} ({formatNairobiTime(po.createdAt)}) · Expected {po.expectedDate}
-                    {po.reviewedByName
-                      ? ` · Reviewed by ${po.reviewedByName}`
-                      : po.approvedBy
-                        ? ` · ${po.approvedBy}`
-                        : ''}
                   </p>
-                  {docKey === 'pending' && (
-                    <div
-                      className="mt-1.5 p-2.5 rounded-xl border text-xs font-semibold flex items-center gap-2"
-                      style={{
-                        backgroundColor: 'var(--vb-warning-soft)',
-                        borderColor: 'rgba(154, 91, 0, 0.3)',
-                        color: 'var(--vb-warning)',
-                      }}
-                    >
-                      <Clock className="w-4 h-4 shrink-0" />
-                      <span>
-                        Sent to Finance. Please wait. You will be told when it is approved. (Waited{' '}
-                        {formatWaitDuration(po.submittedAt ?? po.createdAt)})
-                      </span>
-                    </div>
-                  )}
-                  {isPoApproved && !po.sentToSupplierAt && (
-                    <div
-                      className="mt-1.5 p-2.5 rounded-xl border text-xs font-semibold flex items-center gap-2"
-                      style={{
-                        backgroundColor: 'var(--vb-success-soft)',
-                        borderColor: 'rgba(20, 122, 80, 0.3)',
-                        color: 'var(--vb-success)',
-                      }}
-                    >
-                      <CheckCircle2 className="w-4 h-4 shrink-0" />
-                      <span>
-                        Approved! Next step: Print the order and tap &ldquo;Send to Supplier&rdquo;.
-                      </span>
-                    </div>
-                  )}
-                  {(docKey === 'rejected' || (docKey === 'draft' && Boolean(po.rejectionReason))) &&
-                    po.rejectionReason && (
-                      <div
-                        className="mt-1.5 p-2.5 rounded-xl border text-xs font-semibold"
-                        style={{
-                          backgroundColor:
-                            docKey === 'rejected'
-                              ? 'var(--vb-danger-soft)'
-                              : 'var(--vb-warning-soft)',
-                          borderColor:
-                            docKey === 'rejected' ? 'var(--vb-danger)' : 'var(--vb-warning)',
-                          color: docKey === 'rejected' ? 'var(--vb-danger)' : 'var(--vb-warning)',
-                        }}
-                      >
-                        {docKey === 'rejected' ? 'Not approved' : 'Sent back to fix'} by{' '}
-                        {po.reviewedByName ?? 'Finance'}: {po.rejectionReason}. Tap{' '}
-                        <strong>Edit &amp; Resubmit</strong> below to fix and send again.
-                      </div>
-                    )}
                 </div>
 
                 <div className="text-left md:text-right">
                   <p className="font-display text-2xl font-bold tabular-nums" style={{ color: 'var(--vb-gold)' }}>
-                    {role === 'store' ? `${po.items.length} line(s)` : formatKes(po.totalKes)}
+                    {isStore ? `${po.items.length} line(s)` : formatKes(po.totalKes)}
                   </p>
                   <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
                     {po.items
@@ -1477,6 +1515,131 @@ export function PurchasesSuppliersModule() {
                 </div>
               </div>
 
+              {/* OPT-1 + OPT-4: 8-Step Visual Progress Tracker + Approver Comments & Stamps Timeline */}
+              <PurchasingProgressTracker po={po} linkedReq={linkedReq} poInvoices={poInvoices} />
+
+              {/* Live Ksh Funds Check Banner at Step 4 (Finance Approval) */}
+              {fundsCheck && !isStore && (
+                <div
+                  className="p-3 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2"
+                  style={{
+                    backgroundColor: fundsCheck.sufficient
+                      ? 'var(--vb-success-soft)'
+                      : 'var(--vb-danger-soft)',
+                    borderColor: fundsCheck.sufficient
+                      ? 'rgba(20, 122, 80, 0.35)'
+                      : 'var(--vb-danger)',
+                    color: fundsCheck.sufficient ? 'var(--vb-success)' : 'var(--vb-danger)',
+                  }}
+                >
+                  <div className="space-y-0.5">
+                    <p className="font-extrabold">
+                      {fundsCheck.sufficient
+                        ? 'Step 4 Funds Check: ENOUGH MONEY IN ACCOUNTS'
+                        : !fundsCheck.hasCashAccountsConfigured
+                          ? 'Step 4 Funds Check BLOCKED: No Active Cash Accounts Configured'
+                          : `Step 4 Funds Check BLOCKED: Short by ${formatKes(fundsCheck.shortfallKes)}`}
+                    </p>
+                    <p style={{ color: 'var(--vb-text)' }}>
+                      Available for this LPO: <strong>{formatKes(fundsCheck.availableForThisLpoKes)}</strong>{' '}
+                      (Total Cash {formatKes(fundsCheck.totalCashKes)} − Other Open LPOs{' '}
+                      {formatKes(fundsCheck.committedOtherPosKes)}) vs. LPO Total{' '}
+                      <strong>{formatKes(fundsCheck.lpoTotalKes)}</strong>
+                      {!fundsCheck.sufficient
+                        ? ' — Finance cannot approve until accounts are topped up or Procurement reduces quantities via "Send back".'
+                        : ''}
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {/* Clear Waiting / Action Banner */}
+              {(wf === 'PENDING_FINANCE_APPROVAL' ||
+                wf === 'PENDING_MANAGER_APPROVAL' ||
+                wf === 'PENDING_DIRECTOR_APPROVAL' ||
+                wf === 'PENDING_FINANCE_RELEASE') &&
+                !isMyApprovalTurn &&
+                !isMyReleaseTurn && (
+                  <div
+                    className="p-2.5 rounded-xl border text-xs font-semibold flex items-center gap-2"
+                    style={{
+                      backgroundColor: 'var(--vb-warning-soft)',
+                      borderColor: 'rgba(154, 91, 0, 0.3)',
+                      color: 'var(--vb-warning)',
+                    }}
+                  >
+                    <Clock className="w-4 h-4 shrink-0" />
+                    <span>
+                      {LPO_PLAIN_LABELS[wf]}. Please wait — no one can skip this step. (Waited{' '}
+                      {formatWaitDuration(po.reviewedAt ?? po.submittedAt ?? po.createdAt)})
+                    </span>
+                  </div>
+                )}
+
+              {wf === 'READY_TO_SEND_SUPPLIER' && (
+                <div
+                  className="p-2.5 rounded-xl border text-xs font-semibold flex items-center gap-2"
+                  style={{
+                    backgroundColor: 'var(--vb-success-soft)',
+                    borderColor: 'rgba(20, 122, 80, 0.3)',
+                    color: 'var(--vb-success)',
+                  }}
+                >
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>
+                    Finance, Manager, and Director all approved &amp; Finance released this LPO! Next step: Print the signed LPO and tap &ldquo;Send to Supplier&rdquo;.
+                  </span>
+                </div>
+              )}
+
+              {wf === 'SENT_BACK_TO_PROCUREMENT' && po.rejectionReason && (
+                <div
+                  className="p-2.5 rounded-xl border text-xs font-semibold"
+                  style={{
+                    backgroundColor: 'var(--vb-warning-soft)',
+                    borderColor: 'var(--vb-warning)',
+                    color: 'var(--vb-warning)',
+                  }}
+                >
+                  Sent back to fix by {po.sentBackByName ?? po.reviewedByName ?? rolePlainLabel(po.sentBackByRole)}:{' '}
+                  &ldquo;{po.rejectionReason}&rdquo;. All prior stamps were cleared — tap{' '}
+                  <strong>Edit &amp; Resubmit</strong> to fix and restart from Finance (Step 4).
+                </div>
+              )}
+
+              {wf === 'REJECTED' && po.rejectionReason && (
+                <div
+                  className="p-2.5 rounded-xl border text-xs font-semibold"
+                  style={{
+                    backgroundColor: 'var(--vb-danger-soft)',
+                    borderColor: 'var(--vb-danger)',
+                    color: 'var(--vb-danger)',
+                  }}
+                >
+                  Rejected &amp; Permanently Closed by {po.rejectedByName ?? po.reviewedByName ?? rolePlainLabel(po.rejectedByRole)}:{' '}
+                  &ldquo;{po.rejectionReason}&rdquo;. Rejected LPOs cannot be reopened — make a fresh LPO from the reopened Store Request if still needed.
+                </div>
+              )}
+
+              {/* Optional Approver Note Input (OPT-4) when it's YOUR turn */}
+              {(isMyApprovalTurn || isMyReleaseTurn) && (
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                  <input
+                    type="text"
+                    value={poCommentById[po.id] ?? ''}
+                    onChange={(e) =>
+                      setPoCommentById((prev) => ({ ...prev, [po.id]: e.target.value }))
+                    }
+                    placeholder={
+                      isMyReleaseTurn
+                        ? 'Optional Finance release note (printed on audit trail)...'
+                        : 'Optional approval note (printed on LPO stamp & audit trail)...'
+                    }
+                    className="vb-input flex-1 px-3 py-1.5 text-xs"
+                  />
+                </div>
+              )}
+
               <div
                 className="pt-3 border-t flex flex-wrap items-center justify-between gap-2"
                 style={{ borderColor: 'var(--vb-line)' }}
@@ -1486,8 +1649,8 @@ export function PurchasesSuppliersModule() {
                 </span>
 
                 <div className="flex flex-wrap gap-2">
-                  {/* Edit / Resubmit when Draft or Rejected */}
-                  {(docKey === 'draft' || docKey === 'rejected') && canProcure && (
+                  {/* Edit / Resubmit ONLY when DRAFT or SENT_BACK_TO_PROCUREMENT (NEVER REJECTED!) */}
+                  {(wf === 'DRAFT' || wf === 'SENT_BACK_TO_PROCUREMENT') && isProcurement && (
                     <>
                       <button
                         type="button"
@@ -1501,134 +1664,68 @@ export function PurchasesSuppliersModule() {
                         <Edit3 className="w-3.5 h-3.5" />
                         Edit &amp; Resubmit
                       </button>
-                      {docKey === 'draft' && (
-                        <button
-                          type="button"
-                          disabled={poActionBusyId === po.id}
-                          onClick={async () => {
-                            setPoActionBusyId(po.id);
-                            try {
-                              await submitPurchaseOrder({ poId: po.id });
-                            } finally {
-                              setPoActionBusyId(null);
-                            }
-                          }}
-                          className="px-3 py-1.5 text-xs vb-btn-primary inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                        >
-                          <Send className="w-3.5 h-3.5" />
-                          Submit to Finance
-                        </button>
-                      )}
-                    </>
-                  )}
-
-                  {/* Print PO — Locked until Finance / Backup Approved */}
-                  <button
-                    type="button"
-                    disabled={!isPoApproved || poActionBusyId === po.id}
-                    title={
-                      isPoApproved
-                        ? 'Print approved LPO'
-                        : 'Locked until approved by Finance & Accounts (or CEO / Manager backup)'
-                    }
-                    onClick={async () => {
-                      setPoActionBusyId(po.id);
-                      try {
-                        const res = await printApprovedPurchaseOrder(po.id);
-                        if (res.ok) {
-                          openDocument({ kind: 'purchase_order', poId: po.id });
-                        } else {
-                          pushToast({
-                            tone: 'warning',
-                            title: 'LPO Print Locked',
-                            description: res.message,
-                          });
-                        }
-                      } finally {
-                        setPoActionBusyId(null);
-                      }
-                    }}
-                    className="px-3 py-1.5 rounded-lg text-xs font-semibold border inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-                    style={{
-                      borderColor: isPoApproved ? 'var(--vb-line-gold)' : 'var(--vb-line)',
-                      backgroundColor: isPoApproved ? 'var(--vb-gold-soft)' : 'transparent',
-                      color: isPoApproved ? 'var(--vb-gold-bright)' : 'var(--vb-text-soft)',
-                    }}
-                  >
-                    {isPoApproved ? <FileText className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
-                    {isPoApproved ? 'Print LPO' : 'Print Locked'}
-                  </button>
-
-                  {/* Send to Supplier — Only after Approval */}
-                  {canProcure && (
-                    <button
-                      type="button"
-                      disabled={!isPoApproved}
-                      title={isPoApproved ? 'Dispatch LPO to supplier' : 'Approve LPO before sending'}
-                      onClick={() => {
-                        setSendError(null);
-                        setSendChannel('WhatsApp');
-                        setSendPoTarget(po);
-                      }}
-                      className="px-3 py-1.5 rounded-lg text-xs font-semibold border inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                      style={{
-                        borderColor: 'var(--vb-line)',
-                        color: 'var(--vb-text)',
-                      }}
-                    >
-                      <Send className="w-3.5 h-3.5" />
-                      {po.sentToSupplierAt ? 'Resend to Supplier' : 'Send to Supplier'}
-                    </button>
-                  )}
-
-                  {/* Upload Supplier Invoice — Only after Approval, independent of delivery */}
-                  {canProcure && isPoApproved && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setInvError(null);
-                        setInvRef('');
-                        setInvAmountKes(po.totalKes);
-                        setInvDate(new Date().toISOString().slice(0, 10));
-                        setInvDueDate('');
-                        setInvNotes('');
-                        setInvFileMeta(null);
-                        setInvoicePoTarget(po);
-                      }}
-                      className="px-3 py-1.5 rounded-lg text-xs font-semibold border inline-flex items-center gap-1.5 cursor-pointer"
-                      style={{
-                        borderColor: 'var(--vb-line-gold)',
-                        color: 'var(--vb-gold)',
-                      }}
-                    >
-                      <Upload className="w-3.5 h-3.5" />
-                      Upload Invoice
-                    </button>
-                  )}
-
-                  {/* Finance & Backup (CEO/Manager) Approval Controls */}
-                  {docKey === 'pending' && canApproveLpoFinanceBackup && (
-                    <>
                       <button
                         type="button"
                         disabled={poActionBusyId === po.id}
                         onClick={async () => {
                           setPoActionBusyId(po.id);
                           try {
-                            await decidePurchaseOrder(po.id, 'APPROVED');
+                            await submitPurchaseOrder({ poId: po.id });
                           } finally {
                             setPoActionBusyId(null);
                           }
                         }}
-                        className="px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        className="px-3 py-1.5 text-xs vb-btn-primary inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        Submit to Finance
+                      </button>
+                    </>
+                  )}
+
+                  {/* Step 4 (Finance), Step 5 (Manager), Step 6 (Director) Strict Role Controls */}
+                  {isMyApprovalTurn && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={
+                          poActionBusyId === po.id ||
+                          (wf === 'PENDING_FINANCE_APPROVAL' && Boolean(fundsCheck && !fundsCheck.sufficient))
+                        }
+                        title={
+                          wf === 'PENDING_FINANCE_APPROVAL' && fundsCheck && !fundsCheck.sufficient
+                            ? `Blocked: Available money (${formatKes(fundsCheck.availableForThisLpoKes)}) is below LPO total (${formatKes(po.totalKes)})`
+                            : 'Approve and send to next step'
+                        }
+                        onClick={async () => {
+                          setPoActionBusyId(po.id);
+                          try {
+                            const res = await decidePurchaseOrder(
+                              po.id,
+                              'APPROVED',
+                              undefined,
+                              poCommentById[po.id]
+                            );
+                            if (res.ok) {
+                              setPoCommentById((prev) => ({ ...prev, [po.id]: '' }));
+                            }
+                          } finally {
+                            setPoActionBusyId(null);
+                          }
+                        }}
+                        className="px-3.5 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                         style={{
                           backgroundColor: 'var(--vb-success-soft)',
                           color: 'var(--vb-success)',
-                          border: '1px solid rgba(70,196,134,0.35)',
+                          border: '1px solid rgba(20, 122, 80, 0.4)',
                         }}
                       >
                         <Check className="w-3.5 h-3.5" />
-                        {role === 'finance' ? 'Finance Approve' : 'Backup Approve'}
+                        {wf === 'PENDING_FINANCE_APPROVAL'
+                          ? 'Step 4: Finance Approve → Manager'
+                          : wf === 'PENDING_MANAGER_APPROVAL'
+                            ? 'Step 5: Manager Approve → Director'
+                            : 'Step 6: Director Approve → Finance Release'}
                       </button>
                       <button
                         type="button"
@@ -1664,33 +1761,152 @@ export function PurchasesSuppliersModule() {
                         }}
                       >
                         <X className="w-3.5 h-3.5" />
-                        Reject
+                        Reject &amp; Close
                       </button>
                     </>
                   )}
 
-                  {(po.status === 'approved' || po.status === 'partially_received') &&
-                    isPoApproved &&
-                    (roleMeta.canReceiveSupplierStock ?? roleMeta.canEditStockAndOrders) && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setGrnError(null);
-                          const nextItem =
-                            po.items.find((i) => (i.receivedKg ?? 0) < i.orderedKg) ?? po.items[0];
-                          const remKg = nextItem
-                            ? Math.max(1, Number((nextItem.orderedKg - (nextItem.receivedKg ?? 0)).toFixed(2)))
-                            : 300;
-                          setGrnPoItemId(nextItem?.id ?? '');
-                          setReceivedWeightKg(remKg);
-                          setGrnPo(po);
-                        }}
-                        className="px-3.5 py-1.5 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <PackagePlus className="w-3.5 h-3.5" />
-                        {po.status === 'partially_received' ? 'Receive Balance (GRN)' : 'Receive Stock (GRN)'}
-                      </button>
-                    )}
+                  {/* Step 7: Finance Release Director-Approved LPO Back to Procurement */}
+                  {isMyReleaseTurn && (
+                    <button
+                      type="button"
+                      disabled={poActionBusyId === po.id}
+                      onClick={async () => {
+                        setPoActionBusyId(po.id);
+                        try {
+                          const res = await releasePurchaseOrder(po.id, poCommentById[po.id]);
+                          if (res.ok) {
+                            setPoCommentById((prev) => ({ ...prev, [po.id]: '' }));
+                          }
+                        } finally {
+                          setPoActionBusyId(null);
+                        }
+                      }}
+                      className="px-4 py-1.5 text-xs font-bold vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      Step 7: Release Approved LPO to Procurement
+                    </button>
+                  )}
+
+                  {/* Print PO — Strictly Locked until Director approves & Finance releases (Step 7) */}
+                  <button
+                    type="button"
+                    disabled={!printableNow || poActionBusyId === po.id}
+                    title={
+                      printableNow
+                        ? 'Print signed LPO with Finance, Manager & Director stamps'
+                        : 'Locked until Finance, Manager, Director approve AND Finance releases (Step 7)'
+                    }
+                    onClick={async () => {
+                      setPoActionBusyId(po.id);
+                      try {
+                        const res = await printApprovedPurchaseOrder(po.id);
+                        if (res.ok) {
+                          openDocument({ kind: 'purchase_order', poId: po.id });
+                        } else {
+                          pushToast({
+                            tone: 'warning',
+                            title: 'LPO Print Locked',
+                            description: res.message,
+                          });
+                        }
+                      } finally {
+                        setPoActionBusyId(null);
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-lg text-xs font-semibold border inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                    style={{
+                      borderColor: printableNow ? 'var(--vb-line-gold)' : 'var(--vb-line)',
+                      backgroundColor: printableNow ? 'var(--vb-gold-soft)' : 'transparent',
+                      color: printableNow ? 'var(--vb-gold-bright)' : 'var(--vb-text-soft)',
+                    }}
+                  >
+                    {printableNow ? <FileText className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+                    {printableNow ? 'Print Signed LPO' : 'Print Locked'}
+                  </button>
+
+                  {/* Send to Supplier — Only Procurement, Only after Finance Release (Step 7) */}
+                  {isProcurement && (
+                    <button
+                      type="button"
+                      disabled={wf !== 'READY_TO_SEND_SUPPLIER'}
+                      title={
+                        wf === 'READY_TO_SEND_SUPPLIER'
+                          ? 'Dispatch signed LPO to supplier'
+                          : wf === 'SENT_TO_SUPPLIER' || wf === 'PARTIALLY_RECEIVED' || wf === 'GOODS_RECEIVED' || wf === 'CLOSED_PAID'
+                            ? 'Already sent to supplier'
+                            : 'Locked until Director approves and Finance releases (Step 7)'
+                      }
+                      onClick={() => {
+                        setSendError(null);
+                        setSendChannel('WhatsApp');
+                        setSendPoTarget(po);
+                      }}
+                      className="px-3 py-1.5 rounded-lg text-xs font-semibold border inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                      style={{
+                        borderColor: wf === 'READY_TO_SEND_SUPPLIER' ? 'var(--vb-accent)' : 'var(--vb-line)',
+                        backgroundColor: wf === 'READY_TO_SEND_SUPPLIER' ? 'var(--vb-accent-soft)' : 'transparent',
+                        color: wf === 'READY_TO_SEND_SUPPLIER' ? 'var(--vb-accent-strong)' : 'var(--vb-text)',
+                      }}
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      {po.sentToSupplierAt ? 'Sent to Supplier' : 'Send to Supplier'}
+                    </button>
+                  )}
+
+                  {/* Upload Supplier Invoice — Strictly ONLY after Store receives meat (GRN)! */}
+                  {isProcurement && wf !== 'CLOSED_PAID' && wf !== 'REJECTED' && wf !== 'DRAFT' && (
+                    <button
+                      type="button"
+                      disabled={!invoiceableNow}
+                      title={
+                        invoiceableNow
+                          ? 'Upload supplier bill for Finance payment approval'
+                          : 'Locked until Store receives & weighs the meat (GRN) first'
+                      }
+                      onClick={() => {
+                        setInvError(null);
+                        setInvRef('');
+                        setInvAmountKes(po.totalKes);
+                        setInvDate(new Date().toISOString().slice(0, 10));
+                        setInvDueDate('');
+                        setInvNotes('');
+                        setInvFileMeta(null);
+                        setInvoicePoTarget(po);
+                      }}
+                      className="px-3 py-1.5 rounded-lg text-xs font-semibold border inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                      style={{
+                        borderColor: invoiceableNow ? 'var(--vb-line-gold)' : 'var(--vb-line)',
+                        color: invoiceableNow ? 'var(--vb-gold)' : 'var(--vb-text-soft)',
+                      }}
+                    >
+                      {invoiceableNow ? <Upload className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+                      {invoiceableNow ? 'Upload Supplier Bill' : 'Bill Locked (Wait GRN)'}
+                    </button>
+                  )}
+
+                  {/* Record GRN — Store ONLY, strictly after SENT_TO_SUPPLIER */}
+                  {(wf === 'SENT_TO_SUPPLIER' || wf === 'PARTIALLY_RECEIVED') && isStore && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setGrnError(null);
+                        const nextItem =
+                          po.items.find((i) => (i.receivedKg ?? 0) < i.orderedKg) ?? po.items[0];
+                        const remKg = nextItem
+                          ? Math.max(1, Number((nextItem.orderedKg - (nextItem.receivedKg ?? 0)).toFixed(2)))
+                          : 300;
+                        setGrnPoItemId(nextItem?.id ?? '');
+                        setReceivedWeightKg(remKg);
+                        setGrnPo(po);
+                      }}
+                      className="px-3.5 py-1.5 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <PackagePlus className="w-3.5 h-3.5" />
+                      {wf === 'PARTIALLY_RECEIVED' ? 'Receive Balance (GRN)' : 'Receive Stock (GRN)'}
+                    </button>
+                  )}
                 </div>
               </div>
             </div>
@@ -1704,10 +1920,10 @@ export function PurchasesSuppliersModule() {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="font-display text-lg font-extrabold">
-                Steps 5–6: Supplier Bills &amp; Payments
+                Step 8c–e: Supplier Bills &amp; Finance Payments
               </h3>
               <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
-                Upload supplier bills and send them to Finance (Backup: CEO / Manager) to approve and pay.
+                Procurement uploads supplier bills only after Store receives the meat (GRN). Finance approves and pays from cash accounts.
               </p>
             </div>
             <StatusPill
@@ -1778,7 +1994,13 @@ export function PurchasesSuppliersModule() {
           ) : (
             <div className="space-y-2.5">
               {visibleInvoices.map((inv) => {
-                const invMeta = DOC_STATUS_META[inv.status];
+                const invWf = resolveInvoiceStatus(inv);
+                const invTone =
+                  invWf === 'PAID' || invWf === 'APPROVED_FOR_PAYMENT'
+                    ? ('success' as const)
+                    : invWf === 'REJECTED'
+                      ? ('danger' as const)
+                      : ('warning' as const);
                 const po = purchaseOrders.find((p) => p.id === inv.poId);
                 const sup = getSupplier(inv.supplierId);
                 return (
@@ -1794,7 +2016,7 @@ export function PurchasesSuppliersModule() {
                     <div className="space-y-0.5 min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-mono font-bold">{inv.voucherNumber}</span>
-                        <StatusPill label={invMeta.label} tone={invMeta.tone} />
+                        <StatusPill label={INV_PLAIN_LABELS[invWf]} tone={invTone} />
                         <span className="font-semibold">Ref: {inv.supplierInvoiceRef}</span>
                       </div>
                       <p style={{ color: 'var(--vb-text-muted)' }}>
@@ -1806,17 +2028,17 @@ export function PurchasesSuppliersModule() {
                         Uploaded by {inv.uploadedByName}
                         {inv.reviewedByName ? ` · Reviewed by ${inv.reviewedByName}` : ''}
                       </p>
-                      {inv.status === 'pending' && (
+                      {invWf === 'PENDING_FINANCE_APPROVAL' && (
                         <p className="font-semibold flex items-center gap-1.5 mt-1" style={{ color: 'var(--vb-warning)' }}>
                           <Clock className="w-3.5 h-3.5 shrink-0" />
                           Sent to Finance. Please wait. You will be told when it is approved. (Waited{' '}
                           {formatWaitDuration(inv.submittedAt ?? inv.createdAt)})
                         </p>
                       )}
-                      {(inv.status === 'rejected' || (inv.status === 'draft' && Boolean(inv.rejectionReason))) &&
+                      {(invWf === 'REJECTED' || invWf === 'SENT_BACK_TO_PROCUREMENT') &&
                         inv.rejectionReason && (
                           <p className="font-semibold mt-1" style={{ color: 'var(--vb-danger)' }}>
-                            {inv.status === 'rejected' ? 'Not approved' : 'Sent back to fix'}:{' '}
+                            {invWf === 'REJECTED' ? 'Rejected & Closed' : 'Sent back to fix'}:{' '}
                             {inv.rejectionReason}
                           </p>
                         )}
@@ -1852,7 +2074,8 @@ export function PurchasesSuppliersModule() {
                         </span>
                       )}
 
-                      {(inv.status === 'draft' || inv.status === 'rejected') && canProcure && (
+                      {/* Resubmit ONLY when DRAFT or SENT_BACK_TO_PROCUREMENT (NEVER REJECTED!) */}
+                      {(invWf === 'DRAFT' || invWf === 'SENT_BACK_TO_PROCUREMENT') && isProcurement && (
                         <button
                           type="button"
                           disabled={invActionBusyId === inv.id}
@@ -1871,7 +2094,7 @@ export function PurchasesSuppliersModule() {
                         </button>
                       )}
 
-                      {inv.status === 'pending' && canApproveLpoFinanceBackup && (
+                      {invWf === 'PENDING_FINANCE_APPROVAL' && isFinance && (
                         <>
                           <button
                             type="button"
@@ -1892,7 +2115,7 @@ export function PurchasesSuppliersModule() {
                             }}
                           >
                             <CheckCircle2 className="w-3.5 h-3.5" />
-                            {role === 'finance' ? 'Approve Payment' : 'Backup Approve'}
+                            Approve Payment
                           </button>
                           <button
                             type="button"
@@ -1928,12 +2151,12 @@ export function PurchasesSuppliersModule() {
                             }}
                           >
                             <X className="w-3.5 h-3.5" />
-                            Reject
+                            Reject &amp; Close
                           </button>
                         </>
                       )}
 
-                      {inv.status === 'approved' && !inv.paidAt && canApproveLpoFinanceBackup && (
+                      {invWf === 'APPROVED_FOR_PAYMENT' && isFinance && (
                         <button
                           type="button"
                           onClick={() => {
@@ -1954,10 +2177,10 @@ export function PurchasesSuppliersModule() {
                           className="px-3 py-1.5 text-xs vb-btn-primary inline-flex items-center gap-1 cursor-pointer"
                         >
                           <Wallet className="w-3.5 h-3.5" />
-                          {role === 'finance' ? 'Pay from Account' : 'Backup Pay'}
+                          Pay from Account
                         </button>
                       )}
-                      {inv.paidAt && (
+                      {invWf === 'PAID' && (
                         <StatusPill
                           label={`Paid (${inv.paymentReference ?? 'Settled'})`}
                           tone="success"
@@ -2046,6 +2269,54 @@ export function PurchasesSuppliersModule() {
               }}
             >
               {poError}
+            </div>
+          )}
+
+          {!editingPoId && (
+            <div>
+              <label className="block text-xs font-semibold mb-1">
+                Approved Store Request (Required — Step 2)
+              </label>
+              <select
+                required
+                value={sourceReq?.id || selectedReqId}
+                onChange={(e) => {
+                  const chosen = approvedReqList.find((r) => r.id === e.target.value) ?? null;
+                  setSourceReq(chosen);
+                  setSelectedReqId(e.target.value);
+                  if (chosen) {
+                    setDestinationBranchId(chosen.targetBranchId);
+                    if (chosen.items.length > 0) {
+                      setPoLines(
+                        chosen.items.map((item) => {
+                          const prod = getProduct(item.productId);
+                          return {
+                            productId: item.productId,
+                            orderedKg: item.requestedKg,
+                            unitCostPerKg: prod?.standardCostPerKg ?? 495,
+                          };
+                        })
+                      );
+                    }
+                    setPoNotes(`Fulfilling Store Requisition ${chosen.reqNumber}: ${chosen.title}`);
+                  }
+                }}
+                className="w-full px-3 py-2 rounded-xl border text-sm"
+                style={{
+                  backgroundColor: 'var(--vb-bg-elevated)',
+                  borderColor: 'var(--vb-line)',
+                  color: 'var(--vb-text)',
+                }}
+              >
+                {approvedReqList.length === 0 && (
+                  <option value="">No approved Store Request available — approve one in Step 2 first</option>
+                )}
+                {approvedReqList.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.reqNumber} — {r.title} ({r.items.map((i) => `${getProduct(i.productId)?.name ?? i.productId} ${i.requestedKg}kg`).join(', ')})
+                  </option>
+                ))}
+              </select>
             </div>
           )}
 
@@ -2235,23 +2506,21 @@ export function PurchasesSuppliersModule() {
           <div
             className="p-3.5 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2"
             style={{
-              backgroundColor: exceedsAvailableCash
-                ? 'var(--vb-danger-soft)'
-                : 'var(--vb-warning-soft)',
-              borderColor: exceedsAvailableCash ? 'var(--vb-danger)' : 'var(--vb-line-gold)',
+              backgroundColor: 'var(--vb-warning-soft)',
+              borderColor: exceedsAvailableCash ? 'var(--vb-warning)' : 'var(--vb-line-gold)',
             }}
           >
             <div>
               {exceedsAvailableCash && cashSummary ? (
-                <p className="font-semibold" style={{ color: 'var(--vb-danger)' }}>
-                  Exceeds uncommitted account cash ({formatKes(cashSummary.availableForLpoKes)} available).
+                <p className="font-semibold" style={{ color: 'var(--vb-warning)' }}>
+                  Cash alert: Current headroom is {formatKes(cashSummary.availableForLpoKes)}. You may still send to Finance — Finance will run the official KSh funds check in Step 4 and can send back or top up accounts.
                 </p>
               ) : (
                 <p>
                   {cashSummary
-                    ? `Within available account cash (${formatKes(cashSummary.availableForLpoKes)} headroom). `
+                    ? `Current cash headroom: ${formatKes(cashSummary.availableForLpoKes)}. `
                     : ''}
-                  Routes to Finance &amp; Accounts for approval before printing.
+                  Goes in strict order: Finance (Step 4) → Manager (Step 5) → Director (Step 6) → Finance Release (Step 7).
                 </p>
               )}
             </div>
@@ -2298,10 +2567,10 @@ export function PurchasesSuppliersModule() {
             )}
             <button
               type="submit"
-              disabled={poBusy || exceedsAvailableCash}
+              disabled={poBusy || (!editingPoId && !(sourceReq?.id || selectedReqId))}
               className="px-5 py-2 text-xs vb-btn-primary cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              {poBusy ? 'Submitting...' : 'Submit to Finance & Accounts'}
+              {poBusy ? 'Submitting...' : 'Submit to Finance (Step 4)'}
             </button>
           </div>
         </form>
@@ -2624,154 +2893,6 @@ export function PurchasesSuppliersModule() {
               className="px-5 py-2 text-xs vb-btn-primary cursor-pointer disabled:opacity-50"
             >
               {supBusy ? 'Saving...' : 'Save Supplier'}
-            </button>
-          </div>
-        </form>
-      </ModalShell>
-
-      {/* Settle Supplier Payable Modal */}
-      <ModalShell
-        open={Boolean(payTarget)}
-        onClose={() => setPayTarget(null)}
-        title={`Settle Supplier Payable · ${payTarget?.name ?? ''}`}
-        subtitle={`Outstanding balance: ${formatKes(payTarget?.payableBalanceKes ?? 0)} · Posts directly to Financial Ledger.`}
-      >
-        <form onSubmit={handlePaySupplierSubmit} className="space-y-4">
-          {payError && (
-            <div
-              className="p-3 rounded-xl border text-xs"
-              style={{
-                backgroundColor: 'var(--vb-danger-soft)',
-                borderColor: 'var(--vb-danger)',
-                color: 'var(--vb-danger)',
-              }}
-            >
-              {payError}
-            </div>
-          )}
-
-          {grnPo && grnPo.items.length > 0 && (
-            <div>
-              <label className="block text-xs font-semibold mb-1">PO Line Item</label>
-              <select
-                value={grnPoItemId || grnPo.items[0]?.id || ''}
-                onChange={(e) => {
-                  const chosenId = e.target.value;
-                  setGrnPoItemId(chosenId);
-                  const chosen = grnPo.items.find((i) => i.id === chosenId);
-                  if (chosen) {
-                    setReceivedWeightKg(
-                      Math.max(1, Number((chosen.orderedKg - (chosen.receivedKg ?? 0)).toFixed(2)))
-                    );
-                  }
-                }}
-                className="w-full px-3 py-2 rounded-xl border text-sm"
-                style={{
-                  backgroundColor: 'var(--vb-bg-elevated)',
-                  borderColor: 'var(--vb-line)',
-                  color: 'var(--vb-text)',
-                }}
-              >
-                {grnPo.items.map((item, idx) => {
-                  const prod = getProduct(item.productId);
-                  const rec = item.receivedKg ?? 0;
-                  const rem = Math.max(0, Number((item.orderedKg - rec).toFixed(2)));
-                  return (
-                    <option key={item.id ?? `${item.productId}-${idx}`} value={item.id ?? ''}>
-                      {prod?.name ?? item.productId} — Ordered {formatKg(item.orderedKg)} · Received {formatKg(rec)} · Remaining {formatKg(rem)}
-                    </option>
-                  );
-                })}
-              </select>
-            </div>
-          )}
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-semibold mb-1">Amount Paid (KSh)</label>
-              <input
-                type="number"
-                min={1}
-                max={payTarget?.payableBalanceKes ?? undefined}
-                step={100}
-                required
-                value={payAmountKes}
-                onChange={(e) => setPayAmountKes(Number(e.target.value))}
-                className="w-full px-3 py-2 rounded-xl border text-sm tabular-nums"
-                style={{
-                  backgroundColor: 'var(--vb-bg-elevated)',
-                  borderColor: 'var(--vb-line)',
-                  color: 'var(--vb-text)',
-                }}
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold mb-1">Remittance Method</label>
-              <select
-                value={payMethod}
-                onChange={(e) => setPayMethod(e.target.value as 'bank' | 'mpesa' | 'cash')}
-                className="w-full px-3 py-2 rounded-xl border text-sm"
-                style={{
-                  backgroundColor: 'var(--vb-bg-elevated)',
-                  borderColor: 'var(--vb-line)',
-                  color: 'var(--vb-text)',
-                }}
-              >
-                <option value="bank">Bank EFT / RTGS</option>
-                <option value="mpesa">M-Pesa Paybill / B2B</option>
-                <option value="cash">Cash Voucher</option>
-              </select>
-            </div>
-
-            <div className="sm:col-span-2">
-              <label className="block text-xs font-semibold mb-1">Bank / M-Pesa Reference</label>
-              <input
-                type="text"
-                required
-                value={payReference}
-                onChange={(e) => setPayReference(e.target.value.toUpperCase())}
-                placeholder="e.g. EFT-KCB-90421 or TKL88X12"
-                className="w-full px-3 py-2 rounded-xl border text-sm font-mono"
-                style={{
-                  backgroundColor: 'var(--vb-bg-elevated)',
-                  borderColor: 'var(--vb-line)',
-                  color: 'var(--vb-text)',
-                }}
-              />
-            </div>
-
-            <div className="sm:col-span-2">
-              <label className="block text-xs font-semibold mb-1">Payment Note (optional)</label>
-              <input
-                type="text"
-                value={payNote}
-                onChange={(e) => setPayNote(e.target.value)}
-                placeholder="e.g. Weekly abattoir settlement against GRN-2026-0195"
-                className="w-full px-3 py-2 rounded-xl border text-sm"
-                style={{
-                  backgroundColor: 'var(--vb-bg-elevated)',
-                  borderColor: 'var(--vb-line)',
-                  color: 'var(--vb-text)',
-                }}
-              />
-            </div>
-          </div>
-
-          <div className="flex justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={() => setPayTarget(null)}
-              className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={payBusy}
-              className="px-5 py-2 text-xs vb-btn-primary cursor-pointer disabled:opacity-50"
-            >
-              {payBusy ? 'Posting...' : 'Post Supplier Payment'}
             </button>
           </div>
         </form>

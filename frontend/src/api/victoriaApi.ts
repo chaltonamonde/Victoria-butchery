@@ -20,6 +20,8 @@ import type {
   ExpenseCategory,
   ExpenseRecord,
   GoodsReceivedNote,
+  InvoiceWorkflowStatus,
+  LpoWorkflowStatus,
   ModuleId,
   MpesaC2bTransactionItem,
   MpesaStkRequestItem,
@@ -33,6 +35,7 @@ import type {
   ProductCategory,
   PurchaseOrder,
   PurchaseOrderStatus,
+  RequisitionWorkflowStatus,
   RoleId,
   RoleNotification,
   SellingUnit,
@@ -480,9 +483,11 @@ export function mapBootstrapResponse(raw: Record<string, any>): ApiBootstrapStat
     destinationBranchId: po.destinationBranchId,
     createdAt: po.createdAt,
     expectedDate: String(po.expectedDate).slice(0, 10),
+    createdById: po.createdById ?? undefined,
     createdBy: po.createdByName,
     status: String(po.status).toLowerCase() as PurchaseOrderStatus,
     docStatus: po.docStatus ? (String(po.docStatus).toLowerCase() as DocumentStatus) : undefined,
+    workflowStatus: po.workflowStatus ? (String(po.workflowStatus) as LpoWorkflowStatus) : undefined,
     requisitionId: po.requisitionId ?? undefined,
     submittedAt: po.submittedAt ?? undefined,
     reviewedByName: po.reviewedByName ?? undefined,
@@ -491,6 +496,33 @@ export function mapBootstrapResponse(raw: Record<string, any>): ApiBootstrapStat
     sentToSupplierAt: po.sentToSupplierAt ?? undefined,
     sentToSupplierBy: po.sentToSupplierBy ?? undefined,
     supplierDispatchChannel: po.supplierDispatchChannel ?? undefined,
+    financeApprovedById: po.financeApprovedById ?? undefined,
+    financeApprovedByName: po.financeApprovedByName ?? undefined,
+    financeApprovedAt: po.financeApprovedAt ?? undefined,
+    financeComment: po.financeComment ?? undefined,
+    financeAvailableCashKes:
+      po.financeAvailableCashKes !== null && po.financeAvailableCashKes !== undefined
+        ? Number(po.financeAvailableCashKes)
+        : undefined,
+    managerApprovedById: po.managerApprovedById ?? undefined,
+    managerApprovedByName: po.managerApprovedByName ?? undefined,
+    managerApprovedAt: po.managerApprovedAt ?? undefined,
+    managerComment: po.managerComment ?? undefined,
+    directorApprovedById: po.directorApprovedById ?? undefined,
+    directorApprovedByName: po.directorApprovedByName ?? undefined,
+    directorApprovedAt: po.directorApprovedAt ?? undefined,
+    directorComment: po.directorComment ?? undefined,
+    releasedToProcurementById: po.releasedToProcurementById ?? undefined,
+    releasedToProcurementByName: po.releasedToProcurementByName ?? undefined,
+    releasedToProcurementAt: po.releasedToProcurementAt ?? undefined,
+    printedAt: po.printedAt ?? undefined,
+    printedByName: po.printedByName ?? undefined,
+    sentBackByName: po.sentBackByName ?? undefined,
+    sentBackByRole: mapOptionalServerRole(po.sentBackByRole),
+    sentBackAt: po.sentBackAt ?? undefined,
+    rejectedByName: po.rejectedByName ?? undefined,
+    rejectedByRole: mapOptionalServerRole(po.rejectedByRole),
+    rejectedAt: po.rejectedAt ?? undefined,
     items: (po.items ?? []).map((i: any) => ({
       id: i.id,
       productId: i.productId,
@@ -703,12 +735,17 @@ export function mapBootstrapResponse(raw: Record<string, any>): ApiBootstrapStat
       id: r.id,
       reqNumber: r.reqNumber,
       status: String(r.status).toLowerCase() as DocumentStatus,
+      workflowStatus: r.workflowStatus
+        ? (String(r.workflowStatus) as RequisitionWorkflowStatus)
+        : undefined,
       title: r.title,
       notes: r.notes ?? undefined,
       rejectionReason: r.rejectionReason ?? undefined,
+      reviewComment: r.reviewComment ?? undefined,
       targetBranchId: r.targetBranchId,
       requestedById: r.requestedById,
       requestedByName: r.requestedByName,
+      reviewedById: r.reviewedById ?? undefined,
       reviewedByName: r.reviewedByName ?? undefined,
       reviewedAt: r.reviewedAt ?? undefined,
       submittedAt: r.submittedAt ?? undefined,
@@ -784,14 +821,21 @@ export function mapBootstrapResponse(raw: Record<string, any>): ApiBootstrapStat
       invoiceDate: String(i.invoiceDate).slice(0, 10),
       dueDate: i.dueDate ? String(i.dueDate).slice(0, 10) : undefined,
       status: String(i.status).toLowerCase() as DocumentStatus,
+      workflowStatus: i.workflowStatus
+        ? (String(i.workflowStatus) as InvoiceWorkflowStatus)
+        : undefined,
       notes: i.notes ?? undefined,
       rejectionReason: i.rejectionReason ?? undefined,
+      reviewComment: i.reviewComment ?? undefined,
+      sentBackByName: i.sentBackByName ?? undefined,
+      sentBackAt: i.sentBackAt ?? undefined,
       fileName: i.fileName ?? undefined,
       mimeType: i.mimeType ?? undefined,
       fileSizeBytes: i.fileSizeBytes !== null && i.fileSizeBytes !== undefined ? Number(i.fileSizeBytes) : undefined,
       uploadedById: i.uploadedById,
       uploadedByName: i.uploadedByName,
       submittedAt: i.submittedAt ?? undefined,
+      reviewedById: i.reviewedById ?? undefined,
       reviewedByName: i.reviewedByName ?? undefined,
       reviewedAt: i.reviewedAt ?? undefined,
       paidFromAccountId: i.paidFromAccountId ?? undefined,
@@ -1113,11 +1157,21 @@ export const victoriaApi = {
   decidePurchaseOrder: (
     poId: string,
     decision: 'APPROVED' | 'REJECTED' | 'SENT_BACK',
-    rejectionReason?: string
+    rejectionReason?: string,
+    comment?: string
   ) =>
     apiRequest<{ purchaseOrder: unknown }>(`/purchases/orders/${poId}/decision`, {
       method: 'POST',
-      body: JSON.stringify({ decision, ...(rejectionReason ? { rejectionReason } : {}) }),
+      body: JSON.stringify({
+        decision,
+        ...(rejectionReason ? { rejectionReason } : {}),
+        ...(comment?.trim() ? { comment: comment.trim() } : {}),
+      }),
+    }),
+  releasePurchaseOrder: (poId: string, comment?: string) =>
+    apiRequest<{ purchaseOrder: unknown }>(`/purchases/orders/${poId}/release`, {
+      method: 'POST',
+      body: JSON.stringify(comment?.trim() ? { comment: comment.trim() } : {}),
     }),
   verifyPoPrintable: (poId: string) =>
     apiRequest<{ purchaseOrder: unknown }>(`/purchases/orders/${poId}/printable`),
@@ -1142,11 +1196,16 @@ export const victoriaApi = {
   decideSupplierInvoice: (
     invoiceId: string,
     decision: 'APPROVED' | 'REJECTED' | 'SENT_BACK',
-    rejectionReason?: string
+    rejectionReason?: string,
+    comment?: string
   ) =>
     apiRequest<{ invoice: unknown }>(`/purchases/invoices/${invoiceId}/decision`, {
       method: 'POST',
-      body: JSON.stringify({ decision, ...(rejectionReason ? { rejectionReason } : {}) }),
+      body: JSON.stringify({
+        decision,
+        ...(rejectionReason ? { rejectionReason } : {}),
+        ...(comment?.trim() ? { comment: comment.trim() } : {}),
+      }),
     }),
   getInvoiceAttachmentUrl: (invoiceId: string) =>
     `${API_BASE}/purchases/invoices/${invoiceId}/file`,
@@ -1170,11 +1229,16 @@ export const victoriaApi = {
   decideRequisition: (
     requisitionId: string,
     decision: 'APPROVED' | 'REJECTED' | 'SENT_BACK',
-    rejectionReason?: string
+    rejectionReason?: string,
+    comment?: string
   ) =>
     apiRequest<{ requisition: unknown }>(`/store/requisitions/${requisitionId}/decision`, {
       method: 'POST',
-      body: JSON.stringify({ decision, ...(rejectionReason ? { rejectionReason } : {}) }),
+      body: JSON.stringify({
+        decision,
+        ...(rejectionReason ? { rejectionReason } : {}),
+        ...(comment?.trim() ? { comment: comment.trim() } : {}),
+      }),
     }),
   submitShiftHandover: (body: {
     doneItems: string[];

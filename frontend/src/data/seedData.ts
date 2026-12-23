@@ -34,11 +34,11 @@ import type {
 export const ROLE_DEFINITIONS: Record<RoleId, RoleDefinition> = {
   admin: {
     id: 'admin',
-    label: 'CEO / Admin',
-    shortLabel: 'CEO / Admin',
+    label: 'Director / CEO',
+    shortLabel: 'Director',
     userName: 'David Kamau',
     branchName: 'Nakuru Central HQ',
-    tagline: 'Backup LPO & payment approver plus full oversight across plant, branches, P&L & audit',
+    tagline: 'Step 6 Director LPO sign-off plus full oversight across plant, branches, P&L & audit',
     allowedModules: [
       'dashboard',
       'orders',
@@ -68,11 +68,11 @@ export const ROLE_DEFINITIONS: Record<RoleId, RoleDefinition> = {
   },
   ops: {
     id: 'ops',
-    label: 'Manager (Operations)',
+    label: 'Manager',
     shortLabel: 'Manager',
     userName: 'Samuel Kiprop',
     branchName: 'Nakuru Processing Plant',
-    tagline: 'Backup approver plus orders, Store stock, production oversight & dispatch',
+    tagline: 'Step 5 Manager LPO approval plus customer orders, cold rooms, production & dispatch',
     allowedModules: [
       'dashboard',
       'orders',
@@ -101,7 +101,7 @@ export const ROLE_DEFINITIONS: Record<RoleId, RoleDefinition> = {
     shortLabel: 'Finance & Acct',
     userName: 'Grace Wanjiku',
     branchName: 'Nakuru HQ Finance & Accounts',
-    tagline: 'Approves LPOs & payments, manages client statements, debts, P&L, cash flow & POS sales',
+    tagline: 'Step 4 funds check, Step 7 LPO release, supplier bill payments, client debts & P&L',
     allowedModules: [
       'dashboard',
       'orders',

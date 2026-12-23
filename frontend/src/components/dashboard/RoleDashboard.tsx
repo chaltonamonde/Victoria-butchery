@@ -18,7 +18,6 @@ import {
   Minus,
   Package,
   Plus,
-  RotateCcw,
   Scale,
   ShieldAlert,
   ShoppingBag,
@@ -30,6 +29,19 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { useVictoriaStore } from '../../store/storeContext';
+import {
+  computeAvailableCashForLpo,
+  getInvoicesReadyToPay,
+  getInvoicesWaitingFinanceApproval,
+  getLposReadyForStoreGrn,
+  getLposWaitingDirectorApproval,
+  getLposWaitingFinanceApproval,
+  getLposWaitingFinanceRelease,
+  getLposWaitingManagerApproval,
+  getRequisitionsApprovedForLpo,
+  getRequisitionsWaitingProcurement,
+  resolveRequisitionStatus,
+} from '../../lib/purchasingWorkflow';
 import type { ModuleId } from '../../types/domain';
 import {
   daysUntil,
@@ -105,21 +117,19 @@ export function RoleDashboard() {
     guidedFocus,
     clearGuidedFocus,
     resolveApproval,
-    decidePurchaseOrder,
+    releasePurchaseOrder,
     setActiveModule,
     openGuidedTask,
     openDocument,
     getCustomer,
     getBranch,
     getProduct,
+    getSupplier,
   } = useVictoriaStore();
 
   const [selectedOrderId, setSelectedOrderId] = useState<string>('');
   const [mapZoom, setMapZoom] = useState<1 | 1.15>(1);
-  const [rejectingApprovalId, setRejectingApprovalId] = useState<string | null>(null);
-  const [rejectingMode, setRejectingMode] = useState<'rejected' | 'sent_back'>('rejected');
-  const [rejectReasonText, setRejectReasonText] = useState('');
-  const [rejectReasonErr, setRejectReasonErr] = useState<string | null>(null);
+  const [inboxBusyId, setInboxBusyId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!guidedFocus) return;
@@ -216,14 +226,30 @@ export function RoleDashboard() {
     return kg < p.reorderLevelKg;
   });
 
-  const pendingApprovals = approvals.filter((a) => a.status === 'pending');
-  const myPendingApprovals = pendingApprovals.filter(
-    (a) =>
-      role === 'admin' ||
-      a.requiredRole === role ||
-      (role === 'ops' && a.type === 'po_over_250k')
+  // Single-source-of-truth Role-Specific Approval Inbox (OPT-3)
+  const pendingApprovals = approvals.filter(
+    (a) => a.status === 'pending' && a.type !== 'po_over_250k'
   );
-  const pendingSupplierInvoices = supplierInvoices.filter((i) => i.status === 'pending');
+  const myPendingApprovals = pendingApprovals.filter(
+    (a) => role === 'admin' || a.requiredRole === role
+  );
+  const myLposForApproval =
+    role === 'finance'
+      ? getLposWaitingFinanceApproval(purchaseOrders)
+      : role === 'ops'
+        ? getLposWaitingManagerApproval(purchaseOrders)
+        : role === 'admin'
+          ? getLposWaitingDirectorApproval(purchaseOrders)
+          : [];
+  const myLposForRelease =
+    role === 'finance' ? getLposWaitingFinanceRelease(purchaseOrders) : [];
+  const pendingSupplierInvoices = getInvoicesWaitingFinanceApproval(supplierInvoices);
+  const readyToPayInvoices = getInvoicesReadyToPay(supplierInvoices);
+  const myTotalInboxCount =
+    myLposForApproval.length +
+    myLposForRelease.length +
+    myPendingApprovals.length +
+    (role === 'finance' ? pendingSupplierInvoices.length + readyToPayInvoices.length : 0);
 
   // Real data series for KPI mini charts
   const coldRoomFillSeries = useMemo(() => {
@@ -353,15 +379,14 @@ export function RoleDashboard() {
         (s, b) => s + Math.max(0, b.remainingKg - b.reservedKg),
         0
       );
-      const pendingLpoCount = purchaseOrders.filter(
-        (po) => po.status === 'approved' || po.status === 'partially_received'
-      ).length;
+      const pendingLpoCount = getLposReadyForStoreGrn(purchaseOrders).length;
       const pendingReturnsCount = storeMovements.filter(
         (m) => m.movementType === 'PRODUCTION_TO_STORE' && m.status === 'pending'
       ).length;
-      const activeReqs = stockRequisitions.filter(
-        (r) => r.status === 'pending' || r.status === 'draft' || r.status === 'rejected'
-      ).length;
+      const activeReqs = stockRequisitions.filter((r) => {
+        const wf = resolveRequisitionStatus(r);
+        return wf === 'PENDING_PROCUREMENT' || wf === 'SENT_BACK_TO_STORE' || wf === 'DRAFT';
+      }).length;
       return [
         {
           label: 'Store Free Stock',
@@ -447,11 +472,13 @@ export function RoleDashboard() {
     }
 
     if (role === 'procurement') {
-      const approvedReqsCount = stockRequisitions.filter((r) => r.status === 'approved').length;
-      const pendingReqsCount = stockRequisitions.filter((r) => r.status === 'pending').length;
-      const pendingLpoCount = purchaseOrders.filter(
-        (p) => p.status === 'pending_finance_approval' || p.docStatus === 'pending'
-      ).length;
+      const approvedReqsCount = getRequisitionsApprovedForLpo(stockRequisitions).length;
+      const pendingReqsCount = getRequisitionsWaitingProcurement(stockRequisitions).length;
+      const pendingLpoCount =
+        getLposWaitingFinanceApproval(purchaseOrders).length +
+        getLposWaitingManagerApproval(purchaseOrders).length +
+        getLposWaitingDirectorApproval(purchaseOrders).length +
+        getLposWaitingFinanceRelease(purchaseOrders).length;
       return [
         {
           label: 'Available Cash Headroom',
@@ -2002,7 +2029,7 @@ export function RoleDashboard() {
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
         {/* Left 7 cols */}
         <div className="xl:col-span-7 space-y-5">
-          {(role === 'admin' || role === 'finance' || role === 'ops' || myPendingApprovals.length > 0) && (
+          {(role === 'admin' || role === 'finance' || role === 'ops' || myTotalInboxCount > 0) && (
             <section id="dashboard-approvals" className="vb-card rounded-[20px] p-5">
               <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
                 <div className="flex items-center gap-2.5">
@@ -2010,46 +2037,20 @@ export function RoleDashboard() {
                     <ShieldAlert className="w-4 h-4" strokeWidth={1.65} />
                   </div>
                   <div>
-                    <h3 className="text-[15px] font-bold tracking-tight">Waiting for Approval</h3>
+                    <h3 className="text-[15px] font-bold tracking-tight">
+                      Waiting for My Approval ({role === 'finance' ? 'Finance' : role === 'ops' ? 'Manager' : 'Director'})
+                    </h3>
                     <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
                       {role === 'finance'
-                        ? 'Supplier orders, supplier bills, credit limits, spoilt meat > 15 kg & stock checks'
+                        ? 'Step 4 funds check, Step 7 LPO release, supplier bills, credit limits & wastage > 15 kg'
                         : role === 'ops'
-                          ? 'Manager backup approvals (you can approve if Finance or Procurement is away)'
-                          : 'CEO backup approvals across Finance, Procurement, Store & Cashier'}
+                          ? 'Step 5 Manager LPO approvals (already funds-checked by Finance)'
+                          : 'Step 6 Director final LPO approvals (already signed by Finance & Manager)'}
                     </p>
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  {(role === 'finance' || role === 'admin' || role === 'ops') &&
-                    pendingSupplierInvoices.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => openGuidedTask('purchases', 'invoices_list')}
-                        className="px-2.5 py-1 rounded-full text-[11px] font-semibold cursor-pointer"
-                        style={{
-                          backgroundColor: 'rgba(179, 13, 21, 0.12)',
-                          color: '#d94c52',
-                        }}
-                      >
-                        {pendingSupplierInvoices.length} Supplier Bill(s) →
-                      </button>
-                    )}
-                  {(role === 'ops' || role === 'admin') &&
-                    stockRequisitions.filter((r) => r.status === 'pending').length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => openGuidedTask('purchases', 'store_requests')}
-                        className="px-2.5 py-1 rounded-full text-[11px] font-semibold cursor-pointer"
-                        style={{
-                          backgroundColor: 'var(--vb-warning-soft)',
-                          color: 'var(--vb-warning)',
-                        }}
-                      >
-                        {stockRequisitions.filter((r) => r.status === 'pending').length} Store Request(s) →
-                      </button>
-                    )}
-                  {(role === 'finance' || role === 'admin' || role === 'ops') &&
+                  {role === 'finance' &&
                     cashTransactions.filter((c) => c.status === 'pending').length +
                       butcheryDailySales.filter((s) => s.status === 'pending').length >
                       0 && (
@@ -2068,21 +2069,182 @@ export function RoleDashboard() {
                       </button>
                     )}
                   <StatusPill
-                    label={`${myPendingApprovals.length} For You`}
-                    tone={myPendingApprovals.length > 0 ? 'warning' : 'success'}
+                    label={`${myTotalInboxCount} For You`}
+                    tone={myTotalInboxCount > 0 ? 'warning' : 'success'}
                   />
                 </div>
               </div>
 
-              {myPendingApprovals.length === 0 ? (
+              {myTotalInboxCount === 0 ? (
                 <div
                   className="vb-card-solid rounded-2xl p-6 text-center text-sm"
                   style={{ color: 'var(--vb-text-muted)' }}
                 >
-                  All pending approvals for your role are resolved.
+                  Nothing is waiting for your approval right now.
                 </div>
               ) : (
                 <div className="space-y-3">
+                  {/* Step 7 Finance Release LPOs */}
+                  {myLposForRelease.map((po) => {
+                    const sup = getSupplier(po.supplierId);
+                    return (
+                      <div
+                        key={`rel-${po.id}`}
+                        className="vb-card-solid rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                        style={{ borderColor: 'var(--vb-success)' }}
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <StatusPill label="Step 7 · Release to Procurement" tone="success" />
+                            <StatusPill label={formatKes(po.totalKes)} tone="gold" />
+                            <span
+                              className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full"
+                              style={{ backgroundColor: 'var(--vb-warning-soft)', color: 'var(--vb-warning)' }}
+                            >
+                              <Clock className="w-3 h-3" />
+                              Waited {formatWaitDuration(po.directorApprovedAt ?? po.createdAt)}
+                            </span>
+                          </div>
+                          <p className="text-sm font-bold">
+                            {po.poNumber} · {sup?.name ?? 'Supplier'}
+                          </p>
+                          <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+                            Finance, Manager &amp; Director ({po.directorApprovedByName ?? 'Director'}) all approved. Release back to Procurement to print &amp; send.
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            disabled={inboxBusyId === po.id}
+                            onClick={async () => {
+                              setInboxBusyId(po.id);
+                              try {
+                                await releasePurchaseOrder(po.id);
+                              } finally {
+                                setInboxBusyId(null);
+                              }
+                            }}
+                            className="px-4 py-2 rounded-full text-xs font-bold vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            Release to Procurement
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openGuidedTask('purchases', 'orders_list', po.id)}
+                            className="px-3 py-2 rounded-full text-xs font-bold vb-btn-secondary cursor-pointer"
+                          >
+                            Open LPO
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+
+                  {/* Step 4 (Finance), Step 5 (Manager), Step 6 (Director) LPOs */}
+                  {myLposForApproval.map((po) => {
+                    const sup = getSupplier(po.supplierId);
+                    const funds =
+                      role === 'finance'
+                        ? computeAvailableCashForLpo(cashSummary, purchaseOrders, supplierInvoices, po)
+                        : null;
+                    const stepBadge =
+                      role === 'finance'
+                        ? 'Step 4 · Finance Funds Check'
+                        : role === 'ops'
+                          ? 'Step 5 · Manager Approval'
+                          : 'Step 6 · Director Final Approval';
+                    return (
+                      <div
+                        key={`lpo-${po.id}`}
+                        className="vb-card-solid rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                        style={{ borderColor: 'var(--vb-line-gold)' }}
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <StatusPill label={stepBadge} tone="warning" />
+                            <StatusPill label={formatKes(po.totalKes)} tone="gold" />
+                            {funds && (
+                              <StatusPill
+                                label={
+                                  funds.sufficient
+                                    ? `Cash OK (${formatKes(funds.availableForThisLpoKes)} avail)`
+                                    : `Short by ${formatKes(funds.shortfallKes)}`
+                                }
+                                tone={funds.sufficient ? 'success' : 'danger'}
+                              />
+                            )}
+                            <span
+                              className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full"
+                              style={{ backgroundColor: 'var(--vb-warning-soft)', color: 'var(--vb-warning)' }}
+                            >
+                              <Clock className="w-3 h-3" />
+                              Waited {formatWaitDuration(po.reviewedAt ?? po.submittedAt ?? po.createdAt)}
+                            </span>
+                          </div>
+                          <p className="text-sm font-bold">
+                            {po.poNumber} · {sup?.name ?? 'Supplier'}
+                          </p>
+                          <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+                            Raised by {po.createdBy}
+                            {po.financeApprovedByName ? ` · Finance OK (${po.financeApprovedByName})` : ''}
+                            {po.managerApprovedByName ? ` · Manager OK (${po.managerApprovedByName})` : ''}
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => openGuidedTask('purchases', 'orders_list', po.id)}
+                            className="px-4 py-2 rounded-full text-xs font-bold vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            Review &amp; Decide
+                            <ArrowRight className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+
+                  {/* Finance Supplier Bills Waiting Approval / Payment */}
+                  {role === 'finance' &&
+                    [...pendingSupplierInvoices, ...readyToPayInvoices].map((inv) => {
+                      const sup = getSupplier(inv.supplierId);
+                      const isPay = inv.status === 'approved';
+                      return (
+                        <div
+                          key={`inv-${inv.id}`}
+                          className="vb-card-solid rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                          style={{ borderColor: 'var(--vb-line-gold)' }}
+                        >
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <StatusPill
+                                label={isPay ? 'Step 8 · Pay Approved Bill' : 'Step 8 · Approve Supplier Bill'}
+                                tone={isPay ? 'success' : 'warning'}
+                              />
+                              <StatusPill label={formatKes(inv.amountKes)} tone="gold" />
+                            </div>
+                            <p className="text-sm font-bold">
+                              {inv.voucherNumber} ({inv.supplierInvoiceRef}) · {sup?.name ?? 'Supplier'}
+                            </p>
+                            <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+                              Uploaded by {inv.uploadedByName} · Waited{' '}
+                              {formatWaitDuration(inv.submittedAt ?? inv.createdAt)}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => openGuidedTask('purchases', 'invoices_list', inv.id)}
+                            className="px-4 py-2 rounded-full text-xs font-bold vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                          >
+                            {isPay ? 'Open & Pay' : 'Review Bill'}
+                            <ArrowRight className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      );
+                    })}
+
+                  {/* Non-LPO Approvals (Credit Overrides, Wastage > 15 kg, Stock Gain Checks) */}
                   {myPendingApprovals.map((req) => (
                     <div
                       key={req.id}
@@ -2107,11 +2269,7 @@ export function RoleDashboard() {
                               className="text-[11px] uppercase tracking-wider font-semibold"
                               style={{ color: 'var(--vb-text-soft)' }}
                             >
-                              {req.type === 'po_over_250k'
-                                ? 'Finance (Backup: CEO / Manager)'
-                                : req.requiredRole === 'finance'
-                                  ? 'Finance (Backup: CEO)'
-                                  : 'Manager'}
+                              {req.requiredRole === 'finance' ? 'Finance / Director' : 'Manager'}
                             </span>
                           </div>
                           <p className="text-sm font-semibold mt-1.5">{req.title}</p>
@@ -2132,42 +2290,11 @@ export function RoleDashboard() {
                             }}
                           >
                             <Check className="w-3.5 h-3.5" />
-                            {role === 'admin' || (role === 'ops' && req.requiredRole === 'finance')
-                              ? 'Backup Approve'
-                              : 'Approve'}
+                            Approve
                           </button>
-                          {req.type === 'po_over_250k' && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setRejectingApprovalId(req.id);
-                                setRejectingMode('sent_back');
-                                setRejectReasonText('');
-                                setRejectReasonErr(null);
-                              }}
-                              className="px-3.5 py-2 rounded-full text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
-                              style={{
-                                backgroundColor: 'var(--vb-warning-soft)',
-                                color: 'var(--vb-warning)',
-                                border: '1px solid rgba(180, 83, 9, 0.28)',
-                              }}
-                            >
-                              <RotateCcw className="w-3.5 h-3.5" />
-                              Send back
-                            </button>
-                          )}
                           <button
                             type="button"
-                            onClick={() => {
-                              if (req.type === 'po_over_250k') {
-                                setRejectingApprovalId(req.id);
-                                setRejectingMode('rejected');
-                                setRejectReasonText('');
-                                setRejectReasonErr(null);
-                              } else {
-                                void resolveApproval(req.id, 'rejected');
-                              }
-                            }}
+                            onClick={() => void resolveApproval(req.id, 'rejected')}
                             className="px-3.5 py-2 rounded-full text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
                             style={{
                               backgroundColor: 'var(--vb-danger-soft)',
@@ -2180,85 +2307,6 @@ export function RoleDashboard() {
                           </button>
                         </div>
                       </div>
-
-                      {rejectingApprovalId === req.id && (
-                        <div
-                          className="pt-2.5 border-t space-y-2"
-                          style={{ borderColor: 'var(--vb-line)' }}
-                        >
-                          <p className="text-xs font-semibold">
-                            {rejectingMode === 'sent_back'
-                              ? 'Tell Procurement what to fix (sends order back as draft so they can edit and resubmit):'
-                              : 'Reason for rejecting this supplier order (shown in plain words to Procurement):'}
-                          </p>
-                          <div className="flex flex-col sm:flex-row gap-2">
-                            <input
-                              type="text"
-                              value={rejectReasonText}
-                              onChange={(e) => setRejectReasonText(e.target.value)}
-                              placeholder={
-                                rejectingMode === 'sent_back'
-                                  ? 'e.g. Price per kg is too high — check supplier quote and resend'
-                                  : 'Explain why this supplier order is rejected...'
-                              }
-                              className="vb-input flex-1 px-3 py-1.5 text-xs"
-                            />
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                if (rejectReasonText.trim().length < 3) {
-                                  setRejectReasonErr('Enter at least 3 characters so staff know how to fix it.');
-                                  return;
-                                }
-                                const res =
-                                  rejectingMode === 'sent_back'
-                                    ? await decidePurchaseOrder(
-                                        req.referenceId,
-                                        'SENT_BACK',
-                                        rejectReasonText.trim()
-                                      )
-                                    : await resolveApproval(
-                                        req.id,
-                                        'rejected',
-                                        rejectReasonText.trim()
-                                      );
-                                if (res.ok) {
-                                  setRejectingApprovalId(null);
-                                  setRejectReasonText('');
-                                  setRejectReasonErr(null);
-                                } else {
-                                  setRejectReasonErr(res.message);
-                                }
-                              }}
-                              className="px-3.5 py-1.5 rounded-full text-xs font-bold cursor-pointer"
-                              style={{
-                                backgroundColor:
-                                  rejectingMode === 'sent_back'
-                                    ? 'var(--vb-warning)'
-                                    : 'var(--vb-danger)',
-                                color: '#fff',
-                              }}
-                            >
-                              {rejectingMode === 'sent_back' ? 'Confirm Send Back' : 'Confirm Reject'}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setRejectingApprovalId(null);
-                                setRejectReasonErr(null);
-                              }}
-                              className="px-3 py-1.5 vb-btn-ghost text-xs cursor-pointer"
-                            >
-                              Cancel
-                            </button>
-                          </div>
-                          {rejectReasonErr && (
-                            <p className="text-xs font-medium" style={{ color: 'var(--vb-danger)' }}>
-                              {rejectReasonErr}
-                            </p>
-                          )}
-                        </div>
-                      )}
                     </div>
                   ))}
                 </div>

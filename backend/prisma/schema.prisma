@@ -147,6 +147,40 @@ enum PurchaseOrderStatus {
   REJECTED
 }
 
+enum RequisitionWorkflowStatus {
+  DRAFT
+  PENDING_PROCUREMENT
+  SENT_BACK_TO_STORE
+  APPROVED_FOR_LPO
+  LPO_CREATED
+  FULFILLED
+  REJECTED
+}
+
+enum LpoWorkflowStatus {
+  DRAFT
+  PENDING_FINANCE_APPROVAL
+  PENDING_MANAGER_APPROVAL
+  PENDING_DIRECTOR_APPROVAL
+  PENDING_FINANCE_RELEASE
+  READY_TO_SEND_SUPPLIER
+  SENT_TO_SUPPLIER
+  PARTIALLY_RECEIVED
+  GOODS_RECEIVED
+  CLOSED_PAID
+  SENT_BACK_TO_PROCUREMENT
+  REJECTED
+}
+
+enum InvoiceWorkflowStatus {
+  DRAFT
+  PENDING_FINANCE_APPROVAL
+  SENT_BACK_TO_PROCUREMENT
+  APPROVED_FOR_PAYMENT
+  PAID
+  REJECTED
+}
+
 enum DeliveryStatus {
   STAGED
   IN_TRANSIT
@@ -475,34 +509,63 @@ model Supplier {
 }
 
 model PurchaseOrder {
-  id                      String              @id @default(cuid())
-  poNumber                String              @unique
-  status                  PurchaseOrderStatus @default(PENDING_FINANCE_APPROVAL)
-  docStatus               DocumentStatus      @default(PENDING)
-  requisitionId           String?
-  expectedDate            DateTime
-  createdByName           String
-  approvedByName          String?
-  submittedAt             DateTime?
-  reviewedByName          String?
-  reviewedAt              DateTime?
-  rejectionReason         String?
-  sentToSupplierAt        DateTime?
-  sentToSupplierBy        String?
-  supplierDispatchChannel String?
-  totalKes                Decimal             @db.Decimal(14, 2)
-  notes                   String?
-  createdAt               DateTime            @default(now())
-  updatedAt               DateTime            @updatedAt
+  id                          String              @id @default(cuid())
+  poNumber                    String              @unique
+  status                      PurchaseOrderStatus @default(PENDING_FINANCE_APPROVAL)
+  docStatus                   DocumentStatus      @default(PENDING)
+  workflowStatus              LpoWorkflowStatus   @default(PENDING_FINANCE_APPROVAL)
+  requisitionId               String?
+  expectedDate                DateTime
+  createdById                 String?
+  createdByName               String
+  approvedByName              String?
+  submittedAt                 DateTime?
+  reviewedByName              String?
+  reviewedAt                  DateTime?
+  rejectionReason             String?
+  financeApprovedById         String?
+  financeApprovedByName       String?
+  financeApprovedAt           DateTime?
+  financeComment              String?
+  financeAvailableCashKes     Decimal?            @db.Decimal(14, 2)
+  managerApprovedById         String?
+  managerApprovedByName       String?
+  managerApprovedAt           DateTime?
+  managerComment              String?
+  directorApprovedById        String?
+  directorApprovedByName      String?
+  directorApprovedAt          DateTime?
+  directorComment             String?
+  releasedToProcurementById   String?
+  releasedToProcurementByName String?
+  releasedToProcurementAt     DateTime?
+  printedAt                   DateTime?
+  printedByName               String?
+  sentBackByName              String?
+  sentBackByRole              Role?
+  sentBackAt                  DateTime?
+  rejectedByName              String?
+  rejectedByRole              Role?
+  rejectedAt                  DateTime?
+  sentToSupplierAt            DateTime?
+  sentToSupplierBy            String?
+  supplierDispatchChannel     String?
+  totalKes                    Decimal             @db.Decimal(14, 2)
+  notes                       String?
+  createdAt                   DateTime            @default(now())
+  updatedAt                   DateTime            @updatedAt
 
-  supplierId              String
-  supplier                Supplier            @relation(fields: [supplierId], references: [id])
-  destinationBranchId     String
-  destinationBranch       Branch              @relation(fields: [destinationBranchId], references: [id])
+  supplierId                  String
+  supplier                    Supplier            @relation(fields: [supplierId], references: [id])
+  destinationBranchId         String
+  destinationBranch           Branch              @relation(fields: [destinationBranchId], references: [id])
 
-  items                   PurchaseOrderItem[]
-  grns                    GoodsReceivedNote[]
-  invoices                SupplierInvoice[]
+  items                       PurchaseOrderItem[]
+  grns                        GoodsReceivedNote[]
+  invoices                    SupplierInvoice[]
+
+  @@index([workflowStatus, createdAt])
+  @@index([requisitionId])
 }
 
 model PurchaseOrderItem {
@@ -795,25 +858,29 @@ model RateLimitBucket {
 }
 
 model StockRequisition {
-  id              String         @id @default(cuid())
-  reqNumber       String         @unique
-  status          DocumentStatus @default(DRAFT)
+  id              String                    @id @default(cuid())
+  reqNumber       String                    @unique
+  status          DocumentStatus            @default(DRAFT)
+  workflowStatus  RequisitionWorkflowStatus @default(DRAFT)
   title           String
   notes           String?
   rejectionReason String?
+  reviewComment   String?
   targetBranchId  String
   requestedById   String
-  requestedBy     StaffUser      @relation(fields: [requestedById], references: [id])
+  requestedBy     StaffUser                 @relation(fields: [requestedById], references: [id])
   requestedByName String
+  reviewedById    String?
   reviewedByName  String?
   reviewedAt      DateTime?
   submittedAt     DateTime?
-  createdAt       DateTime       @default(now())
-  updatedAt       DateTime       @updatedAt
+  createdAt       DateTime                  @default(now())
+  updatedAt       DateTime                  @updatedAt
 
   items           StockRequisitionItem[]
 
   @@index([status, createdAt])
+  @@index([workflowStatus, createdAt])
 }
 
 model StockRequisitionItem {
@@ -971,15 +1038,19 @@ model ButcheryDailySale {
 }
 
 model SupplierInvoice {
-  id                 String         @id @default(cuid())
-  voucherNumber      String         @unique
+  id                 String                @id @default(cuid())
+  voucherNumber      String                @unique
   supplierInvoiceRef String
-  amountKes          Decimal        @db.Decimal(14, 2)
+  amountKes          Decimal               @db.Decimal(14, 2)
   invoiceDate        DateTime
   dueDate            DateTime?
-  status             DocumentStatus @default(PENDING)
+  status             DocumentStatus        @default(PENDING)
+  workflowStatus     InvoiceWorkflowStatus @default(PENDING_FINANCE_APPROVAL)
   notes              String?
   rejectionReason    String?
+  reviewComment      String?
+  sentBackByName     String?
+  sentBackAt         DateTime?
   fileName           String?
   mimeType           String?
   fileSizeBytes      Int?
@@ -987,6 +1058,7 @@ model SupplierInvoice {
   uploadedById       String
   uploadedByName     String
   submittedAt        DateTime?
+  reviewedById       String?
   reviewedByName     String?
   reviewedAt         DateTime?
   paidFromAccountId  String?
@@ -994,15 +1066,16 @@ model SupplierInvoice {
   paidAt             DateTime?
   paymentMethod      String?
   paymentReference   String?
-  createdAt          DateTime       @default(now())
-  updatedAt          DateTime       @updatedAt
+  createdAt          DateTime              @default(now())
+  updatedAt          DateTime              @updatedAt
 
   poId               String
-  po                 PurchaseOrder  @relation(fields: [poId], references: [id], onDelete: Cascade)
+  po                 PurchaseOrder         @relation(fields: [poId], references: [id], onDelete: Cascade)
   supplierId         String
-  supplier           Supplier       @relation(fields: [supplierId], references: [id])
+  supplier           Supplier              @relation(fields: [supplierId], references: [id])
 
   @@index([poId, status, createdAt])
+  @@index([poId, workflowStatus, createdAt])
   @@index([supplierId, status, createdAt])
 }
 

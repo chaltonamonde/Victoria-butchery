@@ -506,7 +506,8 @@ export interface VictoriaStoreContextValue {
   decideRequisition: (
     requisitionId: string,
     decision: 'APPROVED' | 'REJECTED' | 'SENT_BACK',
-    rejectionReason?: string
+    rejectionReason?: string,
+    comment?: string
   ) => Promise<ActionResult>;
   submitShiftHandover: (input: SubmitShiftHandoverInput) => Promise<ActionResult>;
   issueToProduction: (input: IssueToProductionInput) => Promise<ActionResult>;
@@ -523,8 +524,10 @@ export interface VictoriaStoreContextValue {
   decidePurchaseOrder: (
     poId: string,
     decision: 'APPROVED' | 'REJECTED' | 'SENT_BACK',
-    rejectionReason?: string
+    rejectionReason?: string,
+    comment?: string
   ) => Promise<ActionResult>;
+  releasePurchaseOrder: (poId: string, comment?: string) => Promise<ActionResult>;
   printApprovedPurchaseOrder: (poId: string) => Promise<ActionResult>;
   sendPoToSupplier: (
     poId: string,
@@ -538,7 +541,8 @@ export interface VictoriaStoreContextValue {
   decideSupplierInvoice: (
     invoiceId: string,
     decision: 'APPROVED' | 'REJECTED' | 'SENT_BACK',
-    rejectionReason?: string
+    rejectionReason?: string,
+    comment?: string
   ) => Promise<ActionResult>;
   paySupplierInvoice: (input: PaySupplierInvoiceInput) => Promise<ActionResult>;
   recordCashTransaction: (input: CreateCashTxInput) => Promise<ActionResult>;

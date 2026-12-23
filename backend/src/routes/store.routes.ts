@@ -1,9 +1,20 @@
-import { DocumentStatus, OrderStatus, Role, StoreMovementType } from '@prisma/client';
+import {
+  DocumentStatus,
+  OrderStatus,
+  RequisitionWorkflowStatus,
+  Role,
+  StoreMovementType,
+} from '@prisma/client';
 import { Router } from 'express';
 import { z } from 'zod';
 import { writeAuditLog } from '../lib/audit.js';
 import { createRoleNotification } from '../lib/notifications.js';
 import { prisma } from '../lib/prisma.js';
+import {
+  REQ_STATUS_PLAIN_LABELS,
+  resolveRequisitionWorkflowStatus,
+  toLegacyRequisitionStatus,
+} from '../lib/purchasingWorkflow.js';
 import { hasCapability } from '../lib/rbac.js';
 import { getNairobiDateKey } from '../lib/sessions.js';
 import {
@@ -39,6 +50,7 @@ const createRequisitionSchema = z.object({
 const requisitionDecisionSchema = z.object({
   decision: z.enum(['APPROVED', 'REJECTED', 'SENT_BACK']),
   rejectionReason: z.string().max(400).optional(),
+  comment: z.string().max(400).optional(),
 });
 
 const submitRequisitionPatchSchema = z
@@ -162,7 +174,7 @@ storeRouter.get(
 
 storeRouter.post(
   '/requisitions',
-  requireCapability('canManageStore'),
+  requireRoles(Role.STORE),
   validateBody(createRequisitionSchema),
   async (req, res, next) => {
     try {
@@ -191,11 +203,15 @@ storeRouter.post(
           });
         }
 
-        const status = input.submitNow ? DocumentStatus.PENDING : DocumentStatus.DRAFT;
+        const workflowStatus = input.submitNow
+          ? RequisitionWorkflowStatus.PENDING_PROCUREMENT
+          : RequisitionWorkflowStatus.DRAFT;
+        const status = toLegacyRequisitionStatus(workflowStatus);
         const created = await tx.stockRequisition.create({
           data: {
             reqNumber,
             status,
+            workflowStatus,
             title: input.title.trim(),
             notes: input.notes?.trim(),
             targetBranchId: input.targetBranchId,
@@ -210,8 +226,8 @@ storeRouter.post(
         if (input.submitNow) {
           await createRoleNotification(tx, {
             targetRole: Role.PROCUREMENT,
-            title: `New Store Requisition ${reqNumber}`,
-            message: `${actor.name} submitted ${reqNumber} (${input.title.trim()}) for ${itemRows.length} item(s).`,
+            title: `New Store Request ${reqNumber}`,
+            message: `${actor.name} (Store) asked to buy stock: "${input.title.trim()}" (${itemRows.length} item(s)). Open Buying & Suppliers to review.`,
             module: 'purchases',
             referenceType: 'requisition',
             referenceId: created.id,
@@ -224,9 +240,9 @@ storeRouter.post(
           actorName: actor.name,
           module: 'stock',
           action: input.submitNow ? 'REQUISITION_SUBMITTED' : 'REQUISITION_DRAFTED',
-          summary: `${reqNumber} (${input.title.trim()}) ${input.submitNow ? 'submitted to Procurement' : 'saved as Draft'}.`,
-          oldValue: 'None',
-          newValue: status,
+          summary: `${reqNumber} (${input.title.trim()}) ${input.submitNow ? 'sent to Procurement for Step 2 review' : 'saved as Draft'}.`,
+          oldValue: 'NONE',
+          newValue: workflowStatus,
         });
 
         return created;
@@ -241,7 +257,7 @@ storeRouter.post(
 
 storeRouter.patch(
   '/requisitions/:id/submit',
-  requireCapability('canManageStore'),
+  requireRoles(Role.STORE),
   async (req, res, next) => {
     try {
       const id = String(req.params.id);
@@ -254,14 +270,22 @@ storeRouter.patch(
           where: { id },
           include: { items: true },
         });
+        const currentWf = resolveRequisitionWorkflowStatus(existing);
+        if (currentWf === RequisitionWorkflowStatus.REJECTED) {
+          throw new AppError(
+            409,
+            'REQUISITION_REJECTED_CLOSED',
+            `Request ${existing.reqNumber} was rejected and is permanently closed. Create a new Store Request if you still need this stock.`
+          );
+        }
         if (
-          existing.status !== DocumentStatus.DRAFT &&
-          existing.status !== DocumentStatus.REJECTED
+          currentWf !== RequisitionWorkflowStatus.DRAFT &&
+          currentWf !== RequisitionWorkflowStatus.SENT_BACK_TO_STORE
         ) {
           throw new AppError(
             409,
             'REQUISITION_NOT_SUBMITTABLE',
-            'This request was already sent or finished. You can only send drafts or sent-back requests.'
+            `Request ${existing.reqNumber} cannot be submitted right now (${REQ_STATUS_PLAIN_LABELS[currentWf]}). Only drafts or sent-back requests can be sent to Procurement.`
           );
         }
 
@@ -288,12 +312,14 @@ storeRouter.patch(
           }
         }
 
+        const nextWf = RequisitionWorkflowStatus.PENDING_PROCUREMENT;
         const saved = await tx.stockRequisition.update({
           where: { id },
           data: {
             ...(patch?.title ? { title: patch.title.trim() } : {}),
             ...(patch?.notes !== undefined ? { notes: patch.notes.trim() || null } : {}),
-            status: DocumentStatus.PENDING,
+            workflowStatus: nextWf,
+            status: toLegacyRequisitionStatus(nextWf),
             rejectionReason: null,
             submittedAt: new Date(),
           },
@@ -302,8 +328,8 @@ storeRouter.patch(
 
         await createRoleNotification(tx, {
           targetRole: Role.PROCUREMENT,
-          title: `Request to buy ${saved.reqNumber} is waiting for you`,
-          message: `${actor.name} sent ${saved.reqNumber} (${saved.title}) to Procurement. Open Buying & Suppliers to review.`,
+          title: `Store Request ${saved.reqNumber} Waiting for Review`,
+          message: `${actor.name} (Store) sent ${saved.reqNumber} (${saved.title}) to Procurement. Open Buying & Suppliers to review.`,
           module: 'purchases',
           referenceType: 'requisition',
           referenceId: saved.id,
@@ -315,9 +341,9 @@ storeRouter.patch(
           actorName: actor.name,
           module: 'stock',
           action: 'REQUISITION_SUBMITTED',
-          summary: `Submitted ${saved.reqNumber} to Procurement.`,
-          oldValue: existing.status,
-          newValue: DocumentStatus.PENDING,
+          summary: `Submitted ${saved.reqNumber} to Procurement for Step 2 review.`,
+          oldValue: currentWf,
+          newValue: nextWf,
         });
 
         return saved;
@@ -332,13 +358,15 @@ storeRouter.patch(
 
 storeRouter.post(
   '/requisitions/:id/decision',
-  requireRoles(Role.PROCUREMENT, Role.ADMIN, Role.OPS),
+  requireRoles(Role.PROCUREMENT),
   validateBody(requisitionDecisionSchema),
   async (req, res, next) => {
     try {
       const id = String(req.params.id);
       const actor = req.user!;
-      const { decision, rejectionReason } = req.body as z.infer<typeof requisitionDecisionSchema>;
+      const { decision, rejectionReason, comment } = req.body as z.infer<
+        typeof requisitionDecisionSchema
+      >;
 
       if (
         (decision === 'REJECTED' || decision === 'SENT_BACK') &&
@@ -347,7 +375,7 @@ storeRouter.post(
         throw new AppError(
           400,
           'REJECTION_REASON_REQUIRED',
-          'Please write a clear reason so Store knows what to fix.'
+          'Please write a clear reason so Store knows why or what to fix.'
         );
       }
 
@@ -356,27 +384,39 @@ storeRouter.post(
           where: { id },
           include: { items: true },
         });
-        if (existing.status !== DocumentStatus.PENDING) {
+        const currentWf = resolveRequisitionWorkflowStatus(existing);
+        if (currentWf !== RequisitionWorkflowStatus.PENDING_PROCUREMENT) {
           throw new AppError(
             409,
             'REQUISITION_ALREADY_DECIDED',
-            `Request ${existing.reqNumber} was already handled (${existing.status}).`
+            `Request ${existing.reqNumber} cannot be decided right now (${REQ_STATUS_PLAIN_LABELS[currentWf]}).`
+          );
+        }
+        if (existing.requestedById && existing.requestedById === actor.sub) {
+          throw new AppError(
+            403,
+            'SELF_APPROVAL_FORBIDDEN',
+            `You cannot approve or reject Request ${existing.reqNumber} because you created it.`
           );
         }
 
-        const nextStatus =
+        const nextWf =
           decision === 'APPROVED'
-            ? DocumentStatus.APPROVED
+            ? RequisitionWorkflowStatus.APPROVED_FOR_LPO
             : decision === 'SENT_BACK'
-              ? DocumentStatus.DRAFT
-              : DocumentStatus.REJECTED;
+              ? RequisitionWorkflowStatus.SENT_BACK_TO_STORE
+              : RequisitionWorkflowStatus.REJECTED;
+        const cleanReason = decision === 'APPROVED' ? null : rejectionReason!.trim();
+        const cleanComment = comment?.trim() || null;
 
         const saved = await tx.stockRequisition.update({
           where: { id },
           data: {
-            status: nextStatus,
-            rejectionReason:
-              decision === 'APPROVED' ? null : rejectionReason!.trim(),
+            workflowStatus: nextWf,
+            status: toLegacyRequisitionStatus(nextWf),
+            rejectionReason: cleanReason,
+            reviewComment: cleanComment ?? cleanReason,
+            reviewedById: actor.sub,
             reviewedByName: actor.name,
             reviewedAt: new Date(),
           },
@@ -387,16 +427,16 @@ storeRouter.post(
           targetRole: Role.STORE,
           title:
             decision === 'APPROVED'
-              ? `Request ${saved.reqNumber} Approved`
+              ? `Request ${saved.reqNumber} Approved by Procurement`
               : decision === 'SENT_BACK'
                 ? `Fix & Send Again: Request ${saved.reqNumber}`
-                : `Request ${saved.reqNumber} Not Approved`,
+                : `Request ${saved.reqNumber} Rejected (Closed)`,
           message:
             decision === 'APPROVED'
-              ? `${actor.name} approved ${saved.reqNumber}. Procurement is now ordering the meat. You will be told when it is on the way.`
+              ? `${actor.name} (Procurement) approved ${saved.reqNumber}${cleanComment ? ` ("${cleanComment}")` : ''}. Next: Procurement makes the LPO and sends it through Finance, Manager, and Director approval.`
               : decision === 'SENT_BACK'
-                ? `${actor.name} sent back ${saved.reqNumber} for changes: "${rejectionReason!.trim()}". Open Store & Stock to fix and send again.`
-                : `${actor.name} did not approve ${saved.reqNumber}: "${rejectionReason!.trim()}". Fix the details and send again if still needed.`,
+                ? `${actor.name} (Procurement) sent back ${saved.reqNumber} to fix: "${cleanReason}". Open Store & Stock to fix and send again.`
+                : `${actor.name} (Procurement) rejected and closed ${saved.reqNumber}: "${cleanReason}".`,
           module: 'stock',
           referenceType: 'requisition',
           referenceId: saved.id,
@@ -413,9 +453,9 @@ storeRouter.post(
               : decision === 'SENT_BACK'
                 ? 'REQUISITION_SENT_BACK'
                 : 'REQUISITION_REJECTED',
-          summary: `${decision} ${saved.reqNumber}${rejectionReason ? ` (${rejectionReason.trim()})` : ''}.`,
-          oldValue: existing.status,
-          newValue: saved.status,
+          summary: `${actor.name} (Procurement) ${decision.toLowerCase()} ${saved.reqNumber}${cleanReason ? `: ${cleanReason}` : cleanComment ? `: ${cleanComment}` : ''}.`,
+          oldValue: currentWf,
+          newValue: nextWf,
         });
 
         return saved;

@@ -1,5 +1,6 @@
-import { DocumentStatus, PurchaseOrderStatus } from '@prisma/client';
+import { DocumentStatus, LpoWorkflowStatus, PurchaseOrderStatus } from '@prisma/client';
 import type { Prisma } from '@prisma/client';
+import { LPO_ACTIVE_CASH_COMMITTED_STATUSES } from './purchasingWorkflow.js';
 
 export interface AccountCashSummary {
   hasCashAccountsConfigured: boolean;
@@ -15,16 +16,29 @@ export interface AccountCashSummary {
   availableForLpoKes: number;
 }
 
+export interface LpoFundsCheckResult {
+  hasCashAccountsConfigured: boolean;
+  totalCashKes: number;
+  committedOtherPosKes: number;
+  availableForThisLpoKes: number;
+  lpoTotalKes: number;
+  shortfallKes: number;
+  sufficient: boolean;
+}
+
 type DbLike = Pick<Prisma.TransactionClient, 'cashAccount' | 'purchaseOrder' | 'supplierInvoice'>;
 
-export async function getAccountCashSummary(db: DbLike): Promise<AccountCashSummary> {
+export async function getAccountCashSummary(
+  db: DbLike,
+  options?: { excludePoId?: string }
+): Promise<AccountCashSummary> {
   if (typeof db.cashAccount?.findMany !== 'function') {
     return {
       hasCashAccountsConfigured: false,
       accounts: [],
       totalCashKes: 0,
       committedPendingKes: 0,
-      availableForLpoKes: Number.MAX_SAFE_INTEGER,
+      availableForLpoKes: 0,
     };
   }
 
@@ -34,12 +48,13 @@ export async function getAccountCashSummary(db: DbLike): Promise<AccountCashSumm
   });
 
   if (rawAccounts.length === 0) {
+    // Fail CLOSED: never silently bypass funds check when cash accounts are missing
     return {
       hasCashAccountsConfigured: false,
       accounts: [],
       totalCashKes: 0,
       committedPendingKes: 0,
-      availableForLpoKes: Number.MAX_SAFE_INTEGER,
+      availableForLpoKes: 0,
     };
   }
 
@@ -55,29 +70,44 @@ export async function getAccountCashSummary(db: DbLike): Promise<AccountCashSumm
     accounts.reduce((s, a) => s + a.balanceKes, 0).toFixed(2)
   );
 
-  // Sum unpaid financial obligations across open LPOs (Pending/Approved/Partially Received)
+  // Sum unpaid financial obligations across open LPOs (Pending Finance -> Partially Received)
   const openPos =
     typeof db.purchaseOrder?.findMany === 'function'
       ? await db.purchaseOrder.findMany({
           where: {
-            status: {
-              in: [
-                PurchaseOrderStatus.PENDING_FINANCE_APPROVAL,
-                PurchaseOrderStatus.APPROVED,
-                PurchaseOrderStatus.PARTIALLY_RECEIVED,
-              ],
-            },
-            docStatus: { notIn: [DocumentStatus.DRAFT, DocumentStatus.REJECTED] },
+            ...(options?.excludePoId ? { id: { not: options.excludePoId } } : {}),
+            OR: [
+              { workflowStatus: { in: LPO_ACTIVE_CASH_COMMITTED_STATUSES } },
+              {
+                status: {
+                  in: [
+                    PurchaseOrderStatus.PENDING_FINANCE_APPROVAL,
+                    PurchaseOrderStatus.APPROVED,
+                    PurchaseOrderStatus.PARTIALLY_RECEIVED,
+                  ],
+                },
+                docStatus: { notIn: [DocumentStatus.DRAFT, DocumentStatus.REJECTED] },
+              },
+            ],
           },
-          select: { id: true, totalKes: true },
+          select: { id: true, totalKes: true, workflowStatus: true, docStatus: true },
         })
       : [];
 
+  // Filter strictly in JS too so test mocks without full Prisma `where` parsing stay exact
+  const activeOpenPos = openPos.filter((po) => {
+    if (options?.excludePoId && po.id === options.excludePoId) return false;
+    if (po.workflowStatus) {
+      return LPO_ACTIVE_CASH_COMMITTED_STATUSES.includes(po.workflowStatus);
+    }
+    return po.docStatus !== DocumentStatus.DRAFT && po.docStatus !== DocumentStatus.REJECTED;
+  });
+
   const paidInvoices =
-    typeof db.supplierInvoice?.findMany === 'function' && openPos.length > 0
+    typeof db.supplierInvoice?.findMany === 'function' && activeOpenPos.length > 0
       ? await db.supplierInvoice.findMany({
           where: {
-            poId: { in: openPos.map((p) => p.id) },
+            poId: { in: activeOpenPos.map((p) => p.id) },
             status: DocumentStatus.COMPLETED,
           },
           select: { poId: true, amountKes: true },
@@ -90,7 +120,7 @@ export async function getAccountCashSummary(db: DbLike): Promise<AccountCashSumm
   }
 
   const committedPendingKes = Number(
-    openPos
+    activeOpenPos
       .reduce((sum, po) => {
         const paid = paidByPo.get(po.id) ?? 0;
         return sum + Math.max(0, Number(po.totalKes) - paid);
@@ -112,3 +142,42 @@ export async function getAccountCashSummary(db: DbLike): Promise<AccountCashSumm
   };
 }
 
+/**
+ * Evaluates live Ksh cash availability for a specific LPO at Finance Approval (Step 4),
+ * excluding the LPO itself from `committedOtherPosKes` so it is never double-counted.
+ */
+export async function checkLpoFundsAvailability(
+  db: DbLike,
+  poId: string,
+  lpoTotalKes: number
+): Promise<LpoFundsCheckResult> {
+  const summary = await getAccountCashSummary(db, { excludePoId: poId });
+  const cleanLpoTotal = Number(lpoTotalKes.toFixed(2));
+
+  if (!summary.hasCashAccountsConfigured) {
+    return {
+      hasCashAccountsConfigured: false,
+      totalCashKes: 0,
+      committedOtherPosKes: 0,
+      availableForThisLpoKes: 0,
+      lpoTotalKes: cleanLpoTotal,
+      shortfallKes: cleanLpoTotal,
+      sufficient: false,
+    };
+  }
+
+  const shortfallKes = Math.max(
+    0,
+    Number((cleanLpoTotal - summary.availableForLpoKes).toFixed(2))
+  );
+
+  return {
+    hasCashAccountsConfigured: true,
+    totalCashKes: summary.totalCashKes,
+    committedOtherPosKes: summary.committedPendingKes,
+    availableForThisLpoKes: summary.availableForLpoKes,
+    lpoTotalKes: cleanLpoTotal,
+    shortfallKes,
+    sufficient: cleanLpoTotal <= summary.availableForLpoKes + 0.01,
+  };
+}

@@ -20,6 +20,13 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { useVictoriaStore } from '../../store/storeContext';
+import {
+  getLposReadyForStoreGrn,
+  LPO_PLAIN_LABELS,
+  REQ_PLAIN_LABELS,
+  resolveLpoStatus,
+  resolveRequisitionStatus,
+} from '../../lib/purchasingWorkflow';
 import type {
   Product,
   ProductCategory,
@@ -88,8 +95,9 @@ export function StockColdRoomsModule() {
   } = useVictoriaStore();
 
   const canManageStore = roleMeta.canManageStore ?? roleMeta.canEditStockAndOrders;
-  const canReceiveSupplier = roleMeta.canReceiveSupplierStock ?? roleMeta.canEditStockAndOrders;
-  const canReviewRequisition = Boolean(roleMeta.canEditPurchases || role === 'admin' || role === 'ops');
+  const isStoreOfficer = role === 'store';
+  const canReceiveSupplier = role === 'store';
+  const canReviewRequisition = role === 'procurement';
 
   const [categoryFilter, setCategoryFilter] = useState<'all' | ProductCategory>('all');
   const [coldRoomFilter, setColdRoomFilter] = useState<string>('all');
@@ -159,11 +167,12 @@ export function StockColdRoomsModule() {
 
   const sortedStoreRequisitions = useMemo(() => {
     const rank = (r: StockRequisition) => {
-      if (r.status === 'draft' && r.rejectionReason?.trim()) return 0;
-      if (r.status === 'pending') return 1;
-      if (r.status === 'draft') return 2;
-      if (r.status === 'approved') return 3;
-      if (r.status === 'rejected') return 4;
+      const wf = resolveRequisitionStatus(r);
+      if (wf === 'SENT_BACK_TO_STORE') return 0;
+      if (wf === 'PENDING_PROCUREMENT') return 1;
+      if (wf === 'DRAFT') return 2;
+      if (wf === 'APPROVED_FOR_LPO' || wf === 'LPO_CREATED') return 3;
+      if (wf === 'REJECTED') return 4;
       return 5;
     };
     return [...stockRequisitions].sort((a, b) => {
@@ -177,17 +186,26 @@ export function StockColdRoomsModule() {
 
   const storeWaitingReqs = useMemo(
     () =>
-      sortedStoreRequisitions.filter(
-        (r) => r.status === 'pending' || r.status === 'draft' || r.status === 'rejected'
-      ),
+      sortedStoreRequisitions.filter((r) => {
+        const wf = resolveRequisitionStatus(r);
+        return wf === 'PENDING_PROCUREMENT' || wf === 'SENT_BACK_TO_STORE' || wf === 'DRAFT';
+      }),
     [sortedStoreRequisitions]
   );
   const storeApprovedReqs = useMemo(
-    () => sortedStoreRequisitions.filter((r) => r.status === 'approved'),
+    () =>
+      sortedStoreRequisitions.filter((r) => {
+        const wf = resolveRequisitionStatus(r);
+        return wf === 'APPROVED_FOR_LPO' || wf === 'LPO_CREATED';
+      }),
     [sortedStoreRequisitions]
   );
   const storeCompletedReqs = useMemo(
-    () => sortedStoreRequisitions.filter((r) => r.status === 'completed'),
+    () =>
+      sortedStoreRequisitions.filter((r) => {
+        const wf = resolveRequisitionStatus(r);
+        return wf === 'FULFILLED' || wf === 'REJECTED';
+      }),
     [sortedStoreRequisitions]
   );
   const activeStoreReqTab: 'waiting' | 'approved' | 'history' | 'all' =
@@ -223,7 +241,7 @@ export function StockColdRoomsModule() {
   const effectiveReqBranchId = resolveOptionId(reqBranchId, branches);
 
   const openDeliveriesFromSuppliers = useMemo(
-    () => purchaseOrders.filter((po) => po.status === 'approved' || po.status === 'partially_received'),
+    () => getLposReadyForStoreGrn(purchaseOrders),
     [purchaseOrders]
   );
 
@@ -365,14 +383,11 @@ export function StockColdRoomsModule() {
       } else if (section === 'fix_requisition') {
         const targetReq =
           (referenceId ? stockRequisitions.find((r) => r.id === referenceId) : undefined) ??
-          stockRequisitions.find(
-            (r) =>
-              (r.status === 'draft' && Boolean(r.rejectionReason?.trim())) || r.status === 'rejected'
-          );
+          stockRequisitions.find((r) => resolveRequisitionStatus(r) === 'SENT_BACK_TO_STORE');
         document
           .getElementById('store-requests-section')
           ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        if (targetReq && canManageStore) {
+        if (targetReq && isStoreOfficer && resolveRequisitionStatus(targetReq) === 'SENT_BACK_TO_STORE') {
           setEditingReq(targetReq);
           setReqError(null);
           setReqTitle(targetReq.title);
@@ -393,7 +408,7 @@ export function StockColdRoomsModule() {
         document
           .getElementById('store-requests-section')
           ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        if (!referenceId && canManageStore && lowStockProducts.length > 0) {
+        if (!referenceId && isStoreOfficer && lowStockProducts.length > 0) {
           setEditingReq(null);
           setReqError(null);
           setReqTitle('Restock low meat cuts');
@@ -426,6 +441,7 @@ export function StockColdRoomsModule() {
     coldRooms,
     freeBatches,
     guidedFocus,
+    isStoreOfficer,
     lowStockProducts,
     openDeliveriesFromSuppliers,
     products,
@@ -784,151 +800,200 @@ export function StockColdRoomsModule() {
     return [step1, step2, step3, step4];
   })();
 
-  // Restocking 6-step tracker for the most recent active Request to buy
+  // Strict 8-step restocking tracker for the most recent active Request to buy
   const trackedRequisition = useMemo(() => {
     const sentBack = stockRequisitions.find(
-      (r) => (r.status === 'draft' && Boolean(r.rejectionReason?.trim())) || r.status === 'rejected'
+      (r) => resolveRequisitionStatus(r) === 'SENT_BACK_TO_STORE'
     );
     if (sentBack) return sentBack;
-    const pending = stockRequisitions.find((r) => r.status === 'pending');
+    const pending = stockRequisitions.find(
+      (r) => resolveRequisitionStatus(r) === 'PENDING_PROCUREMENT'
+    );
     if (pending) return pending;
-    const approved = stockRequisitions.find((r) => r.status === 'approved');
+    const approved = stockRequisitions.find((r) => {
+      const wf = resolveRequisitionStatus(r);
+      return wf === 'APPROVED_FOR_LPO' || wf === 'LPO_CREATED';
+    });
     if (approved) return approved;
     return stockRequisitions[0] ?? null;
   }, [stockRequisitions]);
 
   const restockingSteps: GuidedStepItem[] = (() => {
     const req = trackedRequisition;
+    const reqWf = req ? resolveRequisitionStatus(req) : null;
     const linkedPo = req
-      ? purchaseOrders.find((po) => po.requisitionId === req.id)
+      ? purchaseOrders.find((po) => po.requisitionId === req.id && resolveLpoStatus(po) !== 'REJECTED')
       : openDeliveriesFromSuppliers[0];
+    const poWf = linkedPo ? resolveLpoStatus(linkedPo) : null;
     const linkedInvoice = linkedPo
       ? supplierInvoices.find((inv) => inv.poId === linkedPo.id)
       : undefined;
 
-    const reqNeedsFix = Boolean(
-      req && ((req.status === 'draft' && req.rejectionReason?.trim()) || req.status === 'rejected')
-    );
-    const reqIsDraft = Boolean(req && req.status === 'draft' && !req.rejectionReason?.trim());
-    const reqIsPending = req?.status === 'pending';
-    const reqIsApproved = req?.status === 'approved' || Boolean(linkedPo);
+    const reqNeedsFix = reqWf === 'SENT_BACK_TO_STORE';
+    const reqIsDraft = reqWf === 'DRAFT';
+    const reqIsPending = reqWf === 'PENDING_PROCUREMENT';
+    const reqIsApproved = reqWf === 'APPROVED_FOR_LPO' || reqWf === 'LPO_CREATED' || reqWf === 'FULFILLED' || Boolean(linkedPo);
 
     const poExists = Boolean(linkedPo);
-    const poWaitingFinance = Boolean(
-      linkedPo &&
-        (linkedPo.status === 'pending_finance_approval' || linkedPo.docStatus === 'pending')
+    const pastFinance = Boolean(
+      poWf &&
+        [
+          'PENDING_MANAGER_APPROVAL',
+          'PENDING_DIRECTOR_APPROVAL',
+          'PENDING_FINANCE_RELEASE',
+          'READY_TO_SEND_SUPPLIER',
+          'SENT_TO_SUPPLIER',
+          'PARTIALLY_RECEIVED',
+          'GOODS_RECEIVED',
+          'CLOSED_PAID',
+        ].includes(poWf)
     );
-    const poApproved = Boolean(
-      linkedPo &&
-        (linkedPo.status === 'approved' ||
-          linkedPo.status === 'partially_received' ||
-          linkedPo.status === 'received')
+    const pastDirector = Boolean(
+      poWf &&
+        [
+          'PENDING_FINANCE_RELEASE',
+          'READY_TO_SEND_SUPPLIER',
+          'SENT_TO_SUPPLIER',
+          'PARTIALLY_RECEIVED',
+          'GOODS_RECEIVED',
+          'CLOSED_PAID',
+        ].includes(poWf)
     );
-    const poSentToSupplier = Boolean(
-      linkedPo && (linkedPo.sentToSupplierAt || linkedPo.status === 'received')
+    const pastRelease = Boolean(
+      poWf &&
+        [
+          'READY_TO_SEND_SUPPLIER',
+          'SENT_TO_SUPPLIER',
+          'PARTIALLY_RECEIVED',
+          'GOODS_RECEIVED',
+          'CLOSED_PAID',
+        ].includes(poWf)
     );
-    const poReceived = Boolean(linkedPo && linkedPo.status === 'received');
-    const invPaid = Boolean(linkedInvoice && (linkedInvoice.paidAt || linkedInvoice.status === 'completed'));
+    const sentToSupplier = Boolean(
+      poWf && ['SENT_TO_SUPPLIER', 'PARTIALLY_RECEIVED', 'GOODS_RECEIVED', 'CLOSED_PAID'].includes(poWf)
+    );
+    const poReceived = Boolean(poWf && (poWf === 'GOODS_RECEIVED' || poWf === 'CLOSED_PAID'));
+    const invPaid = Boolean(
+      poWf === 'CLOSED_PAID' || (linkedInvoice && (linkedInvoice.paidAt || linkedInvoice.status === 'completed'))
+    );
 
     return [
       {
         stepNumber: 1,
         title: 'Store asks to buy',
-        description: 'Tell Procurement which meat cuts are running low.',
+        description: 'Store sends a stock request to Procurement and waits for review.',
         status: !req || reqNeedsFix || reqIsDraft ? 'current' : 'done',
         statusNote: reqNeedsFix
           ? `Sent back: "${req?.rejectionReason}"`
           : req
-            ? `${req.reqNumber} created`
+            ? `${req.reqNumber} sent`
             : 'Start here when meat runs low',
-        actionLabel: reqNeedsFix
+        actionLabel: reqNeedsFix && isStoreOfficer
           ? 'Fix & send request again'
-          : canManageStore
+          : isStoreOfficer
             ? 'Ask to buy stock'
             : undefined,
-        onAction: reqNeedsFix && req
+        onAction: reqNeedsFix && req && isStoreOfficer
           ? () => openFixRequestModal(req)
-          : canManageStore
+          : isStoreOfficer
             ? () => openNewRequestModal(lowStockProducts.length > 0)
             : undefined,
       },
       {
         stepNumber: 2,
-        title: 'Procurement makes order',
-        description: 'Procurement checks your request and creates the supplier order.',
-        status: reqIsPending
+        title: 'Procurement reviews & makes LPO',
+        description: 'Procurement approves your request, makes the LPO, and sends it to Finance.',
+        status: reqIsPending || (reqIsApproved && !poExists)
           ? 'current'
-          : reqIsApproved && !poExists
-            ? 'current'
-            : poExists
-              ? 'done'
-              : 'locked',
+          : poExists
+            ? 'done'
+            : 'locked',
         statusNote: reqIsPending
           ? `Waiting on Procurement · ${formatWaitDuration(req?.submittedAt ?? req?.createdAt)}`
           : reqIsApproved && !poExists
-            ? `Approved! Procurement is making the order · ${formatWaitDuration(req?.reviewedAt ?? req?.createdAt)}`
+            ? 'Approved! Procurement is creating the LPO'
             : linkedPo
-              ? `Order ${linkedPo.poNumber} created`
+              ? `LPO ${linkedPo.poNumber} sent to Finance`
               : undefined,
         lockReason: 'Locked: Store must send a Request to buy in Step 1 first.',
       },
       {
         stepNumber: 3,
-        title: 'Finance approves order',
-        description: 'Finance checks available cash and approves the order.',
-        status: poApproved ? 'done' : poWaitingFinance ? 'current' : 'locked',
-        statusNote: poWaitingFinance
-          ? `Waiting on Finance · ${formatWaitDuration(linkedPo?.submittedAt ?? linkedPo?.createdAt)}`
-          : poApproved
-            ? `Approved by ${linkedPo?.approvedBy ?? linkedPo?.reviewedByName ?? 'Finance'}`
-            : undefined,
-        lockReason: 'Locked: Nothing can be bought until Procurement submits the order and Finance approves it.',
+        title: 'Finance checks funds',
+        description: 'Finance verifies enough KSh money in accounts before approving.',
+        status: pastFinance
+          ? 'done'
+          : poWf === 'PENDING_FINANCE_APPROVAL'
+            ? 'current'
+            : 'locked',
+        statusNote:
+          poWf === 'PENDING_FINANCE_APPROVAL'
+            ? `Waiting on Finance · ${formatWaitDuration(linkedPo?.submittedAt ?? linkedPo?.createdAt)}`
+            : pastFinance
+              ? `Funds checked by ${linkedPo?.financeApprovedByName ?? 'Finance'}`
+              : undefined,
+        lockReason: 'Locked: Wait for Procurement to submit the LPO first.',
       },
       {
         stepNumber: 4,
-        title: 'Procurement sends to supplier',
-        description: 'Procurement prints or sends the approved order to the supplier.',
-        status: poSentToSupplier ? 'done' : poApproved ? 'current' : 'locked',
-        statusNote: poSentToSupplier
-          ? 'Sent to supplier — delivery on the way'
-          : poApproved
-            ? 'Waiting on Procurement to send to supplier'
-            : undefined,
-        lockReason: 'Locked: Finance must approve the order in Step 3 before sending to supplier.',
+        title: 'Manager & Director approve',
+        description: 'Manager approves Step 5, then Director approves Step 6 in exact order.',
+        status: pastDirector
+          ? 'done'
+          : poWf === 'PENDING_MANAGER_APPROVAL' || poWf === 'PENDING_DIRECTOR_APPROVAL'
+            ? 'current'
+            : 'locked',
+        statusNote:
+          poWf === 'PENDING_MANAGER_APPROVAL'
+            ? 'Waiting for Manager approval (Step 5)'
+            : poWf === 'PENDING_DIRECTOR_APPROVAL'
+              ? 'Waiting for Director approval (Step 6)'
+              : pastDirector
+                ? 'Signed by Manager & Director'
+                : undefined,
+        lockReason: 'Locked: Finance must confirm funds first.',
       },
       {
         stepNumber: 5,
-        title: 'Receive meat & supplier bill',
-        description: 'Store receives the meat and Procurement uploads the supplier bill.',
-        status: poReceived
+        title: 'Finance releases & Proc sends',
+        description: 'Finance returns Director-approved LPO to Procurement to print and send.',
+        status: sentToSupplier
           ? 'done'
-          : poApproved && linkedPo
+          : poWf === 'PENDING_FINANCE_RELEASE' || pastRelease
             ? 'current'
             : 'locked',
-        statusNote: poReceived
-          ? 'Meat received into Store'
-          : poApproved
-            ? 'Ready for Store to receive when truck arrives'
-            : undefined,
-        lockReason: 'Locked: Wait for Finance approval and supplier delivery.',
-        actionLabel:
-          poApproved && !poReceived && linkedPo && canReceiveSupplier ? 'Receive meat' : undefined,
-        onAction:
-          poApproved && !poReceived && linkedPo && canReceiveSupplier
-            ? () => openGrnModalForPo(linkedPo)
-            : undefined,
+        statusNote: sentToSupplier
+          ? 'Sent to supplier — delivery on the way!'
+          : poWf === 'PENDING_FINANCE_RELEASE'
+            ? 'Director signed — Waiting Finance release (Step 7)'
+            : poWf === 'READY_TO_SEND_SUPPLIER'
+              ? 'Finance released — Procurement sending to supplier'
+              : undefined,
+        lockReason: 'Locked: Director approval & Finance release must finish first.',
       },
       {
         stepNumber: 6,
-        title: 'Finance approves payment',
-        description: 'Finance checks the supplier bill and pays the supplier.',
-        status: invPaid ? 'done' : poReceived ? 'current' : 'locked',
+        title: 'Receive meat & pay supplier',
+        description: 'Store receives meat (GRN), Procurement uploads bill, Finance pays.',
+        status: invPaid
+          ? 'done'
+          : sentToSupplier || poReceived
+            ? 'current'
+            : 'locked',
         statusNote: invPaid
-          ? 'Supplier paid'
+          ? 'Meat received & supplier paid'
           : poReceived
-            ? 'Waiting on Finance payment approval'
+            ? 'Meat received — Procurement/Finance handling bill'
+            : sentToSupplier
+              ? 'Ready for Store to receive when truck arrives'
+              : undefined,
+        lockReason: 'Locked: Wait until Procurement sends the approved LPO to the supplier.',
+        actionLabel:
+          sentToSupplier && !poReceived && linkedPo && canReceiveSupplier ? 'Receive meat' : undefined,
+        onAction:
+          sentToSupplier && !poReceived && linkedPo && canReceiveSupplier
+            ? () => openGrnModalForPo(linkedPo)
             : undefined,
-        lockReason: 'Locked: Meat must be received and supplier bill checked before Finance pays.',
       },
     ];
   })();
@@ -1014,7 +1079,7 @@ export function StockColdRoomsModule() {
                 .join(' · ')}
             </span>
           </div>
-          {canManageStore && (
+          {isStoreOfficer && (
             <button
               type="button"
               onClick={() => openNewRequestModal(true)}
@@ -1121,14 +1186,16 @@ export function StockColdRoomsModule() {
                 <ArrowRightLeft className="w-4 h-4" />
                 Give meat to Production
               </button>
-              <button
-                type="button"
-                onClick={() => openNewRequestModal(lowStockProducts.length > 0)}
-                className="px-4 py-2.5 text-sm font-bold vb-btn-primary inline-flex items-center gap-2 cursor-pointer"
-              >
-                <ClipboardList className="w-4 h-4" />
-                Ask to buy stock
-              </button>
+              {isStoreOfficer && (
+                <button
+                  type="button"
+                  onClick={() => openNewRequestModal(lowStockProducts.length > 0)}
+                  className="px-4 py-2.5 text-sm font-bold vb-btn-primary inline-flex items-center gap-2 cursor-pointer"
+                >
+                  <ClipboardList className="w-4 h-4" />
+                  Ask to buy stock
+                </button>
+              )}
             </>
           )}
           {roleMeta.canEditFinance && (
@@ -1493,7 +1560,7 @@ export function StockColdRoomsModule() {
               &ldquo;Stock Requisition&rdquo;.
             </p>
           </div>
-          {canManageStore && (
+          {isStoreOfficer && (
             <button
               type="button"
               onClick={() => openNewRequestModal(lowStockProducts.length > 0)}
@@ -1572,18 +1639,23 @@ export function StockColdRoomsModule() {
               </div>
             ) : (
             visibleStoreRequisitions.map((req) => {
-              const isSentBack = req.status === 'draft' && Boolean(req.rejectionReason?.trim());
-              const isRejected = req.status === 'rejected';
-              const isPending = req.status === 'pending';
-              const isApproved = req.status === 'approved';
+              const reqWf = resolveRequisitionStatus(req);
+              const isSentBack = reqWf === 'SENT_BACK_TO_STORE';
+              const isRejected = reqWf === 'REJECTED';
+              const isPending = reqWf === 'PENDING_PROCUREMENT';
+              const isApproved = reqWf === 'APPROVED_FOR_LPO' || reqWf === 'LPO_CREATED';
+              const isDraft = reqWf === 'DRAFT';
+              const linkedPo = purchaseOrders.find(
+                (po) => po.requisitionId === req.id && resolveLpoStatus(po) !== 'REJECTED'
+              );
               const statusMeta = isSentBack
                 ? { label: 'Sent Back — Needs Fix', tone: 'warning' as const }
                 : isPending
                   ? { label: 'Waiting on Procurement', tone: 'warning' as const }
                   : isApproved
-                    ? { label: 'Approved', tone: 'success' as const }
+                    ? { label: REQ_PLAIN_LABELS[reqWf], tone: 'success' as const }
                     : isRejected
-                      ? { label: 'Not Approved', tone: 'danger' as const }
+                      ? { label: 'Rejected & Closed', tone: 'danger' as const }
                       : DOC_STATUS_META[req.status];
               const destBranch = getBranch(req.targetBranchId);
               const waitedText = formatWaitDuration(req.submittedAt ?? req.createdAt);
@@ -1627,7 +1699,7 @@ export function StockColdRoomsModule() {
                         Print official slip
                       </button>
 
-                      {canManageStore && (isSentBack || isRejected) && (
+                      {isStoreOfficer && isSentBack && (
                         <button
                           type="button"
                           onClick={() => openFixRequestModal(req)}
@@ -1638,7 +1710,7 @@ export function StockColdRoomsModule() {
                         </button>
                       )}
 
-                      {canManageStore && req.status === 'draft' && !isSentBack && (
+                      {isStoreOfficer && isDraft && (
                         <button
                           type="button"
                           disabled={actionBusyId === req.id}
@@ -1755,8 +1827,9 @@ export function StockColdRoomsModule() {
                     >
                       <CheckCircle2 className="w-4 h-4 shrink-0" />
                       <span>
-                        Approved! What happens next: Procurement is making the supplier order and
-                        Finance will approve it. You will be told when the meat is on the way.
+                        {linkedPo
+                          ? `Approved! Linked LPO ${linkedPo.poNumber}: ${LPO_PLAIN_LABELS[resolveLpoStatus(linkedPo)]}.`
+                          : 'Approved by Procurement! Next step: Procurement makes the LPO and sends it through Finance → Manager → Director approvals.'}
                       </span>
                     </div>
                   )}
@@ -1773,12 +1846,13 @@ export function StockColdRoomsModule() {
                       }}
                     >
                       <p className="font-bold">
-                        {isRejected ? 'Not approved — Reason:' : 'Sent back to you — What to fix:'}{' '}
+                        {isRejected ? 'Rejected & Permanently Closed — Reason:' : 'Sent back to you — What to fix:'}{' '}
                         {req.rejectionReason}
                       </p>
                       <p>
-                        What to do now: Tap <strong>Fix &amp; send again</strong> above to update
-                        the weights or note and resend it to Procurement.
+                        {isRejected
+                          ? 'This request is closed and cannot be resubmitted. Create a fresh Request to buy if stock is still needed.'
+                          : 'What to do now: Tap Fix & send again above to update the weights or note and resend it to Procurement.'}
                       </p>
                     </div>
                   )}

@@ -20,6 +20,26 @@ import type {
   SupplierInvoice,
   WastageAdjustment,
 } from '../../types/domain';
+import {
+  getInvoicesReadyToPay,
+  getInvoicesSentBackToProcurement,
+  getInvoicesWaitingFinanceApproval,
+  getLposReadyForInvoiceUpload,
+  getLposReadyForStoreGrn,
+  getLposReadyToSendSupplier,
+  getLposSentBackToProcurement,
+  getLposWaitingDirectorApproval,
+  getLposWaitingFinanceApproval,
+  getLposWaitingFinanceRelease,
+  getLposWaitingManagerApproval,
+  getRequisitionsApprovedForLpo,
+  getRequisitionsSentBackToStore,
+  getRequisitionsWaitingProcurement,
+  LPO_PLAIN_LABELS,
+  resolveLpoStatus,
+  resolveRequisitionStatus,
+  rolePlainLabel,
+} from '../../lib/purchasingWorkflow';
 import { formatKes, formatKg } from '../../utils/formatters';
 
 export interface DoNowTask {
@@ -178,18 +198,16 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
     const incomingReturns = input.storeMovements.filter(
       (m) => m.movementType === 'PRODUCTION_TO_STORE' && m.status === 'pending'
     );
-    const openSupplierDeliveries = input.purchaseOrders.filter(
-      (po) => po.status === 'approved' || po.status === 'partially_received'
-    );
-    const sentBackRequisitions = input.stockRequisitions.filter(
-      (r) =>
-        (r.status === 'draft' && Boolean(r.rejectionReason?.trim())) || r.status === 'rejected'
-    );
+    const openSupplierDeliveries = getLposReadyForStoreGrn(input.purchaseOrders);
+    const sentBackRequisitions = getRequisitionsSentBackToStore(input.stockRequisitions);
     const draftRequisitions = input.stockRequisitions.filter(
-      (r) => r.status === 'draft' && !r.rejectionReason?.trim()
+      (r) => resolveRequisitionStatus(r) === 'DRAFT'
     );
-    const pendingRequisitions = input.stockRequisitions.filter((r) => r.status === 'pending');
-    const approvedRequisitions = input.stockRequisitions.filter((r) => r.status === 'approved');
+    const pendingRequisitions = getRequisitionsWaitingProcurement(input.stockRequisitions);
+    const approvedRequisitions = input.stockRequisitions.filter((r) => {
+      const wf = resolveRequisitionStatus(r);
+      return wf === 'APPROVED_FOR_LPO' || wf === 'LPO_CREATED';
+    });
 
     const coveredProductIds = new Set<string>();
     for (const req of [...pendingRequisitions, ...approvedRequisitions]) {
@@ -402,21 +420,35 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
       });
     }
     for (const req of approvedRequisitions) {
-      const hasApprovedPo = input.purchaseOrders.some(
-        (po) =>
-          po.requisitionId === req.id &&
-          (po.status === 'approved' ||
-            po.status === 'partially_received' ||
-            po.status === 'received')
+      const linkedPo = input.purchaseOrders.find(
+        (po) => po.requisitionId === req.id && resolveLpoStatus(po) !== 'REJECTED'
       );
-      if (!hasApprovedPo) {
+      const poWf = linkedPo ? resolveLpoStatus(linkedPo) : null;
+      const alreadyReceivableOrDone =
+        poWf === 'SENT_TO_SUPPLIER' ||
+        poWf === 'PARTIALLY_RECEIVED' ||
+        poWf === 'GOODS_RECEIVED' ||
+        poWf === 'CLOSED_PAID';
+      if (!alreadyReceivableOrDone) {
         waiting.push({
           id: `req-appr-${req.id}`,
-          title: `Approved Request ${req.reqNumber} — ${req.title}`,
-          waitingOn: 'Procurement & Finance',
-          message:
-            'Approved! Procurement is making the supplier order and Finance will approve it. You will be told when meat is on the way.',
-          waitedText: formatWaitDuration(req.reviewedAt ?? req.createdAt, nowMs),
+          title: `Request ${req.reqNumber} — ${req.title}`,
+          waitingOn:
+            poWf === 'PENDING_FINANCE_APPROVAL'
+              ? 'Finance (Step 4)'
+              : poWf === 'PENDING_MANAGER_APPROVAL'
+                ? 'Manager (Step 5)'
+                : poWf === 'PENDING_DIRECTOR_APPROVAL'
+                  ? 'Director (Step 6)'
+                  : poWf === 'PENDING_FINANCE_RELEASE'
+                    ? 'Finance Release (Step 7)'
+                    : poWf === 'READY_TO_SEND_SUPPLIER'
+                      ? 'Procurement to Send'
+                      : 'Procurement to Make LPO',
+          message: poWf
+            ? `Order ${linkedPo!.poNumber}: ${LPO_PLAIN_LABELS[poWf]}. You will be told once it is sent to the supplier.`
+            : 'Approved! Procurement is making the LPO. You will be told when meat is on the way.',
+          waitedText: formatWaitDuration(linkedPo?.submittedAt ?? req.reviewedAt ?? req.createdAt, nowMs),
           tone: 'info',
           targetModule: 'stock',
           targetSection: 'ask_to_buy',
@@ -703,38 +735,29 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
   }
 
   // =========================================================================
-  // ROLE 3: PROCUREMENT
+  // ROLE 3: PROCUREMENT (SINGLE SOURCE OF TRUTH SELECTORS)
   // =========================================================================
   if (input.role === 'procurement') {
-    const pendingReqs = input.stockRequisitions.filter((r) => r.status === 'pending');
-    const approvedReqs = input.stockRequisitions.filter((r) => r.status === 'approved');
-    const sentBackPos = input.purchaseOrders.filter(
-      (po) =>
-        (po.docStatus === 'draft' && Boolean(po.rejectionReason?.trim())) ||
-        po.status === 'rejected' ||
-        po.docStatus === 'rejected'
-    );
-    const pendingPos = input.purchaseOrders.filter(
-      (po) => po.docStatus === 'pending' || (po.status === 'pending_finance_approval' && po.docStatus !== 'draft')
-    );
-    const approvedNotSentPos = input.purchaseOrders.filter(
-      (po) =>
-        (po.status === 'approved' || po.docStatus === 'approved') &&
-        !po.sentToSupplierAt &&
-        po.status !== 'received'
-    );
-    const sentBackInvoices = input.supplierInvoices.filter(
-      (i) => (i.status === 'draft' && Boolean(i.rejectionReason?.trim())) || i.status === 'rejected'
-    );
-    const pendingInvoices = input.supplierInvoices.filter((i) => i.status === 'pending');
-    const approvedUnpaidInvoices = input.supplierInvoices.filter(
-      (i) => i.status === 'approved' && !i.paidAt
-    );
-    const posNeedingInvoice = input.purchaseOrders.filter(
-      (po) =>
-        (po.status === 'received' || po.status === 'partially_received' || Boolean(po.sentToSupplierAt)) &&
-        po.status !== 'rejected' &&
-        !input.supplierInvoices.some((inv) => inv.poId === po.id && inv.status !== 'rejected')
+    const pendingReqs = getRequisitionsWaitingProcurement(input.stockRequisitions);
+    const approvedReqs = getRequisitionsApprovedForLpo(input.stockRequisitions);
+    const sentBackPos = getLposSentBackToProcurement(input.purchaseOrders);
+    const pendingPos = input.purchaseOrders.filter((po) => {
+      const wf = resolveLpoStatus(po);
+      return (
+        wf === 'PENDING_FINANCE_APPROVAL' ||
+        wf === 'PENDING_MANAGER_APPROVAL' ||
+        wf === 'PENDING_DIRECTOR_APPROVAL' ||
+        wf === 'PENDING_FINANCE_RELEASE'
+      );
+    });
+    const approvedNotSentPos = getLposReadyToSendSupplier(input.purchaseOrders);
+    const sentBackInvoices = getInvoicesSentBackToProcurement(input.supplierInvoices);
+    const pendingInvoices = getInvoicesWaitingFinanceApproval(input.supplierInvoices);
+    const approvedUnpaidInvoices = getInvoicesReadyToPay(input.supplierInvoices);
+    const posNeedingInvoice = getLposReadyForInvoiceUpload(
+      input.purchaseOrders,
+      input.grns,
+      input.supplierInvoices
     );
 
     let doNow: DoNowTask;
@@ -742,7 +765,7 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
       const first = sentBackPos[0];
       doNow = {
         title: `Fix Supplier Order ${first.poNumber} and send to Finance again`,
-        reason: `Finance sent it back: "${first.rejectionReason ?? 'Check items or cost'}". Fix it and send again.`,
+        reason: `${rolePlainLabel(first.sentBackByRole)} sent it back: "${first.rejectionReason ?? 'Check items or cost'}". Fix it and resubmit from Finance (Step 4).`,
         buttonLabel: 'Fix & send order again',
         targetModule: 'purchases',
         targetSection: 'orders_list',
@@ -774,8 +797,8 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
     } else if (approvedNotSentPos.length > 0) {
       const first = approvedNotSentPos[0];
       doNow = {
-        title: `Send Approved Order ${first.poNumber} to Supplier`,
-        reason: 'Finance approved this order! Print it and send it to the supplier so Store can receive meat.',
+        title: `Print & Send Released LPO ${first.poNumber} to Supplier`,
+        reason: 'Finance, Manager, and Director all approved and Finance released this LPO! Print it and send it to the supplier.',
         buttonLabel: 'Print & send to supplier',
         targetModule: 'purchases',
         targetSection: 'orders_list',
@@ -785,8 +808,8 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
     } else if (approvedReqs.length > 0) {
       const first = approvedReqs[0];
       doNow = {
-        title: `Make Supplier Order for Request ${first.reqNumber}`,
-        reason: `"${first.title}" is approved. Create the supplier order and send it to Finance.`,
+        title: `Make LPO for Approved Request ${first.reqNumber}`,
+        reason: `"${first.title}" is approved. Create the LPO and send it to Finance for funds check (Step 4).`,
         buttonLabel: 'Make supplier order',
         targetModule: 'purchases',
         targetSection: 'make_po',
@@ -796,18 +819,18 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
     } else if (posNeedingInvoice.length > 0) {
       const first = posNeedingInvoice[0];
       doNow = {
-        title: `Upload Supplier Bill for Order ${first.poNumber}`,
-        reason: 'Upload the supplier bill and send it to Finance so the supplier gets paid.',
+        title: `Upload Supplier Bill for Received LPO ${first.poNumber}`,
+        reason: 'Store received the meat (GRN). Upload the supplier bill and send it to Finance for payment.',
         buttonLabel: 'Upload supplier bill',
         targetModule: 'purchases',
-        targetSection: 'invoices_list',
+        targetSection: 'orders_list',
         referenceId: first.id,
         urgency: 'normal',
       };
     } else if (!hasHandoverToday) {
       doNow = {
         title: 'All buying jobs are up to date',
-        reason: 'Check any orders waiting on Finance, or tap "Finish my day" before you leave.',
+        reason: 'Check orders moving through approvals, or tap "Finish my day" before you leave.',
         buttonLabel: 'Finish my day',
         targetModule: 'dashboard',
         targetSection: 'finish_day',
@@ -827,7 +850,7 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
     const checklist: ChecklistTask[] = [
       {
         id: 'proc_review_reqs',
-        label: 'Review waiting Store Requests to buy',
+        label: 'Review waiting Store Requests to buy (Step 2)',
         detail:
           pendingReqs.length === 0
             ? 'All Store requests reviewed'
@@ -839,13 +862,13 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
       },
       {
         id: 'proc_make_po',
-        label: 'Turn approved Requests into Supplier Orders',
+        label: 'Turn approved Requests into LPOs (Step 3)',
         detail:
           approvedReqs.length === 0 && sentBackPos.length === 0
-            ? 'No approved request or sent-back order waiting'
+            ? 'No approved request or sent-back LPO waiting'
             : sentBackPos.length > 0
-              ? `${sentBackPos.length} sent-back order needs fixing`
-              : `${approvedReqs.length} approved request ready to order`,
+              ? `${sentBackPos.length} sent-back LPO needs fixing`
+              : `${approvedReqs.length} approved request ready for LPO`,
         done: approvedReqs.length === 0 && sentBackPos.length === 0,
         targetModule: 'purchases',
         targetSection: 'orders_list',
@@ -853,11 +876,11 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
       },
       {
         id: 'proc_send_supplier',
-        label: 'Print & send Finance-approved orders to suppliers',
+        label: 'Print & send Finance-released LPOs to suppliers (Step 8)',
         detail:
           approvedNotSentPos.length === 0
-            ? 'All approved orders sent to suppliers'
-            : `${approvedNotSentPos.length} approved order ready to send`,
+            ? 'All released LPOs sent to suppliers'
+            : `${approvedNotSentPos.length} released LPO ready to send`,
         done: approvedNotSentPos.length === 0,
         targetModule: 'purchases',
         targetSection: 'orders_list',
@@ -865,13 +888,13 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
       },
       {
         id: 'proc_upload_bills',
-        label: 'Upload supplier bills for Finance payment',
+        label: 'Upload supplier bills for received meat (after GRN)',
         detail:
           posNeedingInvoice.length === 0 && sentBackInvoices.length === 0
             ? 'All supplier bills up to date'
             : sentBackInvoices.length > 0
               ? `${sentBackInvoices.length} sent-back bill needs fixing`
-              : `${posNeedingInvoice.length} order waiting for supplier bill`,
+              : `${posNeedingInvoice.length} received order waiting for supplier bill`,
         done: posNeedingInvoice.length === 0 && sentBackInvoices.length === 0,
         targetModule: 'purchases',
         targetSection: 'invoices_list',
@@ -890,12 +913,21 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
 
     const waiting: WaitingItem[] = [];
     for (const po of pendingPos) {
+      const wf = resolveLpoStatus(po);
+      const waitingOnRole =
+        wf === 'PENDING_FINANCE_APPROVAL'
+          ? 'Finance (Step 4 Funds Check)'
+          : wf === 'PENDING_MANAGER_APPROVAL'
+            ? 'Manager (Step 5)'
+            : wf === 'PENDING_DIRECTOR_APPROVAL'
+              ? 'Director (Step 6)'
+              : 'Finance Release (Step 7)';
       waiting.push({
         id: `po-wait-${po.id}`,
-        title: `Supplier Order ${po.poNumber} (${formatKes(po.totalKes)})`,
-        waitingOn: 'Finance',
-        message: 'Sent to Finance. Please wait. You will be told when it is approved.',
-        waitedText: formatWaitDuration(po.submittedAt ?? po.createdAt, nowMs),
+        title: `LPO ${po.poNumber} (${formatKes(po.totalKes)})`,
+        waitingOn: waitingOnRole,
+        message: `${LPO_PLAIN_LABELS[wf]}. Please wait — you will be notified automatically.`,
+        waitedText: formatWaitDuration(po.reviewedAt ?? po.submittedAt ?? po.createdAt, nowMs),
         tone: 'warning',
         targetModule: 'purchases',
         targetSection: 'orders_list',
@@ -907,7 +939,7 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
         id: `inv-wait-${inv.id}`,
         title: `Supplier Bill ${inv.supplierInvoiceRef} (${formatKes(inv.amountKes)})`,
         waitingOn: 'Finance',
-        message: 'Sent to Finance. Please wait. You will be told when it is approved.',
+        message: 'Sent to Finance. Please wait. You will be told when payment is approved.',
         waitedText: formatWaitDuration(inv.submittedAt ?? inv.createdAt, nowMs),
         tone: 'warning',
         targetModule: 'purchases',
@@ -931,8 +963,8 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
 
     const carryToTomorrow: string[] = [];
     if (pendingReqs.length > 0) carryToTomorrow.push(`${pendingReqs.length} Store request waiting review`);
-    if (pendingPos.length > 0) carryToTomorrow.push(`${pendingPos.length} supplier order waiting Finance approval`);
-    if (approvedNotSentPos.length > 0) carryToTomorrow.push(`${approvedNotSentPos.length} approved order to send to supplier`);
+    if (pendingPos.length > 0) carryToTomorrow.push(`${pendingPos.length} LPO moving through approvals`);
+    if (approvedNotSentPos.length > 0) carryToTomorrow.push(`${approvedNotSentPos.length} released LPO to send to supplier`);
     if (pendingInvoices.length > 0) carryToTomorrow.push(`${pendingInvoices.length} supplier bill waiting Finance approval`);
 
     const doneCount = checklist.filter((c) => c.done).length;
@@ -948,7 +980,7 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
       waiting,
       endOfDay: {
         submitText: 'Send your Buying summary to the Manager before you leave.',
-        handTo: 'Manager (Operations)',
+        handTo: 'Manager',
         carryToTomorrow,
         isSubmittedToday: hasHandoverToday,
         submittedAt: input.todayHandover?.submittedAt,
@@ -957,16 +989,13 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
   }
 
   // =========================================================================
-  // ROLE 4: FINANCE & ACCOUNTS
+  // ROLE 4: FINANCE & ACCOUNTS (STEP 4 FUNDS CHECK + STEP 7 RELEASE + BILLS)
   // =========================================================================
   if (input.role === 'finance') {
-    const pendingPos = input.purchaseOrders.filter(
-      (po) => po.docStatus === 'pending' || (po.status === 'pending_finance_approval' && po.docStatus !== 'draft')
-    );
-    const pendingInvoices = input.supplierInvoices.filter((i) => i.status === 'pending');
-    const approvedUnpaidInvoices = input.supplierInvoices.filter(
-      (i) => i.status === 'approved' && !i.paidAt
-    );
+    const step4Pos = getLposWaitingFinanceApproval(input.purchaseOrders);
+    const step7ReleasePos = getLposWaitingFinanceRelease(input.purchaseOrders);
+    const pendingInvoices = getInvoicesWaitingFinanceApproval(input.supplierInvoices);
+    const approvedUnpaidInvoices = getInvoicesReadyToPay(input.supplierInvoices);
     const pendingCash = input.cashTransactions.filter((c) => c.status === 'pending');
     const pendingDailySales = input.butcheryDailySales.filter((s) => s.status === 'pending');
     const pendingGeneralApprovals = input.approvals.filter(
@@ -977,12 +1006,23 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
     );
 
     let doNow: DoNowTask;
-    if (pendingPos.length > 0) {
-      const first = pendingPos[0];
+    if (step7ReleasePos.length > 0) {
+      const first = step7ReleasePos[0];
       doNow = {
-        title: `Approve Supplier Order ${first.poNumber} (${formatKes(first.totalKes)})`,
-        reason: `Waiting ${formatWaitDuration(first.submittedAt ?? first.createdAt, nowMs)}. Procurement cannot send this order to the supplier until you decide.`,
-        buttonLabel: 'Review supplier order',
+        title: `Step 7: Release Director-Approved LPO ${first.poNumber} to Procurement`,
+        reason: `Director signed off on ${first.poNumber} (${formatKes(first.totalKes)}). Release it back to Procurement so they can print and send to the supplier.`,
+        buttonLabel: 'Release LPO to Procurement',
+        targetModule: 'purchases',
+        targetSection: 'orders_list',
+        referenceId: first.id,
+        urgency: 'urgent',
+      };
+    } else if (step4Pos.length > 0) {
+      const first = step4Pos[0];
+      doNow = {
+        title: `Step 4: Check Funds & Approve LPO ${first.poNumber} (${formatKes(first.totalKes)})`,
+        reason: `Waiting ${formatWaitDuration(first.submittedAt ?? first.createdAt, nowMs)}. Confirm available cash in accounts before sending to Manager.`,
+        buttonLabel: 'Check funds & review LPO',
         targetModule: 'purchases',
         targetSection: 'orders_list',
         referenceId: first.id,
@@ -1052,7 +1092,7 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
     } else {
       doNow = {
         title: 'Your day in Finance is finished!',
-        reason: 'Your End-of-Day summary was sent to Manager & CEO.',
+        reason: 'Your End-of-Day summary was sent to Manager & Director.',
         buttonLabel: 'View Money & Reports',
         targetModule: 'reports',
         targetSection: 'reports_top',
@@ -1063,19 +1103,31 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
     const checklist: ChecklistTask[] = [
       {
         id: 'fin_po_approvals',
-        label: 'Decide waiting Supplier Orders',
+        label: 'Check funds & approve LPOs (Step 4)',
         detail:
-          pendingPos.length === 0
-            ? 'No supplier order waiting'
-            : `${pendingPos.length} order waiting for Finance`,
-        done: pendingPos.length === 0,
+          step4Pos.length === 0
+            ? 'No LPO waiting for Finance funds check'
+            : `${step4Pos.length} LPO waiting for funds check`,
+        done: step4Pos.length === 0,
         targetModule: 'purchases',
         targetSection: 'orders_list',
-        actionLabel: 'Review orders',
+        actionLabel: 'Review LPOs',
+      },
+      {
+        id: 'fin_po_release',
+        label: 'Release Director-approved LPOs to Procurement (Step 7)',
+        detail:
+          step7ReleasePos.length === 0
+            ? 'No Director-approved LPO waiting release'
+            : `${step7ReleasePos.length} Director-approved LPO ready to release`,
+        done: step7ReleasePos.length === 0,
+        targetModule: 'purchases',
+        targetSection: 'orders_list',
+        actionLabel: 'Release LPOs',
       },
       {
         id: 'fin_bill_approvals',
-        label: 'Approve & pay Supplier Bills',
+        label: 'Approve & pay Supplier Bills (Step 8)',
         detail:
           pendingInvoices.length === 0 && approvedUnpaidInvoices.length === 0
             ? 'All supplier bills handled'
@@ -1111,7 +1163,7 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
       },
       {
         id: 'fin_finish_day',
-        label: 'Send End-of-Day summary to Manager / CEO',
+        label: 'Send End-of-Day summary to Manager / Director',
         detail: hasHandoverToday ? 'Sent today' : 'Tap "Finish my day" before you leave',
         done: hasHandoverToday,
         targetModule: 'dashboard',
@@ -1121,13 +1173,39 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
     ];
 
     const waiting: WaitingItem[] = [];
-    for (const po of input.purchaseOrders.filter((p) => p.docStatus === 'draft' && Boolean(p.rejectionReason))) {
+    for (const po of getLposWaitingManagerApproval(input.purchaseOrders)) {
+      waiting.push({
+        id: `fin-wait-mgr-${po.id}`,
+        title: `LPO ${po.poNumber} (${formatKes(po.totalKes)})`,
+        waitingOn: 'Manager (Step 5)',
+        message: 'You verified funds. Now waiting for Manager approval before going to Director.',
+        waitedText: formatWaitDuration(po.financeApprovedAt ?? po.createdAt, nowMs),
+        tone: 'info',
+        targetModule: 'purchases',
+        targetSection: 'orders_list',
+        referenceId: po.id,
+      });
+    }
+    for (const po of getLposWaitingDirectorApproval(input.purchaseOrders)) {
+      waiting.push({
+        id: `fin-wait-dir-${po.id}`,
+        title: `LPO ${po.poNumber} (${formatKes(po.totalKes)})`,
+        waitingOn: 'Director (Step 6)',
+        message: 'Manager approved. Waiting for Director sign-off before returning to Finance for release.',
+        waitedText: formatWaitDuration(po.managerApprovedAt ?? po.createdAt, nowMs),
+        tone: 'info',
+        targetModule: 'purchases',
+        targetSection: 'orders_list',
+        referenceId: po.id,
+      });
+    }
+    for (const po of getLposSentBackToProcurement(input.purchaseOrders)) {
       waiting.push({
         id: `fin-sb-po-${po.id}`,
-        title: `Sent-back Order ${po.poNumber}`,
+        title: `Sent-back LPO ${po.poNumber}`,
         waitingOn: 'Procurement',
         message: `Sent back to Procurement to fix: "${po.rejectionReason}".`,
-        waitedText: formatWaitDuration(po.reviewedAt ?? po.createdAt, nowMs),
+        waitedText: formatWaitDuration(po.sentBackAt ?? po.reviewedAt ?? po.createdAt, nowMs),
         tone: 'info',
       });
     }
@@ -1143,7 +1221,8 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
     }
 
     const carryToTomorrow: string[] = [];
-    if (pendingPos.length > 0) carryToTomorrow.push(`${pendingPos.length} supplier order still waiting approval`);
+    if (step4Pos.length > 0) carryToTomorrow.push(`${step4Pos.length} LPO still waiting Finance funds check`);
+    if (step7ReleasePos.length > 0) carryToTomorrow.push(`${step7ReleasePos.length} Director-approved LPO waiting release`);
     if (pendingInvoices.length > 0) carryToTomorrow.push(`${pendingInvoices.length} supplier bill still waiting approval`);
     if (approvedUnpaidInvoices.length > 0) carryToTomorrow.push(`${approvedUnpaidInvoices.length} approved supplier bill ready to pay`);
     if (pendingCash.length + pendingDailySales.length > 0) {
@@ -1163,7 +1242,7 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
       waiting,
       endOfDay: {
         submitText: 'Send your Finance check-out summary before leaving.',
-        handTo: 'CEO & Manager',
+        handTo: 'Director & Manager',
         carryToTomorrow,
         isSubmittedToday: hasHandoverToday,
         submittedAt: input.todayHandover?.submittedAt,
@@ -1454,7 +1533,7 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
   }
 
   // =========================================================================
-  // ROLE 7: MANAGER (OPS) & ROLE 8: CEO / ADMIN
+  // ROLE 7: MANAGER (OPS — STEP 5 LPO) & ROLE 8: DIRECTOR / CEO (ADMIN — STEP 6 LPO)
   // =========================================================================
   const ordersToWeigh = input.orders.filter(
     (o) => o.status === 'approved' && !o.catchWeightRecordedAt
@@ -1462,33 +1541,37 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
   const ordersReadyForTruck = input.orders.filter((o) => o.status === 'packing');
   const trucksInTransit = input.deliveries.filter((d) => d.status === 'in_transit');
 
-  const pendingBackupReqs = input.stockRequisitions.filter((r) => r.status === 'pending');
-  const pendingBackupPos = input.purchaseOrders.filter(
-    (po) => po.docStatus === 'pending' || (po.status === 'pending_finance_approval' && po.docStatus !== 'draft')
-  );
-  const pendingBackupBills = input.supplierInvoices.filter((i) => i.status === 'pending');
-  const pendingBackupCash = input.cashTransactions.filter((c) => c.status === 'pending');
-  const pendingBackupSales = input.butcheryDailySales.filter((s) => s.status === 'pending');
-  const pendingOtherApprovals = input.approvals.filter(
-    (a) => a.status === 'pending' && a.type !== 'po_over_250k'
-  );
+  const isAdmin = input.role === 'admin';
+  const myLposToApprove = isAdmin
+    ? getLposWaitingDirectorApproval(input.purchaseOrders)
+    : getLposWaitingManagerApproval(input.purchaseOrders);
 
-  const totalBackupWaiting =
-    pendingBackupReqs.length +
-    pendingBackupPos.length +
-    pendingBackupBills.length +
-    pendingBackupCash.length +
-    pendingBackupSales.length +
-    pendingOtherApprovals.length;
+  const pendingOtherApprovals = input.approvals.filter(
+    (a) => a.status === 'pending' && a.type !== 'po_over_250k' && (isAdmin || a.requiredRole === 'ops')
+  );
 
   const handoversWithUnfinished = input.teamHandoversToday.filter(
     (h) => h.unfinishedItems.length > 0
   );
 
-  const isAdmin = input.role === 'admin';
   let doNow: DoNowTask;
 
-  if (!isAdmin && ordersToWeigh.length > 0) {
+  if (myLposToApprove.length > 0) {
+    const first = myLposToApprove[0];
+    doNow = {
+      title: isAdmin
+        ? `Step 6: Director Approval Needed — LPO ${first.poNumber} (${formatKes(first.totalKes)})`
+        : `Step 5: Manager Approval Needed — LPO ${first.poNumber} (${formatKes(first.totalKes)})`,
+      reason: isAdmin
+        ? `Finance verified funds and Manager approved ${first.poNumber}. Review and give final Director approval so Finance can release it to Procurement.`
+        : `Finance verified funds for ${first.poNumber}. Review and approve so it moves to the Director (Step 6).`,
+      buttonLabel: isAdmin ? 'Give Director approval' : 'Review & approve LPO',
+      targetModule: 'purchases',
+      targetSection: 'orders_list',
+      referenceId: first.id,
+      urgency: 'urgent',
+    };
+  } else if (!isAdmin && ordersToWeigh.length > 0) {
     const first = ordersToWeigh[0];
     doNow = {
       title: `Weigh & pack Order ${first.orderNumber} (${ordersToWeigh.length} waiting)`,
@@ -1510,12 +1593,10 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
       referenceId: first.id,
       urgency: 'urgent',
     };
-  } else if (totalBackupWaiting > 0) {
+  } else if (pendingOtherApprovals.length > 0) {
     doNow = {
-      title: `${totalBackupWaiting} item${totalBackupWaiting > 1 ? 's' : ''} waiting for approval`,
-      reason: isAdmin
-        ? 'As CEO you can backup-approve anything held up across Finance, Procurement, Store, or Cashier.'
-        : 'As Manager you can backup-approve waiting requests, supplier orders, bills, or Cashier entries.',
+      title: `${pendingOtherApprovals.length} item${pendingOtherApprovals.length > 1 ? 's' : ''} waiting for approval`,
+      reason: 'Review credit overrides, wastage reports, or stock adjustments below.',
       buttonLabel: 'Open Approvals Inbox',
       targetModule: 'dashboard',
       targetSection: 'approvals_inbox',
@@ -1541,7 +1622,7 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
     };
   } else if (!hasHandoverToday) {
     doNow = {
-      title: isAdmin ? 'All approvals are clear today' : 'Plant operations are running smoothly',
+      title: isAdmin ? 'All Director approvals are clear today' : 'Manager jobs are all clear today',
       reason: 'Review today’s numbers or tap "Finish my day" at the end of your shift.',
       buttonLabel: 'Finish my day',
       targetModule: 'dashboard',
@@ -1562,13 +1643,25 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
   const checklist: ChecklistTask[] = isAdmin
     ? [
         {
-          id: 'adm_approvals',
-          label: 'Check waiting approvals (backup sign-off)',
+          id: 'adm_director_lpos',
+          label: 'Give Director approval on LPOs (Step 6)',
           detail:
-            totalBackupWaiting === 0
-              ? 'No items waiting across any team'
-              : `${totalBackupWaiting} item waiting across teams`,
-          done: totalBackupWaiting === 0,
+            myLposToApprove.length === 0
+              ? 'No LPO waiting for Director sign-off'
+              : `${myLposToApprove.length} Manager-approved LPO waiting for your sign-off`,
+          done: myLposToApprove.length === 0,
+          targetModule: 'purchases',
+          targetSection: 'orders_list',
+          actionLabel: 'Review LPOs',
+        },
+        {
+          id: 'adm_other_approvals',
+          label: 'Check credit & wastage approvals',
+          detail:
+            pendingOtherApprovals.length === 0
+              ? 'No credit or wastage items waiting'
+              : `${pendingOtherApprovals.length} item waiting`,
+          done: pendingOtherApprovals.length === 0,
           targetModule: 'dashboard',
           targetSection: 'approvals_inbox',
           actionLabel: 'Open inbox',
@@ -1596,7 +1689,7 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
         },
         {
           id: 'adm_finish_day',
-          label: 'Record CEO End-of-Day sign-off',
+          label: 'Record Director End-of-Day sign-off',
           detail: hasHandoverToday ? 'Saved today' : 'Tap "Finish my day" when closing',
           done: hasHandoverToday,
           targetModule: 'dashboard',
@@ -1605,6 +1698,18 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
         },
       ]
     : [
+        {
+          id: 'ops_manager_lpos',
+          label: 'Approve LPOs checked by Finance (Step 5)',
+          detail:
+            myLposToApprove.length === 0
+              ? 'No LPO waiting for Manager approval'
+              : `${myLposToApprove.length} Finance-verified LPO waiting for your approval`,
+          done: myLposToApprove.length === 0,
+          targetModule: 'purchases',
+          targetSection: 'orders_list',
+          actionLabel: 'Review LPOs',
+        },
         {
           id: 'ops_weigh_orders',
           label: 'Weigh & pack approved customer orders',
@@ -1630,18 +1735,6 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
           actionLabel: 'Open trucks',
         },
         {
-          id: 'ops_backup_approvals',
-          label: 'Check waiting approvals (backup)',
-          detail:
-            totalBackupWaiting === 0
-              ? 'Nothing held up right now'
-              : `${totalBackupWaiting} item waiting — you can approve as backup`,
-          done: totalBackupWaiting === 0,
-          targetModule: 'dashboard',
-          targetSection: 'approvals_inbox',
-          actionLabel: 'Review inbox',
-        },
-        {
           id: 'ops_team_handovers',
           label: 'Review team End-of-Day reports',
           detail:
@@ -1655,7 +1748,7 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
         },
         {
           id: 'ops_finish_day',
-          label: 'Send Manager End-of-Day summary to CEO',
+          label: 'Send Manager End-of-Day summary to Director',
           detail: hasHandoverToday ? 'Sent today' : 'Tap "Finish my day" before you leave',
           done: hasHandoverToday,
           targetModule: 'dashboard',
@@ -1665,70 +1758,88 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
       ];
 
   const waiting: WaitingItem[] = [];
-  for (const po of pendingBackupPos) {
-    waiting.push({
-      id: `mgr-po-${po.id}`,
-      title: `Supplier Order ${po.poNumber} (${formatKes(po.totalKes)})`,
-      waitingOn: 'Finance (or Manager/CEO backup)',
-      message: 'Waiting for Finance approval before Procurement can send to supplier.',
-      waitedText: formatWaitDuration(po.submittedAt ?? po.createdAt, nowMs),
-      tone: 'warning',
-      targetModule: 'purchases',
-      targetSection: 'orders_list',
-      referenceId: po.id,
-    });
-  }
-  for (const req of pendingBackupReqs) {
-    waiting.push({
-      id: `mgr-req-${req.id}`,
-      title: `Store Request ${req.reqNumber} — ${req.title}`,
-      waitingOn: 'Procurement (or Manager/CEO backup)',
-      message: 'Store asked to buy meat. Waiting for Procurement review.',
-      waitedText: formatWaitDuration(req.submittedAt ?? req.createdAt, nowMs),
-      tone: 'warning',
-      targetModule: 'purchases',
-      targetSection: 'store_requests',
-      referenceId: req.id,
-    });
-  }
-  for (const inv of pendingBackupBills) {
-    waiting.push({
-      id: `mgr-inv-${inv.id}`,
-      title: `Supplier Bill ${inv.supplierInvoiceRef} (${formatKes(inv.amountKes)})`,
-      waitingOn: 'Finance (or Manager/CEO backup)',
-      message: 'Waiting for payment approval.',
-      waitedText: formatWaitDuration(inv.submittedAt ?? inv.createdAt, nowMs),
-      tone: 'warning',
-      targetModule: 'purchases',
-      targetSection: 'invoices_list',
-      referenceId: inv.id,
-    });
-  }
-  for (const c of pendingBackupCash) {
-    waiting.push({
-      id: `mgr-csh-${c.id}`,
-      title: `Cashier ${c.direction === 'IN' ? 'Money In' : 'Money Out'} ${c.txCode} (${formatKes(c.amountKes)})`,
-      waitingOn: 'Finance (or Manager/CEO backup)',
-      message: 'Waiting for Finance approval.',
-      waitedText: formatWaitDuration(c.submittedAt ?? c.createdAt, nowMs),
-      tone: 'warning',
-      targetModule: 'reports',
-      targetSection: 'approvals_section',
-      referenceId: c.id,
-    });
+  if (isAdmin) {
+    for (const po of getLposWaitingFinanceRelease(input.purchaseOrders)) {
+      waiting.push({
+        id: `dir-wait-rel-${po.id}`,
+        title: `LPO ${po.poNumber} (${formatKes(po.totalKes)})`,
+        waitingOn: 'Finance Release (Step 7)',
+        message: 'Director signed. Waiting for Finance to release it back to Procurement.',
+        waitedText: formatWaitDuration(po.directorApprovedAt ?? po.createdAt, nowMs),
+        tone: 'info',
+        targetModule: 'purchases',
+        targetSection: 'orders_list',
+        referenceId: po.id,
+      });
+    }
+    for (const po of getLposWaitingFinanceApproval(input.purchaseOrders)) {
+      waiting.push({
+        id: `dir-wait-fin-${po.id}`,
+        title: `LPO ${po.poNumber} (${formatKes(po.totalKes)})`,
+        waitingOn: 'Finance (Step 4 Funds Check)',
+        message: 'Waiting for Finance funds check and Manager approval before reaching Director.',
+        waitedText: formatWaitDuration(po.submittedAt ?? po.createdAt, nowMs),
+        tone: 'info',
+        targetModule: 'purchases',
+        targetSection: 'orders_list',
+        referenceId: po.id,
+      });
+    }
+    for (const po of getLposWaitingManagerApproval(input.purchaseOrders)) {
+      waiting.push({
+        id: `dir-wait-mgr-${po.id}`,
+        title: `LPO ${po.poNumber} (${formatKes(po.totalKes)})`,
+        waitingOn: 'Manager (Step 5)',
+        message: 'Finance verified funds. Waiting for Manager approval before reaching Director.',
+        waitedText: formatWaitDuration(po.financeApprovedAt ?? po.createdAt, nowMs),
+        tone: 'info',
+        targetModule: 'purchases',
+        targetSection: 'orders_list',
+        referenceId: po.id,
+      });
+    }
+  } else {
+    for (const po of getLposWaitingDirectorApproval(input.purchaseOrders)) {
+      waiting.push({
+        id: `mgr-wait-dir-${po.id}`,
+        title: `LPO ${po.poNumber} (${formatKes(po.totalKes)})`,
+        waitingOn: 'Director (Step 6)',
+        message: 'You approved this LPO. Now waiting for Director final approval.',
+        waitedText: formatWaitDuration(po.managerApprovedAt ?? po.createdAt, nowMs),
+        tone: 'info',
+        targetModule: 'purchases',
+        targetSection: 'orders_list',
+        referenceId: po.id,
+      });
+    }
+    for (const po of getLposWaitingFinanceApproval(input.purchaseOrders)) {
+      waiting.push({
+        id: `mgr-wait-fin-${po.id}`,
+        title: `LPO ${po.poNumber} (${formatKes(po.totalKes)})`,
+        waitingOn: 'Finance (Step 4 Funds Check)',
+        message: 'Waiting for Finance funds check before reaching Manager (Step 5).',
+        waitedText: formatWaitDuration(po.submittedAt ?? po.createdAt, nowMs),
+        tone: 'info',
+        targetModule: 'purchases',
+        targetSection: 'orders_list',
+        referenceId: po.id,
+      });
+    }
   }
 
   const carryToTomorrow: string[] = [];
-  if (ordersToWeigh.length > 0) carryToTomorrow.push(`${ordersToWeigh.length} order still needs weighing`);
-  if (ordersReadyForTruck.length > 0) carryToTomorrow.push(`${ordersReadyForTruck.length} packed order waiting for truck`);
-  if (totalBackupWaiting > 0) carryToTomorrow.push(`${totalBackupWaiting} approval still waiting`);
+  if (myLposToApprove.length > 0) {
+    carryToTomorrow.push(`${myLposToApprove.length} LPO waiting for ${isAdmin ? 'Director' : 'Manager'} approval`);
+  }
+  if (!isAdmin && ordersToWeigh.length > 0) carryToTomorrow.push(`${ordersToWeigh.length} order still needs weighing`);
+  if (!isAdmin && ordersReadyForTruck.length > 0) carryToTomorrow.push(`${ordersReadyForTruck.length} packed order waiting for truck`);
 
   const doneCount = checklist.filter((c) => c.done).length;
   return {
     greeting,
     todayLabel,
     todayKey,
-    rolePlainTitle: isAdmin ? 'CEO / Owner Overview' : 'Manager (Operations)',
+    rolePlainTitle: isAdmin ? 'Director / CEO' : 'Manager',
     doNow,
     checklist,
     doneCount,
@@ -1736,9 +1847,9 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
     waiting,
     endOfDay: {
       submitText: isAdmin
-        ? 'Save your daily CEO check-out notes.'
-        : 'Send your Manager shift summary to the CEO.',
-      handTo: isAdmin ? 'Management Log' : 'CEO / Owner',
+        ? 'Save your daily Director check-out notes.'
+        : 'Send your Manager shift summary to the Director.',
+      handTo: isAdmin ? 'Management Log' : 'Director / CEO',
       carryToTomorrow,
       isSubmittedToday: hasHandoverToday,
       submittedAt: input.todayHandover?.submittedAt,

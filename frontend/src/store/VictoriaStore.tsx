@@ -29,6 +29,15 @@ import {
   setNotificationSoundMuted,
 } from '../lib/notificationSound';
 import {
+  computeAvailableCashForLpo,
+  isLpoPrintable,
+  LPO_ACTIVE_CASH_COMMITTED_STATUSES,
+  LPO_PLAIN_LABELS,
+  resolveInvoiceStatus,
+  resolveLpoStatus,
+  resolveRequisitionStatus,
+} from '../lib/purchasingWorkflow';
+import {
   type AcknowledgeReadingInput,
   type IncomingNotificationEvent,
   VictoriaStoreContext,
@@ -1117,6 +1126,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         createdBy: roleMeta.userName,
         status: 'pending_finance_approval',
         docStatus: saveAsDraft ? 'draft' : 'pending',
+        workflowStatus: saveAsDraft ? 'DRAFT' : 'PENDING_FINANCE_APPROVAL',
         requisitionId: input.requisitionId ?? null,
         submittedAt: saveAsDraft ? null : now,
         items: validItems,
@@ -1129,32 +1139,19 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       if (linkedReq) {
         setStockRequisitions((prev) =>
           prev.map((r) =>
-            r.id === linkedReq!.id ? { ...r, status: 'completed', updatedAt: now } : r
+            r.id === linkedReq!.id
+              ? { ...r, status: 'completed', workflowStatus: 'LPO_CREATED', updatedAt: now }
+              : r
           )
         );
       }
 
       if (!saveAsDraft) {
-        setApprovals((prev) => [
-          {
-            id: makeId('apr'),
-            type: 'po_over_250k',
-            title: `Approve LPO ${poNumber} — ${supplier.name}`,
-            subtitle: 'Submitted by Procurement for Finance & Accounts approval (Backup: CEO / Manager)',
-            metricBadge: formatKes(totalKes),
-            requestedBy: roleMeta.userName,
-            requestedAt: now,
-            requiredRole: 'finance',
-            status: 'pending',
-            referenceId: poId,
-          },
-          ...prev,
-        ]);
         setNotifications((prev) => [
           {
             id: makeId('ntf'),
             targetRole: 'finance',
-            title: `New LPO ${poNumber} Pending Approval`,
+            title: `New LPO ${poNumber} Pending Funds Check`,
             message: `${roleMeta.userName} submitted ${poNumber} for ${supplier.name} (${formatKes(totalKes)}).`,
             module: 'purchases',
             referenceType: 'purchase_order',
@@ -1173,8 +1170,8 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         });
         pushToast({
           tone: 'warning',
-          title: `${poNumber} Submitted to Finance & Accounts`,
-          description: `All LPOs require Finance approval (${formatKes(totalKes)}). Backup: CEO / Manager.`,
+          title: `${poNumber} Sent to Finance`,
+          description: `Step 4: Finance must check funds (${formatKes(totalKes)}), then Manager and Director approve.`,
         });
       } else {
         appendAudit({
@@ -3737,10 +3734,11 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
     (
       requisitionId: string,
       decision: 'APPROVED' | 'REJECTED' | 'SENT_BACK',
-      rejectionReason?: string
+      rejectionReason?: string,
+      comment?: string
     ): ActionResult => {
-      if (!roleMeta.canEditPurchases && role !== 'admin' && role !== 'ops') {
-        return { ok: false, message: 'Only Procurement, Manager, or CEO can review requests to buy.' };
+      if (role !== 'procurement') {
+        return { ok: false, message: 'No skipping steps: only Procurement can review Store requests (Step 2).' };
       }
       if (
         (decision === 'REJECTED' || decision === 'SENT_BACK') &&
@@ -3750,7 +3748,16 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       }
       const existing = stockRequisitions.find((r) => r.id === requisitionId);
       if (!existing) return { ok: false, message: 'Request to buy was not found.' };
+      if (resolveRequisitionStatus(existing) !== 'PENDING_PROCUREMENT') {
+        return { ok: false, message: 'This Store request is not waiting for Procurement review.' };
+      }
       const now = new Date().toISOString();
+      const nextWf =
+        decision === 'APPROVED'
+          ? 'APPROVED_FOR_LPO'
+          : decision === 'SENT_BACK'
+            ? 'SENT_BACK_TO_STORE'
+            : 'REJECTED';
       const nextStatus =
         decision === 'APPROVED' ? 'approved' : decision === 'SENT_BACK' ? 'draft' : 'rejected';
       setStockRequisitions((prev) =>
@@ -3759,7 +3766,9 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
             ? {
                 ...r,
                 status: nextStatus,
+                workflowStatus: nextWf,
                 rejectionReason: decision === 'APPROVED' ? undefined : rejectionReason!.trim(),
+                reviewComment: comment?.trim() || (decision === 'APPROVED' ? undefined : rejectionReason!.trim()),
                 reviewedByName: roleMeta.userName,
                 reviewedAt: now,
                 updatedAt: now,
@@ -3776,13 +3785,13 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
               ? `Request ${existing.reqNumber} Approved`
               : decision === 'SENT_BACK'
                 ? `Fix & Send Again: Request ${existing.reqNumber}`
-                : `Request ${existing.reqNumber} Not Approved`,
+                : `Request ${existing.reqNumber} Rejected & Closed`,
           message:
             decision === 'APPROVED'
-              ? `${roleMeta.userName} approved ${existing.reqNumber}. Procurement is now ordering the meat. You will be told when it is on the way.`
+              ? `${roleMeta.userName} approved ${existing.reqNumber}. Procurement will now make the LPO.`
               : decision === 'SENT_BACK'
                 ? `${roleMeta.userName} sent back ${existing.reqNumber}: "${rejectionReason!.trim()}". Open Store & Stock to fix and send again.`
-                : `${roleMeta.userName} did not approve ${existing.reqNumber}: "${rejectionReason!.trim()}". Fix the details and send again if still needed.`,
+                : `${roleMeta.userName} rejected ${existing.reqNumber}: "${rejectionReason!.trim()}". This request is closed.`,
           module: 'stock',
           referenceType: 'requisition',
           referenceId: existing.id,
@@ -3800,8 +3809,8 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
               ? 'REQUISITION_SENT_BACK'
               : 'REQUISITION_REJECTED',
         summary: `${decision} ${existing.reqNumber}${rejectionReason ? ` (${rejectionReason.trim()})` : ''}.`,
-        oldValue: existing.status.toUpperCase(),
-        newValue: nextStatus.toUpperCase(),
+        oldValue: 'PENDING_PROCUREMENT',
+        newValue: nextWf,
       });
       pushToast({
         tone: decision === 'APPROVED' ? 'success' : 'warning',
@@ -3810,8 +3819,8 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
             ? `${existing.reqNumber} Approved`
             : decision === 'SENT_BACK'
               ? `${existing.reqNumber} Sent Back to Store`
-              : `${existing.reqNumber} Rejected`,
-        description: decision === 'APPROVED' ? 'Store has been notified.' : rejectionReason!.trim(),
+              : `${existing.reqNumber} Rejected & Closed`,
+        description: decision === 'APPROVED' ? 'Ready for Step 3: make LPO.' : rejectionReason!.trim(),
       });
       return { ok: true, message: existing.reqNumber };
     },
@@ -4499,17 +4508,10 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
     }
     const totalCashKes = cashAccounts.reduce((s, a) => s + a.balanceKes, 0);
     const committedPendingKes = purchaseOrders
-      .filter(
-        (po) =>
-          po.status !== 'rejected' &&
-          po.docStatus !== 'rejected' &&
-          po.docStatus !== 'draft'
-      )
+      .filter((po) => LPO_ACTIVE_CASH_COMMITTED_STATUSES.has(resolveLpoStatus(po)))
       .reduce((sum, po) => {
         const settled = supplierInvoices
-          .filter(
-            (inv) => inv.poId === po.id && (inv.status === 'completed' || Boolean(inv.paidAt))
-          )
+          .filter((inv) => inv.poId === po.id && resolveInvoiceStatus(inv) === 'PAID')
           .reduce((s, inv) => s + inv.amountKes, 0);
         return sum + Math.max(0, po.totalKes - settled);
       }, 0);
@@ -4518,20 +4520,23 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       accounts: cashAccounts,
       totalCashKes,
       committedPendingKes,
-      availableForLpoKes: totalCashKes - committedPendingKes,
+      availableForLpoKes: Math.max(0, totalCashKes - committedPendingKes),
     };
   }, [cashAccounts, cashSummaryServer, purchaseOrders, role, sessionMode, supplierInvoices]);
 
   const submitPurchaseOrderDemo = useCallback(
     (input: SubmitPOInput): ActionResult => {
-      if (!(roleMeta.canEditPurchases ?? roleMeta.canEditStockAndOrders)) {
-        return { ok: false, message: 'Only Procurement can submit LPOs.' };
+      if (role !== 'procurement') {
+        return { ok: false, message: 'Only Procurement can submit LPOs to Finance.' };
       }
       const existing = purchaseOrders.find((p) => p.id === input.poId);
       if (!existing) return { ok: false, message: 'Purchase Order not found.' };
-      const curDoc = existing.docStatus ?? 'pending';
-      if (curDoc !== 'draft' && curDoc !== 'rejected' && existing.status !== 'rejected') {
-        return { ok: false, message: 'Only Draft or Rejected LPOs can be submitted.' };
+      const curWf = resolveLpoStatus(existing);
+      if (curWf === 'REJECTED') {
+        return { ok: false, message: `${existing.poNumber} was rejected and is permanently closed.` };
+      }
+      if (curWf !== 'DRAFT' && curWf !== 'SENT_BACK_TO_PROCUREMENT') {
+        return { ok: false, message: 'Only Draft or Sent-Back LPOs can be submitted to Finance.' };
       }
 
       const nextItems: PurchaseOrderItem[] = input.items
@@ -4548,16 +4553,6 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         return { ok: false, message: 'Add at least one meat line with kg and cost.' };
       }
       const nextTotalKes = nextItems.reduce((s, i) => s + i.lineTotalKes, 0);
-
-      if (cashSummary && cashSummary.hasCashAccountsConfigured) {
-        if (nextTotalKes > cashSummary.availableForLpoKes) {
-          return {
-            ok: false,
-            message: `LPO value (${formatKes(nextTotalKes)}) exceeds available uncommitted cash (${formatKes(cashSummary.availableForLpoKes)}).`,
-          };
-        }
-      }
-
       const nextSupplierId = input.supplierId ?? existing.supplierId;
       const supplier = suppliers.find((s) => s.id === nextSupplierId);
       const now = new Date().toISOString();
@@ -4573,37 +4568,37 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                 notes: input.notes !== undefined ? input.notes : p.notes,
                 items: nextItems,
                 totalKes: nextTotalKes,
+                workflowStatus: 'PENDING_FINANCE_APPROVAL',
                 status: 'pending_finance_approval',
                 docStatus: 'pending',
                 submittedAt: now,
                 rejectionReason: null,
+                financeApprovedByName: null,
+                financeApprovedAt: null,
+                financeComment: null,
+                financeAvailableCashKes: null,
+                managerApprovedByName: null,
+                managerApprovedAt: null,
+                managerComment: null,
+                directorApprovedByName: null,
+                directorApprovedAt: null,
+                directorComment: null,
+                releasedToProcurementByName: null,
+                releasedToProcurementAt: null,
+                sentBackByName: null,
+                sentBackByRole: null,
+                sentBackAt: null,
               }
             : p
         )
       );
 
-      setApprovals((prev) => [
-        {
-          id: makeId('apr'),
-          type: 'po_over_250k',
-          title: `Approve LPO ${existing.poNumber} — ${supplier?.name ?? 'Supplier'}`,
-          subtitle: 'Submitted by Procurement for Finance & Accounts approval',
-          metricBadge: formatKes(nextTotalKes),
-          requestedBy: roleMeta.userName,
-          requestedAt: now,
-          requiredRole: 'finance',
-          status: 'pending',
-          referenceId: existing.id,
-        },
-        ...prev.filter((a) => !(a.type === 'po_over_250k' && a.referenceId === existing.id && a.status === 'pending')),
-      ]);
-
       setNotifications((prev) => [
         {
           id: makeId('ntf'),
           targetRole: 'finance',
-          title: `LPO ${existing.poNumber} Submitted for Approval`,
-          message: `${roleMeta.userName} submitted ${existing.poNumber} (${formatKes(nextTotalKes)}) to Finance & Accounts.`,
+          title: `Step 4: Check Funds & Approve LPO ${existing.poNumber}`,
+          message: `${roleMeta.userName} submitted ${existing.poNumber} (${supplier?.name ?? 'Supplier'}, ${formatKes(nextTotalKes)}) to Finance.`,
           module: 'purchases',
           referenceType: 'purchase_order',
           referenceId: existing.id,
@@ -4615,99 +4610,187 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
 
       appendAudit({
         module: 'purchases',
-        action: 'PO_SUBMITTED',
-        summary: `Submitted ${existing.poNumber} (${formatKes(nextTotalKes)}) to Finance & Accounts.`,
-        oldValue: curDoc,
-        newValue: 'Pending Finance Approval',
+        action: 'PO_SUBMITTED_TO_FINANCE',
+        summary: `Submitted ${existing.poNumber} (${formatKes(nextTotalKes)}) to Finance (Step 4).`,
+        oldValue: curWf,
+        newValue: 'PENDING_FINANCE_APPROVAL',
       });
       pushToast({
         tone: 'warning',
-        title: `${existing.poNumber} Submitted`,
-        description: `Sent to Finance & Accounts for approval (${formatKes(nextTotalKes)}).`,
+        title: `${existing.poNumber} Sent to Finance`,
+        description: `Waiting for Finance funds check (Step 4).`,
       });
       return { ok: true, message: `${existing.poNumber} submitted.` };
     },
-    [appendAudit, cashSummary, purchaseOrders, pushToast, roleMeta, suppliers]
+    [appendAudit, purchaseOrders, pushToast, role, roleMeta, suppliers]
   );
 
   const decidePurchaseOrderDemo = useCallback(
     (
       poId: string,
       decision: 'APPROVED' | 'REJECTED' | 'SENT_BACK',
-      rejectionReason?: string
+      rejectionReason?: string,
+      comment?: string
     ): ActionResult => {
-      const allowed =
-        Boolean(roleMeta.canApproveLpoAndPayment) ||
-        roleMeta.canApprovePOOver250k ||
-        role === 'admin' ||
-        role === 'ops';
-      if (!allowed) {
-        return {
-          ok: false,
-          message: 'Only Finance & Accounts (or CEO / Manager backup) can approve or return supplier orders.',
-        };
-      }
       const po = purchaseOrders.find((p) => p.id === poId);
       if (!po) return { ok: false, message: 'Supplier order not found.' };
-      if ((po.docStatus ?? 'pending') !== 'pending' && po.status !== 'pending_finance_approval') {
-        return { ok: false, message: 'This supplier order is not waiting for Finance review.' };
+      const curWf = resolveLpoStatus(po);
+
+      const requiredRoleByWf: Partial<Record<typeof curWf, RoleId>> = {
+        PENDING_FINANCE_APPROVAL: 'finance',
+        PENDING_MANAGER_APPROVAL: 'ops',
+        PENDING_DIRECTOR_APPROVAL: 'admin',
+      };
+      const reqRole = requiredRoleByWf[curWf];
+      if (!reqRole) {
+        return { ok: false, message: `LPO ${po.poNumber} cannot be decided right now (${LPO_PLAIN_LABELS[curWf]}).` };
       }
+      if (role !== reqRole) {
+        const who = reqRole === 'finance' ? 'Finance' : reqRole === 'ops' ? 'Manager' : 'Director';
+        return { ok: false, message: `No skipping steps: ${po.poNumber} is waiting ONLY for ${who} approval.` };
+      }
+
       const cleanReason = rejectionReason?.trim() ?? '';
       if ((decision === 'REJECTED' || decision === 'SENT_BACK') && cleanReason.length < 3) {
         return { ok: false, message: 'Please write a clear reason (at least 3 letters) so Procurement knows what to fix.' };
       }
 
+      let availableCashSnapshot: number | null = null;
+      if (decision === 'APPROVED' && curWf === 'PENDING_FINANCE_APPROVAL') {
+        const funds = computeAvailableCashForLpo(cashSummary, purchaseOrders, supplierInvoices, po);
+        if (!funds.hasCashAccountsConfigured || !funds.sufficient) {
+          return {
+            ok: false,
+            message: `Not enough money in accounts: available ${formatKes(funds.availableForThisLpoKes)} vs LPO ${formatKes(funds.lpoTotalKes)}.`,
+          };
+        }
+        availableCashSnapshot = funds.availableForThisLpoKes;
+      }
+
       const now = new Date().toISOString();
-      const backupTag = role === 'admin' || role === 'ops' ? ' [Backup Approver]' : '';
+      const cleanComment = comment?.trim() || null;
+      const nextWf =
+        decision === 'APPROVED'
+          ? curWf === 'PENDING_FINANCE_APPROVAL'
+            ? 'PENDING_MANAGER_APPROVAL'
+            : curWf === 'PENDING_MANAGER_APPROVAL'
+              ? 'PENDING_DIRECTOR_APPROVAL'
+              : 'PENDING_FINANCE_RELEASE'
+          : decision === 'SENT_BACK'
+            ? 'SENT_BACK_TO_PROCUREMENT'
+            : 'REJECTED';
 
       setPurchaseOrders((prev) =>
-        prev.map((p) =>
-          p.id === poId
-            ? {
-                ...p,
-                status:
-                  decision === 'APPROVED'
-                    ? 'approved'
-                    : decision === 'SENT_BACK'
-                      ? 'pending_finance_approval'
-                      : 'rejected',
-                docStatus:
-                  decision === 'APPROVED'
-                    ? 'approved'
-                    : decision === 'SENT_BACK'
-                      ? 'draft'
-                      : 'rejected',
-                approvedBy: decision === 'APPROVED' ? `${roleMeta.userName}${backupTag}` : undefined,
-                reviewedByName: `${roleMeta.userName}${backupTag}`,
-                reviewedAt: now,
-                rejectionReason: decision === 'APPROVED' ? null : cleanReason,
-              }
-            : p
-        )
+        prev.map((p) => {
+          if (p.id !== poId) return p;
+          if (decision === 'APPROVED') {
+            return {
+              ...p,
+              workflowStatus: nextWf,
+              status: 'pending_finance_approval',
+              docStatus: 'pending',
+              reviewedByName: roleMeta.userName,
+              reviewedAt: now,
+              rejectionReason: null,
+              ...(curWf === 'PENDING_FINANCE_APPROVAL'
+                ? {
+                    financeApprovedByName: roleMeta.userName,
+                    financeApprovedAt: now,
+                    financeComment: cleanComment,
+                    financeAvailableCashKes: availableCashSnapshot,
+                  }
+                : curWf === 'PENDING_MANAGER_APPROVAL'
+                  ? {
+                      managerApprovedByName: roleMeta.userName,
+                      managerApprovedAt: now,
+                      managerComment: cleanComment,
+                    }
+                  : {
+                      directorApprovedByName: roleMeta.userName,
+                      directorApprovedAt: now,
+                      directorComment: cleanComment,
+                      approvedBy: roleMeta.userName,
+                    }),
+            };
+          }
+          if (decision === 'SENT_BACK') {
+            return {
+              ...p,
+              workflowStatus: 'SENT_BACK_TO_PROCUREMENT',
+              status: 'pending_finance_approval',
+              docStatus: 'draft',
+              reviewedByName: roleMeta.userName,
+              reviewedAt: now,
+              rejectionReason: cleanReason,
+              financeApprovedByName: null,
+              financeApprovedAt: null,
+              financeComment: null,
+              financeAvailableCashKes: null,
+              managerApprovedByName: null,
+              managerApprovedAt: null,
+              managerComment: null,
+              directorApprovedByName: null,
+              directorApprovedAt: null,
+              directorComment: null,
+              releasedToProcurementByName: null,
+              releasedToProcurementAt: null,
+              sentBackByName: roleMeta.userName,
+              sentBackByRole: role,
+              sentBackAt: now,
+            };
+          }
+          return {
+            ...p,
+            workflowStatus: 'REJECTED',
+            status: 'rejected',
+            docStatus: 'rejected',
+            reviewedByName: roleMeta.userName,
+            reviewedAt: now,
+            rejectionReason: cleanReason,
+            rejectedByName: roleMeta.userName,
+            rejectedByRole: role,
+            rejectedAt: now,
+          };
+        })
       );
 
-      setApprovals((prev) =>
-        prev.map((a) =>
-          a.type === 'po_over_250k' && a.referenceId === poId && a.status === 'pending'
-            ? { ...a, status: decision === 'APPROVED' ? 'approved' : 'rejected' }
-            : a
-        )
-      );
+      if (decision === 'REJECTED' && po.requisitionId) {
+        setStockRequisitions((prev) =>
+          prev.map((r) =>
+            r.id === po.requisitionId
+              ? { ...r, workflowStatus: 'APPROVED_FOR_LPO', status: 'approved' }
+              : r
+          )
+        );
+      }
+
+      const nextTargetRole: RoleId =
+        decision !== 'APPROVED'
+          ? 'procurement'
+          : nextWf === 'PENDING_MANAGER_APPROVAL'
+            ? 'ops'
+            : nextWf === 'PENDING_DIRECTOR_APPROVAL'
+              ? 'admin'
+              : 'finance';
 
       setNotifications((prev) => [
         {
           id: makeId('ntf'),
-          targetRole: 'procurement',
+          targetRole: nextTargetRole,
           title:
             decision === 'APPROVED'
-              ? `Supplier Order ${po.poNumber} Approved`
+              ? nextWf === 'PENDING_MANAGER_APPROVAL'
+                ? `Step 5: Manager Approval Needed — ${po.poNumber}`
+                : nextWf === 'PENDING_DIRECTOR_APPROVAL'
+                  ? `Step 6: Director Approval Needed — ${po.poNumber}`
+                  : `Step 7: Release Director-Approved ${po.poNumber} to Procurement`
               : decision === 'SENT_BACK'
-                ? `Fix & Send Again: ${po.poNumber}`
-                : `Supplier Order ${po.poNumber} Not Approved`,
+                ? `Fix & Resend ${po.poNumber}`
+                : `${po.poNumber} Rejected & Closed`,
           message:
             decision === 'APPROVED'
-              ? `Approved by ${roleMeta.userName}${backupTag}. Next step: print and send to supplier.`
-              : `Returned by ${roleMeta.userName}${backupTag}: ${cleanReason}`,
+              ? `${roleMeta.userName} approved ${po.poNumber}. Open Buying & Suppliers for the next step.`
+              : `${roleMeta.userName}: ${cleanReason}`,
           module: 'purchases',
           referenceType: 'purchase_order',
           referenceId: po.id,
@@ -4721,23 +4804,81 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         module: 'purchases',
         action:
           decision === 'APPROVED'
-            ? 'PO_APPROVED'
+            ? curWf === 'PENDING_FINANCE_APPROVAL'
+              ? 'PO_FINANCE_APPROVED'
+              : curWf === 'PENDING_MANAGER_APPROVAL'
+                ? 'PO_MANAGER_APPROVED'
+                : 'PO_DIRECTOR_APPROVED'
             : decision === 'SENT_BACK'
               ? 'PO_SENT_BACK'
               : 'PO_REJECTED',
-        summary: `${po.poNumber} ${decision.toLowerCase()} by ${roleMeta.userName}${backupTag}${decision !== 'APPROVED' ? `: ${cleanReason}` : ''}.`,
-        oldValue: 'Pending Finance Approval',
-        newValue: decision === 'APPROVED' ? 'Approved' : decision === 'SENT_BACK' ? 'Sent Back' : 'Rejected',
+        summary: `${po.poNumber} ${decision.toLowerCase()} by ${roleMeta.userName}${cleanReason ? `: ${cleanReason}` : ''}.`,
+        oldValue: curWf,
+        newValue: nextWf,
       });
       pushToast({
         tone: decision === 'APPROVED' ? 'success' : 'warning',
-        title: `${po.poNumber} ${decision === 'APPROVED' ? 'Approved' : decision === 'SENT_BACK' ? 'Sent Back to Procurement' : 'Rejected'}`,
-        description:
-          decision === 'APPROVED'
-            ? 'Procurement can now print and send this order to the supplier.'
-            : `Returned to Procurement: ${cleanReason}`,
+        title: `${po.poNumber} ${decision === 'APPROVED' ? 'Approved' : decision === 'SENT_BACK' ? 'Sent Back to Procurement' : 'Rejected & Closed'}`,
+        description: LPO_PLAIN_LABELS[nextWf],
       });
       return { ok: true, message: `${po.poNumber} updated.` };
+    },
+    [appendAudit, cashSummary, purchaseOrders, pushToast, role, roleMeta, supplierInvoices]
+  );
+
+  const releasePurchaseOrderDemo = useCallback(
+    (poId: string, comment?: string): ActionResult => {
+      if (role !== 'finance') {
+        return { ok: false, message: 'Only Finance can release Director-approved LPOs to Procurement (Step 7).' };
+      }
+      const po = purchaseOrders.find((p) => p.id === poId);
+      if (!po) return { ok: false, message: 'Purchase Order not found.' };
+      const curWf = resolveLpoStatus(po);
+      if (curWf !== 'PENDING_FINANCE_RELEASE') {
+        return { ok: false, message: `LPO ${po.poNumber} cannot be released yet — Director approval must finish first.` };
+      }
+      const now = new Date().toISOString();
+      setPurchaseOrders((prev) =>
+        prev.map((p) =>
+          p.id === po.id
+            ? {
+                ...p,
+                workflowStatus: 'READY_TO_SEND_SUPPLIER',
+                status: 'approved',
+                docStatus: 'approved',
+                releasedToProcurementByName: roleMeta.userName,
+                releasedToProcurementAt: now,
+              }
+            : p
+        )
+      );
+      setNotifications((prev) => [
+        {
+          id: makeId('ntf'),
+          targetRole: 'procurement',
+          title: `LPO ${po.poNumber} Released by Finance — Print & Send Now`,
+          message: `Finance (${roleMeta.userName}) released Director-approved ${po.poNumber}${comment?.trim() ? ` — Note: "${comment.trim()}"` : ''}. Print and send to supplier.`,
+          module: 'purchases',
+          referenceType: 'purchase_order',
+          referenceId: po.id,
+          isRead: false,
+          createdAt: now,
+        },
+        ...prev,
+      ]);
+      appendAudit({
+        module: 'purchases',
+        action: 'PO_RELEASED_TO_PROCUREMENT',
+        summary: `Finance (${roleMeta.userName}) released ${po.poNumber} back to Procurement (Step 7).`,
+        oldValue: curWf,
+        newValue: 'READY_TO_SEND_SUPPLIER',
+      });
+      pushToast({
+        tone: 'success',
+        title: `${po.poNumber} Released to Procurement`,
+        description: 'Procurement can now print the signed LPO and send it to the supplier.',
+      });
+      return { ok: true, message: `${po.poNumber} released.` };
     },
     [appendAudit, purchaseOrders, pushToast, role, roleMeta]
   );
@@ -4746,14 +4887,10 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
     (poId: string): ActionResult => {
       const po = purchaseOrders.find((p) => p.id === poId);
       if (!po) return { ok: false, message: 'Purchase Order not found.' };
-      const isApproved =
-        (po.docStatus === 'approved' || po.docStatus === 'completed') &&
-        po.status !== 'pending_finance_approval' &&
-        po.status !== 'rejected';
-      if (!isApproved) {
+      if (!isLpoPrintable(po)) {
         return {
           ok: false,
-          message: `${po.poNumber} cannot be printed until approved by Finance & Accounts.`,
+          message: `${po.poNumber} cannot be printed yet. Finance, Manager, Director approval and Finance release must finish first.`,
         };
       }
       appendAudit({
@@ -4768,19 +4905,15 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
 
   const sendPoToSupplierDemo = useCallback(
     (poId: string, channel: 'WhatsApp' | 'Email' | 'Printed Hand-off'): ActionResult => {
-      if (!(roleMeta.canEditPurchases ?? roleMeta.canEditStockAndOrders)) {
+      if (role !== 'procurement') {
         return { ok: false, message: 'Only Procurement can send approved LPOs to suppliers.' };
       }
       const po = purchaseOrders.find((p) => p.id === poId);
       if (!po) return { ok: false, message: 'Purchase Order not found.' };
-      const isApproved =
-        (po.docStatus === 'approved' || po.docStatus === 'completed') &&
-        po.status !== 'pending_finance_approval' &&
-        po.status !== 'rejected';
-      if (!isApproved) {
+      if (resolveLpoStatus(po) !== 'READY_TO_SEND_SUPPLIER') {
         return {
           ok: false,
-          message: `${po.poNumber} cannot be sent to supplier until approved.`,
+          message: `${po.poNumber} cannot be sent until Director approves and Finance releases it back to Procurement.`,
         };
       }
       const now = new Date().toISOString();
@@ -4790,6 +4923,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
           p.id === po.id
             ? {
                 ...p,
+                workflowStatus: 'SENT_TO_SUPPLIER',
                 sentToSupplierAt: now,
                 sentToSupplierBy: roleMeta.userName,
                 supplierDispatchChannel: channel,
@@ -4801,9 +4935,9 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         {
           id: makeId('ntf'),
           targetRole: 'store',
-          title: `LPO ${po.poNumber} Dispatched to Supplier`,
-          message: `${supplier?.name ?? 'Supplier'} order sent via ${channel}. Prepare cold-room GRN intake against ${po.poNumber}.`,
-          module: 'purchases',
+          title: `LPO ${po.poNumber} Sent to Supplier — Ready to Receive`,
+          message: `${supplier?.name ?? 'Supplier'} order sent via ${channel}. Receive & weigh the meat (GRN) when the truck arrives.`,
+          module: 'stock',
           referenceType: 'purchase_order',
           referenceId: po.id,
           isRead: false,
@@ -4815,16 +4949,17 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         module: 'purchases',
         action: 'LPO_SENT_TO_SUPPLIER',
         summary: `Sent ${po.poNumber} to ${supplier?.name ?? 'Supplier'} via ${channel}.`,
-        newValue: `Dispatched (${channel})`,
+        oldValue: 'READY_TO_SEND_SUPPLIER',
+        newValue: 'SENT_TO_SUPPLIER',
       });
       pushToast({
         tone: 'success',
         title: `${po.poNumber} Sent to Supplier`,
-        description: `Dispatched via ${channel}. Store notified for upcoming intake.`,
+        description: `Dispatched via ${channel}. Store notified to receive meat.`,
       });
       return { ok: true, message: `${po.poNumber} sent via ${channel}.` };
     },
-    [appendAudit, purchaseOrders, pushToast, roleMeta, suppliers]
+    [appendAudit, purchaseOrders, pushToast, role, roleMeta, suppliers]
   );
 
   const uploadSupplierInvoiceDemo = useCallback(
@@ -4968,30 +5103,31 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
     (
       invoiceId: string,
       decision: 'APPROVED' | 'REJECTED' | 'SENT_BACK',
-      rejectionReason?: string
+      rejectionReason?: string,
+      comment?: string
     ): ActionResult => {
-      const allowed =
-        Boolean(roleMeta.canApproveLpoAndPayment) ||
-        role === 'finance' ||
-        role === 'admin' ||
-        role === 'ops';
-      if (!allowed) {
+      if (role !== 'finance') {
         return {
           ok: false,
-          message: 'Only Finance & Accounts (or CEO / Manager backup) can review supplier bills.',
+          message: 'Only Finance & Accounts can approve supplier bill payments.',
         };
       }
       const inv = supplierInvoices.find((i) => i.id === invoiceId);
       if (!inv) return { ok: false, message: 'Supplier bill not found.' };
-      if (inv.status !== 'pending') {
-        return { ok: false, message: 'Supplier bill is not waiting for approval.' };
+      if (resolveInvoiceStatus(inv) !== 'PENDING_FINANCE_APPROVAL') {
+        return { ok: false, message: 'Supplier bill is not waiting for Finance approval.' };
       }
       const cleanReason = rejectionReason?.trim() ?? '';
       if ((decision === 'REJECTED' || decision === 'SENT_BACK') && cleanReason.length < 3) {
         return { ok: false, message: 'Please write a clear reason (at least 3 letters) so Procurement knows what to fix.' };
       }
       const now = new Date().toISOString();
-      const backupTag = role === 'admin' || role === 'ops' ? ' [Backup Approver]' : '';
+      const nextWf =
+        decision === 'APPROVED'
+          ? 'APPROVED_FOR_PAYMENT'
+          : decision === 'SENT_BACK'
+            ? 'SENT_BACK_TO_PROCUREMENT'
+            : 'REJECTED';
       const nextStatus =
         decision === 'APPROVED' ? 'approved' : decision === 'SENT_BACK' ? 'draft' : 'rejected';
 
@@ -5001,9 +5137,11 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
             ? {
                 ...i,
                 status: nextStatus,
-                reviewedByName: `${roleMeta.userName}${backupTag}`,
+                workflowStatus: nextWf,
+                reviewedByName: roleMeta.userName,
                 reviewedAt: now,
                 rejectionReason: decision === 'APPROVED' ? null : cleanReason,
+                reviewComment: comment?.trim() || (decision === 'APPROVED' ? null : cleanReason),
               }
             : i
         )
@@ -5017,11 +5155,11 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
               ? `Payment Approved: ${inv.voucherNumber}`
               : decision === 'SENT_BACK'
                 ? `Fix & Send Again: ${inv.voucherNumber}`
-                : `Supplier Bill Not Approved: ${inv.voucherNumber}`,
+                : `Supplier Bill Rejected & Closed: ${inv.voucherNumber}`,
           message:
             decision === 'APPROVED'
-              ? `${inv.supplierInvoiceRef} (${formatKes(inv.amountKes)}) approved by ${roleMeta.userName}${backupTag}.`
-              : `Returned by ${roleMeta.userName}${backupTag}: ${cleanReason}`,
+              ? `${inv.supplierInvoiceRef} (${formatKes(inv.amountKes)}) approved by ${roleMeta.userName}.`
+              : `Returned by ${roleMeta.userName}: ${cleanReason}`,
           module: 'purchases',
           referenceType: 'supplier_invoice',
           referenceId: inv.id,
@@ -5038,13 +5176,13 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
             : decision === 'SENT_BACK'
               ? 'SUPPLIER_INVOICE_SENT_BACK'
               : 'SUPPLIER_INVOICE_REJECTED',
-        summary: `${inv.voucherNumber} (${formatKes(inv.amountKes)}) ${decision.toLowerCase()} by ${roleMeta.userName}${backupTag}.`,
-        oldValue: 'Pending Payment Approval',
-        newValue: decision === 'APPROVED' ? 'Approved' : decision === 'SENT_BACK' ? 'Sent Back' : 'Rejected',
+        summary: `${inv.voucherNumber} (${formatKes(inv.amountKes)}) ${decision.toLowerCase()} by ${roleMeta.userName}.`,
+        oldValue: 'PENDING_FINANCE_APPROVAL',
+        newValue: nextWf,
       });
       pushToast({
         tone: decision === 'APPROVED' ? 'success' : 'warning',
-        title: `${inv.voucherNumber} ${decision === 'APPROVED' ? 'Payment Approved' : decision === 'SENT_BACK' ? 'Sent Back to Procurement' : 'Rejected'}`,
+        title: `${inv.voucherNumber} ${decision === 'APPROVED' ? 'Payment Approved' : decision === 'SENT_BACK' ? 'Sent Back to Procurement' : 'Rejected & Closed'}`,
         description: decision === 'APPROVED' ? `${formatKes(inv.amountKes)} cleared for payment.` : cleanReason,
       });
       return { ok: true, message: `${inv.voucherNumber} updated.` };
@@ -5054,9 +5192,8 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
 
   const paySupplierInvoiceDemo = useCallback(
     (input: PaySupplierInvoiceInput): ActionResult => {
-      const allowed = role === 'finance' || role === 'admin' || role === 'ops';
-      if (!allowed) {
-        return { ok: false, message: 'Only Finance & Accounts (or CEO/Manager backup) can pay supplier invoices.' };
+      if (role !== 'finance') {
+        return { ok: false, message: 'Only Finance & Accounts can pay supplier invoices.' };
       }
       const inv = supplierInvoices.find((i) => i.id === input.invoiceId);
       if (!inv) return { ok: false, message: 'Supplier invoice not found.' };
@@ -6318,8 +6455,8 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         ),
         decideRequisition: liveWrap(
           decideRequisitionDemo,
-          (requisitionId, decision, rejectionReason) =>
-            victoriaApi.decideRequisition(requisitionId, decision, rejectionReason),
+          (requisitionId, decision, rejectionReason, comment) =>
+            victoriaApi.decideRequisition(requisitionId, decision, rejectionReason, comment),
           'Request Decision Saved'
         ),
         submitShiftHandover: liveWrap(
@@ -6358,9 +6495,14 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         ),
         decidePurchaseOrder: liveWrap(
           decidePurchaseOrderDemo,
-          (poId, decision, rejectionReason) =>
-            victoriaApi.decidePurchaseOrder(poId, decision, rejectionReason),
+          (poId, decision, rejectionReason, comment) =>
+            victoriaApi.decidePurchaseOrder(poId, decision, rejectionReason, comment),
           'LPO Decision Recorded'
+        ),
+        releasePurchaseOrder: liveWrap(
+          releasePurchaseOrderDemo,
+          (poId, comment) => victoriaApi.releasePurchaseOrder(poId, comment),
+          'LPO Released Back to Procurement'
         ),
         printApprovedPurchaseOrder: liveWrap(
           printApprovedPurchaseOrderDemo,
@@ -6384,8 +6526,8 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         ),
         decideSupplierInvoice: liveWrap(
           decideSupplierInvoiceDemo,
-          (invoiceId, decision, rejectionReason) =>
-            victoriaApi.decideSupplierInvoice(invoiceId, decision, rejectionReason),
+          (invoiceId, decision, rejectionReason, comment) =>
+            victoriaApi.decideSupplierInvoice(invoiceId, decision, rejectionReason, comment),
           'Payment Approval Decision Recorded'
         ),
         paySupplierInvoice: liveWrap(
@@ -6563,6 +6705,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       reconcileStockBatch,
       refreshLiveData,
       rejectStoreMovementDemo,
+      releasePurchaseOrderDemo,
       resetDemoData,
       resetUserPassword,
       resolveApproval,

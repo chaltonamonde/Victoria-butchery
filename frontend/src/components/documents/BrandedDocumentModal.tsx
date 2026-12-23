@@ -2,13 +2,17 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { Printer, QrCode, ShieldCheck, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useVictoriaStore } from '../../store/storeContext';
+import {
+  isLpoPrintable,
+  LPO_PLAIN_LABELS,
+  resolveLpoStatus,
+} from '../../lib/purchasingWorkflow';
 import type {
   CashFlowStatementReport,
   CustomerStatementReport,
 } from '../../types/domain';
 import {
   DOC_STATUS_META,
-  PO_STATUS_META,
   TIER_LABELS,
   formatKes,
   formatKg,
@@ -450,11 +454,11 @@ export function BrandedDocumentModal() {
               const linkedReq = po.requisitionId
                 ? stockRequisitions.find((r) => r.id === po.requisitionId)
                 : undefined;
-              const docKey = po.docStatus ?? (po.status === 'rejected' ? 'rejected' : po.status === 'pending_finance_approval' ? 'pending' : po.status === 'received' ? 'completed' : 'approved');
-              const isApproved = docKey === 'approved' || docKey === 'completed';
+              const wf = resolveLpoStatus(po);
+              const printableNow = isLpoPrintable(po);
               return (
                 <div className="space-y-4">
-                  {!isApproved && (
+                  {!printableNow && (
                     <div
                       className="p-3.5 rounded-xl border text-xs font-semibold"
                       style={{
@@ -464,9 +468,10 @@ export function BrandedDocumentModal() {
                       }}
                     >
                       PRINT &amp; SUPPLIER DISPATCH LOCKED — This LPO is currently{' '}
-                      <strong>{DOC_STATUS_META[docKey].label}</strong> and cannot be printed or
-                      sent until approved by Finance &amp; Accounts (or CEO / Manager backup).
-                      {po.rejectionReason ? ` Rejection reason: ${po.rejectionReason}` : ''}
+                      <strong>{LPO_PLAIN_LABELS[wf]}</strong>. Finance funds check, Manager
+                      approval, Director approval, and Finance release (Step 7) must all complete
+                      before this LPO can be printed or sent to the supplier.
+                      {po.rejectionReason ? ` Reason: ${po.rejectionReason}` : ''}
                     </div>
                   )}
 
@@ -494,8 +499,7 @@ export function BrandedDocumentModal() {
                       <p className="text-[#5c4d4f]">Deliver To: {branch?.name}</p>
                       <p className="text-[#5c4d4f]">Expected: {po.expectedDate}</p>
                       <p className="font-bold text-[#b30d15] mt-1">
-                        Document Status: {DOC_STATUS_META[docKey].label.toUpperCase()} · Delivery:{' '}
-                        {PO_STATUS_META[po.status].label.toUpperCase()}
+                        Workflow Stage: {LPO_PLAIN_LABELS[wf]}
                       </p>
                     </div>
                   </div>
@@ -528,13 +532,7 @@ export function BrandedDocumentModal() {
                   <div className="flex flex-col sm:flex-row justify-between sm:items-center gap-3 p-4 rounded-xl border border-[#e6d6d7] bg-white">
                     <div className="space-y-0.5">
                       <p className="text-[#5c4d4f]">
-                        Raised By: <strong>{po.createdBy}</strong>
-                      </p>
-                      <p className="text-[#5c4d4f]">
-                        Authorization:{' '}
-                        <strong>
-                          {po.reviewedByName ?? po.approvedBy ?? 'Pending Finance & Accounts Sign-off'}
-                        </strong>
+                        Raised By (Procurement): <strong>{po.createdBy}</strong>
                       </p>
                       {po.sentToSupplierAt && (
                         <p className="text-[#147a50] font-semibold">
@@ -548,6 +546,80 @@ export function BrandedDocumentModal() {
                       <p className="font-display text-2xl font-bold text-[#b30d15] tabular-nums">
                         {formatKes(po.totalKes)}
                       </p>
+                    </div>
+                  </div>
+
+                  {/* OPT-2: Official 3-Approval Stamp & Finance Release Block */}
+                  <div className="p-4 rounded-xl border border-[#e6d6d7] bg-white space-y-2.5">
+                    <p className="text-[10px] uppercase tracking-wider text-[#b30d15] font-bold">
+                      Official Sequential Approval Stamps (Steps 4 → 7)
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-[11px]">
+                      <div className="p-2.5 rounded-lg border border-[#e6d6d7] bg-[#fcf8f8]">
+                        <p className="text-[9.5px] uppercase font-bold text-[#7a1d24]">
+                          1. Finance Funds Check
+                        </p>
+                        <p className="font-bold mt-1 text-[#141214]">
+                          {po.financeApprovedByName ?? 'Pending Finance'}
+                        </p>
+                        <p className="text-[10px] text-[#5c4d4f]">
+                          {po.financeApprovedAt ? formatNairobiTime(po.financeApprovedAt) : 'Not signed yet'}
+                        </p>
+                        {po.financeAvailableCashKes !== undefined && po.financeAvailableCashKes !== null && (
+                          <p className="text-[10px] text-[#147a50] font-semibold mt-0.5">
+                            Cash Verified: {formatKes(po.financeAvailableCashKes)}
+                          </p>
+                        )}
+                        {po.financeComment && (
+                          <p className="text-[10px] text-[#5c4d4f] italic mt-0.5">&ldquo;{po.financeComment}&rdquo;</p>
+                        )}
+                      </div>
+
+                      <div className="p-2.5 rounded-lg border border-[#e6d6d7] bg-[#fcf8f8]">
+                        <p className="text-[9.5px] uppercase font-bold text-[#7a1d24]">
+                          2. Manager Approval
+                        </p>
+                        <p className="font-bold mt-1 text-[#141214]">
+                          {po.managerApprovedByName ?? 'Pending Manager'}
+                        </p>
+                        <p className="text-[10px] text-[#5c4d4f]">
+                          {po.managerApprovedAt ? formatNairobiTime(po.managerApprovedAt) : 'Not signed yet'}
+                        </p>
+                        {po.managerComment && (
+                          <p className="text-[10px] text-[#5c4d4f] italic mt-0.5">&ldquo;{po.managerComment}&rdquo;</p>
+                        )}
+                      </div>
+
+                      <div className="p-2.5 rounded-lg border border-[#e6d6d7] bg-[#fcf8f8]">
+                        <p className="text-[9.5px] uppercase font-bold text-[#7a1d24]">
+                          3. Director Final Approval
+                        </p>
+                        <p className="font-bold mt-1 text-[#141214]">
+                          {po.directorApprovedByName ?? po.approvedBy ?? 'Pending Director'}
+                        </p>
+                        <p className="text-[10px] text-[#5c4d4f]">
+                          {po.directorApprovedAt ? formatNairobiTime(po.directorApprovedAt) : 'Not signed yet'}
+                        </p>
+                        {po.directorComment && (
+                          <p className="text-[10px] text-[#5c4d4f] italic mt-0.5">&ldquo;{po.directorComment}&rdquo;</p>
+                        )}
+                      </div>
+
+                      <div className="p-2.5 rounded-lg border border-[#e6d6d7] bg-[#fcf8f8]">
+                        <p className="text-[9.5px] uppercase font-bold text-[#7a1d24]">
+                          4. Finance Release (Step 7)
+                        </p>
+                        <p className="font-bold mt-1 text-[#141214]">
+                          {po.releasedToProcurementByName ?? (printableNow ? 'Released' : 'Pending Release')}
+                        </p>
+                        <p className="text-[10px] text-[#5c4d4f]">
+                          {po.releasedToProcurementAt
+                            ? formatNairobiTime(po.releasedToProcurementAt)
+                            : printableNow
+                              ? 'Authorized for supplier dispatch'
+                              : 'Waiting Director + Finance'}
+                        </p>
+                      </div>
                     </div>
                   </div>
                 </div>

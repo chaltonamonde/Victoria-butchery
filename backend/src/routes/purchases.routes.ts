@@ -3,19 +3,39 @@ import {
   ApprovalType,
   CashDirection,
   DocumentStatus,
+  InvoiceWorkflowStatus,
   LedgerEntryType,
-  PurchaseOrderStatus,
+  LpoWorkflowStatus,
+  RequisitionWorkflowStatus,
   Role,
   StoreMovementType,
 } from '@prisma/client';
 import { Router } from 'express';
 import { z } from 'zod';
-import { env } from '../config/env.js';
 import { writeAuditLog } from '../lib/audit.js';
-import { getAccountCashSummary } from '../lib/cashAccounts.js';
+import { checkLpoFundsAvailability, getAccountCashSummary } from '../lib/cashAccounts.js';
 import { strictIsoDateSchema } from '../lib/domainRules.js';
 import { createRoleNotification } from '../lib/notifications.js';
 import { prisma } from '../lib/prisma.js';
+import {
+  assertCanDecideLpo,
+  assertCanPrintLpo,
+  assertCanRecordGrn,
+  assertCanReleaseLpoToProcurement,
+  assertCanSendLpoToSupplier,
+  assertCanUploadInvoiceForPo,
+  INV_STATUS_PLAIN_LABELS,
+  LPO_STATUS_PLAIN_LABELS,
+  LPO_STORE_VISIBLE_STATUSES,
+  REQ_STATUS_PLAIN_LABELS,
+  resolveInvoiceWorkflowStatus,
+  resolveLpoWorkflowStatus,
+  resolveRequisitionWorkflowStatus,
+  toLegacyInvoiceStatus,
+  toLegacyPoDocStatus,
+  toLegacyPoStatus,
+  toLegacyRequisitionStatus,
+} from '../lib/purchasingWorkflow.js';
 import { hasCapability } from '../lib/rbac.js';
 import {
   nextCashTxCode,
@@ -26,7 +46,7 @@ import {
   nextSupplierCode,
   nextSupplierInvoiceVoucher,
 } from '../lib/sequences.js';
-import { requireAuth, requireCapability, requireRoles } from '../middleware/auth.js';
+import { requireAuth, requireRoles } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { validateBody } from '../middleware/validate.js';
 
@@ -38,7 +58,7 @@ const createPoSchema = z.object({
   supplierId: z.string().min(1),
   destinationBranchId: z.string().min(1),
   expectedDate: strictIsoDateSchema,
-  requisitionId: z.string().min(1).optional(),
+  requisitionId: z.string().min(1, 'Select an approved Store Request before making an LPO.'),
   saveAsDraft: z.boolean().optional(),
   notes: z.string().max(400).optional(),
   items: z
@@ -72,7 +92,14 @@ const submitPoSchema = z.object({
 const lpoDecisionSchema = z.object({
   decision: z.enum(['APPROVED', 'REJECTED', 'SENT_BACK']),
   rejectionReason: z.string().max(400).optional(),
+  comment: z.string().max(400).optional(),
 });
+
+const releaseLpoSchema = z
+  .object({
+    comment: z.string().max(400).optional(),
+  })
+  .optional();
 
 const submitInvoicePatchSchema = z
   .object({
@@ -107,23 +134,6 @@ const uploadInvoiceSchema = z.object({
   fileDataBase64: z.string().max(7_000_000).optional(),
 });
 
-function isPoApproved(po: { status: PurchaseOrderStatus; docStatus?: DocumentStatus | null }): boolean {
-  if (
-    po.status === PurchaseOrderStatus.PENDING_FINANCE_APPROVAL ||
-    po.status === PurchaseOrderStatus.REJECTED
-  ) {
-    return false;
-  }
-  if (
-    po.docStatus &&
-    po.docStatus !== DocumentStatus.APPROVED &&
-    po.docStatus !== DocumentStatus.COMPLETED
-  ) {
-    return false;
-  }
-  return true;
-}
-
 const grnSchema = z.object({
   poId: z.string().min(1),
   poItemId: z.string().min(1).optional(),
@@ -143,19 +153,45 @@ const createSupplierSchema = z.object({
   kraPin: z.string().max(30).optional(),
 });
 
-const paySupplierSchema = z.object({
-  amountKes: z.number().positive(),
-  method: z.enum(['MPESA', 'CASH', 'BANK']),
-  referenceCode: z.string().min(2).max(80),
-  note: z.string().max(400).optional(),
-});
-
 const payInvoiceSchema = z.object({
   cashAccountId: z.string().min(1),
   paymentMethod: z.enum(['MPESA', 'CASH', 'BANK']),
   paymentReference: z.string().min(2).max(80),
   note: z.string().max(400).optional(),
 });
+
+const INVOICE_SAFE_SELECT = {
+  id: true,
+  voucherNumber: true,
+  supplierInvoiceRef: true,
+  poId: true,
+  supplierId: true,
+  amountKes: true,
+  invoiceDate: true,
+  dueDate: true,
+  status: true,
+  workflowStatus: true,
+  notes: true,
+  rejectionReason: true,
+  reviewComment: true,
+  sentBackByName: true,
+  sentBackAt: true,
+  fileName: true,
+  mimeType: true,
+  fileSizeBytes: true,
+  uploadedById: true,
+  uploadedByName: true,
+  submittedAt: true,
+  reviewedById: true,
+  reviewedByName: true,
+  reviewedAt: true,
+  paidFromAccountId: true,
+  paidByName: true,
+  paidAt: true,
+  paymentMethod: true,
+  paymentReference: true,
+  createdAt: true,
+} as const;
 
 purchasesRouter.get(
   '/overview',
@@ -175,35 +211,9 @@ purchasesRouter.get(
         canSeeAccountCash ? getAccountCashSummary(prisma) : Promise.resolve(null),
         canSeeAccountCash && typeof prisma.supplierInvoice?.findMany === 'function'
           ? prisma.supplierInvoice.findMany({
-            orderBy: { createdAt: 'desc' },
-            select: {
-              id: true,
-              voucherNumber: true,
-              supplierInvoiceRef: true,
-              amountKes: true,
-              invoiceDate: true,
-              dueDate: true,
-              status: true,
-              notes: true,
-              rejectionReason: true,
-              fileName: true,
-              mimeType: true,
-              fileSizeBytes: true,
-              uploadedById: true,
-              uploadedByName: true,
-              submittedAt: true,
-              reviewedByName: true,
-              reviewedAt: true,
-              paidFromAccountId: true,
-              paidByName: true,
-              paidAt: true,
-              paymentMethod: true,
-              paymentReference: true,
-              createdAt: true,
-              poId: true,
-              supplierId: true,
-            },
-          })
+              orderBy: { createdAt: 'desc' },
+              select: INVOICE_SAFE_SELECT,
+            })
           : Promise.resolve([]),
       ]);
 
@@ -219,12 +229,12 @@ purchasesRouter.get(
       const sanitizedPos =
         actor.role === Role.STORE
           ? purchaseOrders
-            .filter((p) => isPoApproved(p))
-            .map((p) => ({
-              ...p,
-              totalKes: 0,
-              items: p.items.map((i) => ({ ...i, unitCostPerKg: 0, lineTotalKes: 0 })),
-            }))
+              .filter((p) => LPO_STORE_VISIBLE_STATUSES.includes(resolveLpoWorkflowStatus(p)))
+              .map((p) => ({
+                ...p,
+                totalKes: 0,
+                items: p.items.map((i) => ({ ...i, unitCostPerKg: 0, lineTotalKes: 0 })),
+              }))
           : purchaseOrders;
 
       res.json({
@@ -238,11 +248,15 @@ purchasesRouter.get(
     } catch (err) {
       next(err);
     }
-  });
+  }
+);
 
+/**
+ * STEP 3: Procurement creates an LPO strictly from an APPROVED Store Request and sends it to Finance.
+ */
 purchasesRouter.post(
   '/orders',
-  requireRoles(Role.ADMIN, Role.OPS, Role.PROCUREMENT),
+  requireRoles(Role.PROCUREMENT),
   validateBody(createPoSchema),
   async (req, res, next) => {
     try {
@@ -250,6 +264,59 @@ purchasesRouter.post(
       const input = req.body as z.infer<typeof createPoSchema>;
 
       const po = await prisma.$transaction(async (tx) => {
+        // Strict Step 1 -> Step 2 -> Step 3 guard: must link to an APPROVED Store Request
+        if (typeof tx.stockRequisition?.findUnique !== 'function') {
+          throw new AppError(
+            500,
+            'REQUISITION_STORE_UNAVAILABLE',
+            'Unable to verify Store Request status.'
+          );
+        }
+        const linkedReq = await tx.stockRequisition.findUnique({
+          where: { id: input.requisitionId },
+        });
+        if (!linkedReq) {
+          throw new AppError(
+            404,
+            'REQUISITION_NOT_FOUND',
+            'Store Request not found. Every LPO must start from a Store Request approved by Procurement.'
+          );
+        }
+        const reqWf = resolveRequisitionWorkflowStatus(linkedReq);
+        if (reqWf !== RequisitionWorkflowStatus.APPROVED_FOR_LPO) {
+          throw new AppError(
+            409,
+            'REQUISITION_NOT_APPROVED',
+            `Cannot create an LPO from ${linkedReq.reqNumber} because its current step is "${REQ_STATUS_PLAIN_LABELS[reqWf]}". Approve the Store Request in Step 2 first.`
+          );
+        }
+
+        // Prevent duplicate active LPOs on the same Store Request
+        if (typeof tx.purchaseOrder?.findMany === 'function') {
+          const existingForReq = await tx.purchaseOrder.findMany({
+            where: { requisitionId: linkedReq.id },
+            select: {
+              id: true,
+              poNumber: true,
+              workflowStatus: true,
+              status: true,
+              docStatus: true,
+              rejectionReason: true,
+              sentToSupplierAt: true,
+            },
+          });
+          const duplicate = existingForReq.find(
+            (other) => resolveLpoWorkflowStatus(other) !== LpoWorkflowStatus.REJECTED
+          );
+          if (duplicate) {
+            throw new AppError(
+              409,
+              'DUPLICATE_LPO_FOR_REQUISITION',
+              `Store Request ${linkedReq.reqNumber} already has active LPO ${duplicate.poNumber}. Open that LPO instead of creating a duplicate.`
+            );
+          }
+        }
+
         const supplier = await tx.supplier.findUniqueOrThrow({
           where: { id: input.supplierId },
         });
@@ -262,17 +329,9 @@ purchasesRouter.post(
 
         const totalKes = itemsData.reduce((s, i) => s + i.lineTotalKes, 0);
         const isDraft = Boolean(input.saveAsDraft);
-
-        if (!isDraft) {
-          const cash = await getAccountCashSummary(tx);
-          if (cash.hasCashAccountsConfigured && totalKes > cash.availableForLpoKes + 0.01) {
-            throw new AppError(
-              409,
-              'INSUFFICIENT_ACCOUNT_CASH',
-              `LPO total (KSh ${totalKes.toLocaleString()}) exceeds available cash headroom in accounts (KSh ${cash.availableForLpoKes.toLocaleString()}). Save as Draft or adjust quantities.`
-            );
-          }
-        }
+        const workflowStatus = isDraft
+          ? LpoWorkflowStatus.DRAFT
+          : LpoWorkflowStatus.PENDING_FINANCE_APPROVAL;
 
         const poNumber = await nextPoNumber(tx);
         const now = new Date();
@@ -283,10 +342,12 @@ purchasesRouter.post(
             supplierId: supplier.id,
             destinationBranchId: input.destinationBranchId,
             expectedDate: new Date(input.expectedDate),
+            createdById: actor.sub,
             createdByName: actor.name,
-            status: PurchaseOrderStatus.PENDING_FINANCE_APPROVAL,
-            docStatus: isDraft ? DocumentStatus.DRAFT : DocumentStatus.PENDING,
-            requisitionId: input.requisitionId,
+            workflowStatus,
+            status: toLegacyPoStatus(workflowStatus),
+            docStatus: toLegacyPoDocStatus(workflowStatus),
+            requisitionId: linkedReq.id,
             submittedAt: isDraft ? null : now,
             totalKes,
             notes: input.notes,
@@ -295,37 +356,33 @@ purchasesRouter.post(
           include: { items: true },
         });
 
-        if (!isDraft) {
-          await tx.approvalRequest.create({
+        // Advance Store Request cleanly to LPO_CREATED (reopens if this LPO is later rejected)
+        if (typeof tx.stockRequisition?.update === 'function') {
+          await tx.stockRequisition.update({
+            where: { id: linkedReq.id },
             data: {
-              type: ApprovalType.PO_OVER_250K,
-              title: `Approve LPO ${poNumber} — ${supplier.name}`,
-              subtitle: `Submitted by ${actor.name} · Requires Finance & Accounts sign-off before printing/sending`,
-              metricBadge: `KSh ${totalKes.toLocaleString()}`,
-              requestedByName: actor.name,
-              requiredRole: Role.FINANCE,
-              status: ApprovalStatus.PENDING,
-              referenceId: created.id,
-              proposedAmount: totalKes,
+              workflowStatus: RequisitionWorkflowStatus.LPO_CREATED,
+              status: toLegacyRequisitionStatus(RequisitionWorkflowStatus.LPO_CREATED),
             },
           });
-
-          if (typeof tx.roleNotification?.create === 'function') {
-            await createRoleNotification(tx, {
-              targetRole: Role.FINANCE,
-              title: `LPO ${poNumber} Submitted for Approval`,
-              message: `${actor.name} submitted LPO ${poNumber} (${supplier.name}, KSh ${totalKes.toLocaleString()}) for Finance approval.`,
-              module: 'purchases',
-              referenceType: 'purchase_order',
-              referenceId: created.id,
-            });
-          }
+        } else if (typeof tx.stockRequisition?.updateMany === 'function') {
+          await tx.stockRequisition.updateMany({
+            where: { id: linkedReq.id },
+            data: {
+              workflowStatus: RequisitionWorkflowStatus.LPO_CREATED,
+              status: toLegacyRequisitionStatus(RequisitionWorkflowStatus.LPO_CREATED),
+            },
+          });
         }
 
-        if (input.requisitionId && typeof tx.stockRequisition?.updateMany === 'function') {
-          await tx.stockRequisition.updateMany({
-            where: { id: input.requisitionId, status: DocumentStatus.APPROVED },
-            data: { status: DocumentStatus.COMPLETED },
+        if (!isDraft && typeof tx.roleNotification?.create === 'function') {
+          await createRoleNotification(tx, {
+            targetRole: Role.FINANCE,
+            title: `Step 4: Check Funds & Approve LPO ${poNumber}`,
+            message: `${actor.name} (Procurement) submitted LPO ${poNumber} for ${supplier.name} (KSh ${totalKes.toLocaleString()}, from ${linkedReq.reqNumber}). Check available account money and approve or send back.`,
+            module: 'purchases',
+            referenceType: 'purchase_order',
+            referenceId: created.id,
           });
         }
 
@@ -334,10 +391,10 @@ purchasesRouter.post(
           actorRole: actor.role,
           actorName: actor.name,
           module: 'purchases',
-          action: isDraft ? 'PO_DRAFTED' : 'PO_APPROVAL_REQUESTED',
-          summary: `${poNumber} with ${supplier.name} (KSh ${totalKes.toLocaleString()}).`,
-          oldValue: 'Draft',
-          newValue: isDraft ? DocumentStatus.DRAFT : DocumentStatus.PENDING,
+          action: isDraft ? 'PO_DRAFTED' : 'PO_SUBMITTED_TO_FINANCE',
+          summary: `${poNumber} with ${supplier.name} (KSh ${totalKes.toLocaleString()}, from ${linkedReq.reqNumber}) ${isDraft ? 'saved as draft' : 'sent to Finance (Step 4)'}.`,
+          oldValue: 'NONE',
+          newValue: workflowStatus,
         });
 
         return created;
@@ -350,9 +407,13 @@ purchasesRouter.post(
   }
 );
 
+/**
+ * STEP 3b: Procurement submits a DRAFT or SENT_BACK_TO_PROCUREMENT LPO to Finance (Step 4).
+ * Permanently refuses REJECTED LPOs and clears any previous approval stamps on resubmit.
+ */
 purchasesRouter.patch(
   '/orders/:id/submit',
-  requireRoles(Role.ADMIN, Role.OPS, Role.PROCUREMENT),
+  requireRoles(Role.PROCUREMENT),
   validateBody(submitPoSchema),
   async (req, res, next) => {
     try {
@@ -365,16 +426,24 @@ purchasesRouter.patch(
           where: { id },
           include: { items: true, supplier: true },
         });
+        const currentWf = resolveLpoWorkflowStatus(existing);
+
+        if (currentWf === LpoWorkflowStatus.REJECTED) {
+          throw new AppError(
+            409,
+            'LPO_REJECTED_CLOSED',
+            `LPO ${existing.poNumber} was rejected and is permanently closed. Create a new LPO from an approved Store Request if still needed.`
+          );
+        }
 
         if (
-          existing.docStatus !== DocumentStatus.DRAFT &&
-          existing.docStatus !== DocumentStatus.REJECTED &&
-          existing.status !== PurchaseOrderStatus.REJECTED
+          currentWf !== LpoWorkflowStatus.DRAFT &&
+          currentWf !== LpoWorkflowStatus.SENT_BACK_TO_PROCUREMENT
         ) {
           throw new AppError(
             409,
             'PO_NOT_EDITABLE',
-            `Only Draft or Rejected LPOs can be submitted to Finance (current: ${existing.docStatus}).`
+            `LPO ${existing.poNumber} cannot be edited or submitted right now (${LPO_STATUS_PLAIN_LABELS[currentWf]}). Only Draft or Sent-Back LPOs can be sent to Finance.`
           );
         }
 
@@ -389,14 +458,14 @@ purchasesRouter.patch(
 
         let itemsReplacement:
           | {
-            deleteMany: Record<string, never>;
-            create: {
-              productId: string;
-              orderedKg: number;
-              unitCostPerKg: number;
-              lineTotalKes: number;
-            }[];
-          }
+              deleteMany: Record<string, never>;
+              create: {
+                productId: string;
+                orderedKg: number;
+                unitCostPerKg: number;
+                lineTotalKes: number;
+              }[];
+            }
           | undefined;
 
         if (input.items) {
@@ -410,15 +479,7 @@ purchasesRouter.patch(
           itemsReplacement = { deleteMany: {}, create: nextItems };
         }
 
-        const cash = await getAccountCashSummary(tx);
-        if (cash.hasCashAccountsConfigured && totalKes > cash.availableForLpoKes + 0.01) {
-          throw new AppError(
-            409,
-            'INSUFFICIENT_ACCOUNT_CASH',
-            `LPO total (KSh ${totalKes.toLocaleString()}) exceeds available cash headroom in accounts (KSh ${cash.availableForLpoKes.toLocaleString()}).`
-          );
-        }
-
+        const nextWf = LpoWorkflowStatus.PENDING_FINANCE_APPROVAL;
         const saved = await tx.purchaseOrder.update({
           where: { id },
           data: {
@@ -427,44 +488,45 @@ purchasesRouter.patch(
             ...(input.expectedDate ? { expectedDate: new Date(input.expectedDate) } : {}),
             ...(input.notes !== undefined ? { notes: input.notes } : {}),
             totalKes,
-            status: PurchaseOrderStatus.PENDING_FINANCE_APPROVAL,
-            docStatus: DocumentStatus.PENDING,
+            workflowStatus: nextWf,
+            status: toLegacyPoStatus(nextWf),
+            docStatus: toLegacyPoDocStatus(nextWf),
             rejectionReason: null,
+            // Always restart cleanly from Step 4 Finance — wipe prior stage stamps
+            financeApprovedById: null,
+            financeApprovedByName: null,
+            financeApprovedAt: null,
+            financeComment: null,
+            financeAvailableCashKes: null,
+            managerApprovedById: null,
+            managerApprovedByName: null,
+            managerApprovedAt: null,
+            managerComment: null,
+            directorApprovedById: null,
+            directorApprovedByName: null,
+            directorApprovedAt: null,
+            directorComment: null,
+            releasedToProcurementById: null,
+            releasedToProcurementByName: null,
+            releasedToProcurementAt: null,
+            approvedByName: null,
+            sentBackByName: null,
+            sentBackByRole: null,
+            sentBackAt: null,
             submittedAt: new Date(),
             ...(itemsReplacement ? { items: itemsReplacement } : {}),
           },
           include: { items: true },
         });
 
-        await tx.approvalRequest.create({
-          data: {
-            type: ApprovalType.PO_OVER_250K,
-            title: `Approve LPO ${saved.poNumber} — ${supplierName}`,
-            subtitle: `Submitted by ${actor.name} · Requires Finance & Accounts approval`,
-            metricBadge: `KSh ${totalKes.toLocaleString()}`,
-            requestedByName: actor.name,
-            requiredRole: Role.FINANCE,
-            status: ApprovalStatus.PENDING,
-            referenceId: saved.id,
-            proposedAmount: totalKes,
-          },
-        });
-
         if (typeof tx.roleNotification?.create === 'function') {
           await createRoleNotification(tx, {
             targetRole: Role.FINANCE,
-            title: `LPO ${saved.poNumber} Submitted for Approval`,
-            message: `${actor.name} submitted ${saved.poNumber} (KSh ${totalKes.toLocaleString()}) to Finance & Accounts.`,
+            title: `Step 4: LPO ${saved.poNumber} Submitted for Funds Check`,
+            message: `${actor.name} (Procurement) submitted ${saved.poNumber} (${supplierName}, KSh ${totalKes.toLocaleString()}) to Finance. Check cash accounts and approve or send back.`,
             module: 'purchases',
             referenceType: 'purchase_order',
             referenceId: saved.id,
-          });
-        }
-
-        if (saved.requisitionId && typeof tx.stockRequisition?.updateMany === 'function') {
-          await tx.stockRequisition.updateMany({
-            where: { id: saved.requisitionId, status: DocumentStatus.APPROVED },
-            data: { status: DocumentStatus.COMPLETED },
           });
         }
 
@@ -473,10 +535,10 @@ purchasesRouter.patch(
           actorRole: actor.role,
           actorName: actor.name,
           module: 'purchases',
-          action: 'PO_SUBMITTED',
-          summary: `Submitted LPO ${saved.poNumber} (${supplierName}, KSh ${totalKes.toLocaleString()}) to Finance.`,
-          oldValue: existing.docStatus,
-          newValue: DocumentStatus.PENDING,
+          action: 'PO_SUBMITTED_TO_FINANCE',
+          summary: `Submitted LPO ${saved.poNumber} (${supplierName}, KSh ${totalKes.toLocaleString()}) to Finance (Step 4).`,
+          oldValue: currentWf,
+          newValue: nextWf,
         });
 
         return saved;
@@ -489,15 +551,23 @@ purchasesRouter.patch(
   }
 );
 
+/**
+ * STEPS 4, 5, 6: Strict sequential LPO approvals (FINANCE -> OPS Manager -> ADMIN Director).
+ * - Step 4 (FINANCE): Runs live Ksh funds check (hard-blocks if insufficient), advances to PENDING_MANAGER_APPROVAL.
+ * - Step 5 (OPS / Manager): Requires Finance stamp, advances to PENDING_DIRECTOR_APPROVAL.
+ * - Step 6 (ADMIN / Director): Requires Finance + Manager stamps, advances to PENDING_FINANCE_RELEASE.
+ * - Send Back at any stage: returns to SENT_BACK_TO_PROCUREMENT, clears stamps, restarts at Step 4.
+ * - Reject at any stage: permanently closes LPO as REJECTED and reopens linked Store Request to APPROVED_FOR_LPO.
+ */
 purchasesRouter.post(
   '/orders/:id/decision',
-  requireRoles(Role.FINANCE, Role.ADMIN, Role.OPS),
+  requireRoles(Role.FINANCE, Role.OPS, Role.ADMIN),
   validateBody(lpoDecisionSchema),
   async (req, res, next) => {
     try {
       const id = String(req.params.id);
       const actor = req.user!;
-      const { decision, rejectionReason } = req.body as z.infer<typeof lpoDecisionSchema>;
+      const { decision, rejectionReason, comment } = req.body as z.infer<typeof lpoDecisionSchema>;
 
       if (
         (decision === 'REJECTED' || decision === 'SENT_BACK') &&
@@ -506,7 +576,7 @@ purchasesRouter.post(
         throw new AppError(
           400,
           'REJECTION_REASON_REQUIRED',
-          'Please write a clear reason so Procurement knows what to fix.'
+          'Please write a clear reason (at least 3 characters) so Procurement knows why or what to fix.'
         );
       }
 
@@ -515,44 +585,139 @@ purchasesRouter.post(
           where: { id },
           include: { items: true, supplier: true },
         });
-        if (
-          existing.docStatus !== DocumentStatus.PENDING &&
-          existing.status !== PurchaseOrderStatus.PENDING_FINANCE_APPROVAL
-        ) {
-          throw new AppError(
-            409,
-            'PO_ALREADY_DECIDED',
-            `Order ${existing.poNumber} was already handled (${existing.docStatus}).`
-          );
-        }
+        const currentWf = resolveLpoWorkflowStatus(existing);
+
+        const stage = assertCanDecideLpo({
+          poNumber: existing.poNumber,
+          currentStatus: currentWf,
+          actorRole: actor.role,
+          actorId: actor.sub,
+          createdById: existing.createdById,
+          financeApprovedById: existing.financeApprovedById,
+          financeApprovedAt: existing.financeApprovedAt,
+          managerApprovedById: existing.managerApprovedById,
+          managerApprovedAt: existing.managerApprovedAt,
+        });
 
         const now = new Date();
-        const nextPoStatus =
-          decision === 'APPROVED'
-            ? PurchaseOrderStatus.APPROVED
-            : decision === 'SENT_BACK'
-              ? PurchaseOrderStatus.PENDING_FINANCE_APPROVAL
-              : PurchaseOrderStatus.REJECTED;
-        const nextDocStatus =
-          decision === 'APPROVED'
-            ? DocumentStatus.APPROVED
-            : decision === 'SENT_BACK'
-              ? DocumentStatus.DRAFT
-              : DocumentStatus.REJECTED;
+        const cleanComment = comment?.trim() || null;
+        const cleanReason = decision === 'APPROVED' ? null : rejectionReason!.trim();
+
+        let nextWf: LpoWorkflowStatus;
+        let fundsAvailableSnapshot: number | null = null;
+
+        if (decision === 'APPROVED') {
+          if (currentWf === LpoWorkflowStatus.PENDING_FINANCE_APPROVAL) {
+            const funds = await checkLpoFundsAvailability(
+              tx,
+              existing.id,
+              Number(existing.totalKes)
+            );
+            if (!funds.hasCashAccountsConfigured) {
+              throw new AppError(
+                409,
+                'CASH_ACCOUNTS_NOT_CONFIGURED',
+                `Cannot approve LPO ${existing.poNumber} because no active company cash accounts are set up. Set up active cash accounts before Finance approval.`
+              );
+            }
+            if (!funds.sufficient) {
+              throw new AppError(
+                409,
+                'INSUFFICIENT_ACCOUNT_CASH',
+                `Not enough money in accounts to approve LPO ${existing.poNumber}. Available money: KSh ${funds.availableForThisLpoKes.toLocaleString()} (Total cash KSh ${funds.totalCashKes.toLocaleString()} minus KSh ${funds.committedOtherPosKes.toLocaleString()} already committed to other open LPOs). This LPO needs KSh ${funds.lpoTotalKes.toLocaleString()} (short by KSh ${funds.shortfallKes.toLocaleString()}). Top up cash accounts or click "Send back" to reduce quantities.`
+              );
+            }
+            fundsAvailableSnapshot = funds.availableForThisLpoKes;
+          }
+          nextWf = stage.nextStatusOnApprove;
+        } else if (decision === 'SENT_BACK') {
+          nextWf = LpoWorkflowStatus.SENT_BACK_TO_PROCUREMENT;
+        } else {
+          nextWf = LpoWorkflowStatus.REJECTED;
+        }
+
+        const updateData: Record<string, unknown> = {
+          workflowStatus: nextWf,
+          status: toLegacyPoStatus(nextWf),
+          docStatus: toLegacyPoDocStatus(nextWf),
+          reviewedByName: actor.name,
+          reviewedAt: now,
+          rejectionReason: cleanReason,
+        };
+
+        if (decision === 'APPROVED') {
+          if (currentWf === LpoWorkflowStatus.PENDING_FINANCE_APPROVAL) {
+            updateData.financeApprovedById = actor.sub;
+            updateData.financeApprovedByName = actor.name;
+            updateData.financeApprovedAt = now;
+            updateData.financeComment = cleanComment;
+            updateData.financeAvailableCashKes = fundsAvailableSnapshot;
+          } else if (currentWf === LpoWorkflowStatus.PENDING_MANAGER_APPROVAL) {
+            updateData.managerApprovedById = actor.sub;
+            updateData.managerApprovedByName = actor.name;
+            updateData.managerApprovedAt = now;
+            updateData.managerComment = cleanComment;
+          } else if (currentWf === LpoWorkflowStatus.PENDING_DIRECTOR_APPROVAL) {
+            updateData.directorApprovedById = actor.sub;
+            updateData.directorApprovedByName = actor.name;
+            updateData.directorApprovedAt = now;
+            updateData.directorComment = cleanComment;
+            updateData.approvedByName = actor.name;
+          }
+        } else if (decision === 'SENT_BACK') {
+          // Clear all prior approval stamps so resubmission starts fresh at Step 4 Finance
+          updateData.financeApprovedById = null;
+          updateData.financeApprovedByName = null;
+          updateData.financeApprovedAt = null;
+          updateData.financeComment = null;
+          updateData.financeAvailableCashKes = null;
+          updateData.managerApprovedById = null;
+          updateData.managerApprovedByName = null;
+          updateData.managerApprovedAt = null;
+          updateData.managerComment = null;
+          updateData.directorApprovedById = null;
+          updateData.directorApprovedByName = null;
+          updateData.directorApprovedAt = null;
+          updateData.directorComment = null;
+          updateData.releasedToProcurementById = null;
+          updateData.releasedToProcurementByName = null;
+          updateData.releasedToProcurementAt = null;
+          updateData.approvedByName = null;
+          updateData.sentBackByName = actor.name;
+          updateData.sentBackByRole = actor.role;
+          updateData.sentBackAt = now;
+        } else {
+          // REJECTED: permanently closed
+          updateData.rejectedByName = actor.name;
+          updateData.rejectedByRole = actor.role;
+          updateData.rejectedAt = now;
+        }
 
         const saved = await tx.purchaseOrder.update({
           where: { id },
-          data: {
-            status: nextPoStatus,
-            docStatus: nextDocStatus,
-            approvedByName: decision === 'APPROVED' ? actor.name : existing.approvedByName,
-            reviewedByName: actor.name,
-            reviewedAt: now,
-            rejectionReason: decision === 'APPROVED' ? null : rejectionReason!.trim(),
-          },
+          data: updateData,
           include: { items: true },
         });
 
+        // If LPO is REJECTED, reopen the linked Store Request to APPROVED_FOR_LPO so stock is never stuck
+        if (
+          decision === 'REJECTED' &&
+          existing.requisitionId &&
+          typeof tx.stockRequisition?.updateMany === 'function'
+        ) {
+          await tx.stockRequisition.updateMany({
+            where: {
+              id: existing.requisitionId,
+              workflowStatus: RequisitionWorkflowStatus.LPO_CREATED,
+            },
+            data: {
+              workflowStatus: RequisitionWorkflowStatus.APPROVED_FOR_LPO,
+              status: toLegacyRequisitionStatus(RequisitionWorkflowStatus.APPROVED_FOR_LPO),
+            },
+          });
+        }
+
+        // Clean up any legacy pending ApprovalRequest rows tied to this PO
         if (typeof tx.approvalRequest?.updateMany === 'function') {
           await tx.approvalRequest.updateMany({
             where: {
@@ -562,49 +727,111 @@ purchasesRouter.post(
             },
             data: {
               status:
-                decision === 'APPROVED' ? ApprovalStatus.APPROVED : ApprovalStatus.REJECTED,
+                decision === 'APPROVED' && nextWf === LpoWorkflowStatus.PENDING_FINANCE_RELEASE
+                  ? ApprovalStatus.APPROVED
+                  : ApprovalStatus.REJECTED,
               decidedByName: actor.name,
               decidedAt: now,
             },
           });
         }
 
+        // Send exact role handoff notifications
         if (typeof tx.roleNotification?.create === 'function') {
-          await createRoleNotification(tx, {
-            targetRole: Role.PROCUREMENT,
-            title:
-              decision === 'APPROVED'
-                ? `Supplier Order ${saved.poNumber} Approved`
-                : decision === 'SENT_BACK'
-                  ? `Fix & Send Again: Order ${saved.poNumber}`
-                  : `Supplier Order ${saved.poNumber} Not Approved`,
-            message:
-              decision === 'APPROVED'
-                ? `${actor.name} approved ${saved.poNumber} (${existing.supplier.name}). Next step: print and send this order to the supplier.`
-                : decision === 'SENT_BACK'
-                  ? `${actor.name} sent back ${saved.poNumber} to fix: "${rejectionReason!.trim()}". Open Buying & Suppliers to fix and send again.`
-                  : `${actor.name} did not approve ${saved.poNumber}: "${rejectionReason!.trim()}".`,
-            module: 'purchases',
-            referenceType: 'purchase_order',
-            referenceId: saved.id,
-          });
+          if (decision === 'APPROVED') {
+            if (nextWf === LpoWorkflowStatus.PENDING_MANAGER_APPROVAL) {
+              await createRoleNotification(tx, {
+                targetRole: Role.OPS,
+                title: `Step 5: Manager Approval Needed — LPO ${saved.poNumber}`,
+                message: `Finance (${actor.name}) checked funds (KSh ${(fundsAvailableSnapshot ?? 0).toLocaleString()} available) and approved ${saved.poNumber} (${existing.supplier.name}, KSh ${Number(saved.totalKes).toLocaleString()})${cleanComment ? ` — Note: "${cleanComment}"` : ''}. Open Buying & Suppliers to review.`,
+                module: 'purchases',
+                referenceType: 'purchase_order',
+                referenceId: saved.id,
+              });
+              await createRoleNotification(tx, {
+                targetRole: Role.PROCUREMENT,
+                title: `LPO ${saved.poNumber} Passed Finance — Waiting for Manager`,
+                message: `Finance (${actor.name}) checked funds and approved ${saved.poNumber}. It is now waiting for Manager approval (Step 5).`,
+                module: 'purchases',
+                referenceType: 'purchase_order',
+                referenceId: saved.id,
+              });
+            } else if (nextWf === LpoWorkflowStatus.PENDING_DIRECTOR_APPROVAL) {
+              await createRoleNotification(tx, {
+                targetRole: Role.ADMIN,
+                title: `Step 6: Director Approval Needed — LPO ${saved.poNumber}`,
+                message: `Manager (${actor.name}) approved ${saved.poNumber} (${existing.supplier.name}, KSh ${Number(saved.totalKes).toLocaleString()}) after Finance funds check${cleanComment ? ` — Note: "${cleanComment}"` : ''}. Open Buying & Suppliers for Director sign-off.`,
+                module: 'purchases',
+                referenceType: 'purchase_order',
+                referenceId: saved.id,
+              });
+              await createRoleNotification(tx, {
+                targetRole: Role.PROCUREMENT,
+                title: `LPO ${saved.poNumber} Passed Manager — Waiting for Director`,
+                message: `Manager (${actor.name}) approved ${saved.poNumber}. It is now waiting for Director approval (Step 6).`,
+                module: 'purchases',
+                referenceType: 'purchase_order',
+                referenceId: saved.id,
+              });
+            } else if (nextWf === LpoWorkflowStatus.PENDING_FINANCE_RELEASE) {
+              await createRoleNotification(tx, {
+                targetRole: Role.FINANCE,
+                title: `Step 7: Release Director-Approved LPO ${saved.poNumber} to Procurement`,
+                message: `Director (${actor.name}) approved ${saved.poNumber} (${existing.supplier.name}, KSh ${Number(saved.totalKes).toLocaleString()})${cleanComment ? ` — Note: "${cleanComment}"` : ''}. Open Buying & Suppliers to release it back to Procurement.`,
+                module: 'purchases',
+                referenceType: 'purchase_order',
+                referenceId: saved.id,
+              });
+              await createRoleNotification(tx, {
+                targetRole: Role.PROCUREMENT,
+                title: `LPO ${saved.poNumber} Approved by Director — Waiting Finance Release`,
+                message: `Director (${actor.name}) signed off on ${saved.poNumber}. Finance will release it back to you shortly (Step 7) before printing and sending.`,
+                module: 'purchases',
+                referenceType: 'purchase_order',
+                referenceId: saved.id,
+              });
+            }
+          } else if (decision === 'SENT_BACK') {
+            await createRoleNotification(tx, {
+              targetRole: Role.PROCUREMENT,
+              title: `Fix & Resend LPO ${saved.poNumber} (Sent Back by ${stage.rolePlainName})`,
+              message: `${stage.rolePlainName} (${actor.name}) sent back ${saved.poNumber}: "${cleanReason}". Open Buying & Suppliers to fix and resubmit from Finance (Step 4).`,
+              module: 'purchases',
+              referenceType: 'purchase_order',
+              referenceId: saved.id,
+            });
+          } else {
+            await createRoleNotification(tx, {
+              targetRole: Role.PROCUREMENT,
+              title: `LPO ${saved.poNumber} Rejected & Closed by ${stage.rolePlainName}`,
+              message: `${stage.rolePlainName} (${actor.name}) rejected ${saved.poNumber}: "${cleanReason}". This LPO is permanently closed${existing.requisitionId ? ' and the Store Request has been reopened for a fresh LPO' : ''}.`,
+              module: 'purchases',
+              referenceType: 'purchase_order',
+              referenceId: saved.id,
+            });
+          }
         }
 
-        const backupTag = actor.role !== Role.FINANCE ? ' [Backup Approver]' : '';
+        const actionCode =
+          decision === 'APPROVED'
+            ? currentWf === LpoWorkflowStatus.PENDING_FINANCE_APPROVAL
+              ? 'PO_FINANCE_APPROVED'
+              : currentWf === LpoWorkflowStatus.PENDING_MANAGER_APPROVAL
+                ? 'PO_MANAGER_APPROVED'
+                : 'PO_DIRECTOR_APPROVED'
+            : decision === 'SENT_BACK'
+              ? 'PO_SENT_BACK'
+              : 'PO_REJECTED';
+
         await writeAuditLog(tx, {
           actorId: actor.sub,
           actorRole: actor.role,
           actorName: actor.name,
           module: 'purchases',
-          action:
-            decision === 'APPROVED'
-              ? 'PO_APPROVED'
-              : decision === 'SENT_BACK'
-                ? 'PO_SENT_BACK'
-                : 'PO_REJECTED',
-          summary: `${actor.name}${backupTag} ${decision.toLowerCase()} LPO ${saved.poNumber}${rejectionReason ? `: ${rejectionReason.trim()}` : ''}.`,
-          oldValue: existing.docStatus,
-          newValue: saved.docStatus,
+          action: actionCode,
+          summary: `${stage.rolePlainName} (${actor.name}) ${decision.toLowerCase()} LPO ${saved.poNumber}${cleanReason ? `: ${cleanReason}` : cleanComment ? ` — Note: ${cleanComment}` : ''}${fundsAvailableSnapshot !== null ? ` (Cash available: KSh ${fundsAvailableSnapshot.toLocaleString()})` : ''}.`,
+          oldValue: currentWf,
+          newValue: nextWf,
         });
 
         return saved;
@@ -617,6 +844,89 @@ purchasesRouter.post(
   }
 );
 
+/**
+ * STEP 7: Finance releases a Director-approved LPO back to Procurement so Procurement can print & send it.
+ */
+purchasesRouter.post(
+  '/orders/:id/release',
+  requireRoles(Role.FINANCE),
+  async (req, res, next) => {
+    try {
+      const id = String(req.params.id);
+      const actor = req.user!;
+      const parsed =
+        req.body && Object.keys(req.body as object).length > 0
+          ? releaseLpoSchema.parse(req.body)
+          : undefined;
+      const cleanComment = parsed?.comment?.trim() || null;
+
+      const updated = await prisma.$transaction(async (tx) => {
+        const existing = await tx.purchaseOrder.findUniqueOrThrow({
+          where: { id },
+          include: { items: true, supplier: true },
+        });
+        const currentWf = resolveLpoWorkflowStatus(existing);
+
+        assertCanReleaseLpoToProcurement({
+          poNumber: existing.poNumber,
+          currentStatus: currentWf,
+          actorRole: actor.role,
+          financeApprovedAt: existing.financeApprovedAt,
+          managerApprovedAt: existing.managerApprovedAt,
+          directorApprovedAt: existing.directorApprovedAt,
+        });
+
+        const now = new Date();
+        const nextWf = LpoWorkflowStatus.READY_TO_SEND_SUPPLIER;
+
+        const saved = await tx.purchaseOrder.update({
+          where: { id },
+          data: {
+            workflowStatus: nextWf,
+            status: toLegacyPoStatus(nextWf),
+            docStatus: toLegacyPoDocStatus(nextWf),
+            releasedToProcurementById: actor.sub,
+            releasedToProcurementByName: actor.name,
+            releasedToProcurementAt: now,
+          },
+          include: { items: true },
+        });
+
+        if (typeof tx.roleNotification?.create === 'function') {
+          await createRoleNotification(tx, {
+            targetRole: Role.PROCUREMENT,
+            title: `LPO ${saved.poNumber} Released by Finance — Print & Send Now`,
+            message: `Finance (${actor.name}) returned Director-approved ${saved.poNumber} (${existing.supplier.name}, KSh ${Number(saved.totalKes).toLocaleString()})${cleanComment ? ` — Note: "${cleanComment}"` : ''}. Next step: print the signed LPO and send it to the supplier.`,
+            module: 'purchases',
+            referenceType: 'purchase_order',
+            referenceId: saved.id,
+          });
+        }
+
+        await writeAuditLog(tx, {
+          actorId: actor.sub,
+          actorRole: actor.role,
+          actorName: actor.name,
+          module: 'purchases',
+          action: 'PO_RELEASED_TO_PROCUREMENT',
+          summary: `Finance (${actor.name}) released Director-approved LPO ${saved.poNumber} back to Procurement (Step 7)${cleanComment ? ` — Note: ${cleanComment}` : ''}.`,
+          oldValue: currentWf,
+          newValue: nextWf,
+        });
+
+        return saved;
+      });
+
+      res.json({ purchaseOrder: updated });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+/**
+ * STEP 8a (Print Check): Strictly refuses printing until Director approves & Finance releases LPO.
+ */
 purchasesRouter.get(
   '/orders/:id/printable',
   requireRoles(Role.PROCUREMENT, Role.FINANCE, Role.ADMIN, Role.OPS, Role.STORE),
@@ -629,12 +939,16 @@ purchasesRouter.get(
         include: { items: true, supplier: true, destinationBranch: true },
       });
 
-      if (!isPoApproved(po)) {
-        throw new AppError(
-          403,
-          'LPO_NOT_APPROVED',
-          `LPO ${po.poNumber} cannot be printed until approved by Finance & Accounts.`
-        );
+      const currentWf = assertCanPrintLpo(po);
+
+      if (!po.printedAt && typeof prisma.purchaseOrder?.update === 'function') {
+        await prisma.purchaseOrder.update({
+          where: { id },
+          data: {
+            printedAt: new Date(),
+            printedByName: actor.name,
+          },
+        });
       }
 
       await writeAuditLog(prisma, {
@@ -643,18 +957,18 @@ purchasesRouter.get(
         actorName: actor.name,
         module: 'purchases',
         action: 'LPO_PRINTED',
-        summary: `${actor.name} opened/printed approved LPO ${po.poNumber}.`,
-        oldValue: po.docStatus,
-        newValue: 'PRINTED',
+        summary: `${actor.name} opened/printed fully approved LPO ${po.poNumber}.`,
+        oldValue: currentWf,
+        newValue: `${currentWf} (PRINTED)`,
       });
 
       const responsePo =
         actor.role === Role.STORE
           ? {
-            ...po,
-            totalKes: 0,
-            items: po.items.map((i) => ({ ...i, unitCostPerKg: 0, lineTotalKes: 0 })),
-          }
+              ...po,
+              totalKes: 0,
+              items: po.items.map((i) => ({ ...i, unitCostPerKg: 0, lineTotalKes: 0 })),
+            }
           : po;
 
       res.json({ purchaseOrder: responsePo });
@@ -664,9 +978,12 @@ purchasesRouter.get(
   }
 );
 
+/**
+ * STEP 8a (Send to Supplier): Only Procurement, only after Finance + Manager + Director + Finance Release.
+ */
 purchasesRouter.post(
   '/orders/:id/send-to-supplier',
-  requireRoles(Role.PROCUREMENT, Role.ADMIN, Role.OPS),
+  requireRoles(Role.PROCUREMENT),
   validateBody(sendToSupplierSchema),
   async (req, res, next) => {
     try {
@@ -679,17 +996,15 @@ purchasesRouter.post(
           where: { id },
           include: { items: true, supplier: true },
         });
-        if (!isPoApproved(existing)) {
-          throw new AppError(
-            403,
-            'LPO_NOT_APPROVED',
-            `LPO ${existing.poNumber} cannot be sent to supplier before Finance approval.`
-          );
-        }
+        const currentWf = assertCanSendLpoToSupplier(existing);
+        const nextWf = LpoWorkflowStatus.SENT_TO_SUPPLIER;
 
         const saved = await tx.purchaseOrder.update({
           where: { id },
           data: {
+            workflowStatus: nextWf,
+            status: toLegacyPoStatus(nextWf),
+            docStatus: toLegacyPoDocStatus(nextWf),
             sentToSupplierAt: new Date(),
             sentToSupplierBy: actor.name,
             supplierDispatchChannel: channel,
@@ -700,8 +1015,8 @@ purchasesRouter.post(
         if (typeof tx.roleNotification?.create === 'function') {
           await createRoleNotification(tx, {
             targetRole: Role.STORE,
-            title: `LPO ${saved.poNumber} Sent to Supplier`,
-            message: `${actor.name} dispatched approved ${saved.poNumber} to ${existing.supplier.name} (${channel}). Expect delivery against this LPO.`,
+            title: `LPO ${saved.poNumber} Sent to Supplier — Ready to Receive`,
+            message: `${actor.name} (Procurement) sent fully approved ${saved.poNumber} to ${existing.supplier.name} via ${channel}. Receive & weigh the meat (GRN) when the truck arrives.`,
             module: 'stock',
             referenceType: 'purchase_order',
             referenceId: saved.id,
@@ -714,9 +1029,9 @@ purchasesRouter.post(
           actorName: actor.name,
           module: 'purchases',
           action: 'LPO_SENT_TO_SUPPLIER',
-          summary: `${actor.name} sent approved ${saved.poNumber} to ${existing.supplier.name} via ${channel}.`,
-          oldValue: existing.sentToSupplierAt ? 'Already sent' : 'Approved (Not Sent)',
-          newValue: `Sent (${channel})`,
+          summary: `${actor.name} (Procurement) sent approved ${saved.poNumber} to ${existing.supplier.name} via ${channel}.`,
+          oldValue: currentWf,
+          newValue: nextWf,
         });
 
         return saved;
@@ -729,9 +1044,12 @@ purchasesRouter.post(
   }
 );
 
+/**
+ * STEP 8c: Procurement uploads Supplier Invoice strictly AFTER Store has logged GRN (meat received).
+ */
 purchasesRouter.post(
   '/orders/:id/invoices',
-  requireRoles(Role.PROCUREMENT, Role.ADMIN, Role.OPS),
+  requireRoles(Role.PROCUREMENT),
   validateBody(uploadInvoiceSchema),
   async (req, res, next) => {
     try {
@@ -756,18 +1074,26 @@ purchasesRouter.post(
       const invoice = await prisma.$transaction(async (tx) => {
         const po = await tx.purchaseOrder.findUniqueOrThrow({
           where: { id: poId },
-          include: { supplier: true },
+          include: { supplier: true, grns: { select: { id: true } } },
         });
-        if (!isPoApproved(po)) {
-          throw new AppError(
-            409,
-            'LPO_NOT_APPROVED',
-            `Cannot upload supplier invoice before ${po.poNumber} is approved.`
-          );
-        }
+        const poWf = resolveLpoWorkflowStatus(po);
+        const grnCount = Array.isArray((po as { grns?: unknown[] }).grns)
+          ? (po as { grns: unknown[] }).grns.length
+          : poWf === LpoWorkflowStatus.PARTIALLY_RECEIVED ||
+              poWf === LpoWorkflowStatus.GOODS_RECEIVED
+            ? 1
+            : 0;
+
+        assertCanUploadInvoiceForPo({
+          poNumber: po.poNumber,
+          workflowStatus: poWf,
+          grnCount,
+        });
 
         const voucherNumber = await nextSupplierInvoiceVoucher(tx);
-        const status = input.submitNow ? DocumentStatus.PENDING : DocumentStatus.DRAFT;
+        const workflowStatus = input.submitNow
+          ? InvoiceWorkflowStatus.PENDING_FINANCE_APPROVAL
+          : InvoiceWorkflowStatus.DRAFT;
 
         const created = await tx.supplierInvoice.create({
           data: {
@@ -778,7 +1104,8 @@ purchasesRouter.post(
             amountKes: input.amountKes,
             invoiceDate: new Date(input.invoiceDate),
             dueDate: input.dueDate ? new Date(input.dueDate) : null,
-            status,
+            workflowStatus,
+            status: toLegacyInvoiceStatus(workflowStatus),
             notes: input.notes?.trim(),
             fileName: input.fileName,
             mimeType: input.mimeType,
@@ -788,33 +1115,14 @@ purchasesRouter.post(
             uploadedByName: actor.name,
             submittedAt: input.submitNow ? new Date() : null,
           },
-          select: {
-            id: true,
-            voucherNumber: true,
-            supplierInvoiceRef: true,
-            poId: true,
-            supplierId: true,
-            amountKes: true,
-            invoiceDate: true,
-            dueDate: true,
-            status: true,
-            notes: true,
-            rejectionReason: true,
-            fileName: true,
-            mimeType: true,
-            fileSizeBytes: true,
-            uploadedById: true,
-            uploadedByName: true,
-            submittedAt: true,
-            createdAt: true,
-          },
+          select: INVOICE_SAFE_SELECT,
         });
 
         if (input.submitNow && typeof tx.roleNotification?.create === 'function') {
           await createRoleNotification(tx, {
             targetRole: Role.FINANCE,
-            title: `Supplier Invoice ${created.supplierInvoiceRef} (${voucherNumber})`,
-            message: `${actor.name} uploaded ${po.supplier.name} invoice for ${po.poNumber} (KSh ${Number(created.amountKes).toLocaleString()}) for payment approval.`,
+            title: `Supplier Bill ${created.supplierInvoiceRef} (${voucherNumber}) Waiting Approval`,
+            message: `${actor.name} (Procurement) uploaded ${po.supplier.name} bill for received LPO ${po.poNumber} (KSh ${Number(created.amountKes).toLocaleString()}) for Finance payment approval.`,
             module: 'purchases',
             referenceType: 'supplier_invoice',
             referenceId: created.id,
@@ -828,8 +1136,8 @@ purchasesRouter.post(
           module: 'purchases',
           action: input.submitNow ? 'SUPPLIER_INVOICE_SUBMITTED' : 'SUPPLIER_INVOICE_DRAFTED',
           summary: `${voucherNumber} (${created.supplierInvoiceRef}) for ${po.poNumber}: KSh ${Number(created.amountKes).toLocaleString()}.`,
-          oldValue: 'None',
-          newValue: status,
+          oldValue: 'NONE',
+          newValue: workflowStatus,
         });
 
         return created;
@@ -842,9 +1150,13 @@ purchasesRouter.post(
   }
 );
 
+/**
+ * STEP 8c (Submit / Resubmit Supplier Bill): Only DRAFT or SENT_BACK_TO_PROCUREMENT.
+ * Permanently refuses REJECTED supplier invoices.
+ */
 purchasesRouter.patch(
   '/invoices/:id/submit',
-  requireRoles(Role.PROCUREMENT, Role.ADMIN, Role.OPS),
+  requireRoles(Role.PROCUREMENT),
   async (req, res, next) => {
     try {
       const id = String(req.params.id);
@@ -855,56 +1167,62 @@ purchasesRouter.patch(
       const updated = await prisma.$transaction(async (tx) => {
         const existing = await tx.supplierInvoice.findUniqueOrThrow({
           where: { id },
-          include: { po: true, supplier: true },
+          include: { po: { include: { grns: { select: { id: true } } } }, supplier: true },
         });
+        const currentWf = resolveInvoiceWorkflowStatus(existing);
+        if (currentWf === InvoiceWorkflowStatus.REJECTED) {
+          throw new AppError(
+            409,
+            'INVOICE_REJECTED_CLOSED',
+            `Supplier bill ${existing.voucherNumber} was rejected and is permanently closed. Upload a new corrected supplier bill if still needed.`
+          );
+        }
         if (
-          existing.status !== DocumentStatus.DRAFT &&
-          existing.status !== DocumentStatus.REJECTED
+          currentWf !== InvoiceWorkflowStatus.DRAFT &&
+          currentWf !== InvoiceWorkflowStatus.SENT_BACK_TO_PROCUREMENT
         ) {
           throw new AppError(
             409,
             'INVOICE_NOT_SUBMITTABLE',
-            `Supplier bill ${existing.voucherNumber} was already sent or handled (${existing.status}).`
+            `Supplier bill ${existing.voucherNumber} cannot be submitted right now (${INV_STATUS_PLAIN_LABELS[currentWf]}).`
           );
         }
 
+        const poWf = resolveLpoWorkflowStatus(existing.po);
+        const grnCount = Array.isArray((existing.po as { grns?: unknown[] }).grns)
+          ? (existing.po as { grns: unknown[] }).grns.length
+          : poWf === LpoWorkflowStatus.PARTIALLY_RECEIVED ||
+              poWf === LpoWorkflowStatus.GOODS_RECEIVED
+            ? 1
+            : 0;
+        assertCanUploadInvoiceForPo({
+          poNumber: existing.po.poNumber,
+          workflowStatus: poWf,
+          grnCount,
+        });
+
+        const nextWf = InvoiceWorkflowStatus.PENDING_FINANCE_APPROVAL;
         const saved = await tx.supplierInvoice.update({
           where: { id },
           data: {
             ...(patch?.supplierInvoiceRef ? { supplierInvoiceRef: patch.supplierInvoiceRef.trim() } : {}),
             ...(patch?.amountKes !== undefined ? { amountKes: patch.amountKes } : {}),
             ...(patch?.notes !== undefined ? { notes: patch.notes.trim() || null } : {}),
-            status: DocumentStatus.PENDING,
+            workflowStatus: nextWf,
+            status: toLegacyInvoiceStatus(nextWf),
             rejectionReason: null,
+            sentBackByName: null,
+            sentBackAt: null,
             submittedAt: new Date(),
           },
-          select: {
-            id: true,
-            voucherNumber: true,
-            supplierInvoiceRef: true,
-            poId: true,
-            supplierId: true,
-            amountKes: true,
-            invoiceDate: true,
-            dueDate: true,
-            status: true,
-            notes: true,
-            rejectionReason: true,
-            fileName: true,
-            mimeType: true,
-            fileSizeBytes: true,
-            uploadedById: true,
-            uploadedByName: true,
-            submittedAt: true,
-            createdAt: true,
-          },
+          select: INVOICE_SAFE_SELECT,
         });
 
         if (typeof tx.roleNotification?.create === 'function') {
           await createRoleNotification(tx, {
             targetRole: Role.FINANCE,
-            title: `Supplier Invoice ${saved.supplierInvoiceRef} Ready`,
-            message: `${actor.name} submitted ${existing.supplier.name} invoice (${saved.voucherNumber}, KSh ${Number(saved.amountKes).toLocaleString()}) to Finance.`,
+            title: `Supplier Bill ${saved.supplierInvoiceRef} Ready for Approval`,
+            message: `${actor.name} (Procurement) submitted ${existing.supplier.name} bill (${saved.voucherNumber}, KSh ${Number(saved.amountKes).toLocaleString()}) to Finance.`,
             module: 'purchases',
             referenceType: 'supplier_invoice',
             referenceId: saved.id,
@@ -917,9 +1235,9 @@ purchasesRouter.patch(
           actorName: actor.name,
           module: 'purchases',
           action: 'SUPPLIER_INVOICE_SUBMITTED',
-          summary: `Submitted ${saved.voucherNumber} (${existing.po.poNumber}) for payment approval.`,
-          oldValue: existing.status,
-          newValue: DocumentStatus.PENDING,
+          summary: `Submitted ${saved.voucherNumber} (${existing.po.poNumber}) for Finance payment approval.`,
+          oldValue: currentWf,
+          newValue: nextWf,
         });
 
         return saved;
@@ -932,9 +1250,156 @@ purchasesRouter.patch(
   }
 );
 
+/**
+ * STEP 8d: Finance approves, sends back, or rejects Supplier Bill.
+ */
+purchasesRouter.post(
+  '/invoices/:id/decision',
+  requireRoles(Role.FINANCE),
+  validateBody(lpoDecisionSchema),
+  async (req, res, next) => {
+    try {
+      const id = String(req.params.id);
+      const actor = req.user!;
+      const { decision, rejectionReason, comment } = req.body as z.infer<typeof lpoDecisionSchema>;
+
+      if (
+        (decision === 'REJECTED' || decision === 'SENT_BACK') &&
+        (!rejectionReason || rejectionReason.trim().length < 3)
+      ) {
+        throw new AppError(
+          400,
+          'REJECTION_REASON_REQUIRED',
+          'Please write a clear reason so Procurement knows what to fix on the supplier bill.'
+        );
+      }
+
+      const updated = await prisma.$transaction(async (tx) => {
+        const existing = await tx.supplierInvoice.findUniqueOrThrow({
+          where: { id },
+          include: { po: { include: { grns: { select: { id: true } } } }, supplier: true },
+        });
+        const currentWf = resolveInvoiceWorkflowStatus(existing);
+        if (currentWf !== InvoiceWorkflowStatus.PENDING_FINANCE_APPROVAL) {
+          throw new AppError(
+            409,
+            'INVOICE_ALREADY_DECIDED',
+            `Supplier bill ${existing.voucherNumber} cannot be decided right now (${INV_STATUS_PLAIN_LABELS[currentWf]}).`
+          );
+        }
+        if (existing.uploadedById && existing.uploadedById === actor.sub) {
+          throw new AppError(
+            403,
+            'SELF_APPROVAL_FORBIDDEN',
+            `You cannot approve supplier bill ${existing.voucherNumber} because you uploaded it.`
+          );
+        }
+
+        if (decision === 'APPROVED') {
+          const poWf = resolveLpoWorkflowStatus(existing.po);
+          const grnCount = Array.isArray((existing.po as { grns?: unknown[] }).grns)
+            ? (existing.po as { grns: unknown[] }).grns.length
+            : poWf === LpoWorkflowStatus.PARTIALLY_RECEIVED ||
+                poWf === LpoWorkflowStatus.GOODS_RECEIVED
+              ? 1
+              : 0;
+          assertCanUploadInvoiceForPo({
+            poNumber: existing.po.poNumber,
+            workflowStatus: poWf,
+            grnCount,
+          });
+
+          const cashSummary = await getAccountCashSummary(tx);
+          const amount = Number(existing.amountKes);
+          if (!cashSummary.hasCashAccountsConfigured || amount > cashSummary.totalCashKes + 0.01) {
+            throw new AppError(
+              409,
+              'INSUFFICIENT_ACCOUNT_CASH',
+              `Cannot approve payment for ${existing.voucherNumber}: total cash in accounts (KSh ${cashSummary.totalCashKes.toLocaleString()}) is below the bill amount (KSh ${amount.toLocaleString()}).`
+            );
+          }
+        }
+
+        const now = new Date();
+        const nextWf =
+          decision === 'APPROVED'
+            ? InvoiceWorkflowStatus.APPROVED_FOR_PAYMENT
+            : decision === 'SENT_BACK'
+              ? InvoiceWorkflowStatus.SENT_BACK_TO_PROCUREMENT
+              : InvoiceWorkflowStatus.REJECTED;
+        const cleanReason = decision === 'APPROVED' ? null : rejectionReason!.trim();
+        const cleanComment = comment?.trim() || null;
+
+        const saved = await tx.supplierInvoice.update({
+          where: { id },
+          data: {
+            workflowStatus: nextWf,
+            status: toLegacyInvoiceStatus(nextWf),
+            reviewedById: actor.sub,
+            reviewedByName: actor.name,
+            reviewedAt: now,
+            rejectionReason: cleanReason,
+            reviewComment: cleanComment ?? cleanReason,
+            ...(decision === 'SENT_BACK'
+              ? { sentBackByName: actor.name, sentBackAt: now }
+              : { sentBackByName: null, sentBackAt: null }),
+          },
+          select: INVOICE_SAFE_SELECT,
+        });
+
+        if (typeof tx.roleNotification?.create === 'function') {
+          await createRoleNotification(tx, {
+            targetRole: Role.PROCUREMENT,
+            title:
+              decision === 'APPROVED'
+                ? `Supplier Bill ${saved.supplierInvoiceRef} Approved for Payment`
+                : decision === 'SENT_BACK'
+                  ? `Fix & Resend Bill ${saved.supplierInvoiceRef}`
+                  : `Supplier Bill ${saved.supplierInvoiceRef} Rejected (Closed)`,
+            message:
+              decision === 'APPROVED'
+                ? `Finance (${actor.name}) approved payment of KSh ${Number(saved.amountKes).toLocaleString()} for ${existing.po.poNumber}. Finance will pay the supplier next.`
+                : decision === 'SENT_BACK'
+                  ? `Finance (${actor.name}) sent back bill ${saved.supplierInvoiceRef} to fix: "${cleanReason}". Open Buying & Suppliers to fix and resend.`
+                  : `Finance (${actor.name}) rejected and closed bill ${saved.supplierInvoiceRef}: "${cleanReason}".`,
+            module: 'purchases',
+            referenceType: 'supplier_invoice',
+            referenceId: saved.id,
+          });
+        }
+
+        await writeAuditLog(tx, {
+          actorId: actor.sub,
+          actorRole: actor.role,
+          actorName: actor.name,
+          module: 'purchases',
+          action:
+            decision === 'APPROVED'
+              ? 'SUPPLIER_INVOICE_APPROVED'
+              : decision === 'SENT_BACK'
+                ? 'SUPPLIER_INVOICE_SENT_BACK'
+                : 'SUPPLIER_INVOICE_REJECTED',
+          summary: `Finance (${actor.name}) ${decision.toLowerCase()} invoice ${saved.voucherNumber} (${existing.supplier.name})${cleanReason ? `: ${cleanReason}` : cleanComment ? ` — Note: ${cleanComment}` : ''}.`,
+          oldValue: currentWf,
+          newValue: nextWf,
+        });
+
+        return saved;
+      });
+
+      res.json({ invoice: updated });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+/**
+ * STEP 8e: Finance pays an APPROVED Supplier Bill from a verified CashAccount.
+ */
 purchasesRouter.post(
   '/invoices/:id/pay',
-  requireRoles(Role.FINANCE, Role.ADMIN, Role.OPS),
+  requireRoles(Role.FINANCE),
   validateBody(payInvoiceSchema),
   async (req, res, next) => {
     try {
@@ -947,18 +1412,19 @@ purchasesRouter.post(
           where: { id },
           include: { po: true, supplier: true },
         });
-        if (existing.paidAt || existing.status === DocumentStatus.COMPLETED) {
+        const currentWf = resolveInvoiceWorkflowStatus(existing);
+        if (existing.paidAt || currentWf === InvoiceWorkflowStatus.PAID) {
           throw new AppError(
             409,
             'INVOICE_ALREADY_PAID',
-            `Invoice ${existing.voucherNumber} is already settled.`
+            `Supplier bill ${existing.voucherNumber} is already paid and closed.`
           );
         }
-        if (existing.status !== DocumentStatus.APPROVED) {
+        if (currentWf !== InvoiceWorkflowStatus.APPROVED_FOR_PAYMENT) {
           throw new AppError(
             409,
             'INVOICE_NOT_APPROVED',
-            `Invoice ${existing.voucherNumber} must be APPROVED before disbursement.`
+            `Supplier bill ${existing.voucherNumber} must be approved by Finance first (current step: ${INV_STATUS_PLAIN_LABELS[currentWf]}).`
           );
         }
 
@@ -995,44 +1461,33 @@ purchasesRouter.post(
           });
         }
 
+        const nextInvWf = InvoiceWorkflowStatus.PAID;
         const saved = await tx.supplierInvoice.update({
           where: { id },
           data: {
-            status: DocumentStatus.COMPLETED,
+            workflowStatus: nextInvWf,
+            status: toLegacyInvoiceStatus(nextInvWf),
             paidFromAccountId: account.id,
             paidByName: actor.name,
             paidAt: now,
             paymentMethod: input.paymentMethod,
             paymentReference: refCode,
           },
-          select: {
-            id: true,
-            voucherNumber: true,
-            supplierInvoiceRef: true,
-            poId: true,
-            supplierId: true,
-            amountKes: true,
-            invoiceDate: true,
-            dueDate: true,
-            status: true,
-            notes: true,
-            rejectionReason: true,
-            fileName: true,
-            mimeType: true,
-            fileSizeBytes: true,
-            uploadedById: true,
-            uploadedByName: true,
-            submittedAt: true,
-            reviewedByName: true,
-            reviewedAt: true,
-            paidFromAccountId: true,
-            paidByName: true,
-            paidAt: true,
-            paymentMethod: true,
-            paymentReference: true,
-            createdAt: true,
-          },
+          select: INVOICE_SAFE_SELECT,
         });
+
+        // Mark fully received PO as CLOSED_PAID
+        const poWf = resolveLpoWorkflowStatus(existing.po);
+        if (poWf === LpoWorkflowStatus.GOODS_RECEIVED) {
+          await tx.purchaseOrder.update({
+            where: { id: existing.poId },
+            data: {
+              workflowStatus: LpoWorkflowStatus.CLOSED_PAID,
+              status: toLegacyPoStatus(LpoWorkflowStatus.CLOSED_PAID),
+              docStatus: toLegacyPoDocStatus(LpoWorkflowStatus.CLOSED_PAID),
+            },
+          });
+        }
 
         if (typeof tx.cashTransaction?.create === 'function') {
           const txCode = await nextCashTxCode(tx);
@@ -1074,151 +1529,29 @@ purchasesRouter.post(
         if (typeof tx.roleNotification?.create === 'function') {
           await createRoleNotification(tx, {
             targetRole: Role.PROCUREMENT,
-            title: `Supplier Paid: ${saved.voucherNumber}`,
-            message: `${actor.name} paid ${existing.supplier.name} KSh ${amount.toLocaleString()} from ${account.name} (Ref: ${refCode}).`,
+            title: `Supplier Paid & Closed: ${saved.voucherNumber}`,
+            message: `Finance (${actor.name}) paid ${existing.supplier.name} KSh ${amount.toLocaleString()} from ${account.name} (Ref: ${refCode}).`,
             module: 'purchases',
             referenceType: 'supplier_invoice',
             referenceId: saved.id,
           });
         }
 
-        const backupTag = actor.role !== Role.FINANCE ? ' [Backup Approver]' : '';
         await writeAuditLog(tx, {
           actorId: actor.sub,
           actorRole: actor.role,
           actorName: actor.name,
           module: 'purchases',
           action: 'SUPPLIER_INVOICE_PAID',
-          summary: `Disbursed KSh ${amount.toLocaleString()} for ${saved.voucherNumber} (${existing.supplier.name}) from ${account.code} (${refCode}) by ${actor.name}${backupTag}.`,
-          oldValue: `${account.name}: KSh ${currentCashBal.toLocaleString()}`,
-          newValue: `${account.name}: KSh ${(currentCashBal - amount).toLocaleString()}`,
+          summary: `Finance (${actor.name}) paid KSh ${amount.toLocaleString()} for ${saved.voucherNumber} (${existing.supplier.name}) from ${account.code} (${refCode}).`,
+          oldValue: currentWf,
+          newValue: `${nextInvWf} (${account.code}: KSh ${(currentCashBal - amount).toLocaleString()})`,
         });
 
         return saved;
       });
 
       res.status(201).json({ invoice: updated });
-    } catch (err) {
-      next(err);
-    }
-  }
-);
-
-purchasesRouter.post(
-  '/invoices/:id/decision',
-  requireRoles(Role.FINANCE, Role.ADMIN, Role.OPS),
-  validateBody(lpoDecisionSchema),
-  async (req, res, next) => {
-    try {
-      const id = String(req.params.id);
-      const actor = req.user!;
-      const { decision, rejectionReason } = req.body as z.infer<typeof lpoDecisionSchema>;
-
-      if (
-        (decision === 'REJECTED' || decision === 'SENT_BACK') &&
-        (!rejectionReason || rejectionReason.trim().length < 3)
-      ) {
-        throw new AppError(
-          400,
-          'REJECTION_REASON_REQUIRED',
-          'Please write a clear reason so Procurement knows what to fix on the supplier bill.'
-        );
-      }
-
-      const updated = await prisma.$transaction(async (tx) => {
-        const existing = await tx.supplierInvoice.findUniqueOrThrow({
-          where: { id },
-          include: { po: true, supplier: true },
-        });
-        if (existing.status !== DocumentStatus.PENDING) {
-          throw new AppError(
-            409,
-            'INVOICE_ALREADY_DECIDED',
-            `Supplier bill ${existing.voucherNumber} was already handled (${existing.status}).`
-          );
-        }
-
-        const nextStatus =
-          decision === 'APPROVED'
-            ? DocumentStatus.APPROVED
-            : decision === 'SENT_BACK'
-              ? DocumentStatus.DRAFT
-              : DocumentStatus.REJECTED;
-
-        const saved = await tx.supplierInvoice.update({
-          where: { id },
-          data: {
-            status: nextStatus,
-            reviewedByName: actor.name,
-            reviewedAt: new Date(),
-            rejectionReason: decision === 'APPROVED' ? null : rejectionReason!.trim(),
-          },
-          select: {
-            id: true,
-            voucherNumber: true,
-            supplierInvoiceRef: true,
-            poId: true,
-            supplierId: true,
-            amountKes: true,
-            invoiceDate: true,
-            dueDate: true,
-            status: true,
-            notes: true,
-            rejectionReason: true,
-            fileName: true,
-            mimeType: true,
-            fileSizeBytes: true,
-            uploadedById: true,
-            uploadedByName: true,
-            submittedAt: true,
-            reviewedByName: true,
-            reviewedAt: true,
-            createdAt: true,
-          },
-        });
-
-        if (typeof tx.roleNotification?.create === 'function') {
-          await createRoleNotification(tx, {
-            targetRole: Role.PROCUREMENT,
-            title:
-              decision === 'APPROVED'
-                ? `Supplier Bill ${saved.supplierInvoiceRef} Approved`
-                : decision === 'SENT_BACK'
-                  ? `Fix & Send Again: Bill ${saved.supplierInvoiceRef}`
-                  : `Supplier Bill ${saved.supplierInvoiceRef} Not Approved`,
-            message:
-              decision === 'APPROVED'
-                ? `${actor.name} approved payment of KSh ${Number(saved.amountKes).toLocaleString()} for ${existing.po.poNumber}. Finance will pay the supplier next.`
-                : decision === 'SENT_BACK'
-                  ? `${actor.name} sent back bill ${saved.supplierInvoiceRef} to fix: "${rejectionReason!.trim()}". Open Buying & Suppliers to fix and resend.`
-                  : `${actor.name} did not approve bill ${saved.supplierInvoiceRef}: "${rejectionReason!.trim()}".`,
-            module: 'purchases',
-            referenceType: 'supplier_invoice',
-            referenceId: saved.id,
-          });
-        }
-
-        const backupTag = actor.role !== Role.FINANCE ? ' [Backup Approver]' : '';
-        await writeAuditLog(tx, {
-          actorId: actor.sub,
-          actorRole: actor.role,
-          actorName: actor.name,
-          module: 'purchases',
-          action:
-            decision === 'APPROVED'
-              ? 'SUPPLIER_INVOICE_APPROVED'
-              : decision === 'SENT_BACK'
-                ? 'SUPPLIER_INVOICE_SENT_BACK'
-                : 'SUPPLIER_INVOICE_REJECTED',
-          summary: `${actor.name}${backupTag} ${decision.toLowerCase()} invoice ${saved.voucherNumber} (${existing.supplier.name})${rejectionReason ? `: ${rejectionReason.trim()}` : ''}.`,
-          oldValue: existing.status,
-          newValue: saved.status,
-        });
-
-        return saved;
-      });
-
-      res.json({ invoice: updated });
     } catch (err) {
       next(err);
     }
@@ -1246,9 +1579,12 @@ purchasesRouter.get(
   }
 );
 
+/**
+ * STEP 8b: Store receives meat (GRN) strictly AFTER Procurement has sent the Director-approved LPO to the supplier.
+ */
 purchasesRouter.post(
   '/grn',
-  requireRoles(Role.STORE, Role.ADMIN, Role.OPS),
+  requireRoles(Role.STORE),
   validateBody(grnSchema),
   async (req, res, next) => {
     try {
@@ -1265,19 +1601,16 @@ purchasesRouter.post(
 
       const grnOutcome = await prisma.$transaction(async (tx) => {
         if (typeof (tx as { $queryRawUnsafe?: unknown }).$queryRawUnsafe === 'function') {
-          await tx.$queryRawUnsafe('SELECT "id" FROM "PurchaseOrder" WHERE "id" = $1 FOR UPDATE', input.poId);
+          await tx.$queryRawUnsafe(
+            'SELECT "id" FROM "PurchaseOrder" WHERE "id" = $1 FOR UPDATE',
+            input.poId
+          );
         }
         const po = await tx.purchaseOrder.findUniqueOrThrow({
           where: { id: input.poId },
           include: { items: true, supplier: true },
         });
-        if (!isPoApproved(po)) {
-          throw new AppError(
-            409,
-            'PO_NOT_APPROVED',
-            'You cannot receive meat on this order yet because Finance has not approved it. Please wait for Finance approval.'
-          );
-        }
+        const currentWf = assertCanRecordGrn(po);
 
         const targetItem = input.poItemId
           ? po.items.find((i) => i.id === input.poItemId)
@@ -1299,53 +1632,6 @@ purchasesRouter.post(
         }
 
         const unitCost = Number(targetItem.unitCostPerKg);
-        const otherCommittedKes = po.items
-          .filter((i) => i.id !== targetItem.id)
-          .reduce(
-            (s, i) =>
-              s + Math.max(Number(i.receivedKg ?? 0), Number(i.orderedKg)) * Number(i.unitCostPerKg),
-            0
-          );
-        const projectedPoTotal = Math.round(
-          Math.max(nextReceivedKg, orderedKg) * unitCost + otherCommittedKes
-        );
-        const wasAutoApproved = !po.approvedByName || po.approvedByName.startsWith('Auto-approved');
-        if (wasAutoApproved && projectedPoTotal > env.APPROVAL_PO_THRESHOLD_KES) {
-          const escalatedPo = await tx.purchaseOrder.update({
-            where: { id: po.id },
-            data: {
-              status: PurchaseOrderStatus.PENDING_FINANCE_APPROVAL,
-              docStatus: DocumentStatus.PENDING,
-              approvedByName: null,
-            },
-            include: { items: true },
-          });
-          await tx.approvalRequest.create({
-            data: {
-              type: ApprovalType.PO_OVER_250K,
-              title: `Approve GRN Overrun on ${po.poNumber} — ${po.supplier.name}`,
-              subtitle: `Receiving ${input.receivedWeightKg} kg raises committed PO value to KSh ${projectedPoTotal.toLocaleString()} (> KSh ${env.APPROVAL_PO_THRESHOLD_KES.toLocaleString()})`,
-              metricBadge: `KSh ${projectedPoTotal.toLocaleString()}`,
-              requestedByName: actor.name,
-              requiredRole: Role.FINANCE,
-              status: ApprovalStatus.PENDING,
-              referenceId: po.id,
-              proposedAmount: projectedPoTotal,
-            },
-          });
-          await writeAuditLog(tx, {
-            actorId: actor.sub,
-            actorRole: actor.role,
-            actorName: actor.name,
-            module: 'purchases',
-            action: 'GRN_ESCALATED_TO_FINANCE',
-            summary: `Held GRN on ${po.poNumber}: projected total KSh ${projectedPoTotal.toLocaleString()} exceeds Finance cap.`,
-            oldValue: po.status,
-            newValue: PurchaseOrderStatus.PENDING_FINANCE_APPROVAL,
-          });
-          return { approvalRequired: true as const, escalatedPo };
-        }
-
         const totalValueKes = Math.round(input.receivedWeightKg * unitCost);
         const batchCode = await nextGrnBatchCode(tx);
         const grnNumber = await nextGrnNumber(tx);
@@ -1388,17 +1674,33 @@ purchasesRouter.post(
           const itemReceived = item.id === targetItem.id ? nextReceivedKg : Number(item.receivedKg ?? 0);
           return itemReceived >= Number(item.orderedKg) * 0.9;
         });
-        const nextPoStatus = allLinesComplete
-          ? PurchaseOrderStatus.RECEIVED
-          : PurchaseOrderStatus.PARTIALLY_RECEIVED;
+        const nextWf = allLinesComplete
+          ? LpoWorkflowStatus.GOODS_RECEIVED
+          : LpoWorkflowStatus.PARTIALLY_RECEIVED;
+        const nextPoStatus = toLegacyPoStatus(nextWf);
 
         await tx.purchaseOrder.update({
           where: { id: po.id },
           data: {
+            workflowStatus: nextWf,
             status: nextPoStatus,
-            ...(allLinesComplete ? { docStatus: DocumentStatus.COMPLETED } : {}),
+            docStatus: toLegacyPoDocStatus(nextWf),
           },
         });
+
+        if (
+          allLinesComplete &&
+          po.requisitionId &&
+          typeof tx.stockRequisition?.updateMany === 'function'
+        ) {
+          await tx.stockRequisition.updateMany({
+            where: { id: po.requisitionId },
+            data: {
+              workflowStatus: RequisitionWorkflowStatus.FULFILLED,
+              status: toLegacyRequisitionStatus(RequisitionWorkflowStatus.FULFILLED),
+            },
+          });
+        }
 
         const createdGrn = await tx.goodsReceivedNote.create({
           data: {
@@ -1444,11 +1746,11 @@ purchasesRouter.post(
 
         await createRoleNotification(tx, {
           targetRole: Role.PROCUREMENT,
-          title: `Supplier Stock Received (${grnNumber})`,
-          message: `Store (${actor.name}) received ${input.receivedWeightKg} kg against ${po.poNumber} (${batchCode}).`,
+          title: `Meat Received at Store (${grnNumber}) — Upload Supplier Bill`,
+          message: `Store (${actor.name}) received ${input.receivedWeightKg} kg against ${po.poNumber} (${batchCode}). Next step: upload the supplier bill for Finance payment.`,
           module: 'purchases',
-          referenceType: 'grn',
-          referenceId: createdGrn.id,
+          referenceType: 'purchase_order',
+          referenceId: po.id,
         });
 
         await tx.financialLedgerEntry.create({
@@ -1468,27 +1770,18 @@ purchasesRouter.post(
           actorName: actor.name,
           module: 'purchases',
           action: 'GRN_RECEIVED_STOCKED',
-          summary: `${grnNumber} stocked ${input.receivedWeightKg} kg (${batchCode}) & posted payable KSh ${totalValueKes.toLocaleString()}.`,
-          oldValue: `PO ${po.poNumber} ${po.status}`,
-          newValue: `${nextPoStatus} · Batch ${batchCode} stocked`,
+          summary: `${grnNumber} stocked ${input.receivedWeightKg} kg (${batchCode}) against ${po.poNumber} & posted payable KSh ${totalValueKes.toLocaleString()}.`,
+          oldValue: currentWf,
+          newValue: `${nextWf} · Batch ${batchCode}`,
         });
 
-        return { approvalRequired: false as const, grn: createdGrn, nextPoStatus };
+        return { grn: createdGrn, nextPoStatus, nextWorkflowStatus: nextWf };
       });
-
-      if (grnOutcome.approvalRequired) {
-        res.status(202).json({
-          approvalRequired: true,
-          purchaseOrder: grnOutcome.escalatedPo,
-          message:
-            'PO value with dock weight variance exceeds KSh 250,000. Re-routed for Finance approval before receiving.',
-        });
-        return;
-      }
 
       res.status(201).json({
         grn: grnOutcome.grn,
         purchaseOrderStatus: grnOutcome.nextPoStatus,
+        workflowStatus: grnOutcome.nextWorkflowStatus,
       });
     } catch (err) {
       next(err);
@@ -1542,72 +1835,16 @@ purchasesRouter.post(
   }
 );
 
-purchasesRouter.post(
-  '/suppliers/:id/pay',
-  requireCapability('canEditFinance'),
-  validateBody(paySupplierSchema),
-  async (req, res, next) => {
-    try {
-      const id = String(req.params.id);
-      const actor = req.user!;
-      const input = req.body as z.infer<typeof paySupplierSchema>;
-
-      const supplier = await prisma.$transaction(async (tx) => {
-        const existing = await tx.supplier.findUniqueOrThrow({ where: { id } });
-        const oldBal = Number(existing.payableBalanceKes);
-
-        if (oldBal <= 0) {
-          throw new AppError(
-            409,
-            'NO_PAYABLE_BALANCE',
-            `${existing.name} has zero outstanding payable balance.`
-          );
-        }
-        if (input.amountKes > oldBal) {
-          throw new AppError(
-            409,
-            'OVERPAYMENT_NOT_ALLOWED',
-            `Payment KSh ${input.amountKes.toLocaleString()} exceeds payable balance KSh ${oldBal.toLocaleString()}.`
-          );
-        }
-
-        const newBal = Math.max(0, Number((oldBal - input.amountKes).toFixed(2)));
-        const refCode = input.referenceCode.trim().toUpperCase();
-
-        const updated = await tx.supplier.update({
-          where: { id },
-          data: { payableBalanceKes: newBal },
-        });
-
-        await tx.financialLedgerEntry.create({
-          data: {
-            entryType: LedgerEntryType.SUPPLIER_PAYMENT,
-            referenceCode: refCode,
-            amountKes: input.amountKes,
-            supplierId: existing.id,
-            branchId: actor.branchId,
-            note: input.note?.trim() || `${input.method} supplier settlement (${refCode})`,
-          },
-        });
-
-        await writeAuditLog(tx, {
-          actorId: actor.sub,
-          actorRole: actor.role,
-          actorName: actor.name,
-          module: 'purchases',
-          action: 'SUPPLIER_PAYMENT_RECORDED',
-          summary: `Paid ${existing.name} KSh ${input.amountKes.toLocaleString()} via ${input.method} (${refCode}).`,
-          oldValue: `Payable KSh ${oldBal.toLocaleString()}`,
-          newValue: `Payable KSh ${newBal.toLocaleString()}`,
-        });
-
-        return updated;
-      });
-
-      res.status(201).json({ supplier });
-    } catch (err) {
-      next(err);
-    }
-  }
-);
-
+/**
+ * Direct supplier payment bypass permanently retired:
+ * All supplier payments must go through an approved Supplier Bill linked to received meat (GRN).
+ */
+purchasesRouter.post('/suppliers/:id/pay', requireRoles(Role.FINANCE), (_req, _res, next) => {
+  next(
+    new AppError(
+      409,
+      'INVOICE_REQUIRED_FOR_PAYMENT',
+      'Direct supplier payment is blocked. Every supplier payment must go through an approved Supplier Bill after Store has received the meat (GRN).'
+    )
+  );
+});

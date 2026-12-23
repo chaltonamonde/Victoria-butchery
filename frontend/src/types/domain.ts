@@ -228,6 +228,37 @@ export type PurchaseOrderStatus =
   | 'received'
   | 'rejected';
 
+export type RequisitionWorkflowStatus =
+  | 'DRAFT'
+  | 'PENDING_PROCUREMENT'
+  | 'SENT_BACK_TO_STORE'
+  | 'APPROVED_FOR_LPO'
+  | 'LPO_CREATED'
+  | 'FULFILLED'
+  | 'REJECTED';
+
+export type LpoWorkflowStatus =
+  | 'DRAFT'
+  | 'PENDING_FINANCE_APPROVAL'
+  | 'PENDING_MANAGER_APPROVAL'
+  | 'PENDING_DIRECTOR_APPROVAL'
+  | 'PENDING_FINANCE_RELEASE'
+  | 'READY_TO_SEND_SUPPLIER'
+  | 'SENT_TO_SUPPLIER'
+  | 'PARTIALLY_RECEIVED'
+  | 'GOODS_RECEIVED'
+  | 'CLOSED_PAID'
+  | 'SENT_BACK_TO_PROCUREMENT'
+  | 'REJECTED';
+
+export type InvoiceWorkflowStatus =
+  | 'DRAFT'
+  | 'PENDING_FINANCE_APPROVAL'
+  | 'SENT_BACK_TO_PROCUREMENT'
+  | 'APPROVED_FOR_PAYMENT'
+  | 'PAID'
+  | 'REJECTED';
+
 export interface PurchaseOrder {
   id: string;
   poNumber: string;
@@ -235,9 +266,11 @@ export interface PurchaseOrder {
   destinationBranchId: string;
   createdAt: string;
   expectedDate: string;
+  createdById?: string | null;
   createdBy: string;
   status: PurchaseOrderStatus;
   docStatus?: DocumentStatus;
+  workflowStatus?: LpoWorkflowStatus;
   requisitionId?: string | null;
   submittedAt?: string | null;
   reviewedByName?: string | null;
@@ -246,6 +279,30 @@ export interface PurchaseOrder {
   sentToSupplierAt?: string | null;
   sentToSupplierBy?: string | null;
   supplierDispatchChannel?: string | null;
+  financeApprovedById?: string | null;
+  financeApprovedByName?: string | null;
+  financeApprovedAt?: string | null;
+  financeComment?: string | null;
+  financeAvailableCashKes?: number | null;
+  managerApprovedById?: string | null;
+  managerApprovedByName?: string | null;
+  managerApprovedAt?: string | null;
+  managerComment?: string | null;
+  directorApprovedById?: string | null;
+  directorApprovedByName?: string | null;
+  directorApprovedAt?: string | null;
+  directorComment?: string | null;
+  releasedToProcurementById?: string | null;
+  releasedToProcurementByName?: string | null;
+  releasedToProcurementAt?: string | null;
+  printedAt?: string | null;
+  printedByName?: string | null;
+  sentBackByName?: string | null;
+  sentBackByRole?: RoleId | null;
+  sentBackAt?: string | null;
+  rejectedByName?: string | null;
+  rejectedByRole?: RoleId | null;
+  rejectedAt?: string | null;
   items: PurchaseOrderItem[];
   totalKes: number;
   approvedBy?: string;
@@ -278,14 +335,19 @@ export interface SupplierInvoice {
   invoiceDate: string;
   dueDate?: string | null;
   status: DocumentStatus;
+  workflowStatus?: InvoiceWorkflowStatus;
   notes?: string | null;
   rejectionReason?: string | null;
+  reviewComment?: string | null;
+  sentBackByName?: string | null;
+  sentBackAt?: string | null;
   fileName?: string | null;
   mimeType?: string | null;
   fileSizeBytes?: number | null;
   uploadedById: string;
   uploadedByName: string;
   submittedAt?: string | null;
+  reviewedById?: string | null;
   reviewedByName?: string | null;
   reviewedAt?: string | null;
   paidFromAccountId?: string | null;
@@ -502,12 +564,15 @@ export interface StockRequisition {
   id: string;
   reqNumber: string;
   status: DocumentStatus;
+  workflowStatus?: RequisitionWorkflowStatus;
   title: string;
   notes?: string | null;
   rejectionReason?: string | null;
+  reviewComment?: string | null;
   targetBranchId: string;
   requestedById: string;
   requestedByName: string;
+  reviewedById?: string | null;
   reviewedByName?: string | null;
   reviewedAt?: string | null;
   submittedAt?: string | null;

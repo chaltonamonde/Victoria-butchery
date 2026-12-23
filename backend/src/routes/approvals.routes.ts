@@ -1,17 +1,14 @@
 import {
   ApprovalStatus,
   ApprovalType,
-  DocumentStatus,
   LedgerEntryType,
   OrderStatus,
-  PurchaseOrderStatus,
   Role,
   WastageStatus,
 } from '@prisma/client';
 import { Router } from 'express';
 import { z } from 'zod';
 import { writeAuditLog } from '../lib/audit.js';
-import { createRoleNotification } from '../lib/notifications.js';
 import { prisma } from '../lib/prisma.js';
 import { hasCapability } from '../lib/rbac.js';
 import { lockBatchesForUpdate } from '../lib/sequences.js';
@@ -36,15 +33,10 @@ approvalsRouter.get(
       const role = req.user!.role;
       const where =
         role === Role.FINANCE
-          ? { requiredRole: Role.FINANCE }
+          ? { requiredRole: Role.FINANCE, type: { not: ApprovalType.PO_OVER_250K } }
           : role === Role.OPS
-            ? {
-                OR: [
-                  { requiredRole: Role.OPS },
-                  { type: ApprovalType.PO_OVER_250K },
-                ],
-              }
-            : {};
+            ? { requiredRole: Role.OPS, type: { not: ApprovalType.PO_OVER_250K } }
+            : { type: { not: ApprovalType.PO_OVER_250K } };
       const approvals = await prisma.approvalRequest.findMany({
         where,
         orderBy: { createdAt: 'desc' },
@@ -72,20 +64,11 @@ approvalsRouter.post(
         }
 
         if (reqRow.type === ApprovalType.PO_OVER_250K) {
-          if (!hasCapability(actor.role, 'canApproveLpoAndPayment')) {
-            throw new AppError(
-              403,
-              'FORBIDDEN',
-              'Only Finance & Accounts (or CEO / Manager backup) can approve or reject LPOs.'
-            );
-          }
-          if (decision === 'REJECTED' && (!rejectionReason || rejectionReason.trim().length < 3)) {
-            throw new AppError(
-              400,
-              'REJECTION_REASON_REQUIRED',
-              'Provide a written reason before returning a rejected LPO to Procurement.'
-            );
-          }
+          throw new AppError(
+            409,
+            'USE_STRICT_LPO_WORKFLOW',
+            'LPO approvals must follow the strict step-by-step flow (Finance funds check → Manager → Director → Finance release) in Buying & Suppliers.'
+          );
         } else if (
           reqRow.requiredRole === Role.FINANCE &&
           !hasCapability(actor.role, 'canApprovePOOver250k')
@@ -131,42 +114,7 @@ approvalsRouter.post(
           },
         });
 
-        if (reqRow.type === ApprovalType.PO_OVER_250K) {
-          const updatedPo = await tx.purchaseOrder.update({
-            where: { id: reqRow.referenceId },
-            data: {
-              status:
-                decision === ApprovalStatus.APPROVED
-                  ? PurchaseOrderStatus.APPROVED
-                  : PurchaseOrderStatus.REJECTED,
-              docStatus:
-                decision === ApprovalStatus.APPROVED
-                  ? DocumentStatus.APPROVED
-                  : DocumentStatus.REJECTED,
-              approvedByName: decision === ApprovalStatus.APPROVED ? actor.name : undefined,
-              reviewedByName: actor.name,
-              reviewedAt: new Date(),
-              rejectionReason:
-                decision === ApprovalStatus.REJECTED ? rejectionReason!.trim() : null,
-            },
-          });
-          if (typeof tx.roleNotification?.create === 'function') {
-            await createRoleNotification(tx, {
-              targetRole: Role.PROCUREMENT,
-              title:
-                decision === ApprovalStatus.APPROVED
-                  ? `LPO ${updatedPo.poNumber ?? reqRow.title} Approved`
-                  : `LPO ${updatedPo.poNumber ?? reqRow.title} Rejected`,
-              message:
-                decision === ApprovalStatus.APPROVED
-                  ? `${actor.name} approved this LPO. Print and send to supplier now.`
-                  : `Returned by ${actor.name}: ${rejectionReason!.trim()}`,
-              module: 'purchases',
-              referenceType: 'purchase_order',
-              referenceId: reqRow.referenceId,
-            });
-          }
-        } else if (reqRow.type === ApprovalType.CREDIT_OVERRIDE) {
+        if (reqRow.type === ApprovalType.CREDIT_OVERRIDE) {
           const order = await tx.order.findUniqueOrThrow({
             where: { id: reqRow.referenceId },
             include: { items: true },
@@ -298,12 +246,7 @@ approvalsRouter.post(
           actorId: actor.sub,
           actorRole: actor.role,
           actorName: actor.name,
-          module:
-            reqRow.type === ApprovalType.PO_OVER_250K
-              ? 'purchases'
-              : reqRow.type === ApprovalType.CREDIT_OVERRIDE
-                ? 'orders'
-                : 'stock',
+          module: reqRow.type === ApprovalType.CREDIT_OVERRIDE ? 'orders' : 'stock',
           action: `APPROVAL_${decision}`,
           summary: `${actor.name}${actor.role !== Role.FINANCE && reqRow.requiredRole === Role.FINANCE ? ' [Backup Approver]' : ''} ${decision.toLowerCase()} "${reqRow.title}"${rejectionReason?.trim() ? ` (${rejectionReason.trim()})` : ''}.`,
           oldValue: 'PENDING',

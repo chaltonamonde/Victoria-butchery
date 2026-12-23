@@ -3,9 +3,12 @@ import {
   ApprovalType,
   CustomerTier,
   DocumentStatus,
+  InvoiceWorkflowStatus,
+  LpoWorkflowStatus,
   OrderStatus,
   PaymentMode,
   PurchaseOrderStatus,
+  RequisitionWorkflowStatus,
   Role,
   StoreMovementType,
   TaxCategory,
@@ -177,13 +180,29 @@ const dbState = {
     poNumber: 'VB-PO-2026-0195',
     supplierId: 'sup-1',
     destinationBranchId: 'br-1',
+    workflowStatus: LpoWorkflowStatus.SENT_TO_SUPPLIER as LpoWorkflowStatus,
     status: PurchaseOrderStatus.APPROVED as PurchaseOrderStatus,
     docStatus: DocumentStatus.APPROVED as DocumentStatus,
     rejectionReason: null as string | null,
-    sentToSupplierAt: null as Date | null,
-    sentToSupplierBy: null as string | null,
-    supplierDispatchChannel: null as string | null,
-    approvedByName: 'Grace Wanjiku' as string | null,
+    sentToSupplierAt: new Date('2026-12-08T09:00:00Z') as Date | null,
+    sentToSupplierBy: 'Brian Ochieng' as string | null,
+    supplierDispatchChannel: 'WhatsApp' as string | null,
+    approvedByName: 'David Kamau' as string | null,
+    createdById: 'usr-procurement' as string | null,
+    financeApprovedById: 'usr-finance' as string | null,
+    financeApprovedByName: 'Grace Wanjiku' as string | null,
+    financeApprovedAt: new Date('2026-12-08T08:00:00Z') as Date | null,
+    managerApprovedById: 'usr-ops' as string | null,
+    managerApprovedByName: 'Samuel Kiprop' as string | null,
+    managerApprovedAt: new Date('2026-12-08T08:20:00Z') as Date | null,
+    directorApprovedById: 'usr-admin' as string | null,
+    directorApprovedByName: 'David Kamau' as string | null,
+    directorApprovedAt: new Date('2026-12-08T08:40:00Z') as Date | null,
+    releasedToProcurementById: 'usr-finance' as string | null,
+    releasedToProcurementByName: 'Grace Wanjiku' as string | null,
+    releasedToProcurementAt: new Date('2026-12-08T08:50:00Z') as Date | null,
+    printedAt: null as Date | null,
+    printedByName: null as string | null,
     items: [
       { id: 'poi-1', productId: 'prd-ribeye', orderedKg: 100, receivedKg: 0, unitCostPerKg: 495 },
     ],
@@ -204,6 +223,7 @@ const dbState = {
   createdApprovals: [] as unknown[],
   createdWastages: [] as unknown[],
   createdPos: [] as Array<Record<string, unknown>>,
+  createdGrns: [] as Array<Record<string, unknown>>,
   createdInvoices: [] as Array<Record<string, unknown>>,
   createdCashTxs: [] as Array<Record<string, unknown>>,
   createdClientDebts: [] as Array<Record<string, unknown>>,
@@ -424,19 +444,33 @@ const txMock = {
   },
   purchaseOrder: {
     count: vi.fn(async () => dbState.createdPos.length),
-    findMany: vi.fn(async ({ where }: { where?: { docStatus?: { notIn?: DocumentStatus[] } } } = {}) =>
-      dbState.createdPos.filter((p) => {
-        const activeStatus =
-          p.status === PurchaseOrderStatus.PENDING_FINANCE_APPROVAL ||
-          p.status === PurchaseOrderStatus.APPROVED ||
-          p.status === PurchaseOrderStatus.PARTIALLY_RECEIVED;
-        if (!activeStatus) return false;
-        const excludedDocs = where?.docStatus?.notIn ?? [];
-        if (excludedDocs.length > 0 && excludedDocs.includes(p.docStatus as DocumentStatus)) {
-          return false;
+    findMany: vi.fn(
+      async ({
+        where,
+      }: {
+        where?: {
+          requisitionId?: string;
+          id?: { not?: string };
+          docStatus?: { notIn?: DocumentStatus[] };
+        };
+      } = {}) => {
+        if (where?.requisitionId) {
+          return dbState.createdPos.filter((p) => p.requisitionId === where.requisitionId);
         }
-        return true;
-      })
+        return dbState.createdPos.filter((p) => {
+          if (where?.id?.not && p.id === where.id.not) return false;
+          const activeStatus =
+            p.status === PurchaseOrderStatus.PENDING_FINANCE_APPROVAL ||
+            p.status === PurchaseOrderStatus.APPROVED ||
+            p.status === PurchaseOrderStatus.PARTIALLY_RECEIVED;
+          if (!activeStatus) return false;
+          const excludedDocs = where?.docStatus?.notIn ?? [];
+          if (excludedDocs.length > 0 && excludedDocs.includes(p.docStatus as DocumentStatus)) {
+            return false;
+          }
+          return true;
+        });
+      }
     ),
     findUniqueOrThrow: vi.fn(async ({ where }: { where: { id: string } }) => {
       const createdMatch = dbState.createdPos.find((p) => p.id === where.id);
@@ -445,6 +479,7 @@ const txMock = {
         ...base,
         supplier: dbState.supplier,
         destinationBranch: { id: 'br-1', code: 'NKR-HQ', name: 'Nakuru HQ', city: 'Nakuru' },
+        grns: dbState.createdGrns.filter((g) => g.poId === base.id),
       };
     }),
     create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
@@ -462,10 +497,19 @@ const txMock = {
       dbState.createdPos.push(created);
       return created;
     }),
-    update: vi.fn(async ({ where, data }: { where?: { id: string }; data: Partial<typeof dbState.po> }) => {
+    update: vi.fn(async ({ where, data }: { where?: { id: string }; data: Record<string, unknown> }) => {
       const target =
         (where?.id ? dbState.createdPos.find((p) => p.id === where.id) : undefined) ?? dbState.po;
-      Object.assign(target, data);
+      const { items: itemsPatch, ...rest } = data;
+      Object.assign(target, rest);
+      if (itemsPatch && typeof itemsPatch === 'object' && 'create' in itemsPatch) {
+        const nextItems = (itemsPatch as { create: Array<Record<string, unknown>> }).create;
+        (target as Record<string, unknown>).items = nextItems.map((it, idx) => ({
+          id: `poi-${(target as Record<string, unknown>).id}-upd-${idx + 1}`,
+          receivedKg: 0,
+          ...it,
+        }));
+      }
       return target;
     }),
   },
@@ -525,8 +569,12 @@ const txMock = {
     }),
   },
   goodsReceivedNote: {
-    count: vi.fn(async () => 0),
-    create: vi.fn(async ({ data }: { data: unknown }) => ({ id: 'grn-new', ...(data as object) })),
+    count: vi.fn(async () => dbState.createdGrns.length),
+    create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+      const row = { id: `grn-new-${dbState.createdGrns.length + 1}`, ...data };
+      dbState.createdGrns.push(row);
+      return row;
+    }),
   },
   paymentRecord: {
     count: vi.fn(async () => 0),
@@ -583,6 +631,9 @@ const txMock = {
   },
   stockRequisition: {
     count: vi.fn(async () => dbState.createdRequisitions.length),
+    findUnique: vi.fn(async ({ where }: { where: { id: string } }) =>
+      dbState.createdRequisitions.find((r) => r.id === where.id) ?? null
+    ),
     findUniqueOrThrow: vi.fn(async ({ where }: { where: { id: string } }) => {
       const found = dbState.createdRequisitions.find((r) => r.id === where.id);
       if (!found) throw new Error('Requisition not found');
@@ -598,11 +649,23 @@ const txMock = {
       Object.assign(found, data);
       return found;
     }),
-    updateMany: vi.fn(async ({ where, data }: { where: { id?: string }; data: Record<string, unknown> }) => {
-      const found = dbState.createdRequisitions.find((r) => r.id === where.id);
-      if (found) Object.assign(found, data);
-      return { count: found ? 1 : 0 };
-    }),
+    updateMany: vi.fn(
+      async ({
+        where,
+        data,
+      }: {
+        where: { id?: string; workflowStatus?: RequisitionWorkflowStatus };
+        data: Record<string, unknown>;
+      }) => {
+        const found = dbState.createdRequisitions.find(
+          (r) =>
+            (!where.id || r.id === where.id) &&
+            (!where.workflowStatus || r.workflowStatus === where.workflowStatus)
+        );
+        if (found) Object.assign(found, data);
+        return { count: found ? 1 : 0 };
+      }
+    ),
   },
   stockRequisitionItem: {
     deleteMany: vi.fn(async ({ where }: { where: { requisitionId: string } }) => {
@@ -710,12 +773,23 @@ const txMock = {
   },
   supplierInvoice: {
     count: vi.fn(async () => dbState.createdInvoices.length),
-    findMany: vi.fn(async () => dbState.createdInvoices),
+    findMany: vi.fn(
+      async ({ where }: { where?: { status?: DocumentStatus; poId?: { in?: string[] } } } = {}) =>
+        dbState.createdInvoices.filter((inv) => {
+          if (where?.status && inv.status !== where.status) return false;
+          if (where?.poId?.in && !where.poId.in.includes(String(inv.poId))) return false;
+          return true;
+        })
+    ),
     findUniqueOrThrow: vi.fn(async ({ where }: { where: { id: string } }) => {
       const found = dbState.createdInvoices.find((i) => i.id === where.id);
       if (!found) throw new Error('Invoice not found');
       const po = dbState.createdPos.find((p) => p.id === found.poId) ?? dbState.po;
-      return { ...found, po, supplier: dbState.supplier };
+      return {
+        ...found,
+        po: { ...po, grns: dbState.createdGrns.filter((g) => g.poId === po.id) },
+        supplier: dbState.supplier,
+      };
     }),
     create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
       const row = { id: `sinv-${dbState.createdInvoices.length + 1}`, ...data };
@@ -796,7 +870,13 @@ vi.mock('../src/lib/prisma.js', () => ({
           ...base,
           supplier: dbState.supplier,
           destinationBranch: { id: 'br-1', code: 'NKR-HQ', name: 'Nakuru HQ', city: 'Nakuru' },
+          grns: dbState.createdGrns.filter((g) => g.poId === base.id),
         };
+      }),
+      update: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+        const target = dbState.createdPos.find((p) => p.id === where.id) ?? dbState.po;
+        Object.assign(target, data);
+        return target;
       }),
     },
     branch: { findMany: vi.fn(async () => []) },
@@ -985,18 +1065,22 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
     dbState.guideItems = [];
     dbState.readings = [];
     dbState.supplier.payableBalanceKes = 100000;
+    dbState.po.workflowStatus = LpoWorkflowStatus.SENT_TO_SUPPLIER;
     dbState.po.status = PurchaseOrderStatus.APPROVED;
     dbState.po.docStatus = DocumentStatus.APPROVED;
     dbState.po.rejectionReason = null;
-    dbState.po.sentToSupplierAt = null;
-    dbState.po.sentToSupplierBy = null;
-    dbState.po.supplierDispatchChannel = null;
-    dbState.po.approvedByName = 'Grace Wanjiku';
+    dbState.po.sentToSupplierAt = new Date('2026-12-08T09:00:00Z');
+    dbState.po.sentToSupplierBy = 'Brian Ochieng';
+    dbState.po.supplierDispatchChannel = 'WhatsApp';
+    dbState.po.approvedByName = 'David Kamau';
+    dbState.po.printedAt = null;
+    dbState.po.printedByName = null;
     dbState.approval.status = ApprovalStatus.PENDING;
     dbState.createdOrders = [];
     dbState.createdApprovals = [];
     dbState.createdWastages = [];
     dbState.createdPos = [];
+    dbState.createdGrns = [];
     dbState.createdInvoices = [];
     dbState.createdCashTxs = [];
     dbState.createdClientDebts = [];
@@ -1135,10 +1219,46 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
     expect(dbState.batch.remainingKg).toBe(175);
   });
 
-  it('routes POs > KSh 250,000 to Finance and records stock + payable upon GRN', async () => {
+  it('enforces strict LPO approval chain (Store Req -> Proc -> Finance -> Manager -> Director -> Finance Release -> Send -> Store GRN) and blocks legacy parallel approval bypass', async () => {
+    const storeAuth = authHeadersFor(Role.STORE);
     const procAuth = authHeadersFor(Role.PROCUREMENT);
     const financeAuth = authHeadersFor(Role.FINANCE);
+    const opsAuth = authHeadersFor(Role.OPS);
+    const adminAuth = authHeadersFor(Role.ADMIN);
 
+    // 1. Standalone PO without approved Store Request is blocked (400)
+    const standaloneBlocked = await request(app)
+      .post('/api/purchases/orders')
+      .set(procAuth)
+      .send({
+        supplierId: 'sup-1',
+        destinationBranchId: 'br-1',
+        expectedDate: '2026-12-09',
+        items: [{ productId: 'prd-ribeye', orderedKg: 700, unitCostPerKg: 500 }],
+      });
+    expect(standaloneBlocked.status).toBe(400);
+
+    // 2. Step 1 & 2: Store creates Store Request -> Procurement approves
+    const reqRes = await request(app)
+      .post('/api/store/requisitions')
+      .set(storeAuth)
+      .send({
+        title: 'Ribeye restock 700 kg',
+        targetBranchId: 'br-1',
+        submitNow: true,
+        items: [{ productId: 'prd-ribeye', requestedKg: 700 }],
+      });
+    expect(reqRes.status).toBe(201);
+    const reqId = reqRes.body.requisition.id as string;
+
+    const reqApprove = await request(app)
+      .post(`/api/store/requisitions/${reqId}/decision`)
+      .set(procAuth)
+      .send({ decision: 'APPROVED' });
+    expect(reqApprove.status).toBe(200);
+    expect(reqApprove.body.requisition.workflowStatus).toBe(RequisitionWorkflowStatus.APPROVED_FOR_LPO);
+
+    // 3. Step 3: Procurement creates LPO from approved Store Request -> PENDING_FINANCE_APPROVAL
     const poRes = await request(app)
       .post('/api/purchases/orders')
       .set(procAuth)
@@ -1146,29 +1266,58 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
         supplierId: 'sup-1',
         destinationBranchId: 'br-1',
         expectedDate: '2026-12-09',
-        items: [{ productId: 'prd-ribeye', orderedKg: 700, unitCostPerKg: 500 }], // 350,000 > 250k
+        requisitionId: reqId,
+        items: [{ productId: 'prd-ribeye', orderedKg: 700, unitCostPerKg: 500 }], // 350,000
       });
-
     expect(poRes.status).toBe(201);
-    expect(poRes.body.purchaseOrder.status).toBe('PENDING_FINANCE_APPROVAL');
-    expect(dbState.createdApprovals).toHaveLength(1);
+    const poId = poRes.body.purchaseOrder.id as string;
+    expect(poRes.body.purchaseOrder.workflowStatus).toBe(LpoWorkflowStatus.PENDING_FINANCE_APPROVAL);
 
-    // Store cannot approve LPOs (403); Finance approves
-    const storeTry = await request(app)
-      .post('/api/approvals/apr-po-1/decision')
-      .set(authHeadersFor(Role.STORE))
-      .send({ decision: 'APPROVED' });
-    expect(storeTry.status).toBe(403);
-
-    // Finance approves
-    const finApprove = await request(app)
+    // Legacy parallel /api/approvals PO_OVER_250K bypass is permanently blocked (409)
+    const legacyBypass = await request(app)
       .post('/api/approvals/apr-po-1/decision')
       .set(financeAuth)
       .send({ decision: 'APPROVED' });
+    expect(legacyBypass.status).toBe(409);
+    expect(legacyBypass.body.error.code).toBe('USE_STRICT_LPO_WORKFLOW');
+
+    // Step 4 -> 5 -> 6 -> 7 -> 8a in exact order
+    const finApprove = await request(app)
+      .post(`/api/purchases/orders/${poId}/decision`)
+      .set(financeAuth)
+      .send({ decision: 'APPROVED', comment: 'Funds verified in KCB' });
     expect(finApprove.status).toBe(200);
+    expect(finApprove.body.purchaseOrder.workflowStatus).toBe(LpoWorkflowStatus.PENDING_MANAGER_APPROVAL);
+
+    const mgrApprove = await request(app)
+      .post(`/api/purchases/orders/${poId}/decision`)
+      .set(opsAuth)
+      .send({ decision: 'APPROVED', comment: 'Quantities OK' });
+    expect(mgrApprove.status).toBe(200);
+    expect(mgrApprove.body.purchaseOrder.workflowStatus).toBe(LpoWorkflowStatus.PENDING_DIRECTOR_APPROVAL);
+
+    const dirApprove = await request(app)
+      .post(`/api/purchases/orders/${poId}/decision`)
+      .set(adminAuth)
+      .send({ decision: 'APPROVED', comment: 'Approved by Director' });
+    expect(dirApprove.status).toBe(200);
+    expect(dirApprove.body.purchaseOrder.workflowStatus).toBe(LpoWorkflowStatus.PENDING_FINANCE_RELEASE);
+
+    const finRelease = await request(app)
+      .post(`/api/purchases/orders/${poId}/release`)
+      .set(financeAuth)
+      .send({ comment: 'Released to Procurement' });
+    expect(finRelease.status).toBe(200);
+    expect(finRelease.body.purchaseOrder.workflowStatus).toBe(LpoWorkflowStatus.READY_TO_SEND_SUPPLIER);
+
+    const sendRes = await request(app)
+      .post(`/api/purchases/orders/${poId}/send-to-supplier`)
+      .set(procAuth)
+      .send({ channel: 'WhatsApp' });
+    expect(sendRes.status).toBe(200);
+    expect(sendRes.body.purchaseOrder.workflowStatus).toBe(LpoWorkflowStatus.SENT_TO_SUPPLIER);
 
     // Store records GRN (Procurement blocked from physical dock receiving) -> increases stock, logs SUPPLIER_TO_STORE movement & payable
-    dbState.po.status = PurchaseOrderStatus.APPROVED;
     const procGrnBlocked = await request(app)
       .post('/api/purchases/grn')
       .set(procAuth)
@@ -1183,7 +1332,6 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
       });
     expect(procGrnBlocked.status).toBe(403);
 
-    const storeAuth = authHeadersFor(Role.STORE);
     const grnRes = await request(app)
       .post('/api/purchases/grn')
       .set(storeAuth)
@@ -1462,27 +1610,21 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
     expect(opsGainQueued.body.approvalRequired).toBe(true);
     expect(dbState.batch.remainingKg).toBe(192);
 
-    // 3. Supplier payable settlement strictly requires Finance/Admin & rejects overpayment
+    // 3. Direct supplier payment bypass is retired (409 INVOICE_REQUIRED_FOR_PAYMENT); payments MUST follow approved Supplier Bills
     const procPayBlocked = await request(app)
       .post('/api/purchases/suppliers/sup-1/pay')
       .set(procAuth)
       .send({ amountKes: 50000, method: 'BANK', referenceCode: 'EFT-901' });
     expect(procPayBlocked.status).toBe(403);
 
-    const overPayBlocked = await request(app)
-      .post('/api/purchases/suppliers/sup-1/pay')
-      .set(finAuth)
-      .send({ amountKes: 150000, method: 'BANK', referenceCode: 'EFT-901' });
-    expect(overPayBlocked.status).toBe(409);
-
-    const paid = await request(app)
+    const directPayBlocked = await request(app)
       .post('/api/purchases/suppliers/sup-1/pay')
       .set(finAuth)
       .send({ amountKes: 40000, method: 'BANK', referenceCode: 'EFT-901' });
-    expect(paid.status).toBe(201);
-    expect(paid.body.supplier.payableBalanceKes).toBe(60000);
-    // 1 ledger entry for STOCK_RECONCILIATION_LOSS (-8 kg) + 1 for SUPPLIER_PAYMENT
-    expect(dbState.createdLedger.length).toBe(2);
+    expect(directPayBlocked.status).toBe(409);
+    expect(directPayBlocked.body.error.code).toBe('INVOICE_REQUIRED_FOR_PAYMENT');
+    // 1 ledger entry for STOCK_RECONCILIATION_LOSS (-8 kg)
+    expect(dbState.createdLedger.length).toBe(1);
   });
 
   it('reconciles packhouse catch-weight on orders, updates FEFO reservedKg & recalculates totals', async () => {
@@ -1662,30 +1804,56 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
     expect(submitRes.body.requisition.status).toBe(DocumentStatus.PENDING);
     expect(dbState.createdNotifications.some((n) => n.targetRole === Role.PROCUREMENT)).toBe(true);
 
-    // Reject without reason fails (400); reject with reason returns to Store
+    // Reject without reason fails (400); SENT_BACK returns to Store for fix & resubmit; REJECTED permanently closes request
     const rejectMissingReason = await request(app)
       .post(`/api/store/requisitions/${reqId}/decision`)
       .set(procAuth)
       .send({ decision: 'REJECTED' });
     expect(rejectMissingReason.status).toBe(400);
 
-    const rejected = await request(app)
+    const sentBackReq = await request(app)
       .post(`/api/store/requisitions/${reqId}/decision`)
       .set(procAuth)
-      .send({ decision: 'REJECTED', rejectionReason: 'Combine with Tuesday lamb order' });
-    expect(rejected.status).toBe(200);
-    expect(rejected.body.requisition.status).toBe(DocumentStatus.REJECTED);
-    expect(rejected.body.requisition.rejectionReason).toContain('Tuesday lamb order');
+      .send({ decision: 'SENT_BACK', rejectionReason: 'Combine with Tuesday lamb order' });
+    expect(sentBackReq.status).toBe(200);
+    expect(sentBackReq.body.requisition.workflowStatus).toBe(RequisitionWorkflowStatus.SENT_BACK_TO_STORE);
+    expect(sentBackReq.body.requisition.rejectionReason).toContain('Tuesday lamb order');
     expect(dbState.createdNotifications.some((n) => n.targetRole === Role.STORE)).toBe(true);
 
-    // Store resubmits and Procurement approves
+    // Store resubmits sent-back request and Procurement approves
     await request(app).patch(`/api/store/requisitions/${reqId}/submit`).set(storeAuth).send({});
     const approvedReq = await request(app)
       .post(`/api/store/requisitions/${reqId}/decision`)
       .set(procAuth)
       .send({ decision: 'APPROVED' });
     expect(approvedReq.status).toBe(200);
+    expect(approvedReq.body.requisition.workflowStatus).toBe(RequisitionWorkflowStatus.APPROVED_FOR_LPO);
     expect(approvedReq.body.requisition.status).toBe(DocumentStatus.APPROVED);
+
+    // Permanently rejected Store Request CANNOT be resubmitted (409 REQUISITION_REJECTED_CLOSED)
+    const doomedReq = await request(app)
+      .post('/api/store/requisitions')
+      .set(storeAuth)
+      .send({
+        title: 'Duplicate meat request',
+        targetBranchId: 'br-1',
+        submitNow: true,
+        items: [{ productId: 'prd-ribeye', requestedKg: 50 }],
+      });
+    const doomedId = doomedReq.body.requisition.id as string;
+    const permRej = await request(app)
+      .post(`/api/store/requisitions/${doomedId}/decision`)
+      .set(procAuth)
+      .send({ decision: 'REJECTED', rejectionReason: 'Duplicate of approved order' });
+    expect(permRej.status).toBe(200);
+    expect(permRej.body.requisition.workflowStatus).toBe(RequisitionWorkflowStatus.REJECTED);
+
+    const resubmitRejectedBlocked = await request(app)
+      .patch(`/api/store/requisitions/${doomedId}/submit`)
+      .set(storeAuth)
+      .send({});
+    expect(resubmitRejectedBlocked.status).toBe(409);
+    expect(resubmitRejectedBlocked.body.error.code).toBe('REQUISITION_REJECTED_CLOSED');
 
     // 3. Store issues 50 kg to Production -> rejects return releases reservation -> second issue confirmed by Production
     const issue1 = await request(app)
@@ -1762,26 +1930,69 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
     expect(dbState.order.status).toBe(OrderStatus.PACKING);
   });
 
-  it('Stage 2 Procurement workflow: cash headroom guard, Finance-first + backup approvals, LPO print/send lock, and supplier invoice uploads', async () => {
+  it('Stage 2 Procurement workflow: Finance Step 4 live funds hard-block, sequential Finance->Manager->Director->Finance Release, print/send locks, GRN-before-invoice gate', async () => {
     const procAuth = authHeadersFor(Role.PROCUREMENT);
     const finAuth = authHeadersFor(Role.FINANCE);
     const opsAuth = authHeadersFor(Role.OPS);
+    const adminAuth = authHeadersFor(Role.ADMIN);
     const storeAuth = authHeadersFor(Role.STORE);
 
-    // 1. Over-cash LPO blocked (500k + 100k = 600k available; 650k LPO -> 409 INSUFFICIENT_ACCOUNT_CASH)
-    const tooBigPo = await request(app)
+    // Helper: create & approve a Store Request
+    const createApprovedReq = async (title: string, kg: number) => {
+      const r = await request(app)
+        .post('/api/store/requisitions')
+        .set(storeAuth)
+        .send({ title, targetBranchId: 'br-1', submitNow: true, items: [{ productId: 'prd-ribeye', requestedKg: kg }] });
+      expect(r.status).toBe(201);
+      const id = r.body.requisition.id as string;
+      const a = await request(app)
+        .post(`/api/store/requisitions/${id}/decision`)
+        .set(procAuth)
+        .send({ decision: 'APPROVED' });
+      expect(a.status).toBe(200);
+      return id;
+    };
+
+    // 1. Over-cash LPO (650k > 600k cash): Procurement can submit to Finance, Finance Step 4 hard-blocks with 409 INSUFFICIENT_ACCOUNT_CASH
+    const bigReqId = await createApprovedReq('Large 1300 kg ribeye order', 1300);
+    const bigPoRes = await request(app)
       .post('/api/purchases/orders')
       .set(procAuth)
       .send({
         supplierId: 'sup-1',
         destinationBranchId: 'br-1',
         expectedDate: '2026-12-15',
-        items: [{ productId: 'prd-ribeye', orderedKg: 1300, unitCostPerKg: 500 }],
+        requisitionId: bigReqId,
+        items: [{ productId: 'prd-ribeye', orderedKg: 1300, unitCostPerKg: 500 }], // 650,000 > 600,000 cash
       });
-    expect(tooBigPo.status).toBe(409);
-    expect(tooBigPo.body.error.code).toBe('INSUFFICIENT_ACCOUNT_CASH');
+    expect(bigPoRes.status).toBe(201);
+    const bigPoId = bigPoRes.body.purchaseOrder.id as string;
 
-    // 2. Save Draft LPO -> Blocked from Printing, Sending & Receiving while DRAFT
+    const finFundsBlock = await request(app)
+      .post(`/api/purchases/orders/${bigPoId}/decision`)
+      .set(finAuth)
+      .send({ decision: 'APPROVED' });
+    expect(finFundsBlock.status).toBe(409);
+    expect(finFundsBlock.body.error.code).toBe('INSUFFICIENT_ACCOUNT_CASH');
+    expect(finFundsBlock.body.error.message).toContain('600,000');
+
+    // Finance rejects the unaffordable LPO -> permanently closed AND reopens bigReqId to APPROVED_FOR_LPO
+    const rejectBig = await request(app)
+      .post(`/api/purchases/orders/${bigPoId}/decision`)
+      .set(finAuth)
+      .send({ decision: 'REJECTED', rejectionReason: 'Exceeds available cash balance' });
+    expect(rejectBig.status).toBe(200);
+    expect(rejectBig.body.purchaseOrder.workflowStatus).toBe(LpoWorkflowStatus.REJECTED);
+
+    // Rejected LPO cannot be resubmitted
+    const resubmitRejectedPo = await request(app)
+      .patch(`/api/purchases/orders/${bigPoId}/submit`)
+      .set(procAuth)
+      .send({});
+    expect(resubmitRejectedPo.status).toBe(409);
+    expect(resubmitRejectedPo.body.error.code).toBe('LPO_REJECTED_CLOSED');
+
+    // 2. Save Draft LPO on reopened Store Request -> Blocked from Approving, Printing, Sending & Receiving while DRAFT
     const draftPoRes = await request(app)
       .post('/api/purchases/orders')
       .set(procAuth)
@@ -1789,18 +2000,27 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
         supplierId: 'sup-1',
         destinationBranchId: 'br-1',
         expectedDate: '2026-12-15',
+        requisitionId: bigReqId,
         saveAsDraft: true,
-        items: [{ productId: 'prd-ribeye', orderedKg: 200, unitCostPerKg: 500 }],
+        items: [{ productId: 'prd-ribeye', orderedKg: 200, unitCostPerKg: 500 }], // 100,000
       });
     expect(draftPoRes.status).toBe(201);
-    const poId = draftPoRes.body.purchaseOrder.id;
-    expect(draftPoRes.body.purchaseOrder.docStatus).toBe(DocumentStatus.DRAFT);
+    const poId = draftPoRes.body.purchaseOrder.id as string;
+    expect(draftPoRes.body.purchaseOrder.workflowStatus).toBe(LpoWorkflowStatus.DRAFT);
+
+    // Approving DRAFT LPO blocked (proving old && bug is fixed!)
+    const draftDecisionBlocked = await request(app)
+      .post(`/api/purchases/orders/${poId}/decision`)
+      .set(finAuth)
+      .send({ decision: 'APPROVED' });
+    expect(draftDecisionBlocked.status).toBe(409);
+    expect(draftDecisionBlocked.body.error.code).toBe('LPO_NOT_SUBMITTED');
 
     const blockedPrintDraft = await request(app)
       .get(`/api/purchases/orders/${poId}/printable`)
       .set(procAuth);
     expect(blockedPrintDraft.status).toBe(403);
-    expect(blockedPrintDraft.body.error.code).toBe('LPO_NOT_APPROVED');
+    expect(blockedPrintDraft.body.error.code).toBe('LPO_NOT_FULLY_APPROVED');
 
     const blockedSendDraft = await request(app)
       .post(`/api/purchases/orders/${poId}/send-to-supplier`)
@@ -1808,44 +2028,56 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
       .send({ channel: 'WhatsApp' });
     expect(blockedSendDraft.status).toBe(403);
 
-    // 3. Submit LPO to Finance -> Reject without reason 400 -> Reject with reason -> Edit & Resubmit -> Manager backup approve
+    // 3. Submit LPO to Finance -> Send Back without reason 400 -> Send Back with reason -> Edit & Resubmit
     const submittedPo = await request(app)
       .patch(`/api/purchases/orders/${poId}/submit`)
       .set(procAuth)
       .send({});
     expect(submittedPo.status).toBe(200);
-    expect(submittedPo.body.purchaseOrder.docStatus).toBe(DocumentStatus.PENDING);
+    expect(submittedPo.body.purchaseOrder.workflowStatus).toBe(LpoWorkflowStatus.PENDING_FINANCE_APPROVAL);
     expect(dbState.createdNotifications.some((n) => n.targetRole === Role.FINANCE)).toBe(true);
+
+    // Manager CANNOT skip Finance at Step 4 (403 WRONG_APPROVER_ROLE)
+    const managerSkipBlocked = await request(app)
+      .post(`/api/purchases/orders/${poId}/decision`)
+      .set(opsAuth)
+      .send({ decision: 'APPROVED' });
+    expect(managerSkipBlocked.status).toBe(403);
+    expect(managerSkipBlocked.body.error.code).toBe('WRONG_APPROVER_ROLE');
 
     const badReject = await request(app)
       .post(`/api/purchases/orders/${poId}/decision`)
       .set(finAuth)
-      .send({ decision: 'REJECTED', rejectionReason: 'no' });
+      .send({ decision: 'SENT_BACK', rejectionReason: 'no' });
     expect(badReject.status).toBe(400);
 
-    const rejectedPo = await request(app)
+    const sentBackPo = await request(app)
       .post(`/api/purchases/orders/${poId}/decision`)
       .set(finAuth)
-      .send({ decision: 'REJECTED', rejectionReason: 'Negotiate KES 480/kg rate' });
-    expect(rejectedPo.status).toBe(200);
-    expect(rejectedPo.body.purchaseOrder.docStatus).toBe(DocumentStatus.REJECTED);
-    expect(rejectedPo.body.purchaseOrder.rejectionReason).toContain('Negotiate KES 480/kg');
+      .send({ decision: 'SENT_BACK', rejectionReason: 'Negotiate KES 480/kg rate' });
+    expect(sentBackPo.status).toBe(200);
+    expect(sentBackPo.body.purchaseOrder.workflowStatus).toBe(LpoWorkflowStatus.SENT_BACK_TO_PROCUREMENT);
+    expect(sentBackPo.body.purchaseOrder.rejectionReason).toContain('Negotiate KES 480/kg');
 
-    // Resubmit adjusted LPO -> Ops Manager acts as backup approver when Finance is away
+    // Resubmit adjusted LPO -> Strict Step 4 Finance -> Step 5 Manager -> Step 6 Director -> Step 7 Finance Release
     const resubmitted = await request(app)
       .patch(`/api/purchases/orders/${poId}/submit`)
       .set(procAuth)
       .send({ items: [{ productId: 'prd-ribeye', orderedKg: 200, unitCostPerKg: 480 }] });
     expect(resubmitted.status).toBe(200);
-    expect(resubmitted.body.purchaseOrder.docStatus).toBe(DocumentStatus.PENDING);
+    expect(resubmitted.body.purchaseOrder.workflowStatus).toBe(LpoWorkflowStatus.PENDING_FINANCE_APPROVAL);
 
-    const backupApprove = await request(app)
-      .post(`/api/purchases/orders/${poId}/decision`)
-      .set(opsAuth)
-      .send({ decision: 'APPROVED' });
-    expect(backupApprove.status).toBe(200);
-    expect(backupApprove.body.purchaseOrder.docStatus).toBe(DocumentStatus.APPROVED);
-    expect(backupApprove.body.purchaseOrder.status).toBe(PurchaseOrderStatus.APPROVED);
+    expect((await request(app).post(`/api/purchases/orders/${poId}/decision`).set(finAuth).send({ decision: 'APPROVED' })).status).toBe(200);
+    expect((await request(app).post(`/api/purchases/orders/${poId}/decision`).set(opsAuth).send({ decision: 'APPROVED' })).status).toBe(200);
+    expect((await request(app).post(`/api/purchases/orders/${poId}/decision`).set(adminAuth).send({ decision: 'APPROVED' })).status).toBe(200);
+
+    // Still locked from printing/sending until Finance Step 7 Release!
+    expect((await request(app).get(`/api/purchases/orders/${poId}/printable`).set(procAuth)).status).toBe(403);
+    expect((await request(app).post(`/api/purchases/orders/${poId}/send-to-supplier`).set(procAuth).send({ channel: 'Email' })).status).toBe(403);
+
+    const released = await request(app).post(`/api/purchases/orders/${poId}/release`).set(finAuth).send({});
+    expect(released.status).toBe(200);
+    expect(released.body.purchaseOrder.workflowStatus).toBe(LpoWorkflowStatus.READY_TO_SEND_SUPPLIER);
 
     // 4. Print & Send unlocked now -> Send notifies STORE
     const okPrint = await request(app)
@@ -1861,7 +2093,34 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
     expect(sentRes.body.purchaseOrder.supplierDispatchChannel).toBe('Email');
     expect(dbState.createdNotifications.some((n) => n.targetRole === Role.STORE)).toBe(true);
 
-    // 5. Procurement uploads supplier invoice BEFORE delivery (payment & delivery tracked separately!)
+    // 5. Invoice upload BEFORE Store GRN is blocked (409 GRN_REQUIRED_BEFORE_INVOICE)
+    const earlyInvBlocked = await request(app)
+      .post(`/api/purchases/orders/${poId}/invoices`)
+      .set(procAuth)
+      .send({
+        supplierInvoiceRef: 'INV-MRL-7741',
+        amountKes: 96000,
+        invoiceDate: '2026-12-11',
+        submitNow: true,
+      });
+    expect(earlyInvBlocked.status).toBe(409);
+    expect(earlyInvBlocked.body.error.code).toBe('GRN_REQUIRED_BEFORE_INVOICE');
+
+    // Store receives meat (GRN) -> THEN Procurement uploads supplier invoice -> Finance approves
+    const grnRes = await request(app)
+      .post('/api/purchases/grn')
+      .set(storeAuth)
+      .send({
+        poId,
+        coldRoomId: 'cr-1',
+        receivedWeightKg: 200,
+        tempAtIntakeC: 1.4,
+        qualityGrade: 'Prime A',
+        qualityPassed: true,
+        expiryDate: '2026-12-25',
+      });
+    expect(grnRes.status).toBe(201);
+
     const invUpload = await request(app)
       .post(`/api/purchases/orders/${poId}/invoices`)
       .set(procAuth)
@@ -1878,7 +2137,7 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
       });
     expect(invUpload.status).toBe(201);
     const invId = invUpload.body.invoice.id;
-    expect(invUpload.body.invoice.status).toBe(DocumentStatus.PENDING);
+    expect(invUpload.body.invoice.workflowStatus).toBe(InvoiceWorkflowStatus.PENDING_FINANCE_APPROVAL);
 
     // Store cannot approve invoice payments (403); Finance approves payment
     const storeInvTry = await request(app)
@@ -1892,16 +2151,31 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
       .set(finAuth)
       .send({ decision: 'APPROVED' });
     expect(finInvApprove.status).toBe(200);
-    expect(finInvApprove.body.invoice.status).toBe(DocumentStatus.APPROVED);
+    expect(finInvApprove.body.invoice.workflowStatus).toBe(InvoiceWorkflowStatus.APPROVED_FOR_PAYMENT);
   });
 
   it('Stage 3 Finance & Accounts workflow: pays approved invoice from CashAccount, decides Money In/Out, tracks client debt/statement/reminder, records daily sales & cash flow', async () => {
     const finAuth = authHeadersFor(Role.FINANCE);
     const opsAuth = authHeadersFor(Role.OPS);
+    const adminAuth = authHeadersFor(Role.ADMIN);
+    const storeAuth = authHeadersFor(Role.STORE);
     const cashierAuth = authHeadersFor(Role.CASHIER);
     const procAuth = authHeadersFor(Role.PROCUREMENT);
 
-    // 1. Setup approved supplier invoice via Stage 2 endpoint
+    // 1. Setup approved supplier invoice via full strict 8-step chain
+    const s3Req = await request(app)
+      .post('/api/store/requisitions')
+      .set(storeAuth)
+      .send({
+        title: 'Stage 3 ribeye 100 kg',
+        targetBranchId: 'br-1',
+        submitNow: true,
+        items: [{ productId: 'prd-ribeye', requestedKg: 100 }],
+      });
+    expect(s3Req.status).toBe(201);
+    const s3ReqId = s3Req.body.requisition.id as string;
+    await request(app).post(`/api/store/requisitions/${s3ReqId}/decision`).set(procAuth).send({ decision: 'APPROVED' });
+
     const poRes = await request(app)
       .post('/api/purchases/orders')
       .set(procAuth)
@@ -1909,16 +2183,32 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
         supplierId: 'sup-1',
         destinationBranchId: 'br-1',
         expectedDate: '2026-12-12',
+        requisitionId: s3ReqId,
         saveAsDraft: false,
         items: [{ productId: 'prd-ribeye', orderedKg: 100, unitCostPerKg: 500 }],
       });
     expect(poRes.status).toBe(201);
     const poId = poRes.body.purchaseOrder.id;
 
-    await request(app)
-      .post(`/api/purchases/orders/${poId}/decision`)
-      .set(finAuth)
-      .send({ decision: 'APPROVED' });
+    expect((await request(app).post(`/api/purchases/orders/${poId}/decision`).set(finAuth).send({ decision: 'APPROVED' })).status).toBe(200);
+    expect((await request(app).post(`/api/purchases/orders/${poId}/decision`).set(opsAuth).send({ decision: 'APPROVED' })).status).toBe(200);
+    expect((await request(app).post(`/api/purchases/orders/${poId}/decision`).set(adminAuth).send({ decision: 'APPROVED' })).status).toBe(200);
+    expect((await request(app).post(`/api/purchases/orders/${poId}/release`).set(finAuth).send({})).status).toBe(200);
+    expect((await request(app).post(`/api/purchases/orders/${poId}/send-to-supplier`).set(procAuth).send({ channel: 'WhatsApp' })).status).toBe(200);
+
+    const grnS3 = await request(app)
+      .post('/api/purchases/grn')
+      .set(storeAuth)
+      .send({
+        poId,
+        coldRoomId: 'cr-1',
+        receivedWeightKg: 100,
+        tempAtIntakeC: 1.5,
+        qualityGrade: 'Prime A',
+        qualityPassed: true,
+        expiryDate: '2026-12-22',
+      });
+    expect(grnS3.status).toBe(201);
 
     const invRes = await request(app)
       .post(`/api/purchases/orders/${poId}/invoices`)
@@ -1929,6 +2219,7 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
         invoiceDate: '2026-12-11',
         submitNow: true,
       });
+    expect(invRes.status).toBe(201);
     const invId = invRes.body.invoice.id;
 
     // Attempting payment before Finance approves invoice -> 409
@@ -1947,7 +2238,7 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
       .set(finAuth)
       .send({ decision: 'APPROVED' });
 
-    // Finance pays approved invoice from KCB Bank (500k -> 450k)
+    // Finance pays approved invoice from KCB Bank (500k -> 450k); supplier payable was 100k + 50k (GRN) - 50k (paid) = 100k
     const payInvRes = await request(app)
       .post(`/api/purchases/invoices/${invId}/pay`)
       .set(finAuth)
@@ -1958,8 +2249,9 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
       });
     expect(payInvRes.status).toBe(201);
     expect(payInvRes.body.invoice.status).toBe(DocumentStatus.COMPLETED);
+    expect(payInvRes.body.invoice.workflowStatus).toBe(InvoiceWorkflowStatus.PAID);
     expect(dbState.cashAccounts[0].balanceKes).toBe(450000);
-    expect(dbState.supplier.payableBalanceKes).toBe(50000);
+    expect(dbState.supplier.payableBalanceKes).toBe(100000);
 
     // 2. Money In / Out workflow: Cashier submits Money Out -> Finance rejects empty fails -> rejects with reason -> resubmitted -> OPS backup approves
     const cashierCashOut = await request(app)
@@ -2246,15 +2538,22 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
     expect(resubmitFixed.body.requisition.rejectionReason).toBeNull();
     expect(resubmitFixed.body.requisition.title).toBe('Need ribeye for weekend (80 kg)');
 
-    // Manager (OPS) backup approves
-    const opsApproveReq = await request(app)
+    // Only Procurement can approve Step 2 (Manager/OPS backup skip is strictly refused!)
+    const opsBlockedReq = await request(app)
       .post(`/api/store/requisitions/${reqId}/decision`)
       .set(opsAuth)
       .send({ decision: 'APPROVED' });
-    expect(opsApproveReq.status).toBe(200);
-    expect(opsApproveReq.body.requisition.status).toBe(DocumentStatus.APPROVED);
+    expect(opsBlockedReq.status).toBe(403);
 
-    // 2. Server-side approval lock: unapproved PO cannot be received by Store
+    const procApproveReq = await request(app)
+      .post(`/api/store/requisitions/${reqId}/decision`)
+      .set(procAuth)
+      .send({ decision: 'APPROVED' });
+    expect(procApproveReq.status).toBe(200);
+    expect(procApproveReq.body.requisition.workflowStatus).toBe(RequisitionWorkflowStatus.APPROVED_FOR_LPO);
+
+    // 2. Server-side approval lock: unsent/unapproved PO cannot be received by Store
+    dbState.po.workflowStatus = LpoWorkflowStatus.PENDING_FINANCE_APPROVAL;
     dbState.po.status = PurchaseOrderStatus.PENDING_FINANCE_APPROVAL;
     const blockedGrn = await request(app)
       .post('/api/purchases/grn')
@@ -2269,7 +2568,7 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
         expiryDate: '2026-12-22',
       });
     expect(blockedGrn.status).toBe(409);
-    expect(blockedGrn.body.error.code).toBe('PO_NOT_APPROVED');
+    expect(blockedGrn.body.error.code).toBe('LPO_NOT_SENT_TO_SUPPLIER');
 
     // 3. Finish My Day handover: unfinished items without reason -> 400 HANDOVER_REASON_REQUIRED
     const missingReasonHandover = await request(app)
@@ -2374,26 +2673,27 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
     const poId = poCreate.body.purchaseOrder.id as string;
     expect(poCreate.body.purchaseOrder.docStatus).toBe(DocumentStatus.PENDING);
 
-    // Finance sends LPO back for correction (returns to DRAFT)
+    // Finance sends LPO back for correction (returns to SENT_BACK_TO_PROCUREMENT)
     const poSendBack = await request(app)
       .post(`/api/purchases/orders/${poId}/decision`)
       .set(finAuth)
       .send({ decision: 'SENT_BACK', rejectionReason: 'Negotiate down to KSh 480/kg' });
     expect(poSendBack.status).toBe(200);
+    expect(poSendBack.body.purchaseOrder.workflowStatus).toBe(LpoWorkflowStatus.SENT_BACK_TO_PROCUREMENT);
     expect(poSendBack.body.purchaseOrder.docStatus).toBe(DocumentStatus.DRAFT);
     expect(
       dbState.createdNotifications.some(
-        (n) => n.targetRole === Role.PROCUREMENT && String(n.title).includes('Fix & Send Again')
+        (n) => n.targetRole === Role.PROCUREMENT && String(n.title).includes('Fix & Resend')
       )
     ).toBe(true);
 
-    // Server-enforced approval gate: cannot send draft LPO to supplier or receive GRN before Finance approves
+    // Server-enforced approval gate: cannot send draft LPO to supplier or receive GRN before full chain + Finance release
     const blockedSend = await request(app)
       .post(`/api/purchases/orders/${poId}/send-to-supplier`)
       .set(procAuth)
       .send({ channel: 'WhatsApp' });
     expect(blockedSend.status).toBe(403);
-    expect(blockedSend.body.error.code).toBe('LPO_NOT_APPROVED');
+    expect(blockedSend.body.error.code).toBe('LPO_NOT_RELEASED_TO_PROCUREMENT');
 
     const blockedGrn = await request(app)
       .post('/api/purchases/grn')
@@ -2408,23 +2708,43 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
         expiryDate: '2026-12-25',
       });
     expect(blockedGrn.status).toBe(409);
-    expect(blockedGrn.body.error.code).toBe('PO_NOT_APPROVED');
+    expect(blockedGrn.body.error.code).toBe('LPO_NOT_SENT_TO_SUPPLIER');
 
-    // Procurement resubmits LPO -> Finance approves -> Procurement sends to supplier
+    // Procurement resubmits LPO -> Finance (Step 4) -> Manager (Step 5) -> Director (Step 6) -> Finance Release (Step 7) -> Send to Supplier (Step 8a)
     const poResubmit = await request(app)
       .patch(`/api/purchases/orders/${poId}/submit`)
       .set(procAuth)
       .send({});
     expect(poResubmit.status).toBe(200);
-    expect(poResubmit.body.purchaseOrder.docStatus).toBe(DocumentStatus.PENDING);
+    expect(poResubmit.body.purchaseOrder.workflowStatus).toBe(LpoWorkflowStatus.PENDING_FINANCE_APPROVAL);
 
-    const poApprove = await request(app)
+    const poFinApprove = await request(app)
       .post(`/api/purchases/orders/${poId}/decision`)
       .set(finAuth)
       .send({ decision: 'APPROVED' });
-    expect(poApprove.status).toBe(200);
-    expect(poApprove.body.purchaseOrder.docStatus).toBe(DocumentStatus.APPROVED);
-    expect(poApprove.body.purchaseOrder.status).toBe(PurchaseOrderStatus.APPROVED);
+    expect(poFinApprove.status).toBe(200);
+    expect(poFinApprove.body.purchaseOrder.workflowStatus).toBe(LpoWorkflowStatus.PENDING_MANAGER_APPROVAL);
+
+    const poMgrApprove = await request(app)
+      .post(`/api/purchases/orders/${poId}/decision`)
+      .set(opsAuth)
+      .send({ decision: 'APPROVED' });
+    expect(poMgrApprove.status).toBe(200);
+    expect(poMgrApprove.body.purchaseOrder.workflowStatus).toBe(LpoWorkflowStatus.PENDING_DIRECTOR_APPROVAL);
+
+    const poDirApprove = await request(app)
+      .post(`/api/purchases/orders/${poId}/decision`)
+      .set(adminAuth)
+      .send({ decision: 'APPROVED' });
+    expect(poDirApprove.status).toBe(200);
+    expect(poDirApprove.body.purchaseOrder.workflowStatus).toBe(LpoWorkflowStatus.PENDING_FINANCE_RELEASE);
+
+    const poFinRelease = await request(app)
+      .post(`/api/purchases/orders/${poId}/release`)
+      .set(finAuth)
+      .send({});
+    expect(poFinRelease.status).toBe(200);
+    expect(poFinRelease.body.purchaseOrder.workflowStatus).toBe(LpoWorkflowStatus.READY_TO_SEND_SUPPLIER);
 
     const sendToSup = await request(app)
       .post(`/api/purchases/orders/${poId}/send-to-supplier`)
@@ -2432,9 +2752,10 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
       .send({ channel: 'WhatsApp' });
     expect(sendToSup.status).toBe(200);
     expect(sendToSup.body.purchaseOrder.supplierDispatchChannel).toBe('WhatsApp');
+    expect(sendToSup.body.purchaseOrder.workflowStatus).toBe(LpoWorkflowStatus.SENT_TO_SUPPLIER);
 
     // ------------------------------------------------------------------
-    // STAGE 3: Store receives meat (GRN) + Procurement uploads Supplier Bill -> Finance sends back -> Procurement fixes -> CEO backup approves -> Finance pays
+    // STAGE 3: Store receives meat (GRN) + Procurement uploads Supplier Bill -> Finance sends back -> Procurement fixes -> Finance approves & pays
     // ------------------------------------------------------------------
     const grnRes = await request(app)
       .post('/api/purchases/grn')
@@ -2470,23 +2791,29 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
       .set(finAuth)
       .send({ decision: 'SENT_BACK', rejectionReason: 'Match invoice ref to paper copy SUP-INV-9901A' });
     expect(invSendBack.status).toBe(200);
-    expect(invSendBack.body.invoice.status).toBe(DocumentStatus.DRAFT);
+    expect(invSendBack.body.invoice.workflowStatus).toBe(InvoiceWorkflowStatus.SENT_BACK_TO_PROCUREMENT);
 
     const invFixResubmit = await request(app)
       .patch(`/api/purchases/invoices/${invId}/submit`)
       .set(procAuth)
       .send({ supplierInvoiceRef: 'SUP-INV-9901A', notes: 'Matched paper bill' });
     expect(invFixResubmit.status).toBe(200);
-    expect(invFixResubmit.body.invoice.status).toBe(DocumentStatus.PENDING);
+    expect(invFixResubmit.body.invoice.workflowStatus).toBe(InvoiceWorkflowStatus.PENDING_FINANCE_APPROVAL);
     expect(invFixResubmit.body.invoice.supplierInvoiceRef).toBe('SUP-INV-9901A');
 
-    // CEO backup-approves the supplier bill, then Finance pays it
-    const invApprove = await request(app)
+    // Only Finance can approve supplier bill (Director/Manager cannot skip Finance!)
+    const adminInvBlocked = await request(app)
       .post(`/api/purchases/invoices/${invId}/decision`)
       .set(adminAuth)
       .send({ decision: 'APPROVED' });
+    expect(adminInvBlocked.status).toBe(403);
+
+    const invApprove = await request(app)
+      .post(`/api/purchases/invoices/${invId}/decision`)
+      .set(finAuth)
+      .send({ decision: 'APPROVED' });
     expect(invApprove.status).toBe(200);
-    expect(invApprove.body.invoice.status).toBe(DocumentStatus.APPROVED);
+    expect(invApprove.body.invoice.workflowStatus).toBe(InvoiceWorkflowStatus.APPROVED_FOR_PAYMENT);
 
     const invPay = await request(app)
       .post(`/api/purchases/invoices/${invId}/pay`)
@@ -2782,6 +3109,225 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
       .set(storeAuth);
     expect(storeOwnRead.status).toBe(200);
     expect(dbState.createdNotifications.find((n) => n.id === 'notif-store-1')?.isRead).toBe(true);
+  });
+
+  it('Strict 8-Step Purchasing Workflow: refuses every wrong-role, out-of-order, Manager Send-Back stamp wipe, duplicate LPO, and verifies complete audit trail + notifications', async () => {
+    const storeAuth = authHeadersFor(Role.STORE);
+    const procAuth = authHeadersFor(Role.PROCUREMENT);
+    const finAuth = authHeadersFor(Role.FINANCE);
+    const opsAuth = authHeadersFor(Role.OPS);
+    const adminAuth = authHeadersFor(Role.ADMIN);
+
+    // Wrong roles blocked from Step 1 (creating Store Request)
+    for (const badAuth of [procAuth, finAuth, opsAuth, adminAuth]) {
+      const res = await request(app)
+        .post('/api/store/requisitions')
+        .set(badAuth)
+        .send({ title: 'Unauthorized req', targetBranchId: 'br-1', items: [{ productId: 'prd-ribeye', requestedKg: 50 }] });
+      expect(res.status).toBe(403);
+    }
+
+    // Step 1: Store creates Store Request
+    const reqRes = await request(app)
+      .post('/api/store/requisitions')
+      .set(storeAuth)
+      .send({ title: 'Strict test ribeye 120 kg', targetBranchId: 'br-1', submitNow: true, items: [{ productId: 'prd-ribeye', requestedKg: 120 }] });
+    expect(reqRes.status).toBe(201);
+    const reqId = reqRes.body.requisition.id as string;
+
+    // Cannot create LPO while Store Request is still PENDING_PROCUREMENT (409 REQUISITION_NOT_APPROVED)
+    const prematureLpo = await request(app)
+      .post('/api/purchases/orders')
+      .set(procAuth)
+      .send({
+        supplierId: 'sup-1',
+        destinationBranchId: 'br-1',
+        expectedDate: '2026-12-20',
+        requisitionId: reqId,
+        items: [{ productId: 'prd-ribeye', orderedKg: 120, unitCostPerKg: 500 }],
+      });
+    expect(prematureLpo.status).toBe(409);
+    expect(prematureLpo.body.error.code).toBe('REQUISITION_NOT_APPROVED');
+
+    // Wrong roles blocked from Step 2 (approving Store Request)
+    for (const badAuth of [storeAuth, finAuth, opsAuth, adminAuth]) {
+      const res = await request(app)
+        .post(`/api/store/requisitions/${reqId}/decision`)
+        .set(badAuth)
+        .send({ decision: 'APPROVED' });
+      expect(res.status).toBe(403);
+    }
+
+    // Step 2: Procurement approves Store Request
+    const step2 = await request(app)
+      .post(`/api/store/requisitions/${reqId}/decision`)
+      .set(procAuth)
+      .send({ decision: 'APPROVED', comment: 'Verified stock level' });
+    expect(step2.status).toBe(200);
+    expect(step2.body.requisition.workflowStatus).toBe(RequisitionWorkflowStatus.APPROVED_FOR_LPO);
+
+    // Wrong roles blocked from Step 3 (creating LPO)
+    for (const badAuth of [storeAuth, finAuth, opsAuth, adminAuth]) {
+      const res = await request(app)
+        .post('/api/purchases/orders')
+        .set(badAuth)
+        .send({
+          supplierId: 'sup-1',
+          destinationBranchId: 'br-1',
+          expectedDate: '2026-12-20',
+          requisitionId: reqId,
+          items: [{ productId: 'prd-ribeye', orderedKg: 120, unitCostPerKg: 500 }],
+        });
+      expect(res.status).toBe(403);
+    }
+
+    // Step 3: Procurement creates LPO -> PENDING_FINANCE_APPROVAL
+    const step3 = await request(app)
+      .post('/api/purchases/orders')
+      .set(procAuth)
+      .send({
+        supplierId: 'sup-1',
+        destinationBranchId: 'br-1',
+        expectedDate: '2026-12-20',
+        requisitionId: reqId,
+        items: [{ productId: 'prd-ribeye', orderedKg: 120, unitCostPerKg: 500 }], // 60,000
+      });
+    expect(step3.status).toBe(201);
+    const poId = step3.body.purchaseOrder.id as string;
+    expect(step3.body.purchaseOrder.workflowStatus).toBe(LpoWorkflowStatus.PENDING_FINANCE_APPROVAL);
+
+    // Duplicate LPO on the same Store Request is refused (409)
+    const dupLpo = await request(app)
+      .post('/api/purchases/orders')
+      .set(procAuth)
+      .send({
+        supplierId: 'sup-1',
+        destinationBranchId: 'br-1',
+        expectedDate: '2026-12-20',
+        requisitionId: reqId,
+        items: [{ productId: 'prd-ribeye', orderedKg: 120, unitCostPerKg: 500 }],
+      });
+    expect(dupLpo.status).toBe(409);
+
+    // Step 4: Director & Manager CANNOT approve before Finance
+    expect((await request(app).post(`/api/purchases/orders/${poId}/decision`).set(opsAuth).send({ decision: 'APPROVED' })).status).toBe(403);
+    expect((await request(app).post(`/api/purchases/orders/${poId}/decision`).set(adminAuth).send({ decision: 'APPROVED' })).status).toBe(403);
+    expect((await request(app).post(`/api/purchases/orders/${poId}/release`).set(finAuth).send({})).status).toBe(409);
+
+    // Finance approves Step 4 -> records Finance stamp + available cash snapshot
+    const step4 = await request(app)
+      .post(`/api/purchases/orders/${poId}/decision`)
+      .set(finAuth)
+      .send({ decision: 'APPROVED', comment: 'KCB balance covers 60k' });
+    expect(step4.status).toBe(200);
+    expect(step4.body.purchaseOrder.workflowStatus).toBe(LpoWorkflowStatus.PENDING_MANAGER_APPROVAL);
+    expect(step4.body.purchaseOrder.financeApprovedByName).toBe('FINANCE User');
+    expect(step4.body.purchaseOrder.financeAvailableCashKes).toBe(600000);
+
+    // Step 5: Finance & Director CANNOT approve Manager's turn
+    expect((await request(app).post(`/api/purchases/orders/${poId}/decision`).set(finAuth).send({ decision: 'APPROVED' })).status).toBe(403);
+    expect((await request(app).post(`/api/purchases/orders/${poId}/decision`).set(adminAuth).send({ decision: 'APPROVED' })).status).toBe(403);
+
+    // Manager sends back -> wipes Finance stamp & returns to SENT_BACK_TO_PROCUREMENT!
+    const mgrSendBack = await request(app)
+      .post(`/api/purchases/orders/${poId}/decision`)
+      .set(opsAuth)
+      .send({ decision: 'SENT_BACK', rejectionReason: 'Split delivery to 100 kg' });
+    expect(mgrSendBack.status).toBe(200);
+    expect(mgrSendBack.body.purchaseOrder.workflowStatus).toBe(LpoWorkflowStatus.SENT_BACK_TO_PROCUREMENT);
+    expect(mgrSendBack.body.purchaseOrder.financeApprovedAt).toBeNull();
+    expect(mgrSendBack.body.purchaseOrder.financeApprovedByName).toBeNull();
+
+    // Procurement fixes & resubmits -> MUST restart at Step 4 (Finance), NOT Step 5 (Manager)!
+    const resubmitAfterMgr = await request(app)
+      .patch(`/api/purchases/orders/${poId}/submit`)
+      .set(procAuth)
+      .send({ items: [{ productId: 'prd-ribeye', orderedKg: 100, unitCostPerKg: 500 }] });
+    expect(resubmitAfterMgr.status).toBe(200);
+    expect(resubmitAfterMgr.body.purchaseOrder.workflowStatus).toBe(LpoWorkflowStatus.PENDING_FINANCE_APPROVAL);
+    expect((await request(app).post(`/api/purchases/orders/${poId}/decision`).set(opsAuth).send({ decision: 'APPROVED' })).status).toBe(403);
+
+    // Now run full clean chain: Finance (4) -> Manager (5) -> Director (6) -> Finance Release (7)
+    expect((await request(app).post(`/api/purchases/orders/${poId}/decision`).set(finAuth).send({ decision: 'APPROVED', comment: 'Re-checked 50k' })).status).toBe(200);
+    const step5 = await request(app).post(`/api/purchases/orders/${poId}/decision`).set(opsAuth).send({ decision: 'APPROVED', comment: '100 kg approved' });
+    expect(step5.status).toBe(200);
+    expect(step5.body.purchaseOrder.workflowStatus).toBe(LpoWorkflowStatus.PENDING_DIRECTOR_APPROVAL);
+
+    // Step 6: Finance & Manager CANNOT approve Director's turn
+    expect((await request(app).post(`/api/purchases/orders/${poId}/decision`).set(finAuth).send({ decision: 'APPROVED' })).status).toBe(403);
+    expect((await request(app).post(`/api/purchases/orders/${poId}/decision`).set(opsAuth).send({ decision: 'APPROVED' })).status).toBe(403);
+
+    const step6 = await request(app).post(`/api/purchases/orders/${poId}/decision`).set(adminAuth).send({ decision: 'APPROVED', comment: 'Director signed' });
+    expect(step6.status).toBe(200);
+    expect(step6.body.purchaseOrder.workflowStatus).toBe(LpoWorkflowStatus.PENDING_FINANCE_RELEASE);
+
+    // Step 7: Only Finance can release back to Procurement (Manager/Director/Procurement blocked -> 403)
+    for (const badAuth of [opsAuth, adminAuth, procAuth, storeAuth]) {
+      expect((await request(app).post(`/api/purchases/orders/${poId}/release`).set(badAuth).send({})).status).toBe(403);
+    }
+    const step7 = await request(app).post(`/api/purchases/orders/${poId}/release`).set(finAuth).send({ comment: 'Ready to print & send' });
+    expect(step7.status).toBe(200);
+    expect(step7.body.purchaseOrder.workflowStatus).toBe(LpoWorkflowStatus.READY_TO_SEND_SUPPLIER);
+
+    // Step 8a: Print & Send (only Procurement can send!)
+    expect((await request(app).post(`/api/purchases/orders/${poId}/send-to-supplier`).set(finAuth).send({ channel: 'Email' })).status).toBe(403);
+    const printRes = await request(app).get(`/api/purchases/orders/${poId}/printable`).set(procAuth);
+    expect(printRes.status).toBe(200);
+    const step8a = await request(app).post(`/api/purchases/orders/${poId}/send-to-supplier`).set(procAuth).send({ channel: 'Email' });
+    expect(step8a.status).toBe(200);
+    expect(step8a.body.purchaseOrder.workflowStatus).toBe(LpoWorkflowStatus.SENT_TO_SUPPLIER);
+
+    // Step 8b: Store GRN (Manager/Procurement blocked -> 403)
+    expect((await request(app).post('/api/purchases/grn').set(opsAuth).send({ poId, coldRoomId: 'cr-1', receivedWeightKg: 100, tempAtIntakeC: 1.5, qualityGrade: 'Prime A', qualityPassed: true, expiryDate: '2026-12-28' })).status).toBe(403);
+    const step8b = await request(app).post('/api/purchases/grn').set(storeAuth).send({
+      poId,
+      coldRoomId: 'cr-1',
+      receivedWeightKg: 100,
+      tempAtIntakeC: 1.5,
+      qualityGrade: 'Prime A',
+      qualityPassed: true,
+      expiryDate: '2026-12-28',
+    });
+    expect(step8b.status).toBe(201);
+
+    // Step 8c -> 8d -> 8e: Procurement uploads invoice -> Finance approves -> Finance pays -> LPO becomes CLOSED_PAID
+    const step8c = await request(app).post(`/api/purchases/orders/${poId}/invoices`).set(procAuth).send({
+      supplierInvoiceRef: 'STRICT-INV-01',
+      amountKes: 50000,
+      invoiceDate: '2026-12-20',
+      submitNow: true,
+    });
+    expect(step8c.status).toBe(201);
+    const invId = step8c.body.invoice.id as string;
+
+    const step8d = await request(app).post(`/api/purchases/invoices/${invId}/decision`).set(finAuth).send({ decision: 'APPROVED', comment: 'Matched GRN' });
+    expect(step8d.status).toBe(200);
+
+    const step8e = await request(app).post(`/api/purchases/invoices/${invId}/pay`).set(finAuth).send({
+      cashAccountId: 'acc-1',
+      paymentMethod: 'BANK',
+      paymentReference: 'KCB-STRICT-001',
+    });
+    expect(step8e.status).toBe(201);
+    expect(step8e.body.invoice.workflowStatus).toBe(InvoiceWorkflowStatus.PAID);
+
+    const closedPo = dbState.createdPos.find((p) => p.id === poId);
+    expect(closedPo?.workflowStatus).toBe(LpoWorkflowStatus.CLOSED_PAID);
+
+    // Verify complete audit trail recorded every transition
+    const auditActions = (dbState.auditEntries as Array<{ action?: string }>).map((a) => a.action);
+    expect(auditActions).toContain('PO_SUBMITTED_TO_FINANCE');
+    expect(auditActions).toContain('PO_FINANCE_APPROVED');
+    expect(auditActions).toContain('PO_SENT_BACK');
+    expect(auditActions).toContain('PO_MANAGER_APPROVED');
+    expect(auditActions).toContain('PO_DIRECTOR_APPROVED');
+    expect(auditActions).toContain('PO_RELEASED_TO_PROCUREMENT');
+    expect(auditActions).toContain('LPO_PRINTED');
+    expect(auditActions).toContain('LPO_SENT_TO_SUPPLIER');
+    expect(auditActions).toContain('GRN_RECEIVED_STOCKED');
+    expect(auditActions).toContain('SUPPLIER_INVOICE_SUBMITTED');
+    expect(auditActions).toContain('SUPPLIER_INVOICE_APPROVED');
+    expect(auditActions).toContain('SUPPLIER_INVOICE_PAID');
   });
 });
 
