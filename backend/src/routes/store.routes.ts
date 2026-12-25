@@ -1,6 +1,7 @@
 import {
   DocumentStatus,
   LedgerEntryType,
+  NotificationCategory,
   OrderStatus,
   ProductionRequestStatus,
   ProductionReturnReason,
@@ -14,7 +15,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { writeAuditLog } from '../lib/audit.js';
 import { assertPeriodOpen } from '../lib/financialPeriods.js';
-import { createRoleNotification } from '../lib/notifications.js';
+import { createRoleNotification, fetchNotificationsForActor } from '../lib/notifications.js';
 import { prisma } from '../lib/prisma.js';
 import {
   REQ_STATUS_PLAIN_LABELS,
@@ -214,11 +215,11 @@ storeRouter.get(
           orderBy: { createdAt: 'desc' },
           take: 100,
         }),
-        prisma.roleNotification.findMany({
-          where: actor.role === Role.ADMIN ? undefined : { targetRole: actor.role },
-          orderBy: { createdAt: 'desc' },
-          take: 50,
-        }),
+        fetchNotificationsForActor(
+          prisma,
+          { id: actor.sub, role: actor.role, name: actor.name, branchId: actor.branchId },
+          { take: 60 }
+        ).then((r) => r.notifications),
       ]);
 
       res.json({
@@ -2114,14 +2115,42 @@ storeRouter.post('/notifications/:id/read', async (req, res, next) => {
     const id = String(req.params.id);
     const actor = req.user!;
     const existing = await prisma.roleNotification.findUniqueOrThrow({ where: { id } });
+    const hasPerUserRead = typeof prisma.notificationRead?.upsert === 'function';
+
     if (existing.targetRole !== actor.role) {
       if (actor.role === Role.ADMIN) {
+        if (hasPerUserRead) {
+          const readRow = await prisma.notificationRead.upsert({
+            where: { notificationId_userId: { notificationId: id, userId: actor.sub } },
+            update: { readAt: new Date() },
+            create: { notificationId: id, userId: actor.sub },
+          });
+          res.json({
+            notification: { ...existing, isRead: true, readAt: readRow.readAt },
+            perUser: true,
+          });
+          return;
+        }
         // Preserve the recipient role's unread flag in PostgreSQL; CEO marks seen locally.
         res.json({ notification: existing, localOnly: true });
         return;
       }
       throw new AppError(403, 'FORBIDDEN', 'Cannot mark another role’s notification as read.');
     }
+
+    if (hasPerUserRead) {
+      const readRow = await prisma.notificationRead.upsert({
+        where: { notificationId_userId: { notificationId: id, userId: actor.sub } },
+        update: { readAt: new Date() },
+        create: { notificationId: id, userId: actor.sub },
+      });
+      res.json({
+        notification: { ...existing, isRead: true, readAt: readRow.readAt },
+        perUser: true,
+      });
+      return;
+    }
+
     const updated = await prisma.roleNotification.update({
       where: { id },
       data: { isRead: true, readAt: new Date() },
@@ -2135,6 +2164,37 @@ storeRouter.post('/notifications/:id/read', async (req, res, next) => {
 storeRouter.post('/notifications/read-all', async (req, res, next) => {
   try {
     const actor = req.user!;
+    const rawCat = (req.body as { category?: string } | undefined)?.category;
+    const categoryFilter =
+      rawCat && Object.values(NotificationCategory).includes(rawCat as NotificationCategory)
+        ? (rawCat as NotificationCategory)
+        : undefined;
+
+    const hasPerUserRead = typeof prisma.notificationRead?.createMany === 'function';
+    if (hasPerUserRead) {
+      const feed = await fetchNotificationsForActor(
+        prisma,
+        { id: actor.sub, role: actor.role, name: actor.name, branchId: actor.branchId },
+        { take: 150, category: categoryFilter, unreadOnly: true }
+      );
+      const ids = feed.notifications
+        .map((n) => String((n as { id?: string }).id ?? ''))
+        .filter(Boolean);
+      if (ids.length > 0) {
+        const now = new Date();
+        await prisma.notificationRead.createMany({
+          data: ids.map((notificationId) => ({
+            notificationId,
+            userId: actor.sub,
+            readAt: now,
+          })),
+          skipDuplicates: true,
+        });
+      }
+      res.json({ ok: true, markedCount: ids.length, perUser: true });
+      return;
+    }
+
     // Always scope DB updates to the actor's own role so Admin/CEO never wipes other roles' unread alerts.
     await prisma.roleNotification.updateMany({
       where: { targetRole: actor.role, isRead: false },

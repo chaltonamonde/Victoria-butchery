@@ -36,6 +36,8 @@ import type {
   ProductionStockRequest,
   PurchaseOrder,
   PurchaseOrderStatus,
+  NotificationCategory,
+  NotificationSeverity,
   RequisitionWorkflowStatus,
   RoleId,
   RoleNotification,
@@ -146,6 +148,8 @@ export interface AuthSessionResponse {
 export interface NotificationFeedResponse {
   notifications: RoleNotification[];
   unreadCount: number;
+  unreadByCategory: Record<string, number>;
+  hasPerUserTracking: boolean;
   serverTime: string;
 }
 
@@ -154,6 +158,11 @@ function mapServerNotification(n: any): RoleNotification {
   return {
     id: n.id,
     targetRole: mapServerRole(n.targetRole),
+    severity: (n.severity as NotificationSeverity | undefined) ?? undefined,
+    category: (n.category as NotificationCategory | undefined) ?? undefined,
+    actionLabel: n.actionLabel ?? null,
+    actorName: n.actorName ?? null,
+    branchId: n.branchId ?? null,
     title: n.title,
     message: n.message,
     module: n.module as ModuleId,
@@ -1418,24 +1427,49 @@ export const victoriaApi = {
       method: 'POST',
       body: JSON.stringify({ rejectionReason }),
     }),
-  fetchNotificationFeed: async (): Promise<NotificationFeedResponse> => {
+  fetchNotificationFeed: async (params?: {
+    category?: NotificationCategory;
+    severity?: NotificationSeverity;
+    unreadOnly?: boolean;
+    search?: string;
+    limit?: number;
+  }): Promise<NotificationFeedResponse> => {
+    const qs = new URLSearchParams();
+    if (params?.category) qs.set('category', params.category);
+    if (params?.severity) qs.set('severity', params.severity);
+    if (params?.unreadOnly) qs.set('unreadOnly', '1');
+    if (params?.search?.trim()) qs.set('search', params.search.trim());
+    if (params?.limit) qs.set('limit', String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const raw = await apiRequest<{ notifications: any[]; unreadCount: number; serverTime: string }>(
-      '/notifications/feed'
-    );
+    const raw = await apiRequest<{
+      notifications: any[];
+      unreadCount: number;
+      unreadByCategory?: Record<string, number>;
+      hasPerUserTracking?: boolean;
+      serverTime: string;
+    }>(`/notifications/feed${suffix}`);
     return {
       notifications: (raw.notifications ?? []).map(mapServerNotification),
       unreadCount: Number(raw.unreadCount ?? 0),
+      unreadByCategory: raw.unreadByCategory ?? {},
+      hasPerUserTracking: Boolean(raw.hasPerUserTracking),
       serverTime: raw.serverTime,
     };
   },
   markNotificationRead: (notificationId: string) =>
-    apiRequest<{ notification?: unknown; localOnly?: boolean }>(
+    apiRequest<{ notification?: unknown; localOnly?: boolean; perUser?: boolean }>(
       `/store/notifications/${notificationId}/read`,
       { method: 'POST' }
     ),
-  markAllNotificationsRead: () =>
-    apiRequest('/store/notifications/read-all', { method: 'POST' }),
+  markAllNotificationsRead: (category?: NotificationCategory) =>
+    apiRequest<{ ok: boolean; markedCount?: number; perUser?: boolean }>(
+      '/store/notifications/read-all',
+      {
+        method: 'POST',
+        ...(category ? { body: JSON.stringify({ category }) } : {}),
+      }
+    ),
   paySupplierInvoice: (
     invoiceId: string,
     body: {

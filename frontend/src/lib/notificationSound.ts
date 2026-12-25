@@ -1,8 +1,12 @@
+import type { NotificationSeverity } from '../types/domain';
+
 /**
- * Soft, pleasant synthesized notification chime powered by Web Audio API.
- * - Complies with browser autoplay rules by unlocking audio after the first user interaction.
+ * Multi-tone synthesized notification audio powered by Web Audio API.
+ * - Distinct pleasant tones per severity: INFO (soft pop), SUCCESS (warm triad),
+ *   ACTION_REQUIRED (two-note chime), WARNING/CRITICAL (crisp double-pulse alert).
+ * - Complies with browser autoplay rules by unlocking audio after first user gesture.
  * - Persists mute/unmute preference per user in localStorage.
- * - Never plays on page load unless explicitly triggered by a live arrival or user sound-on toggle.
+ * - Never plays on page load unless explicitly triggered by a live arrival or user toggle.
  */
 
 const SOUND_MUTE_STORAGE_PREFIX = 'vb_notif_sound_muted:';
@@ -106,11 +110,58 @@ export function setNotificationSoundMuted(userKey: string, muted: boolean): void
   }
 }
 
+interface ToneNote {
+  freq: number;
+  offset: number;
+  duration: number;
+  peakGain: number;
+  wave?: OscillatorType;
+}
+
+function getNotesForSeverity(severity: NotificationSeverity): ToneNote[] {
+  switch (severity) {
+    case 'CRITICAL':
+      // Crisp, clear urgent alert pulse (distinct from routine chimes, never harsh)
+      return [
+        { freq: 783.99, offset: 0, duration: 0.14, peakGain: 0.085, wave: 'triangle' },
+        { freq: 1046.5, offset: 0.12, duration: 0.16, peakGain: 0.095, wave: 'triangle' },
+        { freq: 783.99, offset: 0.28, duration: 0.14, peakGain: 0.085, wave: 'triangle' },
+        { freq: 1046.5, offset: 0.40, duration: 0.24, peakGain: 0.095, wave: 'sine' },
+      ];
+    case 'WARNING':
+      // Gentle two-note descending attention chime
+      return [
+        { freq: 987.77, offset: 0, duration: 0.18, peakGain: 0.068, wave: 'sine' },
+        { freq: 783.99, offset: 0.14, duration: 0.26, peakGain: 0.072, wave: 'sine' },
+      ];
+    case 'SUCCESS':
+      // Soft ascending confirmation triad
+      return [
+        { freq: 880, offset: 0, duration: 0.14, peakGain: 0.048, wave: 'sine' },
+        { freq: 1108.73, offset: 0.09, duration: 0.16, peakGain: 0.052, wave: 'sine' },
+        { freq: 1318.51, offset: 0.18, duration: 0.24, peakGain: 0.058, wave: 'sine' },
+      ];
+    case 'INFO':
+      // Subtle single soft marimba pop
+      return [{ freq: 783.99, offset: 0, duration: 0.17, peakGain: 0.045, wave: 'sine' }];
+    case 'ACTION_REQUIRED':
+    default:
+      // Warm two-note acoustic chime: A5 -> E6
+      return [
+        { freq: 880, offset: 0, duration: 0.22, peakGain: 0.058, wave: 'sine' },
+        { freq: 1318.51, offset: 0.11, duration: 0.30, peakGain: 0.072, wave: 'sine' },
+      ];
+  }
+}
+
 /**
- * Plays a gentle two-note warm acoustic chime (~360ms, soft gain).
+ * Plays a severity-aware pleasant synthesized tone.
  * Safe no-op if audio has not been unlocked by a user gesture yet (unless fromUserGesture=true).
  */
-export function playGentleNotificationChime(fromUserGesture = false): boolean {
+export function playNotificationTone(
+  severity: NotificationSeverity = 'ACTION_REQUIRED',
+  fromUserGesture = false
+): boolean {
   try {
     if (fromUserGesture) {
       unlockNotificationAudio();
@@ -124,42 +175,38 @@ export function playGentleNotificationChime(fromUserGesture = false): boolean {
 
     const triggerTone = () => {
       const now = ctx.currentTime + 0.01;
-
-      // Soft warm two-tone chime: A5 (880 Hz) -> E6 (1318.5 Hz)
-      const notes = [
-        { freq: 880, start: now, duration: 0.22, peakGain: 0.055 },
-        { freq: 1318.51, start: now + 0.11, duration: 0.30, peakGain: 0.068 },
-      ];
+      const notes = getNotesForSeverity(severity);
 
       for (const note of notes) {
+        const start = now + note.offset;
         const osc = ctx.createOscillator();
         const overtone = ctx.createOscillator();
         const gain = ctx.createGain();
         const overtoneGain = ctx.createGain();
 
-        osc.type = 'sine';
-        osc.frequency.setValueAtTime(note.freq, note.start);
+        osc.type = note.wave ?? 'sine';
+        osc.frequency.setValueAtTime(note.freq, start);
 
         overtone.type = 'triangle';
-        overtone.frequency.setValueAtTime(note.freq * 2, note.start);
+        overtone.frequency.setValueAtTime(note.freq * 2, start);
 
-        gain.gain.setValueAtTime(0.0001, note.start);
-        gain.gain.linearRampToValueAtTime(note.peakGain, note.start + 0.018);
-        gain.gain.exponentialRampToValueAtTime(0.0001, note.start + note.duration);
+        gain.gain.setValueAtTime(0.0001, start);
+        gain.gain.linearRampToValueAtTime(note.peakGain, start + 0.016);
+        gain.gain.exponentialRampToValueAtTime(0.0001, start + note.duration);
 
-        overtoneGain.gain.setValueAtTime(0.0001, note.start);
-        overtoneGain.gain.linearRampToValueAtTime(note.peakGain * 0.16, note.start + 0.015);
-        overtoneGain.gain.exponentialRampToValueAtTime(0.0001, note.start + note.duration * 0.6);
+        overtoneGain.gain.setValueAtTime(0.0001, start);
+        overtoneGain.gain.linearRampToValueAtTime(note.peakGain * 0.16, start + 0.014);
+        overtoneGain.gain.exponentialRampToValueAtTime(0.0001, start + note.duration * 0.6);
 
         osc.connect(gain);
         overtone.connect(overtoneGain);
         overtoneGain.connect(gain);
         gain.connect(ctx.destination);
 
-        osc.start(note.start);
-        overtone.start(note.start);
-        osc.stop(note.start + note.duration + 0.02);
-        overtone.stop(note.start + note.duration + 0.02);
+        osc.start(start);
+        overtone.start(start);
+        osc.stop(start + note.duration + 0.02);
+        overtone.stop(start + note.duration + 0.02);
       }
     };
 
@@ -188,3 +235,6 @@ export function playGentleNotificationChime(fromUserGesture = false): boolean {
   }
 }
 
+export function playGentleNotificationChime(fromUserGesture = false): boolean {
+  return playNotificationTone('ACTION_REQUIRED', fromUserGesture);
+}

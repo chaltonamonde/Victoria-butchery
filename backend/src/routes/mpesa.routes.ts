@@ -1,8 +1,16 @@
-import { LedgerEntryType, PaymentMode, Prisma, Role } from '@prisma/client';
+import {
+  LedgerEntryType,
+  NotificationCategory,
+  NotificationSeverity,
+  PaymentMode,
+  Prisma,
+  Role,
+} from '@prisma/client';
 import { Router } from 'express';
 import { z } from 'zod';
 import { env } from '../config/env.js';
 import { writeAuditLog } from '../lib/audit.js';
+import { createRoleNotification, createRoleNotifications } from '../lib/notifications.js';
 import {
   initiateDarajaStkPush,
   normalizeKenyanPhone,
@@ -489,6 +497,30 @@ mpesaRouter.post('/mpesa/c2b-confirmation', async (req, res, next) => {
             rawPayload: req.body as object,
           },
         });
+        await createRoleNotifications(tx, [
+          {
+            targetRole: Role.CASHIER,
+            severity: NotificationSeverity.SUCCESS,
+            category: NotificationCategory.MPESA,
+            actionLabel: 'View M-Pesa',
+            title: `M-Pesa Paybill Received & Matched (${parsed.transId})`,
+            message: `${exactCustomer.name} paid KSh ${parsed.transAmount.toLocaleString()} via Paybill (${parsed.payerName}). Auto-matched.`,
+            module: 'payments',
+            referenceType: 'mpesa',
+            referenceId: saved.id,
+          },
+          {
+            targetRole: Role.FINANCE,
+            severity: NotificationSeverity.SUCCESS,
+            category: NotificationCategory.MPESA,
+            actionLabel: 'View M-Pesa',
+            title: `M-Pesa Paybill Auto-Matched: ${exactCustomer.name}`,
+            message: `KSh ${parsed.transAmount.toLocaleString()} (${parsed.transId}) credited to ${exactCustomer.name}.`,
+            module: 'payments',
+            referenceType: 'mpesa',
+            referenceId: saved.id,
+          },
+        ]);
         return { status: 'MATCHED' as const, transaction: saved, payment };
       }
 
@@ -499,6 +531,30 @@ mpesaRouter.post('/mpesa/c2b-confirmation', async (req, res, next) => {
           rawPayload: req.body as object,
         },
       });
+      await createRoleNotifications(tx, [
+        {
+          targetRole: Role.CASHIER,
+          severity: NotificationSeverity.ACTION_REQUIRED,
+          category: NotificationCategory.MPESA,
+          actionLabel: 'Match Paybill',
+          title: `New Unmatched M-Pesa Paybill: KSh ${parsed.transAmount.toLocaleString()}`,
+          message: `From ${parsed.payerName} (Ref: "${parsed.billRefNumber}", ${parsed.transId}). Match to a customer now.`,
+          module: 'payments',
+          referenceType: 'mpesa',
+          referenceId: queued.id,
+        },
+        {
+          targetRole: Role.FINANCE,
+          severity: NotificationSeverity.ACTION_REQUIRED,
+          category: NotificationCategory.MPESA,
+          actionLabel: 'Match Paybill',
+          title: `Unmatched M-Pesa Slip (${parsed.transId})`,
+          message: `KSh ${parsed.transAmount.toLocaleString()} from ${parsed.payerName} waiting in M-Pesa Paybill inbox.`,
+          module: 'payments',
+          referenceType: 'mpesa',
+          referenceId: queued.id,
+        },
+      ]);
       return { status: 'UNMATCHED' as const, transaction: queued };
     });
 
@@ -584,6 +640,20 @@ mpesaRouter.post(
             matchedByName: actor.name,
             matchedAt: new Date(),
           },
+        });
+
+        await createRoleNotification(tx, {
+          targetRole: Role.FINANCE,
+          severity: NotificationSeverity.SUCCESS,
+          category: NotificationCategory.MPESA,
+          actorId: actor.sub,
+          actorName: actor.name,
+          actionLabel: 'View Payment',
+          title: `M-Pesa Slip Matched: ${slip.transId}`,
+          message: `${actor.name} matched KSh ${Number(slip.transAmount).toLocaleString()} (${slip.payerName}) to receipt ${payment.receiptNumber}.`,
+          module: 'payments',
+          referenceType: 'mpesa',
+          referenceId: matched.id,
         });
 
         return { transaction: matched, payment, newBalanceKes };

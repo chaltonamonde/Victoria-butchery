@@ -38,6 +38,7 @@ import type {
   ProductionStockRequest,
   PurchaseOrder,
   ReturnInspectionOutcome,
+  NotificationCategory,
   RoleDefinition,
   RoleId,
   RoleNotification,
@@ -483,9 +484,13 @@ export interface VictoriaStoreContextValue {
   storeMovements: StoreMovement[];
   notifications: RoleNotification[];
   latestIncomingNotification: IncomingNotificationEvent | null;
-  dismissIncomingNotification: () => void;
+  incomingNotificationQueue: IncomingNotificationEvent[];
+  dismissIncomingNotification: (notificationId?: string) => void;
   notificationSoundMuted: boolean;
   toggleNotificationSound: () => void;
+  browserAlertsEnabled: boolean;
+  browserAlertPermission: 'default' | 'granted' | 'denied' | 'unsupported';
+  toggleBrowserAlerts: () => Promise<void>;
   cashAccounts: CashAccount[];
   cashSummary: AccountCashSummary | null;
   supplierInvoices: SupplierInvoice[];
@@ -582,7 +587,7 @@ export interface VictoriaStoreContextValue {
   ) => Promise<ActionResult>;
   rejectStoreMovement: (movementId: string, rejectionReason: string) => Promise<ActionResult>;
   markNotificationRead: (notificationId: string) => Promise<ActionResult>;
-  markAllNotificationsRead: () => Promise<ActionResult>;
+  markAllNotificationsRead: (category?: NotificationCategory) => Promise<ActionResult>;
   submitPurchaseOrder: (input: SubmitPOInput) => Promise<ActionResult>;
   decidePurchaseOrder: (
     poId: string,

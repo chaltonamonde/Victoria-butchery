@@ -2,6 +2,8 @@ import {
   ApprovalStatus,
   ApprovalType,
   LedgerEntryType,
+  NotificationCategory,
+  NotificationSeverity,
   OrderStatus,
   Role,
   WastageStatus,
@@ -9,6 +11,7 @@ import {
 import { Router } from 'express';
 import { z } from 'zod';
 import { writeAuditLog } from '../lib/audit.js';
+import { createRoleNotifications } from '../lib/notifications.js';
 import { prisma } from '../lib/prisma.js';
 import { hasCapability } from '../lib/rbac.js';
 import { lockBatchesForUpdate } from '../lib/sequences.js';
@@ -252,6 +255,33 @@ approvalsRouter.post(
           oldValue: 'PENDING',
           newValue: decision,
         });
+
+        const approved = decision === ApprovalStatus.APPROVED;
+        const targetRoles =
+          reqRow.type === ApprovalType.CREDIT_OVERRIDE
+            ? [Role.OPS, Role.CASHIER]
+            : [Role.STORE, Role.OPS];
+        await createRoleNotifications(
+          tx,
+          targetRoles.map((targetRole) => ({
+            targetRole,
+            severity: approved ? NotificationSeverity.SUCCESS : NotificationSeverity.WARNING,
+            category:
+              reqRow.type === ApprovalType.CREDIT_OVERRIDE
+                ? NotificationCategory.ORDERS
+                : NotificationCategory.STOCK,
+            actorId: actor.sub,
+            actorName: actor.name,
+            actionLabel: reqRow.type === ApprovalType.CREDIT_OVERRIDE ? 'Open Order' : 'View Stock',
+            title: `${approved ? 'Approved' : 'Rejected'}: ${reqRow.title}`,
+            message: approved
+              ? `${actor.name} approved this request. You can continue the next step.`
+              : `${actor.name} rejected this request.${rejectionReason?.trim() ? ` Reason: ${rejectionReason.trim()}` : ''}`,
+            module: reqRow.type === ApprovalType.CREDIT_OVERRIDE ? 'orders' : 'stock',
+            referenceType: 'approval',
+            referenceId: reqRow.referenceId,
+          }))
+        );
 
         return decided;
       });

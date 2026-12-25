@@ -660,9 +660,34 @@ export interface StoreMovement {
   createdAt: string;
 }
 
+export type NotificationSeverity =
+  | 'INFO'
+  | 'SUCCESS'
+  | 'ACTION_REQUIRED'
+  | 'WARNING'
+  | 'CRITICAL';
+
+export type NotificationCategory =
+  | 'PURCHASING'
+  | 'STOCK'
+  | 'PRODUCTION'
+  | 'ORDERS'
+  | 'DELIVERIES'
+  | 'FINANCE'
+  | 'MPESA'
+  | 'BUTCHERY'
+  | 'PRICING'
+  | 'SECURITY'
+  | 'GENERAL';
+
 export interface RoleNotification {
   id: string;
   targetRole: RoleId;
+  severity?: NotificationSeverity;
+  category?: NotificationCategory;
+  actionLabel?: string | null;
+  actorName?: string | null;
+  branchId?: string | null;
   title: string;
   message: string;
   module: ModuleId;

@@ -1,7 +1,8 @@
-import { CustomerTier, Role } from '@prisma/client';
+import { CustomerTier, NotificationCategory, NotificationSeverity, Role } from '@prisma/client';
 import { Router } from 'express';
 import { z } from 'zod';
 import { writeAuditLog } from '../lib/audit.js';
+import { createRoleNotifications } from '../lib/notifications.js';
 import { prisma } from '../lib/prisma.js';
 import { hasCapability } from '../lib/rbac.js';
 import { nextCustomerCode } from '../lib/sequences.js';
@@ -138,6 +139,37 @@ customersRouter.patch(
           oldValue: `Limit KSh ${Number(prev.creditLimitKes).toLocaleString()} (${prev.overdueDays}d overdue)`,
           newValue: `Limit KSh ${creditLimitKes.toLocaleString()} (${saved.overdueDays}d overdue)`,
         });
+
+        await createRoleNotifications(tx, [
+          {
+            targetRole: Role.OPS,
+            severity: clearOverdue ? NotificationSeverity.WARNING : NotificationSeverity.INFO,
+            category: NotificationCategory.FINANCE,
+            actorId: actor.sub,
+            actorName: actor.name,
+            actionLabel: 'View Customer',
+            title: clearOverdue
+              ? `Credit Lock Cleared: ${prev.name}`
+              : `Credit Limit Changed: ${prev.name}`,
+            message: `${actor.name} set ${prev.name} credit limit to KSh ${creditLimitKes.toLocaleString()}${clearOverdue ? ' and cleared overdue lock' : ''}.`,
+            module: 'customers',
+            referenceType: 'client_debt',
+            referenceId: saved.id,
+          },
+          {
+            targetRole: Role.CASHIER,
+            severity: NotificationSeverity.INFO,
+            category: NotificationCategory.FINANCE,
+            actorId: actor.sub,
+            actorName: actor.name,
+            actionLabel: 'View Customer',
+            title: `Customer Credit Updated: ${prev.name}`,
+            message: `New credit limit: KSh ${creditLimitKes.toLocaleString()}.`,
+            module: 'customers',
+            referenceType: 'client_debt',
+            referenceId: saved.id,
+          },
+        ]);
 
         return saved;
       });

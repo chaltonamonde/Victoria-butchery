@@ -1,6 +1,8 @@
 import {
   CustomerTier,
   CutCostingMethod,
+  NotificationCategory,
+  NotificationSeverity,
   PriceChangeType,
   ProductCategory,
   RetailButcheryStatus,
@@ -11,6 +13,7 @@ import {
 import { Router } from 'express';
 import { z } from 'zod';
 import { writeAuditLog } from '../lib/audit.js';
+import { createRoleNotifications } from '../lib/notifications.js';
 import { hashPassword } from '../lib/password.js';
 import { prisma } from '../lib/prisma.js';
 import { hasCapability } from '../lib/rbac.js';
@@ -571,6 +574,37 @@ butcheryRouter.patch(
               ? auditDeltas.join(' · ')
               : `KES ${Number(setting.retailPriceKes)}/${existing.unit} · available=${setting.availableInButchery} · ${setting.costingMethod}`,
         });
+
+        if (auditDeltas.length > 0) {
+          await createRoleNotifications(tx, [
+            {
+              targetRole: Role.BUTCHERY_SALESPERSON,
+              severity: NotificationSeverity.WARNING,
+              category: NotificationCategory.PRICING,
+              actorId: actor.sub,
+              actorName: actor.name,
+              actionLabel: 'Check Counter Prices',
+              title: `Retail Price Updated: ${data.name ?? existing.name}`,
+              message: `Main Office (${actor.name}) updated ${data.name ?? existing.name}: ${auditDeltas.join(', ')}.`,
+              module: 'butchery_hub',
+              referenceType: 'price_change',
+              referenceId: productId,
+            },
+            {
+              targetRole: Role.FINANCE,
+              severity: NotificationSeverity.INFO,
+              category: NotificationCategory.PRICING,
+              actorId: actor.sub,
+              actorName: actor.name,
+              actionLabel: 'View Price History',
+              title: `Butchery Price Changed: ${data.name ?? existing.name}`,
+              message: `${actor.name}: ${auditDeltas.join(', ')}.`,
+              module: 'reports',
+              referenceType: 'price_change',
+              referenceId: productId,
+            },
+          ]);
+        }
 
         return setting;
       });

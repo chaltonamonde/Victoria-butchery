@@ -79,6 +79,28 @@ enum PriceChangeType {
   MANUAL_RECIPE_COST
 }
 
+enum NotificationSeverity {
+  INFO
+  SUCCESS
+  ACTION_REQUIRED
+  WARNING
+  CRITICAL
+}
+
+enum NotificationCategory {
+  PURCHASING
+  STOCK
+  PRODUCTION
+  ORDERS
+  DELIVERIES
+  FINANCE
+  MPESA
+  BUTCHERY
+  PRICING
+  SECURITY
+  GENERAL
+}
+
 enum ColdRoomZone {
   CARCASS_CHILLER
   PRIMAL_AGING
@@ -1012,18 +1034,44 @@ model ProductionStockRequest {
 }
 
 model RoleNotification {
-  id            String    @id @default(cuid())
+  id            String               @id @default(cuid())
   targetRole    Role
+  targetUserId  String?
+  branchId      String?
+  severity      NotificationSeverity @default(INFO)
+  category      NotificationCategory @default(GENERAL)
+  actionLabel   String?
+  actorId       String?
+  actorName     String?
+  dedupeKey     String?
   title         String
   message       String
   module        String
   referenceType String
   referenceId   String
-  isRead        Boolean   @default(false)
+  isRead        Boolean              @default(false)
   readAt        DateTime?
-  createdAt     DateTime  @default(now())
+  createdAt     DateTime             @default(now())
+
+  reads         NotificationRead[]
 
   @@index([targetRole, isRead, createdAt])
+  @@index([targetRole, severity, createdAt])
+  @@index([targetUserId, createdAt])
+  @@index([branchId, createdAt])
+  @@index([dedupeKey, createdAt])
+}
+
+model NotificationRead {
+  id             String           @id @default(cuid())
+  notificationId String
+  userId         String
+  readAt         DateTime         @default(now())
+
+  notification   RoleNotification @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+
+  @@unique([notificationId, userId])
+  @@index([userId, readAt])
 }
 
 model CashAccount {

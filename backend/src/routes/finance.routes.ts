@@ -1,9 +1,11 @@
-﻿import {
+import {
   CashDirection,
   DocumentStatus,
   FinancialPeriodStatus,
   FinancialPeriodType,
   LedgerEntryType,
+  NotificationCategory,
+  NotificationSeverity,
   OrderStatus,
   PaymentMode,
   Prisma,
@@ -571,6 +573,20 @@ financeRouter.post(
           newValue: `Balance KSh ${newBal.toLocaleString()}`,
         });
 
+        await createRoleNotification(tx, {
+          targetRole: Role.OPS,
+          severity: NotificationSeverity.WARNING,
+          category: NotificationCategory.FINANCE,
+          actorId: actor.sub,
+          actorName: actor.name,
+          actionLabel: 'View Debt',
+          title: `Client Debt Recorded: ${customer.name}`,
+          message: `${actor.name} logged ${debtCode} for KSh ${input.amountKes.toLocaleString()} (${input.description.trim()}).`,
+          module: 'customers',
+          referenceType: 'client_debt',
+          referenceId: customer.id,
+        });
+
         return { debt, newBalanceKes: newBal };
       });
 
@@ -690,6 +706,20 @@ financeRouter.post(
           newValue: isFullySettled
             ? 'Completed'
             : `Remaining KSh ${(Number(debt.amountKes) - nextPaid).toLocaleString()}`,
+        });
+
+        await createRoleNotification(tx, {
+          targetRole: Role.ADMIN,
+          severity: NotificationSeverity.SUCCESS,
+          category: NotificationCategory.FINANCE,
+          actorId: actor.sub,
+          actorName: actor.name,
+          actionLabel: 'View Debt',
+          title: `Client Debt ${isFullySettled ? 'Cleared' : 'Part-Paid'}: ${customer.name}`,
+          message: `${actor.name} collected KSh ${input.amountKes.toLocaleString()} (${input.method} ${normalizedRef}) on ${debt.debtCode}.`,
+          module: 'customers',
+          referenceType: 'client_debt',
+          referenceId: customer.id,
         });
 
         return { debt: updatedDebt, payment };
@@ -1577,6 +1607,20 @@ financeRouter.post(
           summary: `${txCode}: funded Petty Cash Float with KSh ${input.amountKes.toLocaleString()} from ${fromAcc.name}.`,
           oldValue: `Petty Cash KSh ${Number(pettyAcc.balanceKes).toLocaleString()}`,
           newValue: `Petty Cash KSh ${nextPettyBal.toLocaleString()}`,
+        });
+
+        await createRoleNotification(tx, {
+          targetRole: Role.ADMIN,
+          severity: NotificationSeverity.INFO,
+          category: NotificationCategory.FINANCE,
+          actorId: actor.sub,
+          actorName: actor.name,
+          actionLabel: 'View Petty Cash',
+          title: `Petty Cash Topped Up: KSh ${input.amountKes.toLocaleString()}`,
+          message: `${actor.name} transferred KSh ${input.amountKes.toLocaleString()} from ${fromAcc.name} to Petty Cash Float (New float: KSh ${nextPettyBal.toLocaleString()}).`,
+          module: 'reports',
+          referenceType: 'petty_cash',
+          referenceId: voucher.id,
         });
 
         return { voucher, nextPettyBal };

@@ -1,6 +1,7 @@
-import { Role } from '@prisma/client';
+import { NotificationCategory, NotificationSeverity, Role } from '@prisma/client';
 import { Router } from 'express';
 import { z } from 'zod';
+import { createRoleNotification, createRoleNotifications } from '../lib/notifications.js';
 import { hashPassword } from '../lib/password.js';
 import { prisma } from '../lib/prisma.js';
 import { requireAuth, requireRoles } from '../middleware/auth.js';
@@ -90,6 +91,35 @@ usersRouter.post('/', validateBody(createUserSchema), async (req, res, next) => 
         },
       });
 
+      await createRoleNotifications(tx, [
+        {
+          targetRole: Role.FINANCE,
+          severity: NotificationSeverity.INFO,
+          category: NotificationCategory.SECURITY,
+          actorId: actor.sub,
+          actorName: actor.name,
+          actionLabel: 'View Staff Accounts',
+          title: `New Staff Account Created: ${user.name}`,
+          message: `${actor.name} added ${user.name} (${user.role}) to the system.`,
+          module: 'reports',
+          referenceType: 'staff_user',
+          referenceId: user.id,
+        },
+        {
+          targetRole: Role.OPS,
+          severity: NotificationSeverity.INFO,
+          category: NotificationCategory.SECURITY,
+          actorId: actor.sub,
+          actorName: actor.name,
+          actionLabel: 'View Staff',
+          title: `New Staff Member: ${user.name}`,
+          message: `${user.name} (${user.role}) was added by ${actor.name}.`,
+          module: 'dashboard',
+          referenceType: 'staff_user',
+          referenceId: user.id,
+        },
+      ]);
+
       return user;
     });
 
@@ -141,6 +171,20 @@ usersRouter.patch('/:id/status', validateBody(toggleStatusSchema), async (req, r
           oldValue: prev.active ? 'Active' : 'Suspended',
           newValue: active ? 'Active' : 'Suspended',
         },
+      });
+
+      await createRoleNotification(tx, {
+        targetRole: Role.FINANCE,
+        severity: active ? NotificationSeverity.INFO : NotificationSeverity.WARNING,
+        category: NotificationCategory.SECURITY,
+        actorId: actor.sub,
+        actorName: actor.name,
+        actionLabel: 'View Staff Accounts',
+        title: `Staff Account ${active ? 'Reactivated' : 'Suspended'}: ${user.name}`,
+        message: `${actor.name} ${active ? 'reactivated' : 'suspended'} ${user.name} (${user.role}).`,
+        module: 'reports',
+        referenceType: 'staff_user',
+        referenceId: user.id,
       });
 
       return user;

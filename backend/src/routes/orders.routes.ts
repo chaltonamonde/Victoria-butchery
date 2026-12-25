@@ -3,6 +3,8 @@ import {
   ApprovalType,
   DocumentStatus,
   LedgerEntryType,
+  NotificationCategory,
+  NotificationSeverity,
   OrderStatus,
   PaymentMode,
   Prisma,
@@ -14,6 +16,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { env } from '../config/env.js';
 import { writeAuditLog } from '../lib/audit.js';
+import { createRoleNotification, createRoleNotifications } from '../lib/notifications.js';
 import {
   computeCatchWeightLineTotals,
   evaluateOrderCreditGuard,
@@ -346,6 +349,51 @@ ordersRouter.post(
         newValue: status,
       });
 
+      if (creditEval.status === 'SOFT_BLOCK_OVERRIDE') {
+        await createRoleNotification(tx, {
+          targetRole: Role.FINANCE,
+          severity: NotificationSeverity.ACTION_REQUIRED,
+          category: NotificationCategory.FINANCE,
+          actorId: actor.sub,
+          actorName: actor.name,
+          actionLabel: 'Review Credit Override',
+          title: `Credit Override Needed: ${orderNumber}`,
+          message: `${customer.name} order (KSh ${totalKes.toLocaleString()}) needs Finance credit approval before packing.`,
+          module: 'dashboard',
+          referenceType: 'approval',
+          referenceId: order.id,
+        });
+      } else {
+        await createRoleNotifications(tx, [
+          {
+            targetRole: Role.STORE,
+            severity: NotificationSeverity.ACTION_REQUIRED,
+            category: NotificationCategory.ORDERS,
+            actorId: actor.sub,
+            actorName: actor.name,
+            actionLabel: 'Prepare Order Stock',
+            title: `New Client Order: ${orderNumber}`,
+            message: `${customer.name} ordered ${resolvedItems.reduce((s, i) => s + i.weightKg, 0).toFixed(1)} kg for delivery. Ready to dispatch from Store.`,
+            module: 'stock',
+            referenceType: 'order',
+            referenceId: order.id,
+          },
+          {
+            targetRole: Role.OPS,
+            severity: NotificationSeverity.INFO,
+            category: NotificationCategory.ORDERS,
+            actorId: actor.sub,
+            actorName: actor.name,
+            actionLabel: 'Open Order',
+            title: `New Order Ready to Weigh: ${orderNumber}`,
+            message: `${customer.name} order created by ${actor.name} (${resolvedItems.length} item${resolvedItems.length === 1 ? '' : 's'}).`,
+            module: 'orders',
+            referenceType: 'order',
+            referenceId: order.id,
+          },
+        ]);
+      }
+
       return order;
     });
 
@@ -468,6 +516,34 @@ ordersRouter.patch(
           oldValue: order.status,
           newValue: nextStatus,
         });
+
+        const statusNotifyRoles =
+          nextStatus === OrderStatus.CANCELLED
+            ? [Role.STORE, Role.CASHIER]
+            : nextStatus === OrderStatus.DISPATCHED || nextStatus === OrderStatus.DELIVERED
+              ? [Role.CASHIER, Role.FINANCE]
+              : [Role.STORE];
+        await createRoleNotifications(
+          tx,
+          statusNotifyRoles.map((targetRole) => ({
+            targetRole,
+            severity:
+              nextStatus === OrderStatus.CANCELLED
+                ? NotificationSeverity.WARNING
+                : nextStatus === OrderStatus.DELIVERED
+                  ? NotificationSeverity.SUCCESS
+                  : NotificationSeverity.INFO,
+            category: NotificationCategory.ORDERS,
+            actorId: actor.sub,
+            actorName: actor.name,
+            actionLabel: 'Open Order',
+            title: `Order ${order.orderNumber} → ${nextStatus.replace(/_/g, ' ')}`,
+            message: `${actor.name} updated order ${order.orderNumber} from ${order.status.replace(/_/g, ' ')} to ${nextStatus.replace(/_/g, ' ')}.`,
+            module: 'orders',
+            referenceType: 'order',
+            referenceId: order.id,
+          }))
+        );
 
         return saved;
       });
@@ -669,6 +745,36 @@ ordersRouter.post(
           oldValue: `${oldWeightKg.toFixed(1)} kg · KSh ${oldTotalKes.toLocaleString()}`,
           newValue: `${nextWeightKg.toFixed(1)} kg · KSh ${nextTotal.toLocaleString()}`,
         });
+
+        if (creditOverrideCheck.required) {
+          await createRoleNotification(tx, {
+            targetRole: Role.FINANCE,
+            severity: NotificationSeverity.ACTION_REQUIRED,
+            category: NotificationCategory.FINANCE,
+            actorId: actor.sub,
+            actorName: actor.name,
+            actionLabel: 'Review Credit Override',
+            title: `Scale Weight Needs Credit Approval: ${order.orderNumber}`,
+            message: `${order.customer.name} weighed ${nextWeightKg.toFixed(1)} kg (KSh ${nextTotal.toLocaleString()}), above credit limit.`,
+            module: 'dashboard',
+            referenceType: 'approval',
+            referenceId: order.id,
+          });
+        } else {
+          await createRoleNotification(tx, {
+            targetRole: Role.CASHIER,
+            severity: NotificationSeverity.INFO,
+            category: NotificationCategory.ORDERS,
+            actorId: actor.sub,
+            actorName: actor.name,
+            actionLabel: 'View Order',
+            title: `Order Weighed & Packed: ${order.orderNumber}`,
+            message: `${order.customer.name} weighed at ${nextWeightKg.toFixed(1)} kg (final KSh ${nextTotal.toLocaleString()}). Ready for dispatch.`,
+            module: 'orders',
+            referenceType: 'order',
+            referenceId: order.id,
+          });
+        }
 
         return savedOrder;
       });

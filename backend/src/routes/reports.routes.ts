@@ -2,6 +2,8 @@ import {
   CustomerTier,
   DocumentStatus,
   LedgerEntryType,
+  NotificationCategory,
+  NotificationSeverity,
   OrderStatus,
   Role,
   WastageStatus,
@@ -9,6 +11,7 @@ import {
 import { Router } from 'express';
 import { z } from 'zod';
 import { writeAuditLog } from '../lib/audit.js';
+import { createRoleNotification } from '../lib/notifications.js';
 import {
   assertPeriodOpen,
   getNairobiDateKey,
@@ -290,6 +293,20 @@ reportsRouter.post(
           summary: `Logged ${code}: ${input.description.trim()} (KSh ${input.amountKes.toLocaleString()}).`,
           oldValue: 'Operating Ledger',
           newValue: `-KSh ${input.amountKes.toLocaleString()}`,
+        });
+
+        await createRoleNotification(tx, {
+          targetRole: Role.ADMIN,
+          severity: input.amountKes >= 50_000 ? NotificationSeverity.WARNING : NotificationSeverity.INFO,
+          category: NotificationCategory.FINANCE,
+          actorId: actor.sub,
+          actorName: actor.name,
+          actionLabel: 'View Expenses',
+          title: `Operating Expense Logged: ${code}`,
+          message: `${actor.name} recorded KSh ${input.amountKes.toLocaleString()} (${input.category}) — ${input.description.trim()}.`,
+          module: 'reports',
+          referenceType: 'expense',
+          referenceId: created.id,
         });
 
         return created;

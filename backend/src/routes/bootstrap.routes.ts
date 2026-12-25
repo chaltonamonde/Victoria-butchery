@@ -1,7 +1,13 @@
-import { ApprovalType, Role } from '@prisma/client';
+import {
+  ApprovalType,
+  NotificationCategory,
+  NotificationSeverity,
+  Role,
+} from '@prisma/client';
 import { Router } from 'express';
 import { env } from '../config/env.js';
 import { getAccountCashSummary } from '../lib/cashAccounts.js';
+import { fetchNotificationsForActor } from '../lib/notifications.js';
 import { prisma } from '../lib/prisma.js';
 import {
   LPO_STORE_VISIBLE_STATUSES,
@@ -214,13 +220,11 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
             take: 100,
           })
         : Promise.resolve([]),
-      typeof prisma.roleNotification?.findMany === 'function'
-        ? prisma.roleNotification.findMany({
-            where: actor.role === Role.ADMIN ? undefined : { targetRole: actor.role },
-            orderBy: { createdAt: 'desc' },
-            take: 50,
-          })
-        : Promise.resolve([]),
+      fetchNotificationsForActor(
+        prisma,
+        { id: actor.sub, role: actor.role, name: actor.name, branchId: actor.branchId },
+        { take: 60 }
+      ).then((r) => r.notifications),
       canSeeStockAndPurchases && actor.role !== Role.STORE
         ? getAccountCashSummary(prisma)
         : Promise.resolve(null),
@@ -483,28 +487,38 @@ bootstrapRouter.get('/notifications/feed', requireAuthPassive, async (req, res, 
     const actor = req.user!;
     res.setHeader('Cache-Control', 'no-store');
 
-    const roleWhere = actor.role === Role.ADMIN ? undefined : { targetRole: actor.role };
-    const unreadWhere =
-      actor.role === Role.ADMIN
-        ? { isRead: false }
-        : { targetRole: actor.role, isRead: false };
+    const rawCategory =
+      typeof req.query.category === 'string' &&
+      Object.values(NotificationCategory).includes(req.query.category as NotificationCategory)
+        ? (req.query.category as NotificationCategory)
+        : undefined;
+    const rawSeverity =
+      typeof req.query.severity === 'string' &&
+      Object.values(NotificationSeverity).includes(req.query.severity as NotificationSeverity)
+        ? (req.query.severity as NotificationSeverity)
+        : undefined;
+    const unreadOnly = req.query.unreadOnly === '1' || req.query.unreadOnly === 'true';
+    const search = typeof req.query.search === 'string' ? req.query.search : undefined;
+    const rawLimit = Number(req.query.limit);
+    const take = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 150) : 80;
 
-    const [notifications, unreadCount] = await Promise.all([
-      typeof prisma.roleNotification?.findMany === 'function'
-        ? prisma.roleNotification.findMany({
-            where: roleWhere,
-            orderBy: { createdAt: 'desc' },
-            take: 50,
-          })
-        : Promise.resolve([]),
-      typeof prisma.roleNotification?.count === 'function'
-        ? prisma.roleNotification.count({ where: unreadWhere })
-        : Promise.resolve(0),
-    ]);
+    const feed = await fetchNotificationsForActor(
+      prisma,
+      { id: actor.sub, role: actor.role, name: actor.name, branchId: actor.branchId },
+      {
+        take,
+        category: rawCategory,
+        severity: rawSeverity,
+        unreadOnly,
+        search,
+      }
+    );
 
     res.json({
-      notifications,
-      unreadCount,
+      notifications: feed.notifications,
+      unreadCount: feed.unreadCount,
+      unreadByCategory: feed.unreadByCategory,
+      hasPerUserTracking: feed.hasPerUserTracking,
       serverTime: new Date().toISOString(),
     });
   } catch (err) {

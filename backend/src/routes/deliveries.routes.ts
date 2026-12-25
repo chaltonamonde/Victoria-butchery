@@ -1,8 +1,16 @@
-import { DeliveryStatus, DocumentStatus, OrderStatus, Role, StoreMovementType } from '@prisma/client';
+import {
+  DeliveryStatus,
+  DocumentStatus,
+  NotificationCategory,
+  NotificationSeverity,
+  OrderStatus,
+  Role,
+  StoreMovementType,
+} from '@prisma/client';
 import { Router } from 'express';
 import { z } from 'zod';
 import { writeAuditLog } from '../lib/audit.js';
-import { createRoleNotification } from '../lib/notifications.js';
+import { createRoleNotification, createRoleNotifications } from '../lib/notifications.js';
 import { prisma } from '../lib/prisma.js';
 import { nextDispatchNumber } from '../lib/sequences.js';
 import { requireAuth, requireRoles } from '../middleware/auth.js';
@@ -129,6 +137,35 @@ deliveriesRouter.post(
           newValue: `${input.driverName} (${input.vehicleReg})`,
         });
 
+        await createRoleNotifications(tx, [
+          {
+            targetRole: Role.STORE,
+            severity: NotificationSeverity.INFO,
+            category: NotificationCategory.DELIVERIES,
+            actorId: actor.sub,
+            actorName: actor.name,
+            actionLabel: 'Track Delivery',
+            title: `Truck Dispatched: ${dispatchNumber}`,
+            message: `${input.driverName.trim()} (${input.vehicleReg.trim()}) left with ${order.orderNumber} for ${order.customer.name}.`,
+            module: 'deliveries',
+            referenceType: 'delivery',
+            referenceId: created.id,
+          },
+          {
+            targetRole: Role.CASHIER,
+            severity: NotificationSeverity.INFO,
+            category: NotificationCategory.DELIVERIES,
+            actorId: actor.sub,
+            actorName: actor.name,
+            actionLabel: 'Track Delivery',
+            title: `Order Out for Delivery: ${order.orderNumber}`,
+            message: `${order.customer.name} order dispatched via ${input.vehicleReg.trim()} (${input.driverName.trim()}).`,
+            module: 'orders',
+            referenceType: 'delivery',
+            referenceId: created.id,
+          },
+        ]);
+
         return created;
       });
 
@@ -224,6 +261,11 @@ deliveriesRouter.patch(
               });
               await createRoleNotification(tx, {
                 targetRole: Role.STORE,
+                severity: NotificationSeverity.SUCCESS,
+                category: NotificationCategory.DELIVERIES,
+                actorId: actor.sub,
+                actorName: actor.name,
+                actionLabel: 'View Dispatch',
                 title: `Order ${order.orderNumber} Delivered (${mov.movementCode})`,
                 message: `Customer receipt signed by ${effectiveReceiver} via dispatch ${existing.dispatchNumber}.`,
                 module: 'stock',
@@ -232,6 +274,64 @@ deliveriesRouter.patch(
               });
             }
           }
+
+          await createRoleNotifications(tx, [
+            {
+              targetRole: Role.CASHIER,
+              severity: NotificationSeverity.SUCCESS,
+              category: NotificationCategory.DELIVERIES,
+              actorId: actor.sub,
+              actorName: actor.name,
+              actionLabel: 'Open Order',
+              title: `Delivered & Signed: ${order.orderNumber}`,
+              message: `${existing.dispatchNumber} delivered and signed by ${effectiveReceiver}.`,
+              module: 'orders',
+              referenceType: 'delivery',
+              referenceId: existing.id,
+            },
+            {
+              targetRole: Role.FINANCE,
+              severity: NotificationSeverity.SUCCESS,
+              category: NotificationCategory.DELIVERIES,
+              actorId: actor.sub,
+              actorName: actor.name,
+              actionLabel: 'View Orders',
+              title: `Delivery Completed: ${order.orderNumber}`,
+              message: `Signed by ${effectiveReceiver} via ${existing.dispatchNumber}.`,
+              module: 'orders',
+              referenceType: 'delivery',
+              referenceId: existing.id,
+            },
+          ]);
+        } else if (status === DeliveryStatus.ISSUE) {
+          await createRoleNotifications(tx, [
+            {
+              targetRole: Role.OPS,
+              severity: NotificationSeverity.CRITICAL,
+              category: NotificationCategory.DELIVERIES,
+              actorId: actor.sub,
+              actorName: actor.name,
+              actionLabel: 'Check Delivery',
+              title: `Delivery Issue Reported: ${existing.dispatchNumber}`,
+              message: `Dispatch ${existing.dispatchNumber} (${existing.vehicleReg}) flagged with an issue. Check with driver ${existing.driverName}.`,
+              module: 'deliveries',
+              referenceType: 'delivery',
+              referenceId: existing.id,
+            },
+            {
+              targetRole: Role.ADMIN,
+              severity: NotificationSeverity.CRITICAL,
+              category: NotificationCategory.DELIVERIES,
+              actorId: actor.sub,
+              actorName: actor.name,
+              actionLabel: 'Check Delivery',
+              title: `Delivery Issue Reported: ${existing.dispatchNumber}`,
+              message: `Truck ${existing.vehicleReg} (${existing.driverName}) flagged an issue on route ${existing.route}.`,
+              module: 'deliveries',
+              referenceType: 'delivery',
+              referenceId: existing.id,
+            },
+          ]);
         }
 
         await writeAuditLog(tx, {

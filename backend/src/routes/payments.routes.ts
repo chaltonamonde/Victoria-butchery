@@ -1,13 +1,17 @@
 import {
   LedgerEntryType,
+  NotificationCategory,
+  NotificationSeverity,
   OrderStatus,
   PaymentMode,
+  Role,
   TaxCategory,
 } from '@prisma/client';
 import { Router } from 'express';
 import { z } from 'zod';
 import { writeAuditLog } from '../lib/audit.js';
 import { assertPeriodOpen } from '../lib/financialPeriods.js';
+import { createRoleNotification, createRoleNotifications } from '../lib/notifications.js';
 import { prisma } from '../lib/prisma.js';
 import { lockBatchesForUpdate, nextOrderNumber, nextReceiptNumber } from '../lib/sequences.js';
 import { requireAuth, requireCapability } from '../middleware/auth.js';
@@ -146,6 +150,20 @@ paymentsRouter.post(
           summary: `Issued ${receiptNumber} (${input.method} KSh ${input.amountKes.toLocaleString()}) for ${customer.name}.`,
           oldValue: `Balance KSh ${oldBal.toLocaleString()}`,
           newValue: `Balance KSh ${newBal.toLocaleString()}`,
+        });
+
+        await createRoleNotification(tx, {
+          targetRole: Role.FINANCE,
+          severity: NotificationSeverity.SUCCESS,
+          category: NotificationCategory.MPESA,
+          actorId: actor.sub,
+          actorName: actor.name,
+          actionLabel: 'View Payment',
+          title: `Payment Received: ${receiptNumber}`,
+          message: `${customer.name} paid KSh ${input.amountKes.toLocaleString()} via ${input.method} (${normalizedRef}). New balance: KSh ${newBal.toLocaleString()}.`,
+          module: 'payments',
+          referenceType: 'payment',
+          referenceId: payment.id,
         });
 
         return { payment, newBalanceKes: newBal };
@@ -325,6 +343,35 @@ paymentsRouter.post(
           oldValue: 'Counter Stock',
           newValue: `Paid KSh ${totalKes.toLocaleString()}`,
         });
+
+        await createRoleNotifications(tx, [
+          {
+            targetRole: Role.FINANCE,
+            severity: NotificationSeverity.INFO,
+            category: NotificationCategory.MPESA,
+            actorId: actor.sub,
+            actorName: actor.name,
+            actionLabel: 'View Sale',
+            title: `Quick Sale Paid: ${orderNumber}`,
+            message: `${customer.name} paid KSh ${totalKes.toLocaleString()} via ${input.method} (${receiptNumber}).`,
+            module: 'payments',
+            referenceType: 'payment',
+            referenceId: payment.id,
+          },
+          {
+            targetRole: Role.STORE,
+            severity: NotificationSeverity.INFO,
+            category: NotificationCategory.STOCK,
+            actorId: actor.sub,
+            actorName: actor.name,
+            actionLabel: 'Check Stock',
+            title: `Counter Stock Sold: ${orderNumber}`,
+            message: `${summaryParts.join(', ')} deducted from Store via quick sale (${actor.name}).`,
+            module: 'stock',
+            referenceType: 'order',
+            referenceId: order.id,
+          },
+        ]);
 
         return { order, payment };
       });

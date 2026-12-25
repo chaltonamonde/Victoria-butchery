@@ -24,10 +24,18 @@ import {
 import { broadcastAuthEvent, subscribeAuthEvents } from '../lib/authChannel';
 import {
   getNotificationSoundMuted,
-  playGentleNotificationChime,
+  playNotificationTone,
   registerAudioUnlockListeners,
   setNotificationSoundMuted,
 } from '../lib/notificationSound';
+import {
+  getBrowserAlertsEnabled,
+  getBrowserNotificationPermission,
+  requestBrowserNotificationPermission,
+  setBrowserAlertsEnabled,
+  showNativeBrowserNotification,
+  type BrowserAlertPermissionState,
+} from '../lib/browserNotifications';
 import {
   computeAvailableCashForLpo,
   isLpoPrintable,
@@ -139,6 +147,8 @@ import type {
   ModuleId,
   MpesaC2bTransactionItem,
   MpesaStkRequestItem,
+  NotificationCategory,
+  NotificationSeverity,
   Order,
   OrderItem,
   OrderStatus,
@@ -196,7 +206,16 @@ function mapTierPricesToApi(
 }
 
 const ADMIN_SEEN_NOTIF_STORAGE_PREFIX = 'vb_admin_seen_notifs:';
-const NOTIFICATION_POLL_INTERVAL_MS = 15_000;
+const NOTIFICATION_POLL_VISIBLE_MS = 6_000;
+const NOTIFICATION_POLL_HIDDEN_MS = 20_000;
+
+const SEVERITY_PRIORITY: Record<NotificationSeverity, number> = {
+  CRITICAL: 5,
+  WARNING: 4,
+  ACTION_REQUIRED: 3,
+  SUCCESS: 2,
+  INFO: 1,
+};
 
 function readAdminSeenNotifIds(userKey: string): Set<string> {
   if (typeof window === 'undefined') return new Set();
@@ -331,9 +350,15 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
   const [notifications, setNotifications] = useState<RoleNotification[]>(
     IS_DEMO_MODE_ALLOWED ? INITIAL_ROLE_NOTIFICATIONS : []
   );
-  const [latestIncomingNotification, setLatestIncomingNotification] =
-    useState<IncomingNotificationEvent | null>(null);
+  const [incomingNotificationQueue, setIncomingNotificationQueue] = useState<
+    IncomingNotificationEvent[]
+  >([]);
+  const latestIncomingNotification =
+    incomingNotificationQueue.length > 0 ? incomingNotificationQueue[0] : null;
   const [soundMutedByUser, setSoundMutedByUser] = useState<Record<string, boolean>>({});
+  const [browserAlertsByUser, setBrowserAlertsByUser] = useState<Record<string, boolean>>({});
+  const [browserAlertPermission, setBrowserAlertPermission] =
+    useState<BrowserAlertPermissionState>(() => getBrowserNotificationPermission());
   const seenNotifIdsRef = useRef<Set<string>>(new Set());
   const hasSeededNotifsRef = useRef(false);
   const notifUserKeyRef = useRef<string>('');
@@ -395,10 +420,14 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
   const activeUserKey = liveUser?.id ?? `demo:${role}`;
   const notificationSoundMuted =
     soundMutedByUser[activeUserKey] ?? getNotificationSoundMuted(activeUserKey);
+  const browserAlertsEnabled =
+    browserAlertPermission === 'granted' &&
+    (browserAlertsByUser[activeUserKey] ?? getBrowserAlertsEnabled(activeUserKey));
 
   const activeRoleRef = useRef<RoleId>(role);
   const activeUserKeyRef = useRef<string>(activeUserKey);
   const soundMutedRef = useRef<boolean>(notificationSoundMuted);
+  const browserAlertsEnabledRef = useRef<boolean>(browserAlertsEnabled);
 
   useEffect(() => {
     activeRoleRef.current = role;
@@ -409,10 +438,16 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
     soundMutedRef.current = notificationSoundMuted;
   }, [notificationSoundMuted]);
 
+  useEffect(() => {
+    browserAlertsEnabledRef.current = browserAlertsEnabled;
+  }, [browserAlertsEnabled]);
+
   useEffect(() => registerAudioUnlockListeners(), []);
 
-  const dismissIncomingNotification = useCallback(() => {
-    setLatestIncomingNotification(null);
+  const dismissIncomingNotification = useCallback((notificationId?: string) => {
+    setIncomingNotificationQueue((prev) =>
+      notificationId ? prev.filter((item) => item.notification.id !== notificationId) : prev.slice(1)
+    );
   }, []);
 
   const toggleNotificationSound = useCallback(() => {
@@ -420,9 +455,53 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
     setNotificationSoundMuted(activeUserKey, nextMuted);
     setSoundMutedByUser((prev) => ({ ...prev, [activeUserKey]: nextMuted }));
     if (!nextMuted) {
-      playGentleNotificationChime(true);
+      playNotificationTone('ACTION_REQUIRED', true);
     }
   }, [activeUserKey, notificationSoundMuted]);
+
+  const toggleBrowserAlerts = useCallback(async () => {
+    const perm = getBrowserNotificationPermission();
+    setBrowserAlertPermission(perm);
+    if (perm === 'unsupported') {
+      pushToast({
+        tone: 'warning',
+        title: 'Desktop/Phone Alerts Not Supported',
+        description: 'This browser does not support native OS notifications. In-app bell & sound remain active.',
+      });
+      return;
+    }
+    if (perm === 'denied') {
+      pushToast({
+        tone: 'warning',
+        title: 'Browser Notifications Blocked',
+        description: 'Allow notifications for this site in your browser lock/site settings to enable OS alerts.',
+      });
+      return;
+    }
+    if (perm === 'default') {
+      const result = await requestBrowserNotificationPermission(activeUserKey);
+      setBrowserAlertPermission(result);
+      if (result === 'granted') {
+        setBrowserAlertsByUser((prev) => ({ ...prev, [activeUserKey]: true }));
+        pushToast({
+          tone: 'success',
+          title: 'Desktop & Phone Alerts Enabled',
+          description: 'You will now get instant alerts even when working in another browser tab.',
+        });
+      }
+      return;
+    }
+    const nextEnabled = !browserAlertsEnabled;
+    setBrowserAlertsEnabled(activeUserKey, nextEnabled);
+    setBrowserAlertsByUser((prev) => ({ ...prev, [activeUserKey]: nextEnabled }));
+    pushToast({
+      tone: 'info',
+      title: nextEnabled ? 'Desktop & Phone Alerts On' : 'Desktop & Phone Alerts Paused',
+      description: nextEnabled
+        ? 'Urgent and off-tab alerts will pop up on your screen.'
+        : 'Only in-app bell alerts will appear.',
+    });
+  }, [activeUserKey, browserAlertsEnabled, pushToast]);
 
   const applyBootstrapState = useCallback(
     (
@@ -2531,7 +2610,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
     setStockRequisitions(IS_DEMO_MODE_ALLOWED ? INITIAL_STOCK_REQUISITIONS : []);
     setStoreMovements(IS_DEMO_MODE_ALLOWED ? INITIAL_STORE_MOVEMENTS : []);
     setNotifications(IS_DEMO_MODE_ALLOWED ? INITIAL_ROLE_NOTIFICATIONS : []);
-    setLatestIncomingNotification(null);
+    setIncomingNotificationQueue([]);
     seenNotifIdsRef.current = new Set();
     hasSeededNotifsRef.current = false;
     notifUserKeyRef.current = '';
@@ -3083,7 +3162,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
     }
   }, [applyBootstrapState, roleMeta.canViewCompanyProfit, sessionMode]);
 
-  // Live visibility-aware smart polling for Notification Bell (15s while tab visible + immediate on focus)
+  // Live adaptive smart polling (6s visible / 20s hidden for off-tab OS alerts + immediate on focus)
   useEffect(() => {
     if (
       sessionMode !== 'live' ||
@@ -3096,18 +3175,30 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
 
     let cancelled = false;
     let inFlight = false;
+    let timeoutId: number | null = null;
+
+    const scheduleNext = () => {
+      if (cancelled) return;
+      if (timeoutId !== null) window.clearTimeout(timeoutId);
+      const isHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+      const delay = isHidden ? NOTIFICATION_POLL_HIDDEN_MS : NOTIFICATION_POLL_VISIBLE_MS;
+      timeoutId = window.setTimeout(() => {
+        void pollFeed();
+      }, delay);
+    };
 
     const pollFeed = async () => {
       if (cancelled || inFlight) return;
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       inFlight = true;
       try {
-        const feed = await victoriaApi.fetchNotificationFeed();
+        const feed = await victoriaApi.fetchNotificationFeed({ limit: 80 });
         if (cancelled) return;
 
         const currentRole = activeRoleRef.current;
         const currentUserKey = activeUserKeyRef.current;
-        const merged = applyAdminSeenOverlay(feed.notifications, currentRole, currentUserKey);
+        const merged = feed.hasPerUserTracking
+          ? feed.notifications
+          : applyAdminSeenOverlay(feed.notifications, currentRole, currentUserKey);
 
         // Seed silently on first observation — NEVER play chime for existing alerts
         if (!hasSeededNotifsRef.current || notifUserKeyRef.current !== currentUserKey) {
@@ -3128,14 +3219,42 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         setNotifications(merged);
 
         if (newlyArrived.length > 0) {
-          const newest = newlyArrived[0];
-          setLatestIncomingNotification({
-            notification: newest,
-            nonce: Date.now(),
+          const baseNonce = Date.now();
+          const incomingBatch: IncomingNotificationEvent[] = newlyArrived
+            .slice(0, 3)
+            .map((notification, idx) => ({
+              notification,
+              nonce: baseNonce + idx,
+            }));
+
+          setIncomingNotificationQueue((prev) => {
+            const existingIds = new Set(incomingBatch.map((i) => i.notification.id));
+            const kept = prev.filter((item) => !existingIds.has(item.notification.id));
+            return [...incomingBatch, ...kept].slice(0, 3);
           });
-          if (!soundMutedRef.current) {
-            playGentleNotificationChime(false);
+
+          // Pick the highest-priority severity sound from newly arrived batch
+          let topSeverity: NotificationSeverity = 'INFO';
+          for (const n of newlyArrived) {
+            const sev: NotificationSeverity = n.severity ?? 'ACTION_REQUIRED';
+            if (SEVERITY_PRIORITY[sev] > SEVERITY_PRIORITY[topSeverity]) {
+              topSeverity = sev;
+            }
           }
+
+          if (!soundMutedRef.current) {
+            playNotificationTone(topSeverity, false);
+          }
+
+          // Mirror to Native Browser / Android OS notification when enabled
+          if (browserAlertsEnabledRef.current) {
+            for (const n of newlyArrived.slice(0, 2)) {
+              showNativeBrowserNotification(n, (clicked) => {
+                openGuidedTask(clicked.module, 'top', clicked.referenceId);
+              });
+            }
+          }
+
           // Quietly refresh operational data so Daily Task Reminder & Waiting tabs update live
           void refreshLiveData();
         }
@@ -3143,12 +3262,11 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         // Transient network issues ignored; 401/423 handled by apiAuthHandlers
       } finally {
         inFlight = false;
+        scheduleNext();
       }
     };
 
-    const timer = window.setInterval(() => {
-      void pollFeed();
-    }, NOTIFICATION_POLL_INTERVAL_MS);
+    scheduleNext();
 
     const onResumeFocus = () => {
       if (document.visibilityState === 'visible') {
@@ -3161,11 +3279,11 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
 
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      if (timeoutId !== null) window.clearTimeout(timeoutId);
       window.removeEventListener('focus', onResumeFocus);
       document.removeEventListener('visibilitychange', onResumeFocus);
     };
-  }, [authSession?.isLocked, liveUser, refreshLiveData, sessionMode]);
+  }, [authSession?.isLocked, liveUser, openGuidedTask, refreshLiveData, sessionMode]);
 
   const runLiveMutation = useCallback(
     async (fn: () => Promise<unknown>, successTitle: string): Promise<ActionResult> => {
@@ -4468,8 +4586,8 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
           n.id === notificationId ? { ...n, isRead: true, readAt: n.readAt ?? now } : n
         )
       );
-      setLatestIncomingNotification((curr) =>
-        curr?.notification.id === notificationId ? null : curr
+      setIncomingNotificationQueue((prev) =>
+        prev.filter((item) => item.notification.id !== notificationId)
       );
 
       if (sessionMode === 'live') {
@@ -4480,33 +4598,40 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
     [activeUserKey, notifications, role, sessionMode]
   );
 
-  const markAllNotificationsReadAction = useCallback(async (): Promise<ActionResult> => {
-    const now = new Date().toISOString();
+  const markAllNotificationsReadAction = useCallback(
+    async (category?: NotificationCategory): Promise<ActionResult> => {
+      const now = new Date().toISOString();
 
-    if (role === 'admin') {
-      const seen = readAdminSeenNotifIds(activeUserKey);
-      for (const n of notifications) {
-        if (n.targetRole !== 'admin') {
-          seen.add(n.id);
+      if (role === 'admin') {
+        const seen = readAdminSeenNotifIds(activeUserKey);
+        for (const n of notifications) {
+          if (n.targetRole !== 'admin' && (!category || n.category === category)) {
+            seen.add(n.id);
+          }
         }
+        writeAdminSeenNotifIds(activeUserKey, seen);
       }
-      writeAdminSeenNotifIds(activeUserKey, seen);
-    }
 
-    setNotifications((prev) =>
-      prev.map((n) =>
-        role === 'admin' || n.targetRole === role
-          ? { ...n, isRead: true, readAt: n.readAt ?? now }
-          : n
-      )
-    );
-    setLatestIncomingNotification(null);
+      setNotifications((prev) =>
+        prev.map((n) => {
+          const matchesRole = role === 'admin' || n.targetRole === role;
+          const matchesCat = !category || n.category === category;
+          return matchesRole && matchesCat
+            ? { ...n, isRead: true, readAt: n.readAt ?? now }
+            : n;
+        })
+      );
+      setIncomingNotificationQueue((prev) =>
+        category ? prev.filter((item) => item.notification.category !== category) : []
+      );
 
-    if (sessionMode === 'live') {
-      void victoriaApi.markAllNotificationsRead().catch(() => undefined);
-    }
-    return { ok: true, message: 'All read' };
-  }, [activeUserKey, notifications, role, sessionMode]);
+      if (sessionMode === 'live') {
+        void victoriaApi.markAllNotificationsRead(category).catch(() => undefined);
+      }
+      return { ok: true, message: 'All read' };
+    },
+    [activeUserKey, notifications, role, sessionMode]
+  );
 
   const cashSummary = useMemo<AccountCashSummary | null>(() => {
     if (sessionMode === 'live') {
@@ -6173,9 +6298,13 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         storeMovements,
         notifications,
         latestIncomingNotification,
+        incomingNotificationQueue,
         dismissIncomingNotification,
         notificationSoundMuted,
         toggleNotificationSound,
+        browserAlertsEnabled,
+        browserAlertPermission,
+        toggleBrowserAlerts,
         cashAccounts,
         cashSummary,
         supplierInvoices,
@@ -6730,7 +6859,10 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       guidedFocus,
       adminResetUserPin,
       authSession,
+      browserAlertPermission,
+      browserAlertsEnabled,
       deviceTrustMeta,
+      incomingNotificationQueue,
       isAuthChecking,
       isLoginModalOpen,
       isSwitchingRole,
@@ -6810,6 +6942,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       theme,
       toasts,
       todayHandover,
+      toggleBrowserAlerts,
       toggleNotificationSound,
       toggleStaffActive,
       toggleTheme,

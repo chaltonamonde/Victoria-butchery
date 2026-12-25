@@ -1,10 +1,18 @@
-import { ApprovalStatus, ApprovalType, LedgerEntryType, Role, WastageStatus } from '@prisma/client';
+import {
+  ApprovalStatus,
+  ApprovalType,
+  LedgerEntryType,
+  NotificationCategory,
+  NotificationSeverity,
+  Role,
+  WastageStatus,
+} from '@prisma/client';
 import { Router } from 'express';
 import { z } from 'zod';
 import { env } from '../config/env.js';
 import { writeAuditLog } from '../lib/audit.js';
 import { assertPeriodOpen } from '../lib/financialPeriods.js';
-import { createRoleNotification } from '../lib/notifications.js';
+import { createRoleNotification, createRoleNotifications } from '../lib/notifications.js';
 import { isColdRoomExcursion } from '../lib/domainRules.js';
 import { prisma } from '../lib/prisma.js';
 import { hasCapability } from '../lib/rbac.js';
@@ -243,6 +251,56 @@ stockRouter.patch(
           newValue: `${input.currentTempC}°C (${derivedStatus})`,
         });
 
+        if (excursion) {
+          await createRoleNotifications(tx, [
+            {
+              targetRole: Role.STORE,
+              severity: NotificationSeverity.CRITICAL,
+              category: NotificationCategory.STOCK,
+              actorId: actor.sub,
+              actorName: actor.name,
+              branchId: existing.branchId,
+              dedupeKey: `cold_room_excursion_${updated.id}`,
+              actionLabel: 'Check Cold Room',
+              title: `Temperature Alarm: ${existing.name}`,
+              message: `${existing.name} is at ${input.currentTempC}°C (target ${nextTarget}°C). Check doors and cooling unit immediately!`,
+              module: 'stock',
+              referenceType: 'cold_room',
+              referenceId: reading.id,
+            },
+            {
+              targetRole: Role.OPS,
+              severity: NotificationSeverity.CRITICAL,
+              category: NotificationCategory.STOCK,
+              actorId: actor.sub,
+              actorName: actor.name,
+              branchId: existing.branchId,
+              dedupeKey: `cold_room_excursion_${updated.id}`,
+              actionLabel: 'Check Cold Room',
+              title: `Cold Room Temperature Alarm: ${existing.name}`,
+              message: `Reading ${input.currentTempC}°C vs target ${nextTarget}°C logged by ${actor.name}. Needs immediate triage.`,
+              module: 'stock',
+              referenceType: 'cold_room',
+              referenceId: reading.id,
+            },
+            {
+              targetRole: Role.ADMIN,
+              severity: NotificationSeverity.CRITICAL,
+              category: NotificationCategory.STOCK,
+              actorId: actor.sub,
+              actorName: actor.name,
+              branchId: existing.branchId,
+              dedupeKey: `cold_room_excursion_${updated.id}`,
+              actionLabel: 'Check Cold Room',
+              title: `Cold Room Alarm: ${existing.name} (${input.currentTempC}°C)`,
+              message: `Temperature out of safe range (target ${nextTarget}°C). Store & Operations alerted.`,
+              module: 'stock',
+              referenceType: 'cold_room',
+              referenceId: reading.id,
+            },
+          ]);
+        }
+
         return { coldRoom: updated, reading };
       });
 
@@ -287,6 +345,20 @@ stockRouter.patch(
           summary: `Acknowledged ${existing.coldRoom.name} reading (${Number(existing.tempC)}°C): ${triageNote.trim()}.`,
           oldValue: 'Unacknowledged Excursion',
           newValue: `Triaged by ${actor.name}`,
+        });
+
+        await createRoleNotification(tx, {
+          targetRole: Role.OPS,
+          severity: NotificationSeverity.SUCCESS,
+          category: NotificationCategory.STOCK,
+          actorId: actor.sub,
+          actorName: actor.name,
+          actionLabel: 'View Cold Rooms',
+          title: `Cold Room Checked: ${existing.coldRoom.name}`,
+          message: `${actor.name} acknowledged the ${Number(existing.tempC)}°C alert: ${triageNote.trim()}.`,
+          module: 'stock',
+          referenceType: 'cold_room',
+          referenceId: saved.id,
         });
 
         return saved;
@@ -388,6 +460,20 @@ stockRouter.post(
               summary: `Requested Finance/Admin sign-off to add +${deltaKg.toFixed(1)} kg to ${existing.batchCode} (${input.reason.trim()}).`,
               oldValue: `${oldKg.toFixed(1)} kg`,
               newValue: `Pending +${deltaKg.toFixed(1)} kg -> ${input.countedRemainingKg.toFixed(1)} kg`,
+            });
+
+            await createRoleNotification(tx, {
+              targetRole: Role.FINANCE,
+              severity: NotificationSeverity.ACTION_REQUIRED,
+              category: NotificationCategory.STOCK,
+              actorId: actor.sub,
+              actorName: actor.name,
+              actionLabel: 'Review Stock Gain',
+              title: `Stock Gain Approval Needed: ${existing.batchCode}`,
+              message: `${actor.name} counted +${deltaKg.toFixed(1)} kg extra on ${existing.product.name} (${input.reason.trim()}). Finance approval required.`,
+              module: 'dashboard',
+              referenceType: 'approval',
+              referenceId: existing.id,
             });
 
             return { approvalRequired: true as const, batch: existing };

@@ -1,7 +1,17 @@
-import { CustomerTier, PriceChangeType, ProductCategory, Role, SellingUnit, TaxCategory } from '@prisma/client';
+import {
+  CustomerTier,
+  NotificationCategory,
+  NotificationSeverity,
+  PriceChangeType,
+  ProductCategory,
+  Role,
+  SellingUnit,
+  TaxCategory,
+} from '@prisma/client';
 import { Router } from 'express';
 import { z } from 'zod';
 import { writeAuditLog } from '../lib/audit.js';
+import { createRoleNotifications } from '../lib/notifications.js';
 import { prisma } from '../lib/prisma.js';
 import { hasCapability } from '../lib/rbac.js';
 import { requireAuth, requireCapability } from '../middleware/auth.js';
@@ -306,6 +316,50 @@ catalogRouter.patch(
               ? changedSummaries.join(' · ')
               : `Supermarket KSh ${Number(newSuper ?? 0).toLocaleString()}`,
         });
+
+        if (changedSummaries.length > 0) {
+          await createRoleNotifications(tx, [
+            {
+              targetRole: Role.FINANCE,
+              severity: NotificationSeverity.INFO,
+              category: NotificationCategory.PRICING,
+              actorId: actor.sub,
+              actorName: actor.name,
+              actionLabel: 'View Prices',
+              title: `Price Updated: ${existing.name}`,
+              message: `${actor.name} updated ${existing.name}: ${changedSummaries.join(', ')}.`,
+              module: 'reports',
+              referenceType: 'price_change',
+              referenceId: existing.id,
+            },
+            {
+              targetRole: Role.CASHIER,
+              severity: NotificationSeverity.WARNING,
+              category: NotificationCategory.PRICING,
+              actorId: actor.sub,
+              actorName: actor.name,
+              actionLabel: 'View Catalog',
+              title: `New Selling Price: ${existing.name}`,
+              message: `${actor.name} changed prices on ${existing.name} (${changedSummaries.join(', ')}).`,
+              module: 'orders',
+              referenceType: 'price_change',
+              referenceId: existing.id,
+            },
+            {
+              targetRole: Role.ADMIN,
+              severity: NotificationSeverity.INFO,
+              category: NotificationCategory.PRICING,
+              actorId: actor.sub,
+              actorName: actor.name,
+              actionLabel: 'View Prices',
+              title: `Catalog Price Change: ${existing.name}`,
+              message: `${actor.name}: ${changedSummaries.join(', ')}.`,
+              module: 'reports',
+              referenceType: 'price_change',
+              referenceId: existing.id,
+            },
+          ]);
+        }
 
         return updated;
       });

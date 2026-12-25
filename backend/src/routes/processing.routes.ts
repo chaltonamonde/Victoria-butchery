@@ -1,8 +1,9 @@
-import { Role } from '@prisma/client';
+import { NotificationCategory, NotificationSeverity, Role } from '@prisma/client';
 import { Router } from 'express';
 import { z } from 'zod';
 import { writeAuditLog } from '../lib/audit.js';
 import { calculateProcessingAllocation } from '../lib/domainRules.js';
+import { createRoleNotifications } from '../lib/notifications.js';
 import { prisma } from '../lib/prisma.js';
 import { hasCapability } from '../lib/rbac.js';
 import { lockBatchesForUpdate, nextProcessingRunCode } from '../lib/sequences.js';
@@ -175,6 +176,53 @@ processingRouter.post(
           oldValue: `${rawBatch.batchCode} -${input.inputWeightKg} kg`,
           newValue: `${allocation.allocatedOutputs.length} cut batches (${outputStage})`,
         });
+
+        const lowYield = allocation.yieldPercent < 72 || input.trimWasteKg > 15;
+        await createRoleNotifications(tx, [
+          {
+            targetRole: Role.STORE,
+            severity: NotificationSeverity.SUCCESS,
+            category: NotificationCategory.PRODUCTION,
+            actorId: actor.sub,
+            actorName: actor.name,
+            actionLabel: 'View Stock',
+            title: `Production Cutting Done: ${runCode}`,
+            message: `${actor.name} processed ${input.inputWeightKg} kg into ${allocation.totalOutputKg.toFixed(1)} kg cuts (${allocation.yieldPercent}% yield).`,
+            module: outputStage === 'STORE' ? 'stock' : 'processing',
+            referenceType: 'processing_run',
+            referenceId: run.id,
+          },
+          ...(lowYield
+            ? [
+                {
+                  targetRole: Role.OPS,
+                  severity: NotificationSeverity.WARNING,
+                  category: NotificationCategory.PRODUCTION,
+                  actorId: actor.sub,
+                  actorName: actor.name,
+                  actionLabel: 'Review Yield',
+                  title: `Low Yield / High Trim Alert: ${runCode}`,
+                  message: `${runCode} recorded ${allocation.yieldPercent}% yield with ${input.trimWasteKg.toFixed(1)} kg trim waste. Please review.`,
+                  module: 'processing',
+                  referenceType: 'processing_run',
+                  referenceId: run.id,
+                },
+                {
+                  targetRole: Role.FINANCE,
+                  severity: NotificationSeverity.WARNING,
+                  category: NotificationCategory.PRODUCTION,
+                  actorId: actor.sub,
+                  actorName: actor.name,
+                  actionLabel: 'View Losses',
+                  title: `Production Yield Warning: ${runCode}`,
+                  message: `${allocation.yieldPercent}% yield (${input.trimWasteKg.toFixed(1)} kg trim waste) from ${input.inputWeightKg} kg input.`,
+                  module: 'reports',
+                  referenceType: 'processing_run',
+                  referenceId: run.id,
+                },
+              ]
+            : []),
+        ]);
 
         const canSeeCosts = hasCapability(actor.role, 'canViewCompanyProfit');
         return {
