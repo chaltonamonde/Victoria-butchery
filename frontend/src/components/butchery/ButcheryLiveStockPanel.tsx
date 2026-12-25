@@ -234,31 +234,36 @@ export function ButcheryLiveStockPanel({
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="vb-card rounded-2xl p-3.5 border" style={{ borderColor: 'var(--vb-line-strong)' }}>
           <div className="text-[11px]" style={{ color: 'var(--vb-text-soft)' }}>Counter Chiller Stock</div>
-          <div className="text-lg font-extrabold text-emerald-400 mt-0.5">{totalCounterKg.toFixed(2)} kg</div>
+          <div className="text-lg font-extrabold mt-0.5" style={{ color: 'var(--vb-success)' }}>
+            {totalCounterKg.toFixed(2)} kg
+          </div>
           <div className="text-[11px]" style={{ color: 'var(--vb-text-muted)' }}>
             {posState?.batches.length ?? 0} active FEFO batches
           </div>
         </div>
         <div className="vb-card rounded-2xl p-3.5 border" style={{ borderColor: 'var(--vb-line)' }}>
           <div className="text-[11px]" style={{ color: 'var(--vb-text-soft)' }}>Low Stock Items</div>
-          <div className={`text-lg font-extrabold mt-0.5 ${lowStockCount > 0 ? 'text-amber-300' : 'text-emerald-400'}`}>
+          <div
+            className="text-lg font-extrabold mt-0.5"
+            style={{ color: lowStockCount > 0 ? 'var(--vb-warning)' : 'var(--vb-success)' }}
+          >
             {lowStockCount}
           </div>
         </div>
         <div className="vb-card rounded-2xl p-3.5 border" style={{ borderColor: 'var(--vb-line)' }}>
           <div className="text-[11px]" style={{ color: 'var(--vb-text-soft)' }}>Today&apos;s Losses</div>
-          <div className="text-lg font-extrabold text-rose-300 mt-0.5">
+          <div className="text-lg font-extrabold mt-0.5" style={{ color: 'var(--vb-danger)' }}>
             {(posState?.todaySummary.lossesKg ?? 0).toFixed(2)} kg
           </div>
           {canViewCosts && posState?.todaySummary.lossesValueKes != null && (
-            <div className="text-[11px] text-rose-300/80">
+            <div className="text-[11px] opacity-85" style={{ color: 'var(--vb-danger)' }}>
               {formatKes(posState.todaySummary.lossesValueKes)}
             </div>
           )}
         </div>
         <div className="vb-card rounded-2xl p-3.5 border" style={{ borderColor: 'var(--vb-line)' }}>
           <div className="text-[11px]" style={{ color: 'var(--vb-text-soft)' }}>Plant Transfers Received</div>
-          <div className="text-lg font-extrabold text-sky-300 mt-0.5">
+          <div className="text-lg font-extrabold mt-0.5" style={{ color: 'var(--vb-accent-strong)' }}>
             {posState?.incomingPlantTransfers.length ?? 0}
           </div>
         </div>

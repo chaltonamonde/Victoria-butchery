@@ -191,16 +191,16 @@ export function FinancePettyCashPanel() {
   return (
     <div className="space-y-4">
       {/* Header & Controls */}
-      <div className="glass-card rounded-2xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
+      <div className="vb-soft-glass rounded-2xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
         <div>
           <div className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[var(--vb-accent)]">
             <Wallet className="w-4 h-4" />
             Petty Cash Float &amp; Vouchers
           </div>
-          <h3 className="text-lg font-extrabold text-[var(--vb-ink)] mt-0.5">
+          <h3 className="text-lg font-extrabold text-[var(--vb-text)] mt-0.5">
             Record Petty Cash In / Out &amp; Print Clean Vouchers or Sheets
           </h3>
-          <p className="text-xs text-[var(--vb-muted)] mt-0.5">
+          <p className="text-xs text-[var(--vb-text-muted)] mt-0.5">
             Every voucher records who received or paid the cash, why, and the date — ready to print for signatures.
           </p>
         </div>
@@ -215,9 +215,9 @@ export function FinancePettyCashPanel() {
                   setTopUpFromId(cashAccounts.find((a) => a.code !== 'PETTY-CASH')?.id ?? '');
                   setShowTopUpModal(true);
                 }}
-                className="px-3.5 py-2 rounded-xl border border-[var(--vb-border)] bg-white/80 hover:bg-white text-xs font-bold text-[var(--vb-ink)] inline-flex items-center gap-1.5"
+                className="px-3.5 py-2 rounded-xl border border-[var(--vb-line-strong)] bg-[var(--vb-panel-solid)] hover:bg-[var(--vb-panel-hover)] text-xs font-bold text-[var(--vb-text)] inline-flex items-center gap-1.5"
               >
-                <ArrowDownLeft className="w-3.5 h-3.5 text-emerald-700" />
+                <ArrowDownLeft className="w-3.5 h-3.5 text-[var(--vb-success)]" />
                 Top Up Float
               </button>
               <button
@@ -248,52 +248,52 @@ export function FinancePettyCashPanel() {
 
       {/* KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="glass-card rounded-2xl p-4">
-          <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--vb-muted)]">
+        <div className="vb-soft-glass rounded-2xl p-4">
+          <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--vb-text-muted)]">
             Live Petty Cash Float
           </div>
-          <div className="text-xl font-extrabold text-[var(--vb-ink)] mt-1">
+          <div className="text-xl font-extrabold text-[var(--vb-text)] mt-1">
             {formatKes(data?.pettyCashAccount?.balanceKes ?? 0)}
           </div>
-          <div className="text-[11px] text-[var(--vb-muted)] mt-0.5">
+          <div className="text-[11px] text-[var(--vb-text-muted)] mt-0.5">
             {data?.pettyCashAccount?.name ?? 'Nakuru HQ Petty Cash Float'}
           </div>
         </div>
-        <div className="glass-card rounded-2xl p-4">
-          <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--vb-muted)]">
+        <div className="vb-soft-glass rounded-2xl p-4">
+          <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--vb-text-muted)]">
             Opening Balance ({periodKey})
           </div>
-          <div className="text-xl font-extrabold text-[var(--vb-ink)] mt-1">
+          <div className="text-xl font-extrabold text-[var(--vb-text)] mt-1">
             {formatKes(data?.openingBalanceKes ?? 0)}
           </div>
-          <div className="text-[11px] text-[var(--vb-muted)] mt-0.5">Carried from prior period</div>
+          <div className="text-[11px] text-[var(--vb-text-muted)] mt-0.5">Carried from prior period</div>
         </div>
-        <div className="glass-card rounded-2xl p-4">
-          <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-700">
+        <div className="vb-soft-glass rounded-2xl p-4">
+          <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--vb-success)]">
             Petty Cash In
           </div>
-          <div className="text-xl font-extrabold text-emerald-800 mt-1">
+          <div className="text-xl font-extrabold text-[var(--vb-success)] mt-1">
             +{formatKes(data?.totalInKes ?? 0)}
           </div>
-          <div className="text-[11px] text-rose-700 font-semibold mt-0.5">
+          <div className="text-[11px] text-[var(--vb-danger)] font-semibold mt-0.5">
             Cash Out: -{formatKes(data?.totalOutKes ?? 0)}
           </div>
         </div>
-        <div className="glass-card rounded-2xl p-4">
+        <div className="vb-soft-glass rounded-2xl p-4">
           <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--vb-accent)]">
             Closing Balance ({periodKey})
           </div>
           <div className="text-xl font-extrabold text-[var(--vb-accent)] mt-1">
             {formatKes(data?.closingBalanceKes ?? 0)}
           </div>
-          <div className="text-[11px] text-[var(--vb-muted)] mt-0.5">
+          <div className="text-[11px] text-[var(--vb-text-muted)] mt-0.5">
             {data?.vouchers.length ?? 0} voucher(s) in period
           </div>
         </div>
       </div>
 
       {/* Period Filter Bar */}
-      <div className="glass-card rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3">
+      <div className="vb-soft-glass rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
           <button
             type="button"
@@ -301,7 +301,7 @@ export function FinancePettyCashPanel() {
             className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
               mode === 'daily'
                 ? 'bg-[var(--vb-accent)] text-white'
-                : 'bg-white/70 text-[var(--vb-ink)] border border-[var(--vb-border)]'
+                : 'bg-[var(--vb-panel-solid)] text-[var(--vb-text)] border border-[var(--vb-line-strong)]'
             }`}
           >
             Daily Sheet
@@ -312,25 +312,25 @@ export function FinancePettyCashPanel() {
             className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
               mode === 'monthly'
                 ? 'bg-[var(--vb-accent)] text-white'
-                : 'bg-white/70 text-[var(--vb-ink)] border border-[var(--vb-border)]'
+                : 'bg-[var(--vb-panel-solid)] text-[var(--vb-text)] border border-[var(--vb-line-strong)]'
             }`}
           >
             Monthly Sheet
           </button>
-          <div className="inline-flex items-center gap-1.5 bg-white/90 border border-[var(--vb-border)] rounded-xl px-2.5 py-1">
-            <Calendar className="w-3.5 h-3.5 text-[var(--vb-muted)]" />
+          <div className="inline-flex items-center gap-1.5 bg-[var(--vb-panel-solid)] text-[var(--vb-text)] border border-[var(--vb-line-strong)] rounded-xl px-2.5 py-1">
+            <Calendar className="w-3.5 h-3.5 text-[var(--vb-text-muted)]" />
             <input
               type={mode === 'daily' ? 'date' : 'month'}
               value={periodKey}
               onChange={(e) => setPeriodKey(e.target.value)}
-              className="text-xs font-bold text-[var(--vb-ink)] bg-transparent outline-none"
+              className="text-xs font-bold text-[var(--vb-text)] bg-transparent outline-none"
             />
           </div>
         </div>
         <button
           type="button"
           onClick={() => void loadRegister(mode, periodKey)}
-          className="px-3 py-1.5 rounded-xl border border-[var(--vb-border)] bg-white/80 text-xs font-bold text-[var(--vb-ink)] inline-flex items-center gap-1.5"
+          className="px-3 py-1.5 rounded-xl border border-[var(--vb-line-strong)] bg-[var(--vb-panel-solid)] text-xs font-bold text-[var(--vb-text)] inline-flex items-center gap-1.5"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
           Refresh
@@ -338,16 +338,16 @@ export function FinancePettyCashPanel() {
       </div>
 
       {error && (
-        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-800">
+        <div className="rounded-xl border border-[var(--vb-task-red-border)] bg-[var(--vb-danger-soft)] px-4 py-3 text-xs font-semibold text-[var(--vb-danger)]">
           {error}
         </div>
       )}
 
       {/* Vouchers Table */}
-      <div className="glass-card rounded-2xl overflow-hidden">
+      <div className="vb-soft-glass rounded-2xl overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
-            <thead className="bg-[var(--vb-surface-2)] text-[var(--vb-muted)] uppercase text-[10px] tracking-wider">
+            <thead className="bg-[var(--vb-bg-elevated)] text-[var(--vb-text-muted)] uppercase text-[10px] tracking-wider">
               <tr>
                 <th className="px-4 py-3">Date &amp; Voucher</th>
                 <th className="px-4 py-3">Type</th>
@@ -358,26 +358,26 @@ export function FinancePettyCashPanel() {
                 <th className="px-4 py-3 text-right">Print</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[var(--vb-border)]">
+            <tbody className="divide-y divide-[var(--vb-line-strong)]">
               {(data?.vouchers ?? []).length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-4 py-8 text-center text-sm text-[var(--vb-muted)]">
+                  <td colSpan={7} className="px-4 py-8 text-center text-sm text-[var(--vb-text-muted)]">
                     No petty cash vouchers recorded for <strong>{periodKey}</strong> yet.
                   </td>
                 </tr>
               ) : (
                 (data?.vouchers ?? []).map((v) => (
-                  <tr key={v.id} className="hover:bg-white/60">
+                  <tr key={v.id} className="hover:bg-[var(--vb-panel-hover)]">
                     <td className="px-4 py-3">
-                      <div className="font-bold text-[var(--vb-ink)]">{v.txCode}</div>
-                      <div className="text-[11px] text-[var(--vb-muted)]">{v.transactionDate}</div>
+                      <div className="font-bold text-[var(--vb-text)]">{v.txCode}</div>
+                      <div className="text-[11px] text-[var(--vb-text-muted)]">{v.transactionDate}</div>
                     </td>
                     <td className="px-4 py-3">
                       <span
                         className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${
                           v.direction === 'IN'
-                            ? 'bg-emerald-100 text-emerald-800'
-                            : 'bg-rose-100 text-rose-800'
+                            ? 'bg-[var(--vb-success-soft)] text-[var(--vb-success)]'
+                            : 'bg-[var(--vb-danger-soft)] text-[var(--vb-danger)]'
                         }`}
                       >
                         {v.direction === 'IN' ? (
@@ -392,29 +392,29 @@ export function FinancePettyCashPanel() {
                             : 'Cash Out'}
                       </span>
                     </td>
-                    <td className="px-4 py-3 font-semibold text-[var(--vb-ink)]">
+                    <td className="px-4 py-3 font-semibold text-[var(--vb-text)]">
                       {v.counterparty}
-                      <div className="text-[10px] font-normal text-[var(--vb-muted)]">
+                      <div className="text-[10px] font-normal text-[var(--vb-text-muted)]">
                         Logged by {v.submittedByName}
                       </div>
                     </td>
-                    <td className="px-4 py-3 text-[var(--vb-ink)] max-w-xs">{v.description}</td>
+                    <td className="px-4 py-3 text-[var(--vb-text)] max-w-xs">{v.description}</td>
                     <td
                       className={`px-4 py-3 text-right font-extrabold ${
-                        v.direction === 'IN' ? 'text-emerald-700' : 'text-rose-700'
+                        v.direction === 'IN' ? 'text-[var(--vb-success)]' : 'text-[var(--vb-danger)]'
                       }`}
                     >
                       {v.direction === 'IN' ? '+' : '-'}
                       {formatKes(v.amountKes)}
                     </td>
-                    <td className="px-4 py-3 text-right font-bold text-[var(--vb-ink)]">
+                    <td className="px-4 py-3 text-right font-bold text-[var(--vb-text)]">
                       {formatKes(v.runningBalanceKes)}
                     </td>
                     <td className="px-4 py-3 text-right">
                       <button
                         type="button"
                         onClick={() => openDocument({ kind: 'petty_cash_voucher', voucherId: v.id })}
-                        className="px-2.5 py-1.5 rounded-lg border border-[var(--vb-border)] bg-white hover:bg-[var(--vb-surface-2)] text-[11px] font-bold text-[var(--vb-ink)] inline-flex items-center gap-1"
+                        className="px-2.5 py-1.5 rounded-lg border border-[var(--vb-line-strong)] bg-[var(--vb-panel-solid)] hover:bg-[var(--vb-bg-elevated)] text-[11px] font-bold text-[var(--vb-text)] inline-flex items-center gap-1"
                       >
                         <Printer className="w-3 h-3" />
                         Voucher
@@ -433,23 +433,23 @@ export function FinancePettyCashPanel() {
         <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
           <form
             onSubmit={handleRecordVoucher}
-            className="w-full max-w-lg rounded-2xl bg-[var(--vb-surface)] border border-[var(--vb-border)] shadow-2xl p-5 space-y-3.5"
+            className="w-full max-w-lg rounded-2xl bg-[var(--vb-panel-solid)] border border-[var(--vb-line-strong)] shadow-2xl p-5 space-y-3.5"
           >
-            <div className="flex items-center justify-between border-b border-[var(--vb-border)] pb-3">
-              <h4 className="text-base font-extrabold text-[var(--vb-ink)]">
+            <div className="flex items-center justify-between border-b border-[var(--vb-line-strong)] pb-3">
+              <h4 className="text-base font-extrabold text-[var(--vb-text)]">
                 Record Petty Cash Voucher
               </h4>
               <button
                 type="button"
                 onClick={() => setShowVoucherModal(false)}
-                className="p-1.5 rounded-lg hover:bg-black/5"
+                className="p-1.5 rounded-lg hover:bg-[var(--vb-panel-hover)]"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
             {formError && (
-              <div className="rounded-xl bg-rose-50 border border-rose-200 px-3 py-2 text-xs font-semibold text-rose-800">
+              <div className="rounded-xl bg-[var(--vb-danger-soft)] border border-[var(--vb-task-red-border)] px-3 py-2 text-xs font-semibold text-[var(--vb-danger)]">
                 {formError}
               </div>
             )}
@@ -465,7 +465,7 @@ export function FinancePettyCashPanel() {
                       ? dir === 'OUT'
                         ? 'bg-rose-700 text-white border-rose-700'
                         : 'bg-emerald-700 text-white border-emerald-700'
-                      : 'bg-white text-[var(--vb-ink)] border-[var(--vb-border)]'
+                      : 'bg-[var(--vb-panel-solid)] text-[var(--vb-text)] border-[var(--vb-line-strong)]'
                   }`}
                 >
                   {dir === 'OUT' ? 'Petty Cash OUT (Paid)' : 'Petty Cash IN (Received)'}
@@ -475,7 +475,7 @@ export function FinancePettyCashPanel() {
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-[11px] font-bold text-[var(--vb-muted)] mb-1">
+                <label className="block text-[11px] font-bold text-[var(--vb-text-muted)] mb-1">
                   Voucher Date *
                 </label>
                 <input
@@ -483,11 +483,11 @@ export function FinancePettyCashPanel() {
                   required
                   value={txDate}
                   onChange={(e) => setTxDate(e.target.value)}
-                  className="w-full rounded-xl border border-[var(--vb-border)] bg-white px-3 py-2 text-xs font-semibold text-[var(--vb-ink)]"
+                  className="w-full rounded-xl border border-[var(--vb-line-strong)] bg-[var(--vb-panel-solid)] px-3 py-2 text-xs font-semibold text-[var(--vb-text)]"
                 />
               </div>
               <div>
-                <label className="block text-[11px] font-bold text-[var(--vb-muted)] mb-1">
+                <label className="block text-[11px] font-bold text-[var(--vb-text-muted)] mb-1">
                   Amount (KSh) *
                 </label>
                 <input
@@ -498,14 +498,14 @@ export function FinancePettyCashPanel() {
                   placeholder="e.g. 1500"
                   value={amount}
                   onChange={(e) => setAmount(e.target.value)}
-                  className="w-full rounded-xl border border-[var(--vb-border)] bg-white px-3 py-2 text-xs font-semibold text-[var(--vb-ink)]"
+                  className="w-full rounded-xl border border-[var(--vb-line-strong)] bg-[var(--vb-panel-solid)] px-3 py-2 text-xs font-semibold text-[var(--vb-text)]"
                 />
               </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-[11px] font-bold text-[var(--vb-muted)] mb-1">
+                <label className="block text-[11px] font-bold text-[var(--vb-text-muted)] mb-1">
                   Who ({direction === 'OUT' ? 'Paid To' : 'Received From'}) *
                 </label>
                 <input
@@ -514,17 +514,17 @@ export function FinancePettyCashPanel() {
                   placeholder="Full name of person or shop"
                   value={counterparty}
                   onChange={(e) => setCounterparty(e.target.value)}
-                  className="w-full rounded-xl border border-[var(--vb-border)] bg-white px-3 py-2 text-xs font-semibold text-[var(--vb-ink)]"
+                  className="w-full rounded-xl border border-[var(--vb-line-strong)] bg-[var(--vb-panel-solid)] px-3 py-2 text-xs font-semibold text-[var(--vb-text)]"
                 />
               </div>
               <div>
-                <label className="block text-[11px] font-bold text-[var(--vb-muted)] mb-1">
+                <label className="block text-[11px] font-bold text-[var(--vb-text-muted)] mb-1">
                   Branch / Outlet
                 </label>
                 <select
                   value={branchId}
                   onChange={(e) => setBranchId(e.target.value)}
-                  className="w-full rounded-xl border border-[var(--vb-border)] bg-white px-3 py-2 text-xs font-semibold text-[var(--vb-ink)]"
+                  className="w-full rounded-xl border border-[var(--vb-line-strong)] bg-[var(--vb-panel-solid)] px-3 py-2 text-xs font-semibold text-[var(--vb-text)]"
                 >
                   {branches.map((b) => (
                     <option key={b.id} value={b.id}>
@@ -536,7 +536,7 @@ export function FinancePettyCashPanel() {
             </div>
 
             <div>
-              <label className="block text-[11px] font-bold text-[var(--vb-muted)] mb-1">
+              <label className="block text-[11px] font-bold text-[var(--vb-text-muted)] mb-1">
                 Reason / Purpose *
               </label>
               <input
@@ -545,12 +545,12 @@ export function FinancePettyCashPanel() {
                 placeholder="e.g. Cleaning detergents, boda transport, aprons"
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
-                className="w-full rounded-xl border border-[var(--vb-border)] bg-white px-3 py-2 text-xs font-semibold text-[var(--vb-ink)]"
+                className="w-full rounded-xl border border-[var(--vb-line-strong)] bg-[var(--vb-panel-solid)] px-3 py-2 text-xs font-semibold text-[var(--vb-text)]"
               />
             </div>
 
             <div>
-              <label className="block text-[11px] font-bold text-[var(--vb-muted)] mb-1">
+              <label className="block text-[11px] font-bold text-[var(--vb-text-muted)] mb-1">
                 Receipt / Reference No. (Optional)
               </label>
               <input
@@ -558,7 +558,7 @@ export function FinancePettyCashPanel() {
                 placeholder="e.g. ETR-4402"
                 value={referenceCode}
                 onChange={(e) => setReferenceCode(e.target.value)}
-                className="w-full rounded-xl border border-[var(--vb-border)] bg-white px-3 py-2 text-xs font-semibold text-[var(--vb-ink)]"
+                className="w-full rounded-xl border border-[var(--vb-line-strong)] bg-[var(--vb-panel-solid)] px-3 py-2 text-xs font-semibold text-[var(--vb-text)]"
               />
             </div>
 
@@ -566,7 +566,7 @@ export function FinancePettyCashPanel() {
               <button
                 type="button"
                 onClick={() => setShowVoucherModal(false)}
-                className="px-4 py-2 rounded-xl border border-[var(--vb-border)] text-xs font-bold"
+                className="px-4 py-2 rounded-xl border border-[var(--vb-line-strong)] text-xs font-bold"
               >
                 Cancel
               </button>
@@ -587,36 +587,36 @@ export function FinancePettyCashPanel() {
         <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
           <form
             onSubmit={handleTopUp}
-            className="w-full max-w-md rounded-2xl bg-[var(--vb-surface)] border border-[var(--vb-border)] shadow-2xl p-5 space-y-3.5"
+            className="w-full max-w-md rounded-2xl bg-[var(--vb-panel-solid)] border border-[var(--vb-line-strong)] shadow-2xl p-5 space-y-3.5"
           >
-            <div className="flex items-center justify-between border-b border-[var(--vb-border)] pb-3">
-              <h4 className="text-base font-extrabold text-[var(--vb-ink)]">
+            <div className="flex items-center justify-between border-b border-[var(--vb-line-strong)] pb-3">
+              <h4 className="text-base font-extrabold text-[var(--vb-text)]">
                 Top Up Petty Cash Float
               </h4>
               <button
                 type="button"
                 onClick={() => setShowTopUpModal(false)}
-                className="p-1.5 rounded-lg hover:bg-black/5"
+                className="p-1.5 rounded-lg hover:bg-[var(--vb-panel-hover)]"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
             {formError && (
-              <div className="rounded-xl bg-rose-50 border border-rose-200 px-3 py-2 text-xs font-semibold text-rose-800">
+              <div className="rounded-xl bg-[var(--vb-danger-soft)] border border-[var(--vb-task-red-border)] px-3 py-2 text-xs font-semibold text-[var(--vb-danger)]">
                 {formError}
               </div>
             )}
 
             <div>
-              <label className="block text-[11px] font-bold text-[var(--vb-muted)] mb-1">
+              <label className="block text-[11px] font-bold text-[var(--vb-text-muted)] mb-1">
                 Fund From Account *
               </label>
               <select
                 required
                 value={topUpFromId}
                 onChange={(e) => setTopUpFromId(e.target.value)}
-                className="w-full rounded-xl border border-[var(--vb-border)] bg-white px-3 py-2 text-xs font-semibold text-[var(--vb-ink)]"
+                className="w-full rounded-xl border border-[var(--vb-line-strong)] bg-[var(--vb-panel-solid)] px-3 py-2 text-xs font-semibold text-[var(--vb-text)]"
               >
                 {cashAccounts
                   .filter((a) => a.code !== 'PETTY-CASH')
@@ -630,7 +630,7 @@ export function FinancePettyCashPanel() {
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-[11px] font-bold text-[var(--vb-muted)] mb-1">
+                <label className="block text-[11px] font-bold text-[var(--vb-text-muted)] mb-1">
                   Date *
                 </label>
                 <input
@@ -638,11 +638,11 @@ export function FinancePettyCashPanel() {
                   required
                   value={txDate}
                   onChange={(e) => setTxDate(e.target.value)}
-                  className="w-full rounded-xl border border-[var(--vb-border)] bg-white px-3 py-2 text-xs font-semibold text-[var(--vb-ink)]"
+                  className="w-full rounded-xl border border-[var(--vb-line-strong)] bg-[var(--vb-panel-solid)] px-3 py-2 text-xs font-semibold text-[var(--vb-text)]"
                 />
               </div>
               <div>
-                <label className="block text-[11px] font-bold text-[var(--vb-muted)] mb-1">
+                <label className="block text-[11px] font-bold text-[var(--vb-text-muted)] mb-1">
                   Top-Up Amount (KSh) *
                 </label>
                 <input
@@ -652,13 +652,13 @@ export function FinancePettyCashPanel() {
                   placeholder="e.g. 20000"
                   value={topUpAmount}
                   onChange={(e) => setTopUpAmount(e.target.value)}
-                  className="w-full rounded-xl border border-[var(--vb-border)] bg-white px-3 py-2 text-xs font-semibold text-[var(--vb-ink)]"
+                  className="w-full rounded-xl border border-[var(--vb-line-strong)] bg-[var(--vb-panel-solid)] px-3 py-2 text-xs font-semibold text-[var(--vb-text)]"
                 />
               </div>
             </div>
 
             <div>
-              <label className="block text-[11px] font-bold text-[var(--vb-muted)] mb-1">
+              <label className="block text-[11px] font-bold text-[var(--vb-text-muted)] mb-1">
                 Note (Optional)
               </label>
               <input
@@ -666,7 +666,7 @@ export function FinancePettyCashPanel() {
                 placeholder="e.g. Weekly petty cash float"
                 value={topUpNotes}
                 onChange={(e) => setTopUpNotes(e.target.value)}
-                className="w-full rounded-xl border border-[var(--vb-border)] bg-white px-3 py-2 text-xs font-semibold text-[var(--vb-ink)]"
+                className="w-full rounded-xl border border-[var(--vb-line-strong)] bg-[var(--vb-panel-solid)] px-3 py-2 text-xs font-semibold text-[var(--vb-text)]"
               />
             </div>
 
@@ -674,7 +674,7 @@ export function FinancePettyCashPanel() {
               <button
                 type="button"
                 onClick={() => setShowTopUpModal(false)}
-                className="px-4 py-2 rounded-xl border border-[var(--vb-border)] text-xs font-bold"
+                className="px-4 py-2 rounded-xl border border-[var(--vb-line-strong)] text-xs font-bold"
               >
                 Cancel
               </button>

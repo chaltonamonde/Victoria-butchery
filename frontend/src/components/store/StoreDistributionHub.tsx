@@ -304,10 +304,10 @@ export function StoreDistributionHub() {
             <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--vb-accent)]">
               Store Stock Distribution (3 Destinations)
             </div>
-            <h3 className="text-base sm:text-lg font-extrabold text-[var(--vb-ink)]">
+            <h3 className="text-base sm:text-lg font-extrabold text-[var(--vb-text)]">
               Send Meat From Store to Butcheries, Production, or Customer Orders
             </h3>
-            <p className="text-xs text-[var(--vb-muted)]">
+            <p className="text-xs text-[var(--vb-text-muted)]">
               Store stock reduces immediately when you dispatch. The receiving side must confirm receipt before their stock increases.
             </p>
           </div>
@@ -318,18 +318,18 @@ export function StoreDistributionHub() {
             <button
               type="button"
               onClick={() => openDispatch('BUTCHERY')}
-              className="rounded-2xl border border-[var(--vb-border)] bg-white/85 hover:bg-white p-4 text-left transition shadow-xs group"
+              className="rounded-2xl border border-[var(--vb-line-strong)] bg-[var(--vb-panel-solid)] text-[var(--vb-text)] hover:bg-[var(--vb-panel-hover)] p-4 text-left transition shadow-xs group"
             >
               <div className="flex items-center justify-between">
-                <span className="w-9 h-9 rounded-xl bg-rose-50 text-[var(--vb-accent)] flex items-center justify-center">
+                <span className="w-9 h-9 rounded-xl bg-[var(--vb-danger-soft)] text-[var(--vb-accent)] flex items-center justify-center">
                   <Building2 className="w-5 h-5" />
                 </span>
-                <ArrowRight className="w-4 h-4 text-[var(--vb-muted)] group-hover:translate-x-0.5 transition" />
+                <ArrowRight className="w-4 h-4 text-[var(--vb-text-muted)] group-hover:translate-x-0.5 transition" />
               </div>
-              <div className="text-sm font-extrabold text-[var(--vb-ink)] mt-2.5">
+              <div className="text-sm font-extrabold text-[var(--vb-text)] mt-2.5">
                 1. Send to Butchery
               </div>
-              <div className="text-xs text-[var(--vb-muted)] mt-0.5">
+              <div className="text-xs text-[var(--vb-text-muted)] mt-0.5">
                 Gilgil Main Butchery, Nakuru Flagship &amp; outlets ({retailBranches.length} branch
                 {retailBranches.length === 1 ? '' : 'es'})
               </div>
@@ -338,18 +338,18 @@ export function StoreDistributionHub() {
             <button
               type="button"
               onClick={() => openDispatch('PRODUCTION')}
-              className="rounded-2xl border border-[var(--vb-border)] bg-white/85 hover:bg-white p-4 text-left transition shadow-xs group"
+              className="rounded-2xl border border-[var(--vb-line-strong)] bg-[var(--vb-panel-solid)] text-[var(--vb-text)] hover:bg-[var(--vb-panel-hover)] p-4 text-left transition shadow-xs group"
             >
               <div className="flex items-center justify-between">
-                <span className="w-9 h-9 rounded-xl bg-amber-50 text-amber-800 flex items-center justify-center">
+                <span className="w-9 h-9 rounded-xl bg-[var(--vb-warning-soft)] text-[var(--vb-warning)] flex items-center justify-center">
                   <Factory className="w-5 h-5" />
                 </span>
-                <ArrowRight className="w-4 h-4 text-[var(--vb-muted)] group-hover:translate-x-0.5 transition" />
+                <ArrowRight className="w-4 h-4 text-[var(--vb-text-muted)] group-hover:translate-x-0.5 transition" />
               </div>
-              <div className="text-sm font-extrabold text-[var(--vb-ink)] mt-2.5">
+              <div className="text-sm font-extrabold text-[var(--vb-text)] mt-2.5">
                 2. Send to Production
               </div>
-              <div className="text-xs text-[var(--vb-muted)] mt-0.5">
+              <div className="text-xs text-[var(--vb-text-muted)] mt-0.5">
                 Issue meat to cutting room ({pendingProdReqs.length} request waiting ·{' '}
                 {approvedProdReqs.length} approved to issue)
               </div>
@@ -358,18 +358,18 @@ export function StoreDistributionHub() {
             <button
               type="button"
               onClick={() => openDispatch('ORDER')}
-              className="rounded-2xl border border-[var(--vb-border)] bg-white/85 hover:bg-white p-4 text-left transition shadow-xs group"
+              className="rounded-2xl border border-[var(--vb-line-strong)] bg-[var(--vb-panel-solid)] text-[var(--vb-text)] hover:bg-[var(--vb-panel-hover)] p-4 text-left transition shadow-xs group"
             >
               <div className="flex items-center justify-between">
-                <span className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-800 flex items-center justify-center">
+                <span className="w-9 h-9 rounded-xl bg-[var(--vb-success-soft)] text-[var(--vb-success)] flex items-center justify-center">
                   <ShoppingBag className="w-5 h-5" />
                 </span>
-                <ArrowRight className="w-4 h-4 text-[var(--vb-muted)] group-hover:translate-x-0.5 transition" />
+                <ArrowRight className="w-4 h-4 text-[var(--vb-text-muted)] group-hover:translate-x-0.5 transition" />
               </div>
-              <div className="text-sm font-extrabold text-[var(--vb-ink)] mt-2.5">
+              <div className="text-sm font-extrabold text-[var(--vb-text)] mt-2.5">
                 3. Send to Customer Order
               </div>
-              <div className="text-xs text-[var(--vb-muted)] mt-0.5">
+              <div className="text-xs text-[var(--vb-text-muted)] mt-0.5">
                 Hotels, Naivas, Quickmart, NYS ({activeOrdersForStore.length} open order
                 {activeOrdersForStore.length === 1 ? '' : 's'})
               </div>
@@ -383,11 +383,11 @@ export function StoreDistributionHub() {
         <div id="store-production-requests" className="vb-card rounded-2xl p-4 sm:p-5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h4 className="text-sm font-extrabold text-[var(--vb-ink)]">
+              <h4 className="text-sm font-extrabold text-[var(--vb-text)]">
                 Meat Requests From Production ({pendingProdReqs.length} waiting review ·{' '}
                 {approvedProdReqs.length} ready to issue)
               </h4>
-              <p className="text-xs text-[var(--vb-muted)]">
+              <p className="text-xs text-[var(--vb-text-muted)]">
                 Check Store stock before approving, partly fulfilling, sending back, or rejecting with a reason.
               </p>
             </div>
@@ -404,7 +404,7 @@ export function StoreDistributionHub() {
               return (
                 <div
                   key={req.id}
-                  className="rounded-2xl border border-[var(--vb-border)] bg-white/85 p-3.5 space-y-2"
+                  className="rounded-2xl border border-[var(--vb-line-strong)] bg-[var(--vb-panel-solid)] text-[var(--vb-text)] p-3.5 space-y-2"
                 >
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div>
@@ -412,25 +412,25 @@ export function StoreDistributionHub() {
                         <span className="font-mono text-xs font-extrabold text-[var(--vb-accent)]">
                           {req.requestCode}
                         </span>
-                        <span className="text-sm font-extrabold text-[var(--vb-ink)]">
+                        <span className="text-sm font-extrabold text-[var(--vb-text)]">
                           {prod?.name ?? req.productId} — {formatKg(req.requestedKg)}
                         </span>
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[var(--vb-surface-2)]">
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[var(--vb-bg-elevated)]">
                           {req.status.replace(/_/g, ' ')}
                         </span>
                       </div>
-                      <p className="text-xs text-[var(--vb-muted)] mt-0.5">
+                      <p className="text-xs text-[var(--vb-text-muted)] mt-0.5">
                         Purpose: <strong>{req.purpose}</strong> · Needed by:{' '}
                         <strong>{formatNairobiTime(req.neededBy)}</strong> · By {req.requestedByName}
                       </p>
-                      <p className="text-[11px] font-semibold mt-0.5 text-emerald-800">
+                      <p className="text-[11px] font-semibold mt-0.5 text-[var(--vb-success)]">
                         Free in Store right now: {formatKg(freeKg)}
                         {req.approvedKg != null
                           ? ` · Approved: ${formatKg(req.approvedKg)} · Issued: ${formatKg(req.issuedKg)}`
                           : ''}
                       </p>
                       {req.rejectionReason && (
-                        <p className="text-xs text-rose-700 font-semibold mt-1">
+                        <p className="text-xs text-[var(--vb-danger)] font-semibold mt-1">
                           Reason: &ldquo;{req.rejectionReason}&rdquo;
                         </p>
                       )}
@@ -479,15 +479,15 @@ export function StoreDistributionHub() {
 
       {/* B5: Inspect Returned Meat From Production (Usable vs Damaged/Spoiled Write-Off) */}
       {pendingReturnsFromProd.length > 0 && (
-        <div id="store-inspect-returns" className="vb-card rounded-2xl p-4 sm:p-5 border-2 border-amber-300 space-y-3">
+        <div id="store-inspect-returns" className="vb-card rounded-2xl p-4 sm:p-5 border-2 border-[var(--vb-warning)]/40 space-y-3">
           <div className="flex items-center gap-2">
-            <AlertTriangle className="w-5 h-5 text-amber-700" />
+            <AlertTriangle className="w-5 h-5 text-[var(--vb-warning)]" />
             <div>
-              <h4 className="text-sm font-extrabold text-[var(--vb-ink)]">
+              <h4 className="text-sm font-extrabold text-[var(--vb-text)]">
                 Returned Meat From Production — Inspect &amp; Decide ({pendingReturnsFromProd.length}{' '}
                 waiting)
               </h4>
-              <p className="text-xs text-[var(--vb-muted)]">
+              <p className="text-xs text-[var(--vb-text-muted)]">
                 Inspect each return: put usable meat back into Store stock, or record damaged/spoiled meat as a Loss / Write-Off.
               </p>
             </div>
@@ -500,7 +500,7 @@ export function StoreDistributionHub() {
               return (
                 <div
                   key={mov.id}
-                  className="rounded-2xl border border-[var(--vb-border)] bg-white p-3.5 space-y-2"
+                  className="rounded-2xl border border-[var(--vb-line-strong)] bg-[var(--vb-panel-solid)] text-[var(--vb-text)] p-3.5 space-y-2"
                 >
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div>
@@ -508,20 +508,20 @@ export function StoreDistributionHub() {
                         <span className="font-mono text-xs font-extrabold text-[var(--vb-accent)]">
                           {mov.movementCode}
                         </span>
-                        <span className="text-sm font-extrabold text-[var(--vb-ink)]">
+                        <span className="text-sm font-extrabold text-[var(--vb-text)]">
                           {prod?.name ?? mov.productId} · {formatKg(mov.quantityKg)}
                         </span>
                         <span
                           className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
                             isDamaged
-                              ? 'bg-rose-100 text-rose-800'
-                              : 'bg-emerald-100 text-emerald-800'
+                              ? 'bg-[var(--vb-danger-soft)] text-[var(--vb-danger)]'
+                              : 'bg-[var(--vb-success-soft)] text-[var(--vb-success)]'
                           }`}
                         >
                           {(mov.returnReason ?? 'EXCESS_UNUSED').replace(/_/g, ' ')}
                         </span>
                       </div>
-                      <p className="text-xs text-[var(--vb-muted)] mt-0.5">
+                      <p className="text-xs text-[var(--vb-text-muted)] mt-0.5">
                         Returned by {mov.createdByName} on {formatNairobiTime(mov.createdAt)}
                         {mov.notes ? ` · Note: "${mov.notes}"` : ''}
                       </p>
@@ -530,7 +530,7 @@ export function StoreDistributionHub() {
                       <button
                         type="button"
                         onClick={() => openDocument({ kind: 'production_return_note', movementId: mov.id })}
-                        className="px-2.5 py-1.5 rounded-xl border border-[var(--vb-border)] bg-white text-xs font-bold inline-flex items-center gap-1"
+                        className="px-2.5 py-1.5 rounded-xl border border-[var(--vb-line-strong)] bg-[var(--vb-panel-solid)] text-[var(--vb-text)] text-xs font-bold inline-flex items-center gap-1"
                       >
                         <Printer className="w-3.5 h-3.5" /> Return Note
                       </button>
@@ -556,7 +556,7 @@ export function StoreDistributionHub() {
       {/* Recent Store Dispatches & Waiting Statuses (OPT-1 + OPT-3) */}
       {recentStoreDispatches.length > 0 && (
         <div className="vb-card rounded-2xl p-4 sm:p-5 space-y-2.5">
-          <h4 className="text-sm font-extrabold text-[var(--vb-ink)]">
+          <h4 className="text-sm font-extrabold text-[var(--vb-text)]">
             Recent Store Dispatches &amp; Receipt Status
           </h4>
           <div className="space-y-2">
@@ -571,40 +571,40 @@ export function StoreDistributionHub() {
               return (
                 <div
                   key={m.id}
-                  className="rounded-xl border border-[var(--vb-border)] bg-white/80 p-3 space-y-1.5"
+                  className="rounded-xl border border-[var(--vb-line-strong)] bg-[var(--vb-panel-solid)] text-[var(--vb-text)] p-3 space-y-1.5"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                     <div>
                       <span className="font-mono font-extrabold text-[var(--vb-accent)]">
                         {m.movementCode}
                       </span>{' '}
-                      <strong className="text-[var(--vb-ink)]">
+                      <strong className="text-[var(--vb-text)]">
                         {prod?.name ?? m.productId} ({formatKg(m.quantityKg)})
                       </strong>{' '}
                       &rarr; <strong>{destText}</strong>
-                      <div className="text-[11px] text-[var(--vb-muted)]">
+                      <div className="text-[11px] text-[var(--vb-text-muted)]">
                         Sent by {m.createdByName} · {formatNairobiTime(m.createdAt)}
                         {m.receivedByName ? ` · Confirmed by ${m.receivedByName}` : ''}
                       </div>
                     </div>
                     <div className="flex items-center gap-2">
                       {m.status === 'pending' ? (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-bold">
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[var(--vb-warning-soft)] text-[var(--vb-warning)] text-[10px] font-bold">
                           <Clock className="w-3 h-3" /> Waiting for {destText}
                         </span>
                       ) : m.status === 'completed' ? (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[var(--vb-success-soft)] text-[var(--vb-success)] text-[10px] font-bold">
                           <Check className="w-3 h-3" /> Confirmed
                         </span>
                       ) : (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-rose-100 text-rose-800 text-[10px] font-bold">
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[var(--vb-danger-soft)] text-[var(--vb-danger)] text-[10px] font-bold">
                           <XCircle className="w-3 h-3" /> Rejected
                         </span>
                       )}
                       <button
                         type="button"
                         onClick={() => openDocument({ kind: 'store_dispatch_note', movementId: m.id })}
-                        className="px-2.5 py-1 rounded-lg border border-[var(--vb-border)] bg-white text-[11px] font-bold inline-flex items-center gap-1"
+                        className="px-2.5 py-1 rounded-lg border border-[var(--vb-line-strong)] bg-[var(--vb-panel-solid)] text-[var(--vb-text)] text-[11px] font-bold inline-flex items-center gap-1"
                       >
                         <Printer className="w-3 h-3" /> Print Note
                       </button>
@@ -623,10 +623,10 @@ export function StoreDistributionHub() {
         <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
           <form
             onSubmit={handleDispatchSubmit}
-            className="w-full max-w-lg rounded-2xl bg-[var(--vb-surface)] border border-[var(--vb-border)] shadow-2xl p-5 space-y-3.5"
+            className="w-full max-w-lg rounded-2xl bg-[var(--vb-panel-solid)] border border-[var(--vb-line-strong)] shadow-2xl p-5 space-y-3.5"
           >
-            <div className="flex items-center justify-between border-b border-[var(--vb-border)] pb-3">
-              <h4 className="text-base font-extrabold text-[var(--vb-ink)]">
+            <div className="flex items-center justify-between border-b border-[var(--vb-line-strong)] pb-3">
+              <h4 className="text-base font-extrabold text-[var(--vb-text)]">
                 {dispatchMode === 'BUTCHERY'
                   ? 'Dispatch Stock From Store to Butchery'
                   : dispatchMode === 'ORDER'
@@ -641,21 +641,21 @@ export function StoreDistributionHub() {
             </div>
 
             {modalErr && (
-              <div className="rounded-xl bg-rose-50 border border-rose-200 px-3 py-2 text-xs font-semibold text-rose-800">
+              <div className="rounded-xl bg-[var(--vb-danger-soft)] border border-[var(--vb-task-red-border)] px-3 py-2 text-xs font-semibold text-[var(--vb-danger)]">
                 {modalErr}
               </div>
             )}
 
             {dispatchMode === 'BUTCHERY' && (
               <div>
-                <label className="block text-[11px] font-bold text-[var(--vb-muted)] mb-1">
+                <label className="block text-[11px] font-bold text-[var(--vb-text-muted)] mb-1">
                   Destination Butchery Outlet *
                 </label>
                 <select
                   required
                   value={targetBranchId}
                   onChange={(e) => setTargetBranchId(e.target.value)}
-                  className="w-full rounded-xl border border-[var(--vb-border)] bg-white px-3 py-2 text-xs font-semibold"
+                  className="w-full rounded-xl border border-[var(--vb-line-strong)] bg-[var(--vb-panel-solid)] text-[var(--vb-text)] px-3 py-2 text-xs font-semibold"
                 >
                   {retailBranches.map((b) => (
                     <option key={b.id} value={b.id}>
@@ -668,14 +668,14 @@ export function StoreDistributionHub() {
 
             {dispatchMode === 'ORDER' && (
               <div>
-                <label className="block text-[11px] font-bold text-[var(--vb-muted)] mb-1">
+                <label className="block text-[11px] font-bold text-[var(--vb-text-muted)] mb-1">
                   Customer Order (Hotels, Naivas, Quickmart, NYS) *
                 </label>
                 <select
                   required
                   value={targetOrderId}
                   onChange={(e) => setTargetOrderId(e.target.value)}
-                  className="w-full rounded-xl border border-[var(--vb-border)] bg-white px-3 py-2 text-xs font-semibold"
+                  className="w-full rounded-xl border border-[var(--vb-line-strong)] bg-[var(--vb-panel-solid)] text-[var(--vb-text)] px-3 py-2 text-xs font-semibold"
                 >
                   {activeOrdersForStore.map((o) => {
                     const cust = customerById.get(o.customerId);
@@ -690,14 +690,14 @@ export function StoreDistributionHub() {
             )}
 
             <div>
-              <label className="block text-[11px] font-bold text-[var(--vb-muted)] mb-1">
+              <label className="block text-[11px] font-bold text-[var(--vb-text-muted)] mb-1">
                 Central Store Batch (Free Stock) *
               </label>
               <select
                 required
                 value={batchId}
                 onChange={(e) => setBatchId(e.target.value)}
-                className="w-full rounded-xl border border-[var(--vb-border)] bg-white px-3 py-2 text-xs font-semibold"
+                className="w-full rounded-xl border border-[var(--vb-line-strong)] bg-[var(--vb-panel-solid)] text-[var(--vb-text)] px-3 py-2 text-xs font-semibold"
               >
                 {dispatchableStoreBatches
                   .filter((b) => !linkedReq || b.productId === linkedReq.productId)
@@ -714,7 +714,7 @@ export function StoreDistributionHub() {
             </div>
 
             <div>
-              <label className="block text-[11px] font-bold text-[var(--vb-muted)] mb-1">
+              <label className="block text-[11px] font-bold text-[var(--vb-text-muted)] mb-1">
                 Weight to Dispatch (kg) *
               </label>
               <input
@@ -725,12 +725,12 @@ export function StoreDistributionHub() {
                 value={qtyKg}
                 onChange={(e) => setQtyKg(e.target.value)}
                 placeholder="e.g. 50"
-                className="w-full rounded-xl border border-[var(--vb-border)] bg-white px-3 py-2 text-xs font-semibold"
+                className="w-full rounded-xl border border-[var(--vb-line-strong)] bg-[var(--vb-panel-solid)] text-[var(--vb-text)] px-3 py-2 text-xs font-semibold"
               />
             </div>
 
             <div>
-              <label className="block text-[11px] font-bold text-[var(--vb-muted)] mb-1">
+              <label className="block text-[11px] font-bold text-[var(--vb-text-muted)] mb-1">
                 Dispatch Notes (Optional)
               </label>
               <input
@@ -738,7 +738,7 @@ export function StoreDistributionHub() {
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
                 placeholder="e.g. Morning chilled van dispatch"
-                className="w-full rounded-xl border border-[var(--vb-border)] bg-white px-3 py-2 text-xs font-semibold"
+                className="w-full rounded-xl border border-[var(--vb-line-strong)] bg-[var(--vb-panel-solid)] text-[var(--vb-text)] px-3 py-2 text-xs font-semibold"
               />
             </div>
 
@@ -746,7 +746,7 @@ export function StoreDistributionHub() {
               <button
                 type="button"
                 onClick={() => setDispatchMode(null)}
-                className="px-4 py-2 rounded-xl border border-[var(--vb-border)] text-xs font-bold"
+                className="px-4 py-2 rounded-xl border border-[var(--vb-line-strong)] text-xs font-bold"
               >
                 Cancel
               </button>
@@ -767,10 +767,10 @@ export function StoreDistributionHub() {
         <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
           <form
             onSubmit={handleReviewSubmit}
-            className="w-full max-w-md rounded-2xl bg-[var(--vb-surface)] border border-[var(--vb-border)] shadow-2xl p-5 space-y-3.5"
+            className="w-full max-w-md rounded-2xl bg-[var(--vb-panel-solid)] border border-[var(--vb-line-strong)] shadow-2xl p-5 space-y-3.5"
           >
-            <div className="flex items-center justify-between border-b border-[var(--vb-border)] pb-3">
-              <h4 className="text-base font-extrabold text-[var(--vb-ink)]">
+            <div className="flex items-center justify-between border-b border-[var(--vb-line-strong)] pb-3">
+              <h4 className="text-base font-extrabold text-[var(--vb-text)]">
                 Review {reviewReq.requestCode}
               </h4>
               <button type="button" onClick={() => setReviewReq(null)}>
@@ -778,14 +778,14 @@ export function StoreDistributionHub() {
               </button>
             </div>
 
-            <p className="text-xs text-[var(--vb-muted)]">
+            <p className="text-xs text-[var(--vb-text-muted)]">
               Production asked for <strong>{formatKg(reviewReq.requestedKg)}</strong> of{' '}
               <strong>{productById.get(reviewReq.productId)?.name}</strong>. Free in Store:{' '}
               <strong>{formatKg(freeStoreKgByProduct.get(reviewReq.productId) ?? 0)}</strong>.
             </p>
 
             {modalErr && (
-              <div className="rounded-xl bg-rose-50 border border-rose-200 px-3 py-2 text-xs font-semibold text-rose-800">
+              <div className="rounded-xl bg-[var(--vb-danger-soft)] border border-[var(--vb-task-red-border)] px-3 py-2 text-xs font-semibold text-[var(--vb-danger)]">
                 {modalErr}
               </div>
             )}
@@ -806,7 +806,7 @@ export function StoreDistributionHub() {
                   className={`py-2 rounded-xl text-xs font-bold border ${
                     reviewDecision === d
                       ? 'bg-[var(--vb-accent)] text-white border-[var(--vb-accent)]'
-                      : 'bg-white border-[var(--vb-border)]'
+                      : 'bg-[var(--vb-panel-solid)] text-[var(--vb-text)] border-[var(--vb-line-strong)]'
                   }`}
                 >
                   {lbl}
@@ -816,7 +816,7 @@ export function StoreDistributionHub() {
 
             {reviewDecision === 'PARTIAL_APPROVE' && (
               <div>
-                <label className="block text-[11px] font-bold text-[var(--vb-muted)] mb-1">
+                <label className="block text-[11px] font-bold text-[var(--vb-text-muted)] mb-1">
                   Quantity Store Can Supply (kg) *
                 </label>
                 <input
@@ -826,13 +826,13 @@ export function StoreDistributionHub() {
                   required
                   value={reviewPartialKg}
                   onChange={(e) => setReviewPartialKg(e.target.value)}
-                  className="w-full rounded-xl border border-[var(--vb-border)] bg-white px-3 py-2 text-xs font-semibold"
+                  className="w-full rounded-xl border border-[var(--vb-line-strong)] bg-[var(--vb-panel-solid)] text-[var(--vb-text)] px-3 py-2 text-xs font-semibold"
                 />
               </div>
             )}
 
             <div>
-              <label className="block text-[11px] font-bold text-[var(--vb-muted)] mb-1">
+              <label className="block text-[11px] font-bold text-[var(--vb-text-muted)] mb-1">
                 {reviewDecision === 'SEND_BACK' || reviewDecision === 'REJECT'
                   ? 'Reason (Required) *'
                   : 'Comment for Production (Optional)'}
@@ -843,7 +843,7 @@ export function StoreDistributionHub() {
                 value={reviewNote}
                 onChange={(e) => setReviewNote(e.target.value)}
                 placeholder="Write clear plain-language note..."
-                className="w-full rounded-xl border border-[var(--vb-border)] bg-white px-3 py-2 text-xs font-semibold"
+                className="w-full rounded-xl border border-[var(--vb-line-strong)] bg-[var(--vb-panel-solid)] text-[var(--vb-text)] px-3 py-2 text-xs font-semibold"
               />
             </div>
 
@@ -851,7 +851,7 @@ export function StoreDistributionHub() {
               <button
                 type="button"
                 onClick={() => setReviewReq(null)}
-                className="px-4 py-2 rounded-xl border border-[var(--vb-border)] text-xs font-bold"
+                className="px-4 py-2 rounded-xl border border-[var(--vb-line-strong)] text-xs font-bold"
               >
                 Cancel
               </button>
@@ -872,10 +872,10 @@ export function StoreDistributionHub() {
         <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
           <form
             onSubmit={handleInspectSubmit}
-            className="w-full max-w-lg rounded-2xl bg-[var(--vb-surface)] border border-[var(--vb-border)] shadow-2xl p-5 space-y-3.5"
+            className="w-full max-w-lg rounded-2xl bg-[var(--vb-panel-solid)] border border-[var(--vb-line-strong)] shadow-2xl p-5 space-y-3.5"
           >
-            <div className="flex items-center justify-between border-b border-[var(--vb-border)] pb-3">
-              <h4 className="text-base font-extrabold text-[var(--vb-ink)]">
+            <div className="flex items-center justify-between border-b border-[var(--vb-line-strong)] pb-3">
+              <h4 className="text-base font-extrabold text-[var(--vb-text)]">
                 Inspect Returned Meat — {inspectMov.movementCode} ({formatKg(inspectMov.quantityKg)})
               </h4>
               <button type="button" onClick={() => setInspectMov(null)}>
@@ -884,7 +884,7 @@ export function StoreDistributionHub() {
             </div>
 
             {modalErr && (
-              <div className="rounded-xl bg-rose-50 border border-rose-200 px-3 py-2 text-xs font-semibold text-rose-800">
+              <div className="rounded-xl bg-[var(--vb-danger-soft)] border border-[var(--vb-task-red-border)] px-3 py-2 text-xs font-semibold text-[var(--vb-danger)]">
                 {modalErr}
               </div>
             )}
@@ -906,7 +906,7 @@ export function StoreDistributionHub() {
                       ? o === 'WRITE_OFF_LOSS'
                         ? 'bg-rose-700 text-white border-rose-700'
                         : 'bg-[var(--vb-accent)] text-white border-[var(--vb-accent)]'
-                      : 'bg-white border-[var(--vb-border)]'
+                      : 'bg-[var(--vb-panel-solid)] text-[var(--vb-text)] border-[var(--vb-line-strong)]'
                   }`}
                 >
                   {lbl}
@@ -917,7 +917,7 @@ export function StoreDistributionHub() {
             {inspectOutcome === 'PARTIAL_SPLIT' && (
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-[11px] font-bold text-emerald-700 mb-1">
+                  <label className="block text-[11px] font-bold text-[var(--vb-success)] mb-1">
                     Usable Weight to Restock (kg) *
                   </label>
                   <input
@@ -931,11 +931,11 @@ export function StoreDistributionHub() {
                       const rem = Math.max(0, Number((inspectMov.quantityKg - Number(e.target.value || 0)).toFixed(2)));
                       setInspectLossKg(String(rem));
                     }}
-                    className="w-full rounded-xl border border-[var(--vb-border)] bg-white px-3 py-2 text-xs font-semibold"
+                    className="w-full rounded-xl border border-[var(--vb-line-strong)] bg-[var(--vb-panel-solid)] text-[var(--vb-text)] px-3 py-2 text-xs font-semibold"
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-bold text-rose-700 mb-1">
+                  <label className="block text-[11px] font-bold text-[var(--vb-danger)] mb-1">
                     Unusable Weight to Write Off (kg) *
                   </label>
                   <input
@@ -945,7 +945,7 @@ export function StoreDistributionHub() {
                     required
                     value={inspectLossKg}
                     onChange={(e) => setInspectLossKg(e.target.value)}
-                    className="w-full rounded-xl border border-[var(--vb-border)] bg-white px-3 py-2 text-xs font-semibold"
+                    className="w-full rounded-xl border border-[var(--vb-line-strong)] bg-[var(--vb-panel-solid)] text-[var(--vb-text)] px-3 py-2 text-xs font-semibold"
                   />
                 </div>
               </div>
@@ -953,14 +953,14 @@ export function StoreDistributionHub() {
 
             {inspectOutcome !== 'WRITE_OFF_LOSS' && (
               <div>
-                <label className="block text-[11px] font-bold text-[var(--vb-muted)] mb-1">
+                <label className="block text-[11px] font-bold text-[var(--vb-text-muted)] mb-1">
                   Store Cold Room for Usable Meat *
                 </label>
                 <select
                   required
                   value={inspectRoomId}
                   onChange={(e) => setInspectRoomId(e.target.value)}
-                  className="w-full rounded-xl border border-[var(--vb-border)] bg-white px-3 py-2 text-xs font-semibold"
+                  className="w-full rounded-xl border border-[var(--vb-line-strong)] bg-[var(--vb-panel-solid)] text-[var(--vb-text)] px-3 py-2 text-xs font-semibold"
                 >
                   {hqColdRooms.map((r) => (
                     <option key={r.id} value={r.id}>
@@ -972,7 +972,7 @@ export function StoreDistributionHub() {
             )}
 
             <div>
-              <label className="block text-[11px] font-bold text-[var(--vb-muted)] mb-1">
+              <label className="block text-[11px] font-bold text-[var(--vb-text-muted)] mb-1">
                 Inspection Findings / Notes
               </label>
               <textarea
@@ -980,7 +980,7 @@ export function StoreDistributionHub() {
                 value={inspectNotes}
                 onChange={(e) => setInspectNotes(e.target.value)}
                 placeholder="e.g. Checked odour & temperature; bruised cut written off to Loss Report"
-                className="w-full rounded-xl border border-[var(--vb-border)] bg-white px-3 py-2 text-xs font-semibold"
+                className="w-full rounded-xl border border-[var(--vb-line-strong)] bg-[var(--vb-panel-solid)] text-[var(--vb-text)] px-3 py-2 text-xs font-semibold"
               />
             </div>
 
@@ -995,7 +995,7 @@ export function StoreDistributionHub() {
                   setBusy(false);
                   setInspectMov(null);
                 }}
-                className="px-3 py-2 rounded-xl border border-rose-200 text-rose-700 text-xs font-bold inline-flex items-center gap-1"
+                className="px-3 py-2 rounded-xl border border-[var(--vb-task-red-border)] text-[var(--vb-danger)] text-xs font-bold inline-flex items-center gap-1"
               >
                 <RotateCcw className="w-3.5 h-3.5" /> Reject Return
               </button>
@@ -1003,7 +1003,7 @@ export function StoreDistributionHub() {
                 <button
                   type="button"
                   onClick={() => setInspectMov(null)}
-                  className="px-4 py-2 rounded-xl border border-[var(--vb-border)] text-xs font-bold"
+                  className="px-4 py-2 rounded-xl border border-[var(--vb-line-strong)] text-xs font-bold"
                 >
                   Cancel
                 </button>

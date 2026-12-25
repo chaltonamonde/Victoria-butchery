@@ -117,12 +117,12 @@ function TrackerStrip({ steps }: { steps: HandoverStep[] }) {
       {steps.map((st) => {
         const cls =
           st.state === 'done'
-            ? 'bg-emerald-50/90 border-emerald-200 text-emerald-900'
+            ? 'bg-[var(--vb-success-soft)] border-[var(--vb-task-green-border)] text-[var(--vb-success)]'
             : st.state === 'current'
-              ? 'bg-amber-50/90 border-amber-300 text-amber-950'
+              ? 'bg-[var(--vb-warning-soft)] border-[var(--vb-warning)]/40 text-[var(--vb-warning)]'
               : st.state === 'rejected'
-                ? 'bg-rose-50/90 border-rose-200 text-rose-900'
-                : 'bg-slate-50/80 border-slate-200/80 text-slate-500';
+                ? 'bg-[var(--vb-danger-soft)] border-[var(--vb-task-red-border)] text-[var(--vb-danger)]'
+                : 'bg-[var(--vb-bg-elevated)] border-[var(--vb-line)] text-[var(--vb-text-soft)]';
         const Icon =
           st.state === 'done'
             ? Check
@@ -136,7 +136,7 @@ function TrackerStrip({ steps }: { steps: HandoverStep[] }) {
             key={st.num}
             className={`rounded-xl border px-2.5 py-2 flex items-center gap-2 ${cls}`}
           >
-            <div className="w-5 h-5 rounded-full flex items-center justify-center bg-white/80 shrink-0 shadow-xs">
+            <div className="w-5 h-5 rounded-full flex items-center justify-center bg-[var(--vb-panel-solid)] shrink-0 shadow-xs">
               <Icon className="w-3.5 h-3.5" />
             </div>
             <div className="min-w-0">
