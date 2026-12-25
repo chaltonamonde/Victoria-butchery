@@ -49,7 +49,8 @@ export function ButcheryLiveStockPanel({
   canViewCosts,
   onStockChanged,
 }: Props) {
-  const { pushToast } = useVictoriaStore();
+  const { role, pushToast, receiveStoreMovement, rejectStoreMovement } = useVictoriaStore();
+  const canWriteButcheryStock = role !== 'finance';
   const [subTab, setSubTab] = useState<StockSubTab>('stock');
   const [submitting, setSubmitting] = useState(false);
 
@@ -58,7 +59,7 @@ export function ButcheryLiveStockPanel({
   const [rcvQty, setRcvQty] = useState('');
   const [rcvSource, setRcvSource] = useState<
     'central_plant_transfer' | 'local_poultry_delivery' | 'butchery_kitchen_pot' | 'direct_supplier'
-  >('central_plant_transfer');
+  >('local_poultry_delivery');
   const [rcvExpiryDays, setRcvExpiryDays] = useState('5');
   const [rcvNotes, setRcvNotes] = useState('');
 
@@ -306,6 +307,7 @@ export function ButcheryLiveStockPanel({
       {/* SUB-TAB 1: RECEIVE STOCK & LIVE BATCHES */}
       {subTab === 'stock' && (
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+          {canWriteButcheryStock ? (
           <form
             onSubmit={handleReceiveStock}
             className="xl:col-span-4 vb-card rounded-3xl p-5 border space-y-3 text-xs"
@@ -314,12 +316,11 @@ export function ButcheryLiveStockPanel({
             <div className="flex items-center gap-2">
               <PackagePlus className="w-4 h-4 text-emerald-400" />
               <h3 className="text-sm font-bold" style={{ color: 'var(--vb-text)' }}>
-                Receive Counter Stock
+                Receive Local / Kitchen Stock
               </h3>
             </div>
             <p style={{ color: 'var(--vb-text-muted)' }}>
-              Transfers from Nakuru Central Plant arrive automatically here. Use this form for fresh
-              local poultry deliveries, morning bone soup pots, or manual branch receipts.
+              Meat from Nakuru Central Store must be confirmed from Incoming Store Deliveries on the right so Store stock stays accurate. Use this form only for local poultry or bone soup pots.
             </p>
 
             <label className="block space-y-1">
@@ -387,7 +388,6 @@ export function ButcheryLiveStockPanel({
                 className="w-full px-3 py-2 rounded-xl border bg-[var(--vb-panel)]"
                 style={{ borderColor: 'var(--vb-line-strong)', color: 'var(--vb-text)' }}
               >
-                <option value="central_plant_transfer">Nakuru Central Plant Transfer</option>
                 <option value="local_poultry_delivery">Local Poultry Supplier (Chicken)</option>
                 <option value="butchery_kitchen_pot">Butchery Kitchen Pot (Bone Soup)</option>
                 <option value="direct_supplier">Direct Approved Supplier</option>
@@ -410,6 +410,19 @@ export function ButcheryLiveStockPanel({
               {submitting ? 'Adding to Chiller...' : 'Receive Into Counter Stock'}
             </button>
           </form>
+          ) : (
+            <div
+              className="xl:col-span-4 vb-card rounded-3xl p-5 border text-xs space-y-2"
+              style={{ borderColor: 'var(--vb-line-strong)' }}
+            >
+              <div className="font-bold text-sm" style={{ color: 'var(--vb-text)' }}>
+                Finance View-Only Stock Control
+              </div>
+              <p style={{ color: 'var(--vb-text-muted)' }}>
+                Finance &amp; Accounts can monitor counter stock, deliveries, and losses here without changing physical stock balances.
+              </p>
+            </div>
+          )}
 
           <div className="xl:col-span-8 space-y-4">
             <div className="vb-card rounded-3xl p-5 border space-y-3" style={{ borderColor: 'var(--vb-line-strong)' }}>
@@ -461,25 +474,82 @@ export function ButcheryLiveStockPanel({
             </div>
 
             {(posState?.incomingPlantTransfers.length ?? 0) > 0 && (
-              <div className="vb-card rounded-3xl p-5 border space-y-2" style={{ borderColor: 'var(--vb-line)' }}>
-                <div className="flex items-center gap-2 text-xs font-bold text-sky-300">
-                  <Truck className="w-4 h-4" />
-                  Recent Transfers Dispatched From Nakuru Central Plant
-                </div>
-                {posState?.incomingPlantTransfers.map((tr) => (
-                  <div
-                    key={tr.id}
-                    className="flex items-center justify-between text-xs py-1.5 border-b last:border-b-0"
-                    style={{ borderColor: 'var(--vb-line)' }}
-                  >
-                    <span style={{ color: 'var(--vb-text)' }}>
-                      <strong>{tr.movementCode}</strong> · {tr.quantityKg.toFixed(1)} kg {tr.productName}
-                    </span>
-                    <span style={{ color: 'var(--vb-text-soft)' }}>
-                      By {tr.createdByName} · {new Date(tr.createdAt).toLocaleDateString()}
-                    </span>
+              <div className="vb-card rounded-3xl p-5 border space-y-2.5" style={{ borderColor: 'var(--vb-line-strong)' }}>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-bold text-amber-600">
+                    <Truck className="w-4 h-4" />
+                    Incoming Meat Dispatches From Store / Plant
                   </div>
-                ))}
+                  <span className="text-[11px] font-bold" style={{ color: 'var(--vb-text-muted)' }}>
+                    Confirm receipt to add into counter stock
+                  </span>
+                </div>
+                {posState?.incomingPlantTransfers.map((tr) => {
+                  const isPending = tr.status === 'PENDING' || tr.status === 'pending';
+                  return (
+                    <div
+                      key={tr.id}
+                      className="flex flex-wrap items-center justify-between gap-2 text-xs py-2 border-b last:border-b-0"
+                      style={{ borderColor: 'var(--vb-line)' }}
+                    >
+                      <div>
+                        <span style={{ color: 'var(--vb-text)' }}>
+                          <strong>{tr.movementCode}</strong> · {tr.quantityKg.toFixed(1)} kg {tr.productName}
+                        </span>
+                        <div className="text-[11px]" style={{ color: 'var(--vb-text-soft)' }}>
+                          Sent by {tr.createdByName} · {new Date(tr.createdAt).toLocaleDateString()}
+                          {tr.receivedByName ? ` · Confirmed by ${tr.receivedByName}` : ''}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {isPending && canWriteButcheryStock ? (
+                          <>
+                            <button
+                              type="button"
+                              disabled={submitting}
+                              onClick={async () => {
+                                setSubmitting(true);
+                                const res = await receiveStoreMovement(tr.id);
+                                setSubmitting(false);
+                                if (res.ok) await onStockChanged();
+                              }}
+                              className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold"
+                            >
+                              Confirm Receipt
+                            </button>
+                            <button
+                              type="button"
+                              disabled={submitting}
+                              onClick={async () => {
+                                const reason = window.prompt('Why are you rejecting this delivery back to Store?');
+                                if (!reason || reason.trim().length < 3) return;
+                                setSubmitting(true);
+                                const res = await rejectStoreMovement(tr.id, reason.trim());
+                                setSubmitting(false);
+                                if (res.ok) await onStockChanged();
+                              }}
+                              className="px-2.5 py-1.5 rounded-xl border border-rose-300 text-rose-600 text-[11px] font-bold"
+                            >
+                              Reject
+                            </button>
+                          </>
+                        ) : (
+                          <span
+                            className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                              isPending
+                                ? 'bg-amber-100 text-amber-900'
+                                : tr.status === 'REJECTED'
+                                  ? 'bg-rose-100 text-rose-800'
+                                  : 'bg-emerald-100 text-emerald-800'
+                            }`}
+                          >
+                            {isPending ? 'Waiting Confirmation' : tr.status ?? 'COMPLETED'}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -489,6 +559,7 @@ export function ButcheryLiveStockPanel({
       {/* SUB-TAB 2: RECORD LOSSES */}
       {subTab === 'losses' && (
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+          {canWriteButcheryStock ? (
           <form
             onSubmit={handleRecordLoss}
             className="xl:col-span-4 vb-card rounded-3xl p-5 border space-y-3 text-xs"
@@ -576,6 +647,19 @@ export function ButcheryLiveStockPanel({
               {submitting ? 'Logging Loss...' : 'Record Loss & Deduct Stock'}
             </button>
           </form>
+          ) : (
+            <div
+              className="xl:col-span-4 vb-card rounded-3xl p-5 border text-xs space-y-2"
+              style={{ borderColor: 'var(--vb-line-strong)' }}
+            >
+              <div className="font-bold text-sm" style={{ color: 'var(--vb-text)' }}>
+                Finance View-Only Stock Control
+              </div>
+              <p style={{ color: 'var(--vb-text-muted)' }}>
+                Finance &amp; Accounts can monitor counter stock, deliveries, and losses here without changing physical stock balances.
+              </p>
+            </div>
+          )}
 
           <div className="xl:col-span-8 vb-card rounded-3xl p-5 border space-y-3" style={{ borderColor: 'var(--vb-line-strong)' }}>
             <h3 className="text-sm font-bold" style={{ color: 'var(--vb-text)' }}>
@@ -633,6 +717,7 @@ export function ButcheryLiveStockPanel({
       {/* SUB-TAB 3: END-OF-DAY PHYSICAL COUNT */}
       {subTab === 'eod' && (
         <div className="space-y-5">
+          {canWriteButcheryStock ? (
           <form
             onSubmit={handleSubmitEod}
             className="vb-card rounded-3xl p-5 border space-y-4"
@@ -735,6 +820,19 @@ export function ButcheryLiveStockPanel({
               </button>
             </div>
           </form>
+          ) : (
+            <div
+              className="xl:col-span-4 vb-card rounded-3xl p-5 border text-xs space-y-2"
+              style={{ borderColor: 'var(--vb-line-strong)' }}
+            >
+              <div className="font-bold text-sm" style={{ color: 'var(--vb-text)' }}>
+                Finance View-Only Stock Control
+              </div>
+              <p style={{ color: 'var(--vb-text-muted)' }}>
+                Finance &amp; Accounts can monitor counter stock, deliveries, and losses here without changing physical stock balances.
+              </p>
+            </div>
+          )}
 
           {/* Past EOD Counts */}
           <div className="vb-card rounded-3xl p-5 border space-y-3" style={{ borderColor: 'var(--vb-line)' }}>

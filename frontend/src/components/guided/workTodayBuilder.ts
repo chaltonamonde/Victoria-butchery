@@ -11,6 +11,7 @@ import type {
   PaymentRecord,
   ProcessingRun,
   Product,
+  ProductionStockRequest,
   PurchaseOrder,
   RoleId,
   ShiftHandover,
@@ -155,6 +156,7 @@ export interface BuildWorkTodayInput {
   purchaseOrders: PurchaseOrder[];
   grns: GoodsReceivedNote[];
   stockRequisitions: StockRequisition[];
+  productionRequests?: ProductionStockRequest[];
   storeMovements: StoreMovement[];
   wastageAdjustments: WastageAdjustment[];
   approvals: ApprovalRequest[];
@@ -186,7 +188,16 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
   // ROLE 1: STORE
   // =========================================================================
   if (input.role === 'store') {
-    const storeBatches = input.stockBatches.filter((b) => b.locationStage !== 'PRODUCTION');
+    const storeBatches = input.stockBatches.filter((b) => b.locationStage === 'STORE');
+    const pendingProductionOrders = (input.productionRequests ?? []).filter(
+      (r) => r.status === 'PENDING_STORE_REVIEW'
+    );
+    const pendingButcheryDispatches = input.storeMovements.filter(
+      (m) => m.movementType === 'STORE_TO_BUTCHERY' && m.status === 'pending'
+    );
+    const pendingOrderDispatches = input.storeMovements.filter(
+      (m) => m.movementType === 'STORE_TO_ORDER' && m.status === 'pending'
+    );
     const storeBatchesReady = storeBatches.filter((b) => b.remainingKg - b.reservedKg > 0.05);
 
     const freeKgByProduct = new Map<string, number>();
@@ -456,6 +467,20 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
         });
       }
     }
+    for (const req of pendingProductionOrders) {
+      const prodName = input.products.find((p) => p.id === req.productId)?.name ?? 'Meat stock';
+      waiting.push({
+        id: `prod-req-${req.id}`,
+        title: `Production stock order ${req.requestCode} — ${formatKg(req.requestedKg)} ${prodName}`,
+        waitingOn: 'Store Review',
+        message: 'Production asked for stock from Store. Review and approve or issue it.',
+        waitedText: formatWaitDuration(req.createdAt, nowMs),
+        tone: 'warning',
+        targetModule: 'stock',
+        targetSection: 'store_distribution',
+        referenceId: req.id,
+      });
+    }
     for (const mov of pendingSentToProduction) {
       const prodName = input.products.find((p) => p.id === mov.productId)?.name ?? 'Meat batch';
       waiting.push({
@@ -467,6 +492,34 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
         tone: 'info',
         targetModule: 'stock',
         targetSection: 'issue_production',
+        referenceId: mov.id,
+      });
+    }
+    for (const mov of pendingButcheryDispatches) {
+      const prodName = input.products.find((p) => p.id === mov.productId)?.name ?? 'Meat batch';
+      waiting.push({
+        id: `mov-btch-${mov.id}`,
+        title: `${formatKg(mov.quantityKg)} ${prodName} sent to Butchery (${mov.movementCode})`,
+        waitingOn: 'Butchery Counter',
+        message: 'Sent to Butchery outlet. Waiting for counter staff to confirm receipt.',
+        waitedText: formatWaitDuration(mov.createdAt, nowMs),
+        tone: 'info',
+        targetModule: 'stock',
+        targetSection: 'store_distribution',
+        referenceId: mov.id,
+      });
+    }
+    for (const mov of pendingOrderDispatches) {
+      const prodName = input.products.find((p) => p.id === mov.productId)?.name ?? 'Meat batch';
+      waiting.push({
+        id: `mov-ord-${mov.id}`,
+        title: `${formatKg(mov.quantityKg)} ${prodName} sent to Order (${mov.movementCode})`,
+        waitingOn: 'Delivery & Client Sign-off',
+        message: 'Dispatched from Store for a client order. Waiting for delivery confirmation.',
+        waitedText: formatWaitDuration(mov.createdAt, nowMs),
+        tone: 'info',
+        targetModule: 'stock',
+        targetSection: 'store_distribution',
         referenceId: mov.id,
       });
     }
@@ -678,6 +731,36 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
     ];
 
     const waiting: WaitingItem[] = [];
+    for (const req of (input.productionRequests ?? []).filter(
+      (r) =>
+        r.status === 'PENDING_STORE_REVIEW' ||
+        r.status === 'SENT_BACK_TO_PRODUCTION' ||
+        r.status === 'APPROVED' ||
+        r.status === 'PARTIALLY_FULFILLED'
+    )) {
+      const prodName = input.products.find((p) => p.id === req.productId)?.name ?? 'Meat';
+      waiting.push({
+        id: `prod-sreq-${req.id}`,
+        title: `Stock Request ${req.requestCode} — ${formatKg(req.requestedKg)} ${prodName}`,
+        waitingOn:
+          req.status === 'SENT_BACK_TO_PRODUCTION'
+            ? 'Production (Fix & Re-send)'
+            : req.status === 'PENDING_STORE_REVIEW'
+              ? 'Store Approval'
+              : 'Store Issue',
+        message:
+          req.status === 'SENT_BACK_TO_PRODUCTION'
+            ? `Store sent this back: "${req.rejectionReason ?? 'Please adjust quantity or note'}".`
+            : req.status === 'PENDING_STORE_REVIEW'
+              ? 'Sent to Store. Please wait for Store to check cold-room stock and approve.'
+              : `Store approved ${formatKg(req.approvedKg ?? req.requestedKg)}. Waiting for Store to issue the meat.`,
+        waitedText: formatWaitDuration(req.updatedAt ?? req.createdAt, nowMs),
+        tone: req.status === 'SENT_BACK_TO_PRODUCTION' ? 'danger' : 'warning',
+        targetModule: 'processing',
+        targetSection: 'prod_requests',
+        referenceId: req.id,
+      });
+    }
     for (const mov of waitingStoreToAccept) {
       const prodName = input.products.find((p) => p.id === mov.productId)?.name ?? 'Meat';
       waiting.push({
@@ -1436,35 +1519,37 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
   // =========================================================================
   if (input.role === 'butchery_salesperson') {
     const incomingToButchery = input.storeMovements.filter(
-      (m) => m.movementType === 'PRODUCTION_TO_BUTCHERY' && m.status === 'pending'
+      (m) =>
+        (m.movementType === 'STORE_TO_BUTCHERY' || m.movementType === 'PRODUCTION_TO_BUTCHERY') &&
+        m.status === 'pending'
     );
     const doNow: DoNowTask =
       incomingToButchery.length > 0
         ? {
-            title: `Accept ${incomingToButchery.length} meat delivery from Plant`,
-            reason: 'Nakuru Plant sent meat to your butchery counter. Weigh it and put it in counter stock.',
-            buttonLabel: 'Accept meat delivery',
-            targetModule: 'butchery_hub',
-            targetSection: 'stock',
-            urgency: 'urgent',
-          }
+          title: `Accept ${incomingToButchery.length} meat delivery from Plant`,
+          reason: 'Nakuru Plant sent meat to your butchery counter. Weigh it and put it in counter stock.',
+          buttonLabel: 'Accept meat delivery',
+          targetModule: 'butchery_hub',
+          targetSection: 'stock',
+          urgency: 'urgent',
+        }
         : !hasHandoverToday
           ? {
-              title: 'Sell meat at the Gilgil Counter',
-              reason: 'Weigh cuts, take Cash / M-Pesa / Credit payment, and print receipts for customers.',
-              buttonLabel: 'Sell meat now',
-              targetModule: 'butchery_hub',
-              targetSection: 'pos',
-              urgency: 'normal',
-            }
+            title: 'Sell meat at the Gilgil Counter',
+            reason: 'Weigh cuts, take Cash / M-Pesa / Credit payment, and print receipts for customers.',
+            buttonLabel: 'Sell meat now',
+            targetModule: 'butchery_hub',
+            targetSection: 'pos',
+            urgency: 'normal',
+          }
           : {
-              title: 'Your Butchery shift is finished!',
-              reason: 'Your End-of-Day summary was sent to your Manager.',
-              buttonLabel: 'Open Butchery Counter',
-              targetModule: 'butchery_hub',
-              targetSection: 'pos',
-              urgency: 'done',
-            };
+            title: 'Your Butchery shift is finished!',
+            reason: 'Your End-of-Day summary was sent to your Manager.',
+            buttonLabel: 'Open Butchery Counter',
+            targetModule: 'butchery_hub',
+            targetSection: 'pos',
+            urgency: 'done',
+          };
 
     const checklist: ChecklistTask[] = [
       {
@@ -1642,120 +1727,120 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
 
   const checklist: ChecklistTask[] = isAdmin
     ? [
-        {
-          id: 'adm_director_lpos',
-          label: 'Give Director approval on LPOs (Step 6)',
-          detail:
-            myLposToApprove.length === 0
-              ? 'No LPO waiting for Director sign-off'
-              : `${myLposToApprove.length} Manager-approved LPO waiting for your sign-off`,
-          done: myLposToApprove.length === 0,
-          targetModule: 'purchases',
-          targetSection: 'orders_list',
-          actionLabel: 'Review LPOs',
-        },
-        {
-          id: 'adm_other_approvals',
-          label: 'Check credit & wastage approvals',
-          detail:
-            pendingOtherApprovals.length === 0
-              ? 'No credit or wastage items waiting'
-              : `${pendingOtherApprovals.length} item waiting`,
-          done: pendingOtherApprovals.length === 0,
-          targetModule: 'dashboard',
-          targetSection: 'approvals_inbox',
-          actionLabel: 'Open inbox',
-        },
-        {
-          id: 'adm_handovers',
-          label: 'Review team End-of-Day reports',
-          detail:
-            input.teamHandoversToday.length === 0
-              ? 'No staff End-of-Day reports sent yet today'
-              : `${input.teamHandoversToday.length} staff member${input.teamHandoversToday.length === 1 ? '' : 's'} reported today`,
-          done: input.teamHandoversToday.length > 0 && handoversWithUnfinished.length === 0,
-          targetModule: 'dashboard',
-          targetSection: 'team_handovers',
-          actionLabel: 'View reports',
-        },
-        {
-          id: 'adm_pnl',
-          label: 'Check company cash & profit',
-          detail: 'Review daily sales, cash accounts, and branch margin',
-          done: hasHandoverToday,
-          targetModule: 'reports',
-          targetSection: 'reports_top',
-          actionLabel: 'Open reports',
-        },
-        {
-          id: 'adm_finish_day',
-          label: 'Record Director End-of-Day sign-off',
-          detail: hasHandoverToday ? 'Saved today' : 'Tap "Finish my day" when closing',
-          done: hasHandoverToday,
-          targetModule: 'dashboard',
-          targetSection: 'finish_day',
-          actionLabel: 'Finish my day',
-        },
-      ]
+      {
+        id: 'adm_director_lpos',
+        label: 'Give Director approval on LPOs (Step 6)',
+        detail:
+          myLposToApprove.length === 0
+            ? 'No LPO waiting for Director sign-off'
+            : `${myLposToApprove.length} Manager-approved LPO waiting for your sign-off`,
+        done: myLposToApprove.length === 0,
+        targetModule: 'purchases',
+        targetSection: 'orders_list',
+        actionLabel: 'Review LPOs',
+      },
+      {
+        id: 'adm_other_approvals',
+        label: 'Check credit & wastage approvals',
+        detail:
+          pendingOtherApprovals.length === 0
+            ? 'No credit or wastage items waiting'
+            : `${pendingOtherApprovals.length} item waiting`,
+        done: pendingOtherApprovals.length === 0,
+        targetModule: 'dashboard',
+        targetSection: 'approvals_inbox',
+        actionLabel: 'Open inbox',
+      },
+      {
+        id: 'adm_handovers',
+        label: 'Review team End-of-Day reports',
+        detail:
+          input.teamHandoversToday.length === 0
+            ? 'No staff End-of-Day reports sent yet today'
+            : `${input.teamHandoversToday.length} staff member${input.teamHandoversToday.length === 1 ? '' : 's'} reported today`,
+        done: input.teamHandoversToday.length > 0 && handoversWithUnfinished.length === 0,
+        targetModule: 'dashboard',
+        targetSection: 'team_handovers',
+        actionLabel: 'View reports',
+      },
+      {
+        id: 'adm_pnl',
+        label: 'Check company cash & profit',
+        detail: 'Review daily sales, cash accounts, and branch margin',
+        done: hasHandoverToday,
+        targetModule: 'reports',
+        targetSection: 'reports_top',
+        actionLabel: 'Open reports',
+      },
+      {
+        id: 'adm_finish_day',
+        label: 'Record Director End-of-Day sign-off',
+        detail: hasHandoverToday ? 'Saved today' : 'Tap "Finish my day" when closing',
+        done: hasHandoverToday,
+        targetModule: 'dashboard',
+        targetSection: 'finish_day',
+        actionLabel: 'Finish my day',
+      },
+    ]
     : [
-        {
-          id: 'ops_manager_lpos',
-          label: 'Approve LPOs checked by Finance (Step 5)',
-          detail:
-            myLposToApprove.length === 0
-              ? 'No LPO waiting for Manager approval'
-              : `${myLposToApprove.length} Finance-verified LPO waiting for your approval`,
-          done: myLposToApprove.length === 0,
-          targetModule: 'purchases',
-          targetSection: 'orders_list',
-          actionLabel: 'Review LPOs',
-        },
-        {
-          id: 'ops_weigh_orders',
-          label: 'Weigh & pack approved customer orders',
-          detail:
-            ordersToWeigh.length === 0
-              ? 'All approved orders weighed'
-              : `${ordersToWeigh.length} order waiting for scale weight`,
-          done: ordersToWeigh.length === 0,
-          targetModule: 'orders',
-          targetSection: 'weigh_order',
-          actionLabel: 'Weigh orders',
-        },
-        {
-          id: 'ops_dispatch',
-          label: 'Assign trucks & confirm deliveries',
-          detail:
-            ordersReadyForTruck.length === 0 && trucksInTransit.length === 0
-              ? 'No trucks waiting right now'
-              : `${ordersReadyForTruck.length} to load · ${trucksInTransit.length} on the road`,
-          done: ordersReadyForTruck.length === 0 && trucksInTransit.length === 0,
-          targetModule: 'deliveries',
-          targetSection: 'assign_truck',
-          actionLabel: 'Open trucks',
-        },
-        {
-          id: 'ops_team_handovers',
-          label: 'Review team End-of-Day reports',
-          detail:
-            input.teamHandoversToday.length === 0
-              ? 'Waiting for staff to tap "Finish my day"'
-              : `${input.teamHandoversToday.length} staff report${input.teamHandoversToday.length === 1 ? '' : 's'} received today`,
-          done: input.teamHandoversToday.length > 0,
-          targetModule: 'dashboard',
-          targetSection: 'team_handovers',
-          actionLabel: 'Read reports',
-        },
-        {
-          id: 'ops_finish_day',
-          label: 'Send Manager End-of-Day summary to Director',
-          detail: hasHandoverToday ? 'Sent today' : 'Tap "Finish my day" before you leave',
-          done: hasHandoverToday,
-          targetModule: 'dashboard',
-          targetSection: 'finish_day',
-          actionLabel: 'Finish my day',
-        },
-      ];
+      {
+        id: 'ops_manager_lpos',
+        label: 'Approve LPOs checked by Finance (Step 5)',
+        detail:
+          myLposToApprove.length === 0
+            ? 'No LPO waiting for Manager approval'
+            : `${myLposToApprove.length} Finance-verified LPO waiting for your approval`,
+        done: myLposToApprove.length === 0,
+        targetModule: 'purchases',
+        targetSection: 'orders_list',
+        actionLabel: 'Review LPOs',
+      },
+      {
+        id: 'ops_weigh_orders',
+        label: 'Weigh & pack approved customer orders',
+        detail:
+          ordersToWeigh.length === 0
+            ? 'All approved orders weighed'
+            : `${ordersToWeigh.length} order waiting for scale weight`,
+        done: ordersToWeigh.length === 0,
+        targetModule: 'orders',
+        targetSection: 'weigh_order',
+        actionLabel: 'Weigh orders',
+      },
+      {
+        id: 'ops_dispatch',
+        label: 'Assign trucks & confirm deliveries',
+        detail:
+          ordersReadyForTruck.length === 0 && trucksInTransit.length === 0
+            ? 'No trucks waiting right now'
+            : `${ordersReadyForTruck.length} to load · ${trucksInTransit.length} on the road`,
+        done: ordersReadyForTruck.length === 0 && trucksInTransit.length === 0,
+        targetModule: 'deliveries',
+        targetSection: 'assign_truck',
+        actionLabel: 'Open trucks',
+      },
+      {
+        id: 'ops_team_handovers',
+        label: 'Review team End-of-Day reports',
+        detail:
+          input.teamHandoversToday.length === 0
+            ? 'Waiting for staff to tap "Finish my day"'
+            : `${input.teamHandoversToday.length} staff report${input.teamHandoversToday.length === 1 ? '' : 's'} received today`,
+        done: input.teamHandoversToday.length > 0,
+        targetModule: 'dashboard',
+        targetSection: 'team_handovers',
+        actionLabel: 'Read reports',
+      },
+      {
+        id: 'ops_finish_day',
+        label: 'Send Manager End-of-Day summary to Director',
+        detail: hasHandoverToday ? 'Sent today' : 'Tap "Finish my day" before you leave',
+        done: hasHandoverToday,
+        targetModule: 'dashboard',
+        targetSection: 'finish_day',
+        actionLabel: 'Finish my day',
+      },
+    ];
 
   const waiting: WaitingItem[] = [];
   if (isAdmin) {

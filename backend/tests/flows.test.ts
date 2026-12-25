@@ -1855,14 +1855,14 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
     expect(resubmitRejectedBlocked.status).toBe(409);
     expect(resubmitRejectedBlocked.body.error.code).toBe('REQUISITION_REJECTED_CLOSED');
 
-    // 3. Store issues 50 kg to Production -> rejects return releases reservation -> second issue confirmed by Production
+    // 3. Store issues 50 kg to Production (immediately reduces Store remainingKg) -> reject restores Store stock -> second issue confirmed by Production
     const issue1 = await request(app)
       .post('/api/store/movements/issue-to-production')
       .set(storeAuth)
       .send({ batchId: 'bat-1', quantityKg: 50, notes: 'Morning trim shift' });
     expect(issue1.status).toBe(201);
     expect(issue1.body.movement.status).toBe(DocumentStatus.PENDING);
-    expect(dbState.batch.reservedKg).toBe(50);
+    expect(dbState.batch.remainingKg).toBe(150);
 
     const rejectMissingMovReason = await request(app)
       .post(`/api/store/movements/${issue1.body.movement.id}/reject`)
@@ -1876,14 +1876,14 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
       .send({ rejectionReason: 'Wrong primal cut issued' });
     expect(rejectedMov.status).toBe(200);
     expect(rejectedMov.body.movement.status).toBe(DocumentStatus.REJECTED);
-    expect(dbState.batch.reservedKg).toBe(0);
+    expect(dbState.batch.remainingKg).toBe(200);
 
     const issue2 = await request(app)
       .post('/api/store/movements/issue-to-production')
       .set(storeAuth)
       .send({ batchId: 'bat-1', quantityKg: 40 });
     expect(issue2.status).toBe(201);
-    expect(dbState.batch.reservedKg).toBe(40);
+    expect(dbState.batch.remainingKg).toBe(160);
 
     const receivedProd = await request(app)
       .post(`/api/store/movements/${issue2.body.movement.id}/receive`)
@@ -1894,14 +1894,14 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
     expect(dbState.batch.remainingKg).toBe(160);
     expect(dbState.batch.reservedKg).toBe(0);
 
-    // 4. Production sends finished outputs: back to Store (pending intake -> Store receives), to Butchery, and to Customer Order
+    // 4. Production sends finished outputs: back to Store (pending intake -> Store receives), to Butchery (pending receipt confirmation), and to Customer Order
     const returnToStore = await request(app)
       .post('/api/store/movements/from-production')
       .set(prodAuth)
       .send({ batchId: 'bat-prod-1', quantityKg: 20, destination: 'STORE', toColdRoomId: 'cr-1' });
     expect(returnToStore.status).toBe(201);
     expect(returnToStore.body.movement.status).toBe(DocumentStatus.PENDING);
-    expect(dbState.prodBatch.reservedKg).toBe(20);
+    expect(dbState.prodBatch.remainingKg).toBe(40);
 
     const storeAcceptReturn = await request(app)
       .post(`/api/store/movements/${returnToStore.body.movement.id}/receive`)
@@ -1917,7 +1917,7 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
       .set(prodAuth)
       .send({ batchId: 'bat-prod-1', quantityKg: 15, destination: 'BUTCHERY', targetBranchId: 'br-2' });
     expect(sendButchery.status).toBe(201);
-    expect(sendButchery.body.movement.status).toBe(DocumentStatus.COMPLETED);
+    expect(sendButchery.body.movement.status).toBe(DocumentStatus.PENDING);
     expect(dbState.prodBatch.remainingKg).toBe(25);
 
     const sendOrder = await request(app)
@@ -2262,6 +2262,7 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
         category: 'PETTY_CASH',
         cashAccountId: 'acc-2',
         amountKes: 15000,
+        counterparty: 'Nakuru Packaging Mart',
         description: 'Packaging bags & ice blocks',
         submitNow: true,
       });
@@ -2962,6 +2963,7 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
         category: 'PETTY_CASH',
         cashAccountId: 'acc-2',
         amountKes: 5000,
+        counterparty: 'Nakuru Packaging Mart',
         description: 'Packaging bags purchase',
         submitNow: true,
       });

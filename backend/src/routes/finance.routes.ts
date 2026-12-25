@@ -1,17 +1,28 @@
-import {
+﻿import {
   CashDirection,
   DocumentStatus,
+  FinancialPeriodStatus,
+  FinancialPeriodType,
   LedgerEntryType,
   OrderStatus,
   PaymentMode,
   Prisma,
   Role,
+  WastageStatus,
 } from '@prisma/client';
 import { Router } from 'express';
 import { z } from 'zod';
 import { writeAuditLog } from '../lib/audit.js';
 import { getAccountCashSummary } from '../lib/cashAccounts.js';
 import { strictIsoDateSchema } from '../lib/domainRules.js';
+import {
+  assertPeriodOpen,
+  computePeriodTotalsAndChecks,
+  getNairobiDateKey,
+  getNairobiMonthKey,
+  getNairobiYearKey,
+  parsePeriodSpec,
+} from '../lib/financialPeriods.js';
 import { createRoleNotification } from '../lib/notifications.js';
 import { prisma } from '../lib/prisma.js';
 import {
@@ -37,6 +48,7 @@ const createCashTxSchema = z.object({
   counterparty: z.string().max(120).optional(),
   referenceCode: z.string().max(80).optional(),
   description: z.string().min(3).max(300),
+  transactionDate: strictIsoDateSchema.optional(),
   submitNow: z.boolean().default(true),
   postImmediately: z.boolean().optional(),
 });
@@ -154,16 +166,16 @@ financeRouter.get(
           isCashierOnly ? Promise.resolve(null) : getAccountCashSummary(prisma),
           isCashierOnly && typeof prisma.cashAccount?.findMany === 'function'
             ? prisma.cashAccount.findMany({
-                where: { active: true },
-                orderBy: { accountType: 'asc' },
-                select: { id: true, code: true, name: true, accountType: true, active: true },
-              })
+              where: { active: true },
+              orderBy: { accountType: 'asc' },
+              select: { id: true, code: true, name: true, accountType: true, active: true },
+            })
             : Promise.resolve([]),
           prisma.cashTransaction.findMany({
             where: isCashierOnly
               ? {
-                  OR: [{ submittedById: actor.sub }, { branchId: actor.branchId }],
-                }
+                OR: [{ submittedById: actor.sub }, { branchId: actor.branchId }],
+              }
               : undefined,
             orderBy: { createdAt: 'desc' },
             take: 150,
@@ -174,8 +186,8 @@ financeRouter.get(
           prisma.butcheryDailySale.findMany({
             where: isCashierOnly
               ? {
-                  OR: [{ recordedById: actor.sub }, { branchId: actor.branchId }],
-                }
+                OR: [{ recordedById: actor.sub }, { branchId: actor.branchId }],
+              }
               : undefined,
             orderBy: [{ saleDate: 'desc' }, { createdAt: 'desc' }],
             take: 150,
@@ -209,6 +221,20 @@ financeRouter.post(
       const postImmediately = canPostDirect && Boolean(input.postImmediately);
 
       const saved = await prisma.$transaction(async (tx) => {
+        const txDate = input.transactionDate ? new Date(`${input.transactionDate}T12:00:00.000+03:00`) : new Date();
+        await assertPeriodOpen(tx, txDate, 'record a cash or petty cash transaction');
+
+        if (
+          input.category.trim().toUpperCase() === 'PETTY_CASH' &&
+          (!input.counterparty || input.counterparty.trim().length < 2)
+        ) {
+          throw new AppError(
+            400,
+            'PETTY_CASH_PAYEE_REQUIRED',
+            'Enter who received or paid this petty cash (payee / payer name is required for petty cash vouchers).'
+          );
+        }
+
         const account = await tx.cashAccount.findUnique({ where: { id: input.cashAccountId } });
         if (!account || !account.active) {
           throw new AppError(404, 'CASH_ACCOUNT_NOT_FOUND', 'Select an active cash account.');
@@ -234,6 +260,7 @@ financeRouter.post(
             counterparty: input.counterparty?.trim() || undefined,
             referenceCode: input.referenceCode?.trim().toUpperCase() || undefined,
             description: input.description.trim(),
+            transactionDate: txDate,
             submittedById: actor.sub,
             submittedByName: actor.name,
             submittedByRole: actor.role,
@@ -724,7 +751,7 @@ financeRouter.get(
           date: o.createdAt.toISOString(),
           type: 'INVOICE' as const,
           reference: o.orderNumber,
-          description: `Meat order (${o.paymentMode}) · Delivery ${o.deliveryDate.toISOString().slice(0, 10)}`,
+          description: `Meat order (${o.paymentMode}) Â· Delivery ${o.deliveryDate.toISOString().slice(0, 10)}`,
           debitKes: Number(o.totalKes),
           creditKes: 0,
           status: o.status,
@@ -735,7 +762,7 @@ financeRouter.get(
           date: d.createdAt.toISOString(),
           type: 'DEBT' as const,
           reference: d.debtCode,
-          description: `${d.description} (Ref ${d.referenceCode} · Due ${d.dueDate.toISOString().slice(0, 10)})`,
+          description: `${d.description} (Ref ${d.referenceCode} Â· Due ${d.dueDate.toISOString().slice(0, 10)})`,
           debitKes: Number(d.amountKes),
           creditKes: 0,
           status: d.status,
@@ -746,7 +773,7 @@ financeRouter.get(
           date: p.recordedAt.toISOString(),
           type: 'PAYMENT' as const,
           reference: p.receiptNumber,
-          description: `${p.method} (${p.referenceCode})${p.note ? ` · ${p.note}` : ''}`,
+          description: `${p.method} (${p.referenceCode})${p.note ? ` Â· ${p.note}` : ''}`,
           debitKes: 0,
           creditKes: Number(p.amountKes),
           status: 'COMPLETED',
@@ -859,11 +886,11 @@ financeRouter.get(
       const dateFilter = (field: string) =>
         fromDate || toDate
           ? {
-              [field]: {
-                ...(fromDate ? { gte: fromDate } : {}),
-                ...(toDate ? { lte: toDate } : {}),
-              },
-            }
+            [field]: {
+              ...(fromDate ? { gte: fromDate } : {}),
+              ...(toDate ? { lte: toDate } : {}),
+            },
+          }
           : {};
 
       const [accounts, payments, cashTxs, paidInvoices, expenses, dailySales] = await Promise.all([
@@ -933,7 +960,7 @@ financeRouter.get(
           direction: 'IN' as const,
           category: p.paymentType === 'quick_sale' ? 'Quick Counter Sale' : 'Client Settlement',
           reference: p.receiptNumber,
-          description: `${p.customer.name} · ${p.method} (${p.referenceCode})`,
+          description: `${p.customer.name} Â· ${p.method} (${p.referenceCode})`,
           amountKes: Number(p.amountKes),
         })),
         ...dailySales
@@ -967,7 +994,7 @@ financeRouter.get(
           direction: 'OUT' as const,
           category: 'Supplier Payment',
           reference: inv.voucherNumber,
-          description: `${inv.supplier.name} · ${inv.supplierInvoiceRef}`,
+          description: `${inv.supplier.name} Â· ${inv.supplierInvoiceRef}`,
           amountKes: Number(inv.amountKes),
         })),
         ...expenses.map((exp) => ({
@@ -1341,6 +1368,984 @@ financeRouter.post(
       });
 
       res.json({ butcherySale: updated });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// ==================== C1: PETTY CASH REGISTER, FLOAT TOP-UP & SHEETS ====================
+
+const pettyCashTopUpSchema = z.object({
+  fromAccountId: z.string().min(1),
+  amountKes: z.number().positive(),
+  transactionDate: strictIsoDateSchema.optional(),
+  notes: z.string().trim().max(300).optional(),
+});
+
+financeRouter.get(
+  '/petty-cash',
+  requireRoles(Role.FINANCE, Role.ADMIN, Role.OPS),
+  async (req, res, next) => {
+    try {
+      const mode = req.query.mode === 'daily' ? 'daily' : 'monthly';
+      const todayKey = getNairobiDateKey();
+      const targetKey =
+        typeof req.query.period === 'string' && req.query.period.trim()
+          ? req.query.period.trim()
+          : mode === 'daily'
+            ? todayKey
+            : todayKey.slice(0, 7);
+
+      let pettyAccount = await prisma.cashAccount.findUnique({ where: { code: 'PETTY-CASH' } });
+      if (!pettyAccount && typeof prisma.cashAccount.create === 'function') {
+        pettyAccount = await prisma.cashAccount.create({
+          data: {
+            code: 'PETTY-CASH',
+            name: 'Nakuru HQ Petty Cash Float',
+            accountType: 'CASH',
+            balanceKes: 0,
+            active: true,
+          },
+        });
+      }
+
+      const allPettyTxs = await prisma.cashTransaction.findMany({
+        where: {
+          OR: [
+            { category: 'PETTY_CASH' },
+            { category: 'PETTY_CASH_TOPUP' },
+            ...(pettyAccount ? [{ cashAccountId: pettyAccount.id }] : []),
+          ],
+        },
+        include: {
+          cashAccount: { select: { id: true, code: true, name: true } },
+          branch: { select: { id: true, code: true, name: true } },
+        },
+        orderBy: [{ transactionDate: 'asc' }, { createdAt: 'asc' }],
+      });
+
+      const matchesKey = (d: Date) => {
+        const dk = getNairobiDateKey(d);
+        return mode === 'daily' ? dk === targetKey : dk.slice(0, 7) === targetKey;
+      };
+      const isBeforeKey = (d: Date) => {
+        const dk = getNairobiDateKey(d);
+        return mode === 'daily' ? dk < targetKey : dk.slice(0, 7) < targetKey;
+      };
+
+      let openingBalanceKes = 0;
+      for (const tx of allPettyTxs) {
+        if (tx.status !== DocumentStatus.COMPLETED) continue;
+        if (pettyAccount && tx.cashAccountId !== pettyAccount.id) continue;
+        if (isBeforeKey(tx.transactionDate)) {
+          openingBalanceKes += tx.direction === CashDirection.IN ? Number(tx.amountKes) : -Number(tx.amountKes);
+        }
+      }
+      openingBalanceKes = Math.round(openingBalanceKes * 100) / 100;
+
+      let running = openingBalanceKes;
+      let totalInKes = 0;
+      let totalOutKes = 0;
+      const periodVouchers = allPettyTxs
+        .filter((tx) => matchesKey(tx.transactionDate))
+        .map((tx) => {
+          const amt = Number(tx.amountKes);
+          if (tx.status === DocumentStatus.COMPLETED) {
+            if (tx.direction === CashDirection.IN) {
+              totalInKes += amt;
+              if (!pettyAccount || tx.cashAccountId === pettyAccount.id) running += amt;
+            } else {
+              totalOutKes += amt;
+              if (!pettyAccount || tx.cashAccountId === pettyAccount.id) running -= amt;
+            }
+          }
+          return {
+            id: tx.id,
+            txCode: tx.txCode,
+            direction: tx.direction,
+            category: tx.category,
+            status: tx.status,
+            amountKes: amt,
+            counterparty: tx.counterparty ?? tx.submittedByName,
+            referenceCode: tx.referenceCode,
+            description: tx.description,
+            transactionDate: getNairobiDateKey(tx.transactionDate),
+            createdAt: tx.createdAt.toISOString(),
+            submittedByName: tx.submittedByName,
+            reviewedByName: tx.reviewedByName,
+            cashAccountId: tx.cashAccountId,
+            cashAccountName: tx.cashAccount.name,
+            branchName: tx.branch?.name ?? 'Nakuru HQ',
+            runningBalanceKes: Math.round(running * 100) / 100,
+          };
+        });
+
+      res.json({
+        mode,
+        periodKey: targetKey,
+        pettyCashAccount: pettyAccount
+          ? {
+            id: pettyAccount.id,
+            code: pettyAccount.code,
+            name: pettyAccount.name,
+            balanceKes: Number(pettyAccount.balanceKes),
+          }
+          : null,
+        openingBalanceKes,
+        totalInKes: Math.round(totalInKes * 100) / 100,
+        totalOutKes: Math.round(totalOutKes * 100) / 100,
+        closingBalanceKes: Math.round(running * 100) / 100,
+        vouchers: periodVouchers.reverse(),
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+financeRouter.post(
+  '/petty-cash/topup',
+  requireRoles(Role.FINANCE, Role.ADMIN),
+  validateBody(pettyCashTopUpSchema),
+  async (req, res, next) => {
+    try {
+      const actor = req.user!;
+      const input = req.body as z.infer<typeof pettyCashTopUpSchema>;
+      const txDate = input.transactionDate
+        ? new Date(`${input.transactionDate}T12:00:00.000+03:00`)
+        : new Date();
+
+      const result = await prisma.$transaction(async (tx) => {
+        await assertPeriodOpen(tx, txDate, 'top up the petty cash float');
+        const fromAcc = await tx.cashAccount.findUnique({ where: { id: input.fromAccountId } });
+        if (!fromAcc || !fromAcc.active) {
+          throw new AppError(404, 'CASH_ACCOUNT_NOT_FOUND', 'Source cash account not found.');
+        }
+        const pettyAcc = await tx.cashAccount.findUnique({ where: { code: 'PETTY-CASH' } });
+        if (!pettyAcc || !pettyAcc.active) {
+          throw new AppError(404, 'PETTY_CASH_ACCOUNT_MISSING', 'Petty Cash Float account is missing.');
+        }
+        if (fromAcc.id === pettyAcc.id) {
+          throw new AppError(400, 'SAME_ACCOUNT', 'Pick a different account (such as Cash Safe or KCB Bank) to fund Petty Cash.');
+        }
+        if (Number(fromAcc.balanceKes) < input.amountKes - 0.01) {
+          throw new AppError(
+            409,
+            'INSUFFICIENT_ACCOUNT_CASH',
+            `${fromAcc.name} balance (KSh ${Number(fromAcc.balanceKes).toLocaleString()}) cannot cover KSh ${input.amountKes.toLocaleString()}.`
+          );
+        }
+
+        const nextFromBal = Number((Number(fromAcc.balanceKes) - input.amountKes).toFixed(2));
+        const nextPettyBal = Number((Number(pettyAcc.balanceKes) + input.amountKes).toFixed(2));
+
+        await tx.cashAccount.update({ where: { id: fromAcc.id }, data: { balanceKes: nextFromBal } });
+        await tx.cashAccount.update({ where: { id: pettyAcc.id }, data: { balanceKes: nextPettyBal } });
+
+        const txCode = await nextCashTxCode(tx);
+        const now = new Date();
+        const noteText = input.notes?.trim() || `Petty cash float replenishment from ${fromAcc.name}`;
+        const voucher = await tx.cashTransaction.create({
+          data: {
+            txCode,
+            direction: CashDirection.IN,
+            category: 'PETTY_CASH_TOPUP',
+            status: DocumentStatus.COMPLETED,
+            amountKes: input.amountKes,
+            cashAccountId: pettyAcc.id,
+            branchId: actor.branchId,
+            counterparty: fromAcc.name,
+            referenceCode: fromAcc.code,
+            description: noteText,
+            transactionDate: txDate,
+            submittedById: actor.sub,
+            submittedByName: actor.name,
+            submittedByRole: actor.role,
+            submittedAt: now,
+            reviewedByName: actor.name,
+            reviewedAt: now,
+          },
+        });
+
+        await writeAuditLog(tx, {
+          actorId: actor.sub,
+          actorRole: actor.role,
+          actorName: actor.name,
+          module: 'reports',
+          action: 'PETTY_CASH_TOPUP',
+          summary: `${txCode}: funded Petty Cash Float with KSh ${input.amountKes.toLocaleString()} from ${fromAcc.name}.`,
+          oldValue: `Petty Cash KSh ${Number(pettyAcc.balanceKes).toLocaleString()}`,
+          newValue: `Petty Cash KSh ${nextPettyBal.toLocaleString()}`,
+        });
+
+        return { voucher, nextPettyBal };
+      });
+
+      res.status(201).json(result);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// ==================== C3: READ-ONLY EMPLOYEES' ACCOUNTS FOR FINANCE ====================
+
+financeRouter.get(
+  '/employee-accounts',
+  requireRoles(Role.FINANCE, Role.ADMIN),
+  async (_req, res, next) => {
+    try {
+      const accounts = await prisma.staffUser.findMany({
+        orderBy: [{ active: 'desc' }, { role: 'asc' }, { name: 'asc' }],
+        // Strictly read-only safe fields â€” NEVER select passwordHash, pinHash, or sessions
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          phone: true,
+          role: true,
+          active: true,
+          lastLoginAt: true,
+          createdAt: true,
+          branch: {
+            select: {
+              id: true,
+              code: true,
+              name: true,
+              city: true,
+              isCentralPlant: true,
+            },
+          },
+        },
+      });
+
+      res.json({
+        readOnly: true,
+        accounts: accounts.map((u) => ({
+          id: u.id,
+          name: u.name,
+          email: u.email,
+          phone: u.phone,
+          role: u.role,
+          active: u.active,
+          lastLoginAt: u.lastLoginAt?.toISOString() ?? null,
+          createdAt: u.createdAt.toISOString(),
+          branchId: u.branch.id,
+          branchCode: u.branch.code,
+          branchName: u.branch.name,
+          branchCity: u.branch.city,
+        })),
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// ==================== C4: FINANCIAL PERIODS MANAGEMENT (MONTHLY & ANNUAL) ====================
+
+const openPeriodSchema = z.object({
+  periodType: z.nativeEnum(FinancialPeriodType),
+  periodKey: z.string().trim().min(4).max(10),
+  notes: z.string().trim().max(300).optional(),
+});
+
+const closePeriodSchema = z.object({
+  notes: z.string().trim().max(300).optional(),
+});
+
+const reopenPeriodSchema = z.object({
+  reason: z.string().trim().min(5, 'Enter a clear reason (at least 5 characters) to reopen a closed financial period.').max(400),
+});
+
+financeRouter.get(
+  '/periods',
+  requireRoles(Role.FINANCE, Role.ADMIN),
+  async (_req, res, next) => {
+    try {
+      const curMonth = getNairobiMonthKey();
+      const curYear = getNairobiYearKey();
+
+      // Auto-ensure current month & current year periods exist as OPEN
+      for (const [pType, pKey] of [
+        [FinancialPeriodType.MONTHLY, curMonth],
+        [FinancialPeriodType.ANNUAL, curYear],
+      ] as const) {
+        const exists = await prisma.financialPeriod.findUnique({ where: { periodKey: pKey } });
+        if (!exists) {
+          const spec = parsePeriodSpec(pType, pKey);
+          await prisma.financialPeriod.create({
+            data: {
+              periodKey: pKey,
+              periodType: pType,
+              label: spec.label,
+              startDate: spec.startDate,
+              endDate: spec.endDate,
+              status: FinancialPeriodStatus.OPEN,
+            },
+          });
+        }
+      }
+
+      const periods = await prisma.financialPeriod.findMany({
+        orderBy: [{ periodType: 'asc' }, { startDate: 'desc' }],
+        include: {
+          events: { orderBy: { createdAt: 'desc' }, take: 15 },
+        },
+      });
+
+      const enriched = await Promise.all(
+        periods.map(async (p) => {
+          const live =
+            p.status === FinancialPeriodStatus.OPEN
+              ? await computePeriodTotalsAndChecks(prisma, p)
+              : null;
+          return {
+            id: p.id,
+            periodKey: p.periodKey,
+            periodType: p.periodType,
+            label: p.label,
+            startDate: p.startDate.toISOString(),
+            endDate: p.endDate.toISOString(),
+            status: p.status,
+            revenueKes: live ? live.revenueKes : Number(p.revenueKes),
+            cogsKes: live ? live.cogsKes : Number(p.cogsKes),
+            grossProfitKes: live ? live.grossProfitKes : Number(p.grossProfitKes),
+            expensesKes: live ? live.expensesKes : Number(p.expensesKes),
+            lossesKes: live ? live.lossesKes : Number(p.lossesKes),
+            netProfitKes: live ? live.netProfitKes : Number(p.netProfitKes),
+            cashInKes: live ? live.cashInKes : Number(p.cashInKes),
+            cashOutKes: live ? live.cashOutKes : Number(p.cashOutKes),
+            pendingBlockers: live?.pendingBlockers ?? {
+              pendingCashTransactions: 0,
+              pendingDailySales: 0,
+              pendingSupplierInvoices: 0,
+              openChildMonths: 0,
+            },
+            closedByName: p.closedByName,
+            closedAt: p.closedAt?.toISOString() ?? null,
+            reopenCount: p.reopenCount,
+            lastReopenedByName: p.lastReopenedByName,
+            lastReopenedAt: p.lastReopenedAt?.toISOString() ?? null,
+            lastReopenReason: p.lastReopenReason,
+            notes: p.notes,
+            events: p.events.map((ev) => ({
+              id: ev.id,
+              action: ev.action,
+              actorName: ev.actorName,
+              actorRole: ev.actorRole,
+              reason: ev.reason,
+              createdAt: ev.createdAt.toISOString(),
+            })),
+          };
+        })
+      );
+
+      res.json({ periods: enriched });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+financeRouter.post(
+  '/periods',
+  requireRoles(Role.FINANCE, Role.ADMIN),
+  validateBody(openPeriodSchema),
+  async (req, res, next) => {
+    try {
+      const actor = req.user!;
+      const input = req.body as z.infer<typeof openPeriodSchema>;
+      const spec = parsePeriodSpec(input.periodType, input.periodKey);
+
+      const created = await prisma.$transaction(async (tx) => {
+        const existing = await tx.financialPeriod.findUnique({
+          where: { periodKey: input.periodKey },
+        });
+        if (existing) {
+          throw new AppError(409, 'PERIOD_ALREADY_EXISTS', `Financial period ${spec.label} already exists.`);
+        }
+        const period = await tx.financialPeriod.create({
+          data: {
+            periodKey: input.periodKey,
+            periodType: input.periodType,
+            label: spec.label,
+            startDate: spec.startDate,
+            endDate: spec.endDate,
+            status: FinancialPeriodStatus.OPEN,
+            notes: input.notes?.trim() || null,
+          },
+        });
+        await tx.financialPeriodEvent.create({
+          data: {
+            periodId: period.id,
+            action: 'OPENED',
+            actorId: actor.sub,
+            actorName: actor.name,
+            actorRole: actor.role,
+            reason: input.notes?.trim() || `Opened ${spec.label}`,
+          },
+        });
+        await writeAuditLog(tx, {
+          actorId: actor.sub,
+          actorRole: actor.role,
+          actorName: actor.name,
+          module: 'reports',
+          action: 'FINANCIAL_PERIOD_OPENED',
+          summary: `Opened ${input.periodType} financial period ${spec.label} (${input.periodKey}).`,
+          oldValue: 'New',
+          newValue: 'OPEN',
+        });
+        return period;
+      });
+
+      res.status(201).json({ period: created });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+financeRouter.post(
+  '/periods/:id/close',
+  requireRoles(Role.FINANCE, Role.ADMIN),
+  validateBody(closePeriodSchema),
+  async (req, res, next) => {
+    try {
+      const id = String(req.params.id);
+      const actor = req.user!;
+      const input = req.body as z.infer<typeof closePeriodSchema>;
+
+      const closed = await prisma.$transaction(async (tx) => {
+        const period = await tx.financialPeriod.findUniqueOrThrow({ where: { id } });
+        if (period.status === FinancialPeriodStatus.CLOSED) {
+          throw new AppError(409, 'PERIOD_ALREADY_CLOSED', `${period.label} is already closed.`);
+        }
+
+        const totals = await computePeriodTotalsAndChecks(tx, period);
+        const blockers: string[] = [];
+        if (totals.pendingBlockers.pendingCashTransactions > 0) {
+          blockers.push(`${totals.pendingBlockers.pendingCashTransactions} pending cash transaction(s)`);
+        }
+        if (totals.pendingBlockers.pendingDailySales > 0) {
+          blockers.push(`${totals.pendingBlockers.pendingDailySales} pending daily sale sheet(s)`);
+        }
+        if (totals.pendingBlockers.pendingSupplierInvoices > 0) {
+          blockers.push(`${totals.pendingBlockers.pendingSupplierInvoices} unpaid/pending supplier invoice(s)`);
+        }
+        if (totals.pendingBlockers.openChildMonths > 0) {
+          blockers.push(`${totals.pendingBlockers.openChildMonths} open monthly period(s) in ${period.periodKey}`);
+        }
+        if (blockers.length > 0) {
+          throw new AppError(
+            409,
+            'PERIOD_CLOSE_BLOCKED',
+            `Cannot close ${period.label} yet: resolve ${blockers.join(', ')} first.`
+          );
+        }
+
+        const now = new Date();
+        const saved = await tx.financialPeriod.update({
+          where: { id: period.id },
+          data: {
+            status: FinancialPeriodStatus.CLOSED,
+            revenueKes: totals.revenueKes,
+            cogsKes: totals.cogsKes,
+            grossProfitKes: totals.grossProfitKes,
+            expensesKes: totals.expensesKes,
+            lossesKes: totals.lossesKes,
+            netProfitKes: totals.netProfitKes,
+            cashInKes: totals.cashInKes,
+            cashOutKes: totals.cashOutKes,
+            closedById: actor.sub,
+            closedByName: actor.name,
+            closedAt: now,
+            notes: input.notes?.trim() || period.notes,
+          },
+        });
+
+        await tx.financialPeriodEvent.create({
+          data: {
+            periodId: period.id,
+            action: 'CLOSED',
+            actorId: actor.sub,
+            actorName: actor.name,
+            actorRole: actor.role,
+            reason: input.notes?.trim() || `Closed ${period.label}`,
+            totalsSnapshot: totals as unknown as Prisma.InputJsonValue,
+          },
+        });
+
+        await createRoleNotification(tx, {
+          targetRole: Role.ADMIN,
+          title: `Financial Period Closed: ${period.label}`,
+          message: `${actor.name} closed ${period.label} (Revenue KSh ${totals.revenueKes.toLocaleString()}, Net Profit KSh ${totals.netProfitKes.toLocaleString()}). Transactions for ${period.periodKey} are now locked.`,
+          module: 'reports',
+          referenceType: 'financial_period',
+          referenceId: period.id,
+        });
+
+        await writeAuditLog(tx, {
+          actorId: actor.sub,
+          actorRole: actor.role,
+          actorName: actor.name,
+          module: 'reports',
+          action: 'FINANCIAL_PERIOD_CLOSED',
+          summary: `Closed ${period.label} (${period.periodKey}): Revenue KSh ${totals.revenueKes.toLocaleString()}, Net Profit KSh ${totals.netProfitKes.toLocaleString()}.`,
+          oldValue: 'OPEN',
+          newValue: 'CLOSED',
+        });
+
+        return saved;
+      });
+
+      res.json({ period: closed });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// Q1 #1: ONLY Director / CEO (ADMIN) can reopen a closed period with a mandatory logged reason!
+financeRouter.post(
+  '/periods/:id/reopen',
+  requireRoles(Role.ADMIN),
+  validateBody(reopenPeriodSchema),
+  async (req, res, next) => {
+    try {
+      const id = String(req.params.id);
+      const actor = req.user!;
+      const { reason } = req.body as z.infer<typeof reopenPeriodSchema>;
+
+      const reopened = await prisma.$transaction(async (tx) => {
+        const period = await tx.financialPeriod.findUniqueOrThrow({ where: { id } });
+        if (period.status !== FinancialPeriodStatus.CLOSED) {
+          throw new AppError(409, 'PERIOD_NOT_CLOSED', `${period.label} is already OPEN.`);
+        }
+
+        if (period.periodType === FinancialPeriodType.MONTHLY) {
+          const parentYearKey = period.periodKey.slice(0, 4);
+          const parentYear = await tx.financialPeriod.findUnique({
+            where: { periodKey: parentYearKey },
+          });
+          if (parentYear && parentYear.status === FinancialPeriodStatus.CLOSED) {
+            throw new AppError(
+              409,
+              'PARENT_ANNUAL_PERIOD_CLOSED',
+              `Annual period ${parentYear.label} is CLOSED. Reopen ${parentYear.label} first before reopening ${period.label}.`
+            );
+          }
+        }
+
+        const now = new Date();
+        const saved = await tx.financialPeriod.update({
+          where: { id: period.id },
+          data: {
+            status: FinancialPeriodStatus.OPEN,
+            reopenCount: period.reopenCount + 1,
+            lastReopenedById: actor.sub,
+            lastReopenedByName: actor.name,
+            lastReopenedAt: now,
+            lastReopenReason: reason.trim(),
+          },
+        });
+
+        await tx.financialPeriodEvent.create({
+          data: {
+            periodId: period.id,
+            action: 'REOPENED',
+            actorId: actor.sub,
+            actorName: actor.name,
+            actorRole: actor.role,
+            reason: reason.trim(),
+          },
+        });
+
+        await createRoleNotification(tx, {
+          targetRole: Role.FINANCE,
+          title: `Director Reopened ${period.label}`,
+          message: `${actor.name} reopened ${period.label}. Reason: "${reason.trim()}". Close it again once corrections are complete.`,
+          module: 'reports',
+          referenceType: 'financial_period',
+          referenceId: period.id,
+        });
+
+        await writeAuditLog(tx, {
+          actorId: actor.sub,
+          actorRole: actor.role,
+          actorName: actor.name,
+          module: 'reports',
+          action: 'FINANCIAL_PERIOD_REOPENED',
+          summary: `Director ${actor.name} reopened ${period.label} (${period.periodKey}). Reason: ${reason.trim()}`,
+          oldValue: 'CLOSED',
+          newValue: `OPEN (Reopen #${saved.reopenCount})`,
+        });
+
+        return saved;
+      });
+
+      res.json({ period: reopened });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// ==================== C5 + OPT-4: UNIFIED READ-ONLY STOCK CONTROL & LOSSES REPORT ====================
+
+financeRouter.get(
+  '/stock-control',
+  requireRoles(Role.FINANCE, Role.ADMIN, Role.OPS),
+  async (_req, res, next) => {
+    try {
+      const [
+        products,
+        batches,
+        movements,
+        wastages,
+        butcheryLosses,
+        processingRuns,
+        branches,
+        coldRooms,
+      ] = await Promise.all([
+        prisma.product.findMany({ where: { active: true }, orderBy: { name: 'asc' } }),
+        prisma.stockBatch.findMany({
+          include: {
+            product: { select: { id: true, sku: true, name: true, category: true, unit: true, reorderLevelKg: true } },
+            branch: { select: { id: true, code: true, name: true } },
+            coldRoom: { select: { id: true, name: true } },
+          },
+          orderBy: { expiryDate: 'asc' },
+        }),
+        prisma.storeMovement.findMany({ orderBy: { createdAt: 'desc' }, take: 150 }),
+        prisma.wastageAdjustment.findMany({
+          include: {
+            product: { select: { id: true, sku: true, name: true } },
+            batch: { select: { batchCode: true, unitCostPerKg: true } },
+            coldRoom: { select: { name: true, branch: { select: { name: true } } } },
+          },
+          orderBy: { createdAt: 'desc' },
+          take: 100,
+        }),
+        typeof prisma.butcheryLossRecord?.findMany === 'function'
+          ? prisma.butcheryLossRecord.findMany({
+            include: {
+              product: { select: { id: true, sku: true, name: true } },
+              branch: { select: { id: true, code: true, name: true } },
+            },
+            orderBy: { recordedAt: 'desc' },
+            take: 100,
+          })
+          : Promise.resolve([]),
+        prisma.processingRun.findMany({
+          include: { inputProduct: { select: { id: true, sku: true, name: true } } },
+          orderBy: { createdAt: 'desc' },
+          take: 80,
+        }),
+        prisma.branch.findMany({ select: { id: true, code: true, name: true } }),
+        prisma.coldRoom.findMany({ select: { id: true, name: true } }),
+      ]);
+
+      const productById = new Map(products.map((p) => [p.id, p]));
+      const branchById = new Map(branches.map((b) => [b.id, b]));
+      const roomById = new Map(coldRooms.map((r) => [r.id, r]));
+
+      const stageSummary: Record<string, { stage: string; totalKg: number; reservedKg: number; valueKes: number; batchCount: number }> = {
+        STORE: { stage: 'STORE', totalKg: 0, reservedKg: 0, valueKes: 0, batchCount: 0 },
+        PRODUCTION: { stage: 'PRODUCTION', totalKg: 0, reservedKg: 0, valueKes: 0, batchCount: 0 },
+        BUTCHERY: { stage: 'BUTCHERY', totalKg: 0, reservedKg: 0, valueKes: 0, batchCount: 0 },
+      };
+
+      const storeKgByProduct = new Map<string, number>();
+      const batchRows = batches
+        .filter((b) => Number(b.remainingKg) > 0)
+        .map((b) => {
+          const rem = Number(b.remainingKg);
+          const resKg = Number(b.reservedKg);
+          const cost = Number(b.unitCostPerKg);
+          const valKes = Math.round(rem * cost);
+          const bucket = stageSummary[b.locationStage] ?? stageSummary.STORE;
+          bucket.totalKg += rem;
+          bucket.reservedKg += resKg;
+          bucket.valueKes += valKes;
+          bucket.batchCount += 1;
+          if (b.locationStage === 'STORE') {
+            storeKgByProduct.set(b.productId, (storeKgByProduct.get(b.productId) ?? 0) + Math.max(0, rem - resKg));
+          }
+          return {
+            id: b.id,
+            batchCode: b.batchCode,
+            locationStage: b.locationStage,
+            productId: b.productId,
+            productSku: b.product.sku,
+            productName: b.product.name,
+            category: b.product.category,
+            branchName: b.branch.name,
+            coldRoomName: b.coldRoom.name,
+            remainingKg: Number(rem.toFixed(2)),
+            reservedKg: Number(resKg.toFixed(2)),
+            unitCostPerKg: cost,
+            stockValueKes: valKes,
+            expiryDate: b.expiryDate.toISOString(),
+          };
+        });
+
+      const lowStockItems = products
+        .map((p) => {
+          const freeStoreKg = Number((storeKgByProduct.get(p.id) ?? 0).toFixed(2));
+          const reorderKg = Number(p.reorderLevelKg);
+          return {
+            productId: p.id,
+            sku: p.sku,
+            name: p.name,
+            category: p.category,
+            freeStoreKg,
+            reorderLevelKg: reorderKg,
+            shortfallKg: Number(Math.max(0, reorderKg - freeStoreKg).toFixed(2)),
+          };
+        })
+        .filter((x) => x.reorderLevelKg > 0 && x.freeStoreKg < x.reorderLevelKg)
+        .sort((a, b) => b.shortfallKg - a.shortfallKg);
+
+      // Unified Loss & Returns Reason Report (OPT-4)
+      const lossEntries: Array<{
+        id: string;
+        code: string;
+        source: 'STORE_WASTAGE' | 'PRODUCTION_RETURN' | 'PRODUCTION_TRIM' | 'BUTCHERY_LOSS';
+        reasonGroup: string;
+        detail: string;
+        productName: string;
+        location: string;
+        weightKg: number;
+        valueKes: number;
+        recordedBy: string;
+        recordedAt: string;
+        status: string;
+      }> = [];
+
+      for (const w of wastages) {
+        const isProdReturn = w.reason.toLowerCase().includes('production return');
+        const reasonGroup = isProdReturn
+          ? w.reason.toLowerCase().includes('spoiled')
+            ? 'Production Return â€” Spoiled'
+            : 'Production Return â€” Damaged'
+          : w.reason.toLowerCase().includes('frost') || w.reason.toLowerCase().includes('chiller')
+            ? 'Cold Room / Frost Trim'
+            : 'Store Wastage / Spoilage';
+        lossEntries.push({
+          id: w.id,
+          code: w.code,
+          source: isProdReturn ? 'PRODUCTION_RETURN' : 'STORE_WASTAGE',
+          reasonGroup,
+          detail: w.reason,
+          productName: w.product.name,
+          location: w.coldRoom?.branch?.name ?? w.coldRoom?.name ?? 'Store',
+          weightKg: Number(w.quantityKg),
+          valueKes: Math.round(Number(w.quantityKg) * Number(w.batch?.unitCostPerKg ?? 0)),
+          recordedBy: w.reportedByName,
+          recordedAt: w.createdAt.toISOString(),
+          status: w.status,
+        });
+      }
+
+      for (const bl of butcheryLosses) {
+        lossEntries.push({
+          id: bl.id,
+          code: bl.lossCode,
+          source: 'BUTCHERY_LOSS',
+          reasonGroup: `Butchery â€” ${bl.reason.replace(/_/g, ' ')}`,
+          detail: bl.notes || bl.reason,
+          productName: bl.product.name,
+          location: bl.branch.name,
+          weightKg: Number(bl.weightKg),
+          valueKes: Math.round(Number(bl.estimatedLossKes)),
+          recordedBy: bl.recordedByName,
+          recordedAt: bl.recordedAt.toISOString(),
+          status: 'APPLIED',
+        });
+      }
+
+      for (const run of processingRuns) {
+        const trimPlusShrink = Number(run.trimWasteKg) + Number(run.shrinkageLossKg);
+        if (trimPlusShrink <= 0) continue;
+        const unitCost =
+          Number(run.inputWeightKg) > 0 ? Number(run.inputCostTotalKes) / Number(run.inputWeightKg) : 0;
+        lossEntries.push({
+          id: run.id,
+          code: run.runCode,
+          source: 'PRODUCTION_TRIM',
+          reasonGroup: 'Production Cutting Trim & Shrinkage',
+          detail: `Trim ${Number(run.trimWasteKg)} kg + Shrinkage ${Number(run.shrinkageLossKg)} kg (Yield ${Number(run.yieldPercent)}%)`,
+          productName: run.inputProduct.name,
+          location: 'Production Floor',
+          weightKg: Number(trimPlusShrink.toFixed(2)),
+          valueKes: Math.round(trimPlusShrink * unitCost),
+          recordedBy: run.operatorName,
+          recordedAt: run.createdAt.toISOString(),
+          status: 'APPLIED',
+        });
+      }
+
+      lossEntries.sort((a, b) => b.recordedAt.localeCompare(a.recordedAt));
+
+      const lossByReasonMap = new Map<string, { reasonGroup: string; count: number; totalKg: number; totalValueKes: number }>();
+      for (const l of lossEntries) {
+        const ex = lossByReasonMap.get(l.reasonGroup) ?? {
+          reasonGroup: l.reasonGroup,
+          count: 0,
+          totalKg: 0,
+          totalValueKes: 0,
+        };
+        ex.count += 1;
+        ex.totalKg += l.weightKg;
+        ex.totalValueKes += l.valueKes;
+        lossByReasonMap.set(l.reasonGroup, ex);
+      }
+
+      const totalStockKg = Object.values(stageSummary).reduce((s, x) => s + x.totalKg, 0);
+      const totalStockValueKes = Object.values(stageSummary).reduce((s, x) => s + x.valueKes, 0);
+      const totalLossKg = lossEntries.reduce((s, l) => s + l.weightKg, 0);
+      const totalLossValueKes = lossEntries.reduce((s, l) => s + l.valueKes, 0);
+
+      res.json({
+        readOnly: true,
+        summary: {
+          totalStockKg: Number(totalStockKg.toFixed(2)),
+          totalStockValueKes: Math.round(totalStockValueKes),
+          lowStockCount: lowStockItems.length,
+          totalLossKg: Number(totalLossKg.toFixed(2)),
+          totalLossValueKes: Math.round(totalLossValueKes),
+          byStage: Object.values(stageSummary).map((s) => ({
+            ...s,
+            totalKg: Number(s.totalKg.toFixed(2)),
+            reservedKg: Number(s.reservedKg.toFixed(2)),
+          })),
+        },
+        batches: batchRows,
+        lowStockItems,
+        movements: movements.map((m) => ({
+          id: m.id,
+          movementCode: m.movementCode,
+          movementType: m.movementType,
+          direction:
+            m.movementType === 'SUPPLIER_TO_STORE' || m.movementType === 'PRODUCTION_TO_STORE'
+              ? 'IN'
+              : 'OUT',
+          status: m.status,
+          productName: productById.get(m.productId)?.name ?? m.productId,
+          quantityKg: Number(m.quantityKg),
+          unitCostPerKg: m.unitCostPerKg != null ? Number(m.unitCostPerKg) : null,
+          valueKes:
+            m.unitCostPerKg != null ? Math.round(Number(m.quantityKg) * Number(m.unitCostPerKg)) : null,
+          fromColdRoomName: m.fromColdRoomId ? roomById.get(m.fromColdRoomId)?.name ?? null : null,
+          toColdRoomName: m.toColdRoomId ? roomById.get(m.toColdRoomId)?.name ?? null : null,
+          targetBranchName: m.targetBranchId ? branchById.get(m.targetBranchId)?.name ?? null : null,
+          returnReason: m.returnReason,
+          inspectionOutcome: m.inspectionOutcome,
+          usableKg: m.usableKg != null ? Number(m.usableKg) : null,
+          lossKg: m.lossKg != null ? Number(m.lossKg) : null,
+          createdByName: m.createdByName,
+          receivedByName: m.receivedByName,
+          createdAt: m.createdAt.toISOString(),
+          receivedAt: m.receivedAt?.toISOString() ?? null,
+          notes: m.notes,
+        })),
+        lossesByReason: Array.from(lossByReasonMap.values())
+          .map((r) => ({ ...r, totalKg: Number(r.totalKg.toFixed(2)) }))
+          .sort((a, b) => b.totalValueKes - a.totalValueKes),
+        losses: lossEntries,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// ==================== C6: UNIFIED ITEMS, PRICES & PRICE HISTORY FOR FINANCE ====================
+
+financeRouter.get(
+  '/items-prices',
+  requireRoles(Role.FINANCE, Role.ADMIN, Role.OPS),
+  async (_req, res, next) => {
+    try {
+      const [products, priceHistory] = await Promise.all([
+        prisma.product.findMany({
+          where: { active: true },
+          include: {
+            tierPrices: true,
+            butcherySetting: true,
+          },
+          orderBy: [{ isRawInput: 'asc' }, { category: 'asc' }, { name: 'asc' }],
+        }),
+        typeof prisma.priceHistory?.findMany === 'function'
+          ? prisma.priceHistory.findMany({
+            include: { product: { select: { id: true, sku: true, name: true, unit: true } } },
+            orderBy: { changedAt: 'desc' },
+            take: 150,
+          })
+          : Promise.resolve([]),
+      ]);
+
+      const latestChangeByProduct = new Map<string, (typeof priceHistory)[number]>();
+      for (const h of priceHistory) {
+        if (!latestChangeByProduct.has(h.productId)) {
+          latestChangeByProduct.set(h.productId, h);
+        }
+      }
+
+      res.json({
+        items: products.map((p) => {
+          const tierMap: Record<string, number> = {};
+          for (const tp of p.tierPrices) {
+            tierMap[tp.tier] = Number(tp.priceKes);
+          }
+          const latest = latestChangeByProduct.get(p.id);
+          const stdCost = Number(p.standardCostPerKg);
+          const retailPrice = p.butcherySetting ? Number(p.butcherySetting.retailPriceKes) : null;
+          const supermarketPrice = tierMap.KEY_SUPERMARKET ?? null;
+          const refSell = retailPrice ?? supermarketPrice;
+          const marginPct =
+            refSell && refSell > 0 ? Number((((refSell - stdCost) / refSell) * 100).toFixed(1)) : null;
+
+          return {
+            id: p.id,
+            sku: p.sku,
+            name: p.name,
+            category: p.category,
+            isRawInput: p.isRawInput,
+            unit: p.unit,
+            unitWeightKg: Number(p.unitWeightKg),
+            taxCategory: p.taxCategory,
+            standardCostPerKg: stdCost,
+            reorderLevelKg: Number(p.reorderLevelKg),
+            tierPrices: {
+              INTERNAL_BRANCH: tierMap.INTERNAL_BRANCH ?? null,
+              KEY_SUPERMARKET: tierMap.KEY_SUPERMARKET ?? null,
+              CORPORATE_HOTEL: tierMap.CORPORATE_HOTEL ?? null,
+              SMALL_BUTCHERY: tierMap.SMALL_BUTCHERY ?? null,
+            },
+            retailPriceKes: retailPrice,
+            marginPct,
+            lastChangedBy: latest?.changedByName ?? p.butcherySetting?.updatedByName ?? null,
+            lastChangedAt: latest?.changedAt.toISOString() ?? p.updatedAt.toISOString(),
+          };
+        }),
+        history: priceHistory.map((h) => ({
+          id: h.id,
+          productId: h.productId,
+          productSku: h.product.sku,
+          productName: h.product.name,
+          unit: h.product.unit,
+          priceType: h.priceType,
+          oldPriceKes: h.oldPriceKes != null ? Number(h.oldPriceKes) : null,
+          newPriceKes: Number(h.newPriceKes),
+          reason: h.reason,
+          changedByName: h.changedByName,
+          changedByRole: h.changedByRole,
+          changedAt: h.changedAt.toISOString(),
+        })),
+      });
     } catch (err) {
       next(err);
     }

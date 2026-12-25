@@ -65,11 +65,11 @@ processingRouter.post(
         const rawBatch = await tx.stockBatch.findUniqueOrThrow({
           where: { id: input.inputBatchId },
         });
-        if (actor.role === Role.PRODUCTION && rawBatch.locationStage !== 'PRODUCTION') {
+        if (rawBatch.locationStage !== 'PRODUCTION') {
           throw new AppError(
             403,
             'SUPPLIES_NOT_ISSUED_TO_PRODUCTION',
-            'Production can only process supplies issued and received from Store.'
+            'No skipping steps: meat must be issued by Store and confirmed received on the Production floor before processing.'
           );
         }
         const available = Number(rawBatch.remainingKg) - Number(rawBatch.reservedKg);

@@ -845,7 +845,7 @@ export function RoleDashboard() {
           hint: 'Decide LPOs, supplier invoices & Money In/Out submissions',
           target: 'purchases',
           icon: ShieldAlert,
-          badge: myPendingApprovals.length > 0 ? `${myPendingApprovals.length} waiting` : undefined,
+          badge: myTotalInboxCount > 0 ? `${myTotalInboxCount} waiting` : undefined,
         },
         {
           step: 'Step 2',
@@ -905,21 +905,20 @@ export function RoleDashboard() {
 
   if (role === 'store') {
     const storeBatches = stockBatches.filter(
-      (b) => b.locationStage !== 'PRODUCTION' && b.remainingKg > 0
+      (b) => (!b.locationStage || b.locationStage === 'STORE') && b.remainingKg > 0
     );
     const freeStoreKg = storeBatches.reduce(
       (s, b) => s + Math.max(0, b.remainingKg - b.reservedKg),
       0
     );
-    const pendingDeliveriesCount = purchaseOrders.filter(
-      (po) => po.status === 'approved' || po.status === 'partially_received'
-    ).length;
+    const pendingDeliveriesCount = getLposReadyForStoreGrn(purchaseOrders).length;
     const pendingReturnsCount = storeMovements.filter(
       (m) => m.movementType === 'PRODUCTION_TO_STORE' && m.status === 'pending'
     ).length;
-    const openRequestsCount = stockRequisitions.filter(
-      (r) => r.status === 'pending' || r.status === 'draft' || r.status === 'rejected'
-    ).length;
+    const openRequestsCount = stockRequisitions.filter((r) => {
+      const wf = resolveRequisitionStatus(r);
+      return wf === 'PENDING_PROCUREMENT' || wf === 'SENT_BACK_TO_STORE' || wf === 'DRAFT';
+    }).length;
     const storeExpiringSoon = storeBatches
       .filter((b) => daysUntil(b.expiryDate) <= 4)
       .sort((a, b) => daysUntil(a.expiryDate) - daysUntil(b.expiryDate));

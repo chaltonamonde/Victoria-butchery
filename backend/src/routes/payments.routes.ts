@@ -7,6 +7,7 @@ import {
 import { Router } from 'express';
 import { z } from 'zod';
 import { writeAuditLog } from '../lib/audit.js';
+import { assertPeriodOpen } from '../lib/financialPeriods.js';
 import { prisma } from '../lib/prisma.js';
 import { lockBatchesForUpdate, nextOrderNumber, nextReceiptNumber } from '../lib/sequences.js';
 import { requireAuth, requireCapability } from '../middleware/auth.js';
@@ -68,6 +69,7 @@ paymentsRouter.post(
       const input = req.body as z.infer<typeof recordPaymentSchema>;
 
       const result = await prisma.$transaction(async (tx) => {
+        await assertPeriodOpen(tx, new Date(), 'record a customer payment');
         const methodEnum = input.method as PaymentMode;
         const normalizedRef = input.referenceCode.trim().toUpperCase();
 
@@ -166,6 +168,7 @@ paymentsRouter.post(
       const input = req.body as z.infer<typeof quickSaleSchema>;
 
       const result = await prisma.$transaction(async (tx) => {
+        await assertPeriodOpen(tx, new Date(), 'record a customer payment');
         const methodEnum = input.method as PaymentMode;
         const normalizedRef = input.referenceCode.trim().toUpperCase();
 
@@ -212,7 +215,7 @@ paymentsRouter.post(
           const neededKg = Number((line.quantityUnits * Number(product.unitWeightKg)).toFixed(3));
           await lockBatchesForUpdate(tx, { productId: product.id });
           const batches = await tx.stockBatch.findMany({
-            where: { productId: product.id, remainingKg: { gt: 0 } },
+            where: { productId: product.id, locationStage: 'STORE', remainingKg: { gt: 0 } },
             orderBy: { expiryDate: 'asc' },
           });
           const freeKg = batches.reduce(

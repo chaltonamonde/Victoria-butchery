@@ -152,6 +152,8 @@ export const DOC_STATUS_META: Record<
 export const MOVEMENT_TYPE_LABELS: Record<StoreMovementType, string> = {
   SUPPLIER_TO_STORE: 'Supplier → Store (GRN)',
   STORE_TO_PRODUCTION: 'Store → Production',
+  STORE_TO_BUTCHERY: 'Store → Butchery',
+  STORE_TO_ORDER: 'Store → Customer Order',
   PRODUCTION_TO_STORE: 'Production → Store Return',
   PRODUCTION_TO_BUTCHERY: 'Production → Butchery',
   PRODUCTION_TO_ORDER: 'Production → Customer Order',

@@ -79,7 +79,7 @@ const carcassPreviewSchema = z.object({
 
 butcheryAnalyticsRouter.get(
   '/analytics',
-  requireCapability('canOperateButcheryPos'),
+  requireCapability('canViewButcheryAnalytics'),
   async (req, res, next) => {
     try {
       const actor = req.user!;

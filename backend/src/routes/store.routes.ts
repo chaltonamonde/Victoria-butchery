@@ -1,13 +1,19 @@
 import {
   DocumentStatus,
+  LedgerEntryType,
   OrderStatus,
+  ProductionRequestStatus,
+  ProductionReturnReason,
   RequisitionWorkflowStatus,
+  ReturnInspectionOutcome,
   Role,
   StoreMovementType,
+  WastageStatus,
 } from '@prisma/client';
 import { Router } from 'express';
 import { z } from 'zod';
 import { writeAuditLog } from '../lib/audit.js';
+import { assertPeriodOpen } from '../lib/financialPeriods.js';
 import { createRoleNotification } from '../lib/notifications.js';
 import { prisma } from '../lib/prisma.js';
 import {
@@ -21,8 +27,17 @@ import {
   lockBatchesForUpdate,
   nextMovementCode,
   nextProductionBatchCode,
+  nextProductionRequestCode,
   nextRequisitionNumber,
+  nextWastageCode,
 } from '../lib/sequences.js';
+import {
+  assertDispatchableStoreBatch,
+  assertNotSelfReceipt,
+  assertProductionRequestTransition,
+  notifyStoreIfLowStock,
+  PRODUCTION_RETURN_REASON_LABELS,
+} from '../lib/stockDistributionWorkflow.js';
 import { requireAuth, requireCapability, requireRoles } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { validateBody } from '../middleware/validate.js';
@@ -81,12 +96,56 @@ const shiftHandoverSchema = z.object({
 const issueToProductionSchema = z.object({
   batchId: z.string().min(1),
   quantityKg: z.number().positive(),
+  productionRequestId: z.string().min(1).optional(),
   notes: z.string().max(400).optional(),
+});
+
+const dispatchToButcherySchema = z.object({
+  batchId: z.string().min(1),
+  targetBranchId: z.string().min(1),
+  toColdRoomId: z.string().min(1).optional(),
+  quantityKg: z.number().positive(),
+  notes: z.string().max(400).optional(),
+});
+
+const dispatchToOrderSchema = z.object({
+  batchId: z.string().min(1),
+  targetOrderId: z.string().min(1),
+  quantityKg: z.number().positive(),
+  notes: z.string().max(400).optional(),
+});
+
+const createProductionRequestSchema = z.object({
+  productId: z.string().min(1),
+  requestedKg: z.number().positive().max(25_000),
+  purpose: z.string().trim().min(3, 'Enter the purpose for this meat request.').max(250),
+  neededBy: z.string().min(1, 'Select when Production needs this meat.'),
+  notes: z.string().trim().max(400).optional(),
+});
+
+const resubmitProductionRequestSchema = z.object({
+  requestedKg: z.number().positive().max(25_000).optional(),
+  purpose: z.string().trim().min(3).max(250).optional(),
+  neededBy: z.string().min(1).optional(),
+  notes: z.string().trim().max(400).optional(),
+});
+
+const decideProductionRequestSchema = z.object({
+  decision: z.enum(['APPROVE', 'PARTIAL_APPROVE', 'SEND_BACK', 'REJECT']),
+  approvedKg: z.number().positive().max(25_000).optional(),
+  reason: z.string().trim().max(400).optional(),
+  comment: z.string().trim().max(400).optional(),
 });
 
 const receiveMovementSchema = z.object({
   toColdRoomId: z.string().min(1).optional(),
   notes: z.string().max(300).optional(),
+  receiverName: z.string().trim().max(120).optional(),
+  receiverPhone: z.string().trim().max(40).optional(),
+  inspectionOutcome: z.nativeEnum(ReturnInspectionOutcome).optional(),
+  usableKg: z.number().min(0).optional(),
+  lossKg: z.number().min(0).optional(),
+  inspectionNotes: z.string().trim().max(400).optional(),
 });
 
 const rejectMovementSchema = z.object({
@@ -101,13 +160,17 @@ const sendFromProductionSchema = z
     toColdRoomId: z.string().min(1).optional(),
     targetBranchId: z.string().min(1).optional(),
     targetOrderId: z.string().min(1).optional(),
+    returnReason: z.nativeEnum(ProductionReturnReason).optional(),
     notes: z.string().max(400).optional(),
   })
   .superRefine((val, ctx) => {
-    if (val.destination === 'STORE' && !val.toColdRoomId) {
+    const isUnusableReturn =
+      val.returnReason === ProductionReturnReason.DAMAGED ||
+      val.returnReason === ProductionReturnReason.SPOILED;
+    if (val.destination === 'STORE' && !val.toColdRoomId && !isUnusableReturn) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        message: 'Select the destination Store cold room.',
+        message: 'Select the destination Store cold room (or mark the meat as Damaged / Spoiled).',
         path: ['toColdRoomId'],
       });
     }
@@ -468,6 +531,325 @@ storeRouter.post(
   }
 );
 
+// ==================== B1 & B2: PRODUCTION STOCK REQUESTS TO STORE ====================
+
+storeRouter.get(
+  '/production-requests',
+  requireRoles(Role.ADMIN, Role.OPS, Role.STORE, Role.PRODUCTION, Role.FINANCE),
+  async (_req, res, next) => {
+    try {
+      const requests = await prisma.productionStockRequest.findMany({
+        orderBy: { createdAt: 'desc' },
+        include: {
+          product: { select: { id: true, sku: true, name: true, unit: true, category: true } },
+        },
+        take: 100,
+      });
+      res.json({ requests });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+storeRouter.post(
+  '/production-requests',
+  requireCapability('canManageProduction'),
+  validateBody(createProductionRequestSchema),
+  async (req, res, next) => {
+    try {
+      const actor = req.user!;
+      const input = req.body as z.infer<typeof createProductionRequestSchema>;
+      const neededByDate = new Date(input.neededBy);
+      if (Number.isNaN(neededByDate.getTime())) {
+        throw new AppError(400, 'INVALID_NEEDED_BY', 'Please pick a valid needed-by date and time.');
+      }
+
+      const created = await prisma.$transaction(async (tx) => {
+        const product = await tx.product.findUniqueOrThrow({ where: { id: input.productId } });
+        const requestCode = await nextProductionRequestCode(tx);
+
+        const record = await tx.productionStockRequest.create({
+          data: {
+            requestCode,
+            status: ProductionRequestStatus.PENDING_STORE_REVIEW,
+            productId: product.id,
+            requestedKg: input.requestedKg,
+            issuedKg: 0,
+            purpose: input.purpose.trim(),
+            neededBy: neededByDate,
+            notes: input.notes?.trim() || null,
+            requestedById: actor.sub,
+            requestedByName: actor.name,
+            submittedAt: new Date(),
+          },
+          include: {
+            product: { select: { id: true, sku: true, name: true, unit: true, category: true } },
+          },
+        });
+
+        await createRoleNotification(tx, {
+          targetRole: Role.STORE,
+          title: `Production Needs Meat (${requestCode})`,
+          message: `${actor.name} requested ${input.requestedKg} kg of ${product.name} for "${input.purpose.trim()}". Review and approve or issue from Store.`,
+          module: 'stock',
+          referenceType: 'production_request',
+          referenceId: record.id,
+        });
+
+        await writeAuditLog(tx, {
+          actorId: actor.sub,
+          actorRole: actor.role,
+          actorName: actor.name,
+          module: 'processing',
+          action: 'PRODUCTION_REQUEST_CREATED',
+          summary: `${requestCode}: Production requested ${input.requestedKg} kg of ${product.name} from Store (${input.purpose.trim()}).`,
+          oldValue: 'New',
+          newValue: `PENDING_STORE_REVIEW (${input.requestedKg} kg)`,
+        });
+
+        return record;
+      });
+
+      res.status(201).json({ request: created });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+storeRouter.patch(
+  '/production-requests/:id/resubmit',
+  requireCapability('canManageProduction'),
+  validateBody(resubmitProductionRequestSchema),
+  async (req, res, next) => {
+    try {
+      const id = String(req.params.id);
+      const actor = req.user!;
+      const input = req.body as z.infer<typeof resubmitProductionRequestSchema>;
+
+      const updated = await prisma.$transaction(async (tx) => {
+        const existing = await tx.productionStockRequest.findUniqueOrThrow({
+          where: { id },
+          include: { product: true },
+        });
+        assertProductionRequestTransition(
+          existing.status,
+          ProductionRequestStatus.PENDING_STORE_REVIEW,
+          existing.requestCode
+        );
+
+        const nextNeededBy = input.neededBy ? new Date(input.neededBy) : existing.neededBy;
+        if (Number.isNaN(nextNeededBy.getTime())) {
+          throw new AppError(400, 'INVALID_NEEDED_BY', 'Please pick a valid needed-by date and time.');
+        }
+
+        const saved = await tx.productionStockRequest.update({
+          where: { id },
+          data: {
+            status: ProductionRequestStatus.PENDING_STORE_REVIEW,
+            requestedKg: input.requestedKg ?? existing.requestedKg,
+            purpose: input.purpose?.trim() ?? existing.purpose,
+            neededBy: nextNeededBy,
+            notes: input.notes !== undefined ? input.notes.trim() || null : existing.notes,
+            rejectionReason: null,
+            reviewComment: null,
+            submittedAt: new Date(),
+          },
+          include: {
+            product: { select: { id: true, sku: true, name: true, unit: true, category: true } },
+          },
+        });
+
+        await createRoleNotification(tx, {
+          targetRole: Role.STORE,
+          title: `Production Re-Sent Request ${existing.requestCode}`,
+          message: `${actor.name} updated and re-sent ${existing.requestCode} (${Number(saved.requestedKg)} kg of ${existing.product.name}).`,
+          module: 'stock',
+          referenceType: 'production_request',
+          referenceId: saved.id,
+        });
+
+        await writeAuditLog(tx, {
+          actorId: actor.sub,
+          actorRole: actor.role,
+          actorName: actor.name,
+          module: 'processing',
+          action: 'PRODUCTION_REQUEST_RESUBMITTED',
+          summary: `${existing.requestCode}: Production updated and re-sent request (${Number(saved.requestedKg)} kg of ${existing.product.name}) to Store.`,
+          oldValue: existing.status,
+          newValue: ProductionRequestStatus.PENDING_STORE_REVIEW,
+        });
+
+        return saved;
+      });
+
+      res.json({ request: updated });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+storeRouter.post(
+  '/production-requests/:id/decision',
+  requireCapability('canManageStore'),
+  validateBody(decideProductionRequestSchema),
+  async (req, res, next) => {
+    try {
+      const id = String(req.params.id);
+      const actor = req.user!;
+      const input = req.body as z.infer<typeof decideProductionRequestSchema>;
+
+      const updated = await prisma.$transaction(async (tx) => {
+        const existing = await tx.productionStockRequest.findUniqueOrThrow({
+          where: { id },
+          include: { product: true },
+        });
+        if (existing.requestedById === actor.sub) {
+          throw new AppError(
+            403,
+            'SELF_REVIEW_FORBIDDEN',
+            `You raised ${existing.requestCode} yourself. Store staff must review it.`
+          );
+        }
+
+        const requestedKg = Number(existing.requestedKg);
+        const reasonClean = input.reason?.trim() || '';
+        const commentClean = input.comment?.trim() || '';
+
+        if (
+          (input.decision === 'SEND_BACK' || input.decision === 'REJECT') &&
+          reasonClean.length < 3
+        ) {
+          throw new AppError(
+            400,
+            'REASON_REQUIRED',
+            'Please write a clear reason (at least 3 characters) when sending back or rejecting a request.'
+          );
+        }
+
+        let targetStatus: ProductionRequestStatus;
+        let approvedKg: number | null = existing.approvedKg != null ? Number(existing.approvedKg) : null;
+
+        if (input.decision === 'SEND_BACK') {
+          targetStatus = ProductionRequestStatus.SENT_BACK_TO_PRODUCTION;
+        } else if (input.decision === 'REJECT') {
+          targetStatus = ProductionRequestStatus.REJECTED;
+        } else {
+          // Live HQ Store free stock check before approving or partially approving
+          const storeBatches = await tx.stockBatch.findMany({
+            where: {
+              productId: existing.productId,
+              locationStage: 'STORE',
+              remainingKg: { gt: 0 },
+              coldRoom: { branch: { isCentralPlant: true } },
+            },
+            select: { remainingKg: true, reservedKg: true },
+          });
+          const freeStoreKg = storeBatches.reduce(
+            (sum, b) => sum + Math.max(0, Number(b.remainingKg) - Number(b.reservedKg)),
+            0
+          );
+
+          if (input.decision === 'APPROVE') {
+            approvedKg = requestedKg;
+            if (freeStoreKg + 0.001 < approvedKg) {
+              throw new AppError(
+                409,
+                'INSUFFICIENT_STORE_STOCK',
+                `Store only has ${freeStoreKg.toFixed(1)} kg of ${existing.product.name} free right now (requested ${requestedKg.toFixed(1)} kg). Use "Partly Fulfil" for ${freeStoreKg.toFixed(1)} kg or less, or send back.`
+              );
+            }
+            targetStatus = ProductionRequestStatus.APPROVED;
+          } else {
+            // PARTIAL_APPROVE
+            if (!input.approvedKg || input.approvedKg <= 0 || input.approvedKg >= requestedKg) {
+              throw new AppError(
+                400,
+                'INVALID_PARTIAL_KG',
+                `Enter a partial quantity greater than 0 and less than ${requestedKg.toFixed(1)} kg.`
+              );
+            }
+            if (freeStoreKg + 0.001 < input.approvedKg) {
+              throw new AppError(
+                409,
+                'INSUFFICIENT_STORE_STOCK',
+                `Store only has ${freeStoreKg.toFixed(1)} kg of ${existing.product.name} free. Enter ${freeStoreKg.toFixed(1)} kg or less.`
+              );
+            }
+            approvedKg = Number(input.approvedKg.toFixed(3));
+            targetStatus = ProductionRequestStatus.PARTIALLY_FULFILLED;
+          }
+        }
+
+        assertProductionRequestTransition(existing.status, targetStatus, existing.requestCode);
+
+        const saved = await tx.productionStockRequest.update({
+          where: { id },
+          data: {
+            status: targetStatus,
+            approvedKg: approvedKg !== null ? approvedKg : existing.approvedKg,
+            rejectionReason:
+              input.decision === 'SEND_BACK' || input.decision === 'REJECT' ? reasonClean : null,
+            reviewComment: commentClean || reasonClean || null,
+            reviewedById: actor.sub,
+            reviewedByName: actor.name,
+            reviewedAt: new Date(),
+          },
+          include: {
+            product: { select: { id: true, sku: true, name: true, unit: true, category: true } },
+          },
+        });
+
+        const notifTitle =
+          input.decision === 'APPROVE'
+            ? `Store Approved ${existing.requestCode}`
+            : input.decision === 'PARTIAL_APPROVE'
+              ? `Store Partially Approved ${existing.requestCode} (${approvedKg} kg)`
+              : input.decision === 'SEND_BACK'
+                ? `Store Sent Back ${existing.requestCode}`
+                : `Store Rejected ${existing.requestCode}`;
+
+        const notifMessage =
+          input.decision === 'APPROVE'
+            ? `${actor.name} approved ${approvedKg} kg of ${existing.product.name}. Wait for Store to issue the meat so you can confirm receipt.`
+            : input.decision === 'PARTIAL_APPROVE'
+              ? `${actor.name} approved ${approvedKg} kg out of ${requestedKg} kg (${existing.product.name}).${commentClean ? ` Note: ${commentClean}` : ''}`
+              : `${actor.name}: ${reasonClean}`;
+
+        await createRoleNotification(tx, {
+          targetRole: Role.PRODUCTION,
+          title: notifTitle,
+          message: notifMessage,
+          module: 'processing',
+          referenceType: 'production_request',
+          referenceId: saved.id,
+        });
+
+        await writeAuditLog(tx, {
+          actorId: actor.sub,
+          actorRole: actor.role,
+          actorName: actor.name,
+          module: 'stock',
+          action: `PRODUCTION_REQUEST_${input.decision}`,
+          summary: `${existing.requestCode}: Store decided ${input.decision} (${approvedKg ?? requestedKg} kg of ${existing.product.name}).${reasonClean || commentClean ? ` Note: ${reasonClean || commentClean}` : ''}`,
+          oldValue: existing.status,
+          newValue: `${targetStatus}${approvedKg ? ` (${approvedKg} kg)` : ''}`,
+        });
+
+        return saved;
+      });
+
+      res.json({ request: updated });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// ==================== A1, A2, A3 & B3: STORE OUTBOUND DISPATCHES ====================
+
 storeRouter.post(
   '/movements/issue-to-production',
   requireCapability('canManageStore'),
@@ -481,15 +863,9 @@ storeRouter.post(
         await lockBatchesForUpdate(tx, { batchId: input.batchId });
         const batch = await tx.stockBatch.findUniqueOrThrow({
           where: { id: input.batchId },
-          include: { product: true, coldRoom: true },
+          include: { product: true, coldRoom: { include: { branch: true } } },
         });
-        if (batch.locationStage !== 'STORE') {
-          throw new AppError(
-            409,
-            'BATCH_NOT_IN_STORE',
-            'Only Store cold-room batches can be issued to Production.'
-          );
-        }
+        assertDispatchableStoreBatch(batch);
 
         const freeKg = Number(batch.remainingKg) - Number(batch.reservedKg);
         if (input.quantityKg > freeKg + 0.001) {
@@ -500,10 +876,57 @@ storeRouter.post(
           );
         }
 
+        let linkedRequestCode: string | null = null;
+        if (input.productionRequestId) {
+          const prodReq = await tx.productionStockRequest.findUniqueOrThrow({
+            where: { id: input.productionRequestId },
+          });
+          if (
+            prodReq.status !== ProductionRequestStatus.APPROVED &&
+            prodReq.status !== ProductionRequestStatus.PARTIALLY_FULFILLED
+          ) {
+            throw new AppError(
+              409,
+              'REQUEST_NOT_APPROVED',
+              `No skipping steps: Request ${prodReq.requestCode} must be approved by Store before issuing stock.`
+            );
+          }
+          if (prodReq.productId !== batch.productId) {
+            throw new AppError(
+              409,
+              'PRODUCT_MISMATCH',
+              `Selected batch (${batch.product.name}) does not match the item requested on ${prodReq.requestCode}.`
+            );
+          }
+          const approvedCap = Number(prodReq.approvedKg ?? prodReq.requestedKg);
+          const remainingToIssue = Number((approvedCap - Number(prodReq.issuedKg)).toFixed(3));
+          if (input.quantityKg > remainingToIssue + 0.001) {
+            throw new AppError(
+              409,
+              'EXCEEDS_APPROVED_REQUEST',
+              `Only ${remainingToIssue.toFixed(1)} kg remains to issue on ${prodReq.requestCode} (approved ${approvedCap.toFixed(1)} kg).`
+            );
+          }
+          const nextIssued = Number((Number(prodReq.issuedKg) + input.quantityKg).toFixed(3));
+          const nextReqStatus =
+            nextIssued >= approvedCap - 0.001
+              ? ProductionRequestStatus.FULFILLED
+              : ProductionRequestStatus.PARTIALLY_FULFILLED;
+          await tx.productionStockRequest.update({
+            where: { id: prodReq.id },
+            data: {
+              issuedKg: nextIssued,
+              status: nextReqStatus,
+            },
+          });
+          linkedRequestCode = prodReq.requestCode;
+        }
+
+        // Reduce Store stock immediately on dispatch; Production stock only increases on confirmed receipt
         await tx.stockBatch.update({
           where: { id: batch.id },
           data: {
-            reservedKg: Number((Number(batch.reservedKg) + input.quantityKg).toFixed(3)),
+            remainingKg: Number((Number(batch.remainingKg) - input.quantityKg).toFixed(3)),
           },
         });
 
@@ -516,9 +939,13 @@ storeRouter.post(
             batchId: batch.id,
             productId: batch.productId,
             fromColdRoomId: batch.coldRoomId,
+            productionRequestId: input.productionRequestId ?? null,
+            deductedOnDispatch: true,
             quantityKg: input.quantityKg,
             unitCostPerKg: batch.unitCostPerKg,
-            notes: input.notes?.trim() || `Issued from ${batch.coldRoom.name} (${batch.batchCode})`,
+            notes:
+              input.notes?.trim() ||
+              `Issued from ${batch.coldRoom.name} (${batch.batchCode})${linkedRequestCode ? ` for ${linkedRequestCode}` : ''}`,
             createdById: actor.sub,
             createdByName: actor.name,
           },
@@ -527,11 +954,13 @@ storeRouter.post(
         await createRoleNotification(tx, {
           targetRole: Role.PRODUCTION,
           title: `Supplies Issued From Store (${movementCode})`,
-          message: `${actor.name} issued ${input.quantityKg} kg of ${batch.product.name} (${batch.batchCode}). Confirm receipt to begin processing.`,
+          message: `${actor.name} issued ${input.quantityKg} kg of ${batch.product.name} (${batch.batchCode})${linkedRequestCode ? ` for ${linkedRequestCode}` : ''}. Confirm receipt to add it to Production.`,
           module: 'processing',
           referenceType: 'movement',
           referenceId: created.id,
         });
+
+        await notifyStoreIfLowStock(tx, batch.productId);
 
         await writeAuditLog(tx, {
           actorId: actor.sub,
@@ -539,9 +968,260 @@ storeRouter.post(
           actorName: actor.name,
           module: 'stock',
           action: 'STORE_ISSUED_TO_PRODUCTION',
-          summary: `${movementCode}: issued ${input.quantityKg} kg of ${batch.product.name} (${batch.batchCode}) to Production.`,
-          oldValue: `Free ${freeKg.toFixed(1)} kg`,
-          newValue: `Pending Production receipt (${(freeKg - input.quantityKg).toFixed(1)} kg free)`,
+          summary: `${movementCode}: dispatched ${input.quantityKg} kg of ${batch.product.name} (${batch.batchCode}) to Production${linkedRequestCode ? ` (${linkedRequestCode})` : ''}.`,
+          oldValue: `Store remaining ${Number(batch.remainingKg).toFixed(1)} kg`,
+          newValue: `In transit to Production (${(Number(batch.remainingKg) - input.quantityKg).toFixed(1)} kg left in Store)`,
+        });
+
+        return created;
+      });
+
+      res.status(201).json({ movement });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+storeRouter.post(
+  '/movements/dispatch-to-butchery',
+  requireCapability('canManageStore'),
+  validateBody(dispatchToButcherySchema),
+  async (req, res, next) => {
+    try {
+      const actor = req.user!;
+      const input = req.body as z.infer<typeof dispatchToButcherySchema>;
+
+      const movement = await prisma.$transaction(async (tx) => {
+        await lockBatchesForUpdate(tx, { batchId: input.batchId });
+        const batch = await tx.stockBatch.findUniqueOrThrow({
+          where: { id: input.batchId },
+          include: { product: true, coldRoom: { include: { branch: true } } },
+        });
+        assertDispatchableStoreBatch(batch);
+
+        const freeKg = Number(batch.remainingKg) - Number(batch.reservedKg);
+        if (input.quantityKg > freeKg + 0.001) {
+          throw new AppError(
+            409,
+            'INSUFFICIENT_FREE_STOCK',
+            `Store only has ${freeKg.toFixed(1)} kg free in ${batch.batchCode}. You cannot send ${input.quantityKg} kg.`
+          );
+        }
+
+        const branch = await tx.branch.findUniqueOrThrow({
+          where: { id: input.targetBranchId },
+        });
+        if (branch.isCentralPlant) {
+          throw new AppError(
+            400,
+            'INVALID_BUTCHERY_DESTINATION',
+            'Select a retail Butchery outlet (such as Gilgil Main Butchery or Nakuru Flagship), not the Central Plant.'
+          );
+        }
+
+        let destRoom = input.toColdRoomId
+          ? await tx.coldRoom.findFirst({ where: { id: input.toColdRoomId, branchId: branch.id } })
+          : await tx.coldRoom.findFirst({ where: { branchId: branch.id }, orderBy: { createdAt: 'asc' } });
+        if (!destRoom) {
+          destRoom = await tx.coldRoom.create({
+            data: {
+              branchId: branch.id,
+              name: `${branch.name} Cold Counter`,
+              zoneType: 'DISPATCH_CHILLER',
+              targetTempC: 2.0,
+              currentTempC: 2.0,
+              humidityPct: 82,
+              capacityKg: 3000,
+              status: 'optimal',
+            },
+          });
+        }
+
+        // Reduce Store stock immediately; Butchery stock only rises once Butchery confirms receipt!
+        await tx.stockBatch.update({
+          where: { id: batch.id },
+          data: {
+            remainingKg: Number((Number(batch.remainingKg) - input.quantityKg).toFixed(3)),
+          },
+        });
+
+        const movementCode = await nextMovementCode(tx);
+        const created = await tx.storeMovement.create({
+          data: {
+            movementCode,
+            movementType: StoreMovementType.STORE_TO_BUTCHERY,
+            status: DocumentStatus.PENDING,
+            batchId: batch.id,
+            productId: batch.productId,
+            fromColdRoomId: batch.coldRoomId,
+            toColdRoomId: destRoom.id,
+            targetBranchId: branch.id,
+            deductedOnDispatch: true,
+            quantityKg: input.quantityKg,
+            unitCostPerKg: batch.unitCostPerKg,
+            notes: input.notes?.trim() || `Dispatched from Store to ${branch.name}`,
+            createdById: actor.sub,
+            createdByName: actor.name,
+          },
+        });
+
+        await createRoleNotification(tx, {
+          targetRole: Role.BUTCHERY_SALESPERSON,
+          title: `Meat Dispatched to ${branch.name} (${movementCode})`,
+          message: `${actor.name} sent ${input.quantityKg} kg of ${batch.product.name}. Tap to inspect and confirm receipt so it enters counter stock.`,
+          module: 'butchery_hub',
+          referenceType: 'movement',
+          referenceId: created.id,
+        });
+
+        await createRoleNotification(tx, {
+          targetRole: Role.CASHIER,
+          title: `Meat Dispatched to ${branch.name} (${movementCode})`,
+          message: `${actor.name} sent ${input.quantityKg} kg of ${batch.product.name}. Confirm receipt on arrival.`,
+          module: 'butchery_hub',
+          referenceType: 'movement',
+          referenceId: created.id,
+        });
+
+        await notifyStoreIfLowStock(tx, batch.productId);
+
+        await writeAuditLog(tx, {
+          actorId: actor.sub,
+          actorRole: actor.role,
+          actorName: actor.name,
+          module: 'stock',
+          action: 'STORE_DISPATCHED_TO_BUTCHERY',
+          summary: `${movementCode}: Store dispatched ${input.quantityKg} kg of ${batch.product.name} (${batch.batchCode}) to ${branch.name}. Waiting for Butchery confirmation.`,
+          oldValue: `Store remaining ${Number(batch.remainingKg).toFixed(1)} kg`,
+          newValue: `In transit to ${branch.code} (${(Number(batch.remainingKg) - input.quantityKg).toFixed(1)} kg left in Store)`,
+        });
+
+        return created;
+      });
+
+      res.status(201).json({ movement });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+storeRouter.post(
+  '/movements/dispatch-to-order',
+  requireCapability('canManageStore'),
+  validateBody(dispatchToOrderSchema),
+  async (req, res, next) => {
+    try {
+      const actor = req.user!;
+      const input = req.body as z.infer<typeof dispatchToOrderSchema>;
+
+      const movement = await prisma.$transaction(async (tx) => {
+        await lockBatchesForUpdate(tx, { batchId: input.batchId });
+        const batch = await tx.stockBatch.findUniqueOrThrow({
+          where: { id: input.batchId },
+          include: { product: true, coldRoom: { include: { branch: true } } },
+        });
+        assertDispatchableStoreBatch(batch);
+
+        const order = await tx.order.findUniqueOrThrow({
+          where: { id: input.targetOrderId },
+          include: { customer: true, items: true },
+        });
+        if (
+          order.status === OrderStatus.DELIVERED ||
+          order.status === OrderStatus.CANCELLED ||
+          order.status === OrderStatus.PENDING_CREDIT_OVERRIDE
+        ) {
+          throw new AppError(
+            409,
+            'ORDER_NOT_DISPATCHABLE',
+            `Order ${order.orderNumber} (${order.status}) cannot accept Store dispatches right now.`
+          );
+        }
+
+        const matchingItem = order.items.find((it) => it.productId === batch.productId);
+        if (!matchingItem) {
+          throw new AppError(
+            409,
+            'ORDER_ITEM_MISMATCH',
+            `${batch.product.name} is not listed on Order ${order.orderNumber}. Pick a batch that matches this customer's order.`
+          );
+        }
+
+        const availableForThisOrder = Number(batch.remainingKg);
+        if (input.quantityKg > availableForThisOrder + 0.001) {
+          throw new AppError(
+            409,
+            'INSUFFICIENT_FREE_STOCK',
+            `Store only has ${availableForThisOrder.toFixed(1)} kg remaining in ${batch.batchCode}. You cannot send ${input.quantityKg} kg.`
+          );
+        }
+
+        // Reduce Store stock immediately on dispatch (and release any matching reservation on this batch)
+        const releaseReserved = Math.min(Number(batch.reservedKg), input.quantityKg);
+        await tx.stockBatch.update({
+          where: { id: batch.id },
+          data: {
+            remainingKg: Number((Number(batch.remainingKg) - input.quantityKg).toFixed(3)),
+            reservedKg: Math.max(0, Number((Number(batch.reservedKg) - releaseReserved).toFixed(3))),
+          },
+        });
+
+        const addedCogs = Math.round(input.quantityKg * Number(batch.unitCostPerKg ?? 0));
+        await tx.order.update({
+          where: { id: order.id },
+          data: {
+            status: order.status === OrderStatus.APPROVED ? OrderStatus.PACKING : order.status,
+            actualCogsKes: Number((Number(order.actualCogsKes ?? 0) + addedCogs).toFixed(2)),
+            notes: order.notes
+              ? `${order.notes} | Store dispatched ${input.quantityKg} kg (${batch.batchCode})`
+              : `Store dispatched ${input.quantityKg} kg (${batch.batchCode})`,
+          },
+        });
+
+        const movementCode = await nextMovementCode(tx);
+        const created = await tx.storeMovement.create({
+          data: {
+            movementCode,
+            movementType: StoreMovementType.STORE_TO_ORDER,
+            status: DocumentStatus.PENDING,
+            batchId: batch.id,
+            productId: batch.productId,
+            fromColdRoomId: batch.coldRoomId,
+            targetBranchId: order.branchId,
+            targetOrderId: order.id,
+            deductedOnDispatch: true,
+            quantityKg: input.quantityKg,
+            unitCostPerKg: batch.unitCostPerKg,
+            notes:
+              input.notes?.trim() ||
+              `Store dispatched for Order ${order.orderNumber} (${order.customer.name})`,
+            createdById: actor.sub,
+            createdByName: actor.name,
+          },
+        });
+
+        await createRoleNotification(tx, {
+          targetRole: Role.OPS,
+          title: `Store Packed & Dispatched Order ${order.orderNumber} (${movementCode})`,
+          message: `${actor.name} dispatched ${input.quantityKg} kg of ${batch.product.name} for ${order.customer.name}. Assign truck & confirm customer receipt.`,
+          module: 'deliveries',
+          referenceType: 'movement',
+          referenceId: created.id,
+        });
+
+        await notifyStoreIfLowStock(tx, batch.productId);
+
+        await writeAuditLog(tx, {
+          actorId: actor.sub,
+          actorRole: actor.role,
+          actorName: actor.name,
+          module: 'stock',
+          action: 'STORE_DISPATCHED_TO_ORDER',
+          summary: `${movementCode}: Store dispatched ${input.quantityKg} kg of ${batch.product.name} (${batch.batchCode}) for Order ${order.orderNumber} (${order.customer.name}).`,
+          oldValue: `Store remaining ${Number(batch.remainingKg).toFixed(1)} kg`,
+          newValue: `Pending customer receipt on ${order.orderNumber}`,
         });
 
         return created;
@@ -589,17 +1269,32 @@ storeRouter.post(
         const movementCode = await nextMovementCode(tx);
 
         if (input.destination === 'STORE') {
-          const targetRoom = await tx.coldRoom.findUniqueOrThrow({
-            where: { id: input.toColdRoomId! },
-          });
+          const returnReason = input.returnReason ?? ProductionReturnReason.EXCESS_UNUSED;
+          const isUnusable =
+            returnReason === ProductionReturnReason.DAMAGED ||
+            returnReason === ProductionReturnReason.SPOILED;
+          let targetRoom = input.toColdRoomId
+            ? await tx.coldRoom.findUniqueOrThrow({ where: { id: input.toColdRoomId } })
+            : null;
+          if (!targetRoom && !isUnusable) {
+            throw new AppError(400, 'MISSING_COLD_ROOM', 'Select the destination Store cold room.');
+          }
+          if (!targetRoom) {
+            targetRoom = await tx.coldRoom.findFirst({
+              where: { branch: { isCentralPlant: true } },
+              orderBy: { createdAt: 'asc' },
+            });
+          }
 
+          // Deduct from Production immediately on return dispatch; Store decides Usable restock vs Loss/Write-Off!
           await tx.stockBatch.update({
             where: { id: sourceBatch.id },
             data: {
-              reservedKg: Number((Number(sourceBatch.reservedKg) + input.quantityKg).toFixed(3)),
+              remainingKg: Number((Number(sourceBatch.remainingKg) - input.quantityKg).toFixed(3)),
             },
           });
 
+          const reasonLabel = PRODUCTION_RETURN_REASON_LABELS[returnReason];
           const created = await tx.storeMovement.create({
             data: {
               movementCode,
@@ -607,11 +1302,15 @@ storeRouter.post(
               status: DocumentStatus.PENDING,
               batchId: sourceBatch.id,
               productId: sourceBatch.productId,
-              toColdRoomId: targetRoom.id,
-              targetBranchId: targetRoom.branchId,
+              toColdRoomId: targetRoom?.id ?? null,
+              targetBranchId: targetRoom?.branchId ?? sourceBatch.branchId,
+              deductedOnDispatch: true,
+              returnReason,
               quantityKg: input.quantityKg,
               unitCostPerKg: sourceBatch.unitCostPerKg,
-              notes: input.notes?.trim() || `Returned from Production for ${targetRoom.name}`,
+              notes:
+                input.notes?.trim() ||
+                `${reasonLabel} returned from Production${targetRoom ? ` for inspection at ${targetRoom.name}` : ''}`,
               createdById: actor.sub,
               createdByName: actor.name,
             },
@@ -619,8 +1318,10 @@ storeRouter.post(
 
           await createRoleNotification(tx, {
             targetRole: Role.STORE,
-            title: `Products Returned From Production (${movementCode})`,
-            message: `${actor.name} returned ${input.quantityKg} kg of ${sourceBatch.product.name} for storage in ${targetRoom.name}.`,
+            title: isUnusable
+              ? `Damaged/Spoiled Return From Production (${movementCode})`
+              : `Meat Returned From Production (${movementCode})`,
+            message: `${actor.name} returned ${input.quantityKg} kg of ${sourceBatch.product.name} (${reasonLabel}). Inspect and confirm receipt (restock usable meat or record loss/write-off).`,
             module: 'stock',
             referenceType: 'movement',
             referenceId: created.id,
@@ -632,9 +1333,9 @@ storeRouter.post(
             actorName: actor.name,
             module: 'processing',
             action: 'PRODUCTION_RETURNED_TO_STORE',
-            summary: `${movementCode}: ${input.quantityKg} kg of ${sourceBatch.product.name} routed back to Store (${targetRoom.name}).`,
-            oldValue: `Production free ${freeKg.toFixed(1)} kg`,
-            newValue: `Pending Store intake (${targetRoom.name})`,
+            summary: `${movementCode}: Production returned ${input.quantityKg} kg of ${sourceBatch.product.name} (${reasonLabel}) to Store for inspection.`,
+            oldValue: `Production remaining ${Number(sourceBatch.remainingKg).toFixed(1)} kg`,
+            newValue: `Pending Store inspection (${reasonLabel})`,
           });
 
           return { movement: created };
@@ -670,57 +1371,38 @@ storeRouter.post(
             },
           });
 
-          const destBatchCode = await nextProductionBatchCode(tx);
-          await tx.stockBatch.create({
-            data: {
-              batchCode: destBatchCode,
-              productId: sourceBatch.productId,
-              branchId: branch.id,
-              coldRoomId: destRoom.id,
-              initialKg: input.quantityKg,
-              remainingKg: input.quantityKg,
-              reservedKg: 0,
-              unitCostPerKg: sourceBatch.unitCostPerKg,
-              receivedDate: new Date(),
-              expiryDate: sourceBatch.expiryDate,
-              sourceType: 'processing',
-              locationStage: 'STORE',
-              qualityGrade: sourceBatch.qualityGrade,
-            },
-          });
-
+          // Two-step handover: Butchery MUST confirm receipt before its stock increases!
           const created = await tx.storeMovement.create({
             data: {
               movementCode,
               movementType: StoreMovementType.PRODUCTION_TO_BUTCHERY,
-              status: DocumentStatus.COMPLETED,
+              status: DocumentStatus.PENDING,
               batchId: sourceBatch.id,
               productId: sourceBatch.productId,
               toColdRoomId: destRoom.id,
               targetBranchId: branch.id,
+              deductedOnDispatch: true,
               quantityKg: input.quantityKg,
               unitCostPerKg: sourceBatch.unitCostPerKg,
-              notes: input.notes?.trim() || `Sent to ${branch.name} (${destBatchCode})`,
+              notes: input.notes?.trim() || `Sent from Production to ${branch.name} (awaiting counter confirmation)`,
               createdById: actor.sub,
               createdByName: actor.name,
-              receivedByName: `${branch.name} Counter`,
-              receivedAt: new Date(),
             },
           });
 
           await createRoleNotification(tx, {
             targetRole: Role.CASHIER,
-            title: `Fresh Stock Delivered to ${branch.name}`,
-            message: `${input.quantityKg} kg of ${sourceBatch.product.name} (${destBatchCode}) arrived from Production.`,
-            module: 'payments',
+            title: `Meat Sent to ${branch.name} (${movementCode})`,
+            message: `${input.quantityKg} kg of ${sourceBatch.product.name} sent from Production. Confirm receipt on arrival.`,
+            module: 'butchery_hub',
             referenceType: 'movement',
             referenceId: created.id,
           });
 
           await createRoleNotification(tx, {
             targetRole: Role.BUTCHERY_SALESPERSON,
-            title: `Fresh Stock Delivered to ${branch.name}`,
-            message: `${input.quantityKg} kg of ${sourceBatch.product.name} (${destBatchCode}) arrived from Production.`,
+            title: `Meat Sent to ${branch.name} (${movementCode})`,
+            message: `${input.quantityKg} kg of ${sourceBatch.product.name} sent from Production. Confirm receipt to add to counter stock.`,
             module: 'butchery_hub',
             referenceType: 'movement',
             referenceId: created.id,
@@ -732,9 +1414,9 @@ storeRouter.post(
             actorName: actor.name,
             module: 'processing',
             action: 'PRODUCTION_SENT_TO_BUTCHERY',
-            summary: `${movementCode}: sent ${input.quantityKg} kg of ${sourceBatch.product.name} to ${branch.name} (${destBatchCode}).`,
+            summary: `${movementCode}: dispatched ${input.quantityKg} kg of ${sourceBatch.product.name} to ${branch.name} (pending receipt confirmation).`,
             oldValue: sourceBatch.batchCode,
-            newValue: `${branch.code} stock +${input.quantityKg} kg`,
+            newValue: `Pending ${branch.code} confirmation (${input.quantityKg} kg)`,
           });
 
           return { movement: created };
@@ -743,7 +1425,7 @@ storeRouter.post(
         // PRODUCTION_TO_ORDER
         const order = await tx.order.findUniqueOrThrow({
           where: { id: input.targetOrderId! },
-          include: { customer: true },
+          include: { customer: true, items: true },
         });
         if (
           order.status === OrderStatus.DELIVERED ||
@@ -785,6 +1467,7 @@ storeRouter.post(
             productId: sourceBatch.productId,
             targetBranchId: order.branchId,
             targetOrderId: order.id,
+            deductedOnDispatch: true,
             quantityKg: input.quantityKg,
             unitCostPerKg: sourceBatch.unitCostPerKg,
             notes: input.notes?.trim() || `Packed for ${order.orderNumber} (${order.customer.name})`,
@@ -827,7 +1510,14 @@ storeRouter.post(
 
 storeRouter.post(
   '/movements/:id/receive',
-  requireRoles(Role.STORE, Role.PRODUCTION, Role.ADMIN, Role.OPS),
+  requireRoles(
+    Role.STORE,
+    Role.PRODUCTION,
+    Role.BUTCHERY_SALESPERSON,
+    Role.CASHIER,
+    Role.ADMIN,
+    Role.OPS
+  ),
   validateBody(receiveMovementSchema),
   async (req, res, next) => {
     try {
@@ -845,9 +1535,14 @@ storeRouter.post(
           );
         }
 
+        // Strict no-self-receipt enforcement across all roles (including OPS/ADMIN)
+        assertNotSelfReceipt(mov.createdById, actor.sub, mov.movementCode);
+
+        const qty = Number(mov.quantityKg);
+
         if (mov.movementType === StoreMovementType.STORE_TO_PRODUCTION) {
           if (!hasCapability(actor.role, 'canManageProduction')) {
-            throw new AppError(403, 'FORBIDDEN', 'Only Production or Management can receive Store supplies.');
+            throw new AppError(403, 'FORBIDDEN', 'Only Production or Management can confirm receipt of Store supplies.');
           }
           if (!mov.batchId) {
             throw new AppError(400, 'MISSING_SOURCE_BATCH', 'Source batch reference is missing.');
@@ -857,18 +1552,20 @@ storeRouter.post(
             where: { id: mov.batchId },
             include: { product: true },
           });
-          const qty = Number(mov.quantityKg);
-          if (Number(srcBatch.reservedKg) < qty - 0.001 || Number(srcBatch.remainingKg) < qty - 0.001) {
-            throw new AppError(409, 'BATCH_BALANCE_CONFLICT', 'Reserved batch balance no longer matches movement.');
-          }
 
-          await tx.stockBatch.update({
-            where: { id: srcBatch.id },
-            data: {
-              remainingKg: Number((Number(srcBatch.remainingKg) - qty).toFixed(3)),
-              reservedKg: Math.max(0, Number((Number(srcBatch.reservedKg) - qty).toFixed(3))),
-            },
-          });
+          // Handle both legacy (reservedKg) and new (already deductedOnDispatch) movements cleanly
+          if (!mov.deductedOnDispatch) {
+            if (Number(srcBatch.reservedKg) < qty - 0.001 || Number(srcBatch.remainingKg) < qty - 0.001) {
+              throw new AppError(409, 'BATCH_BALANCE_CONFLICT', 'Reserved batch balance no longer matches movement.');
+            }
+            await tx.stockBatch.update({
+              where: { id: srcBatch.id },
+              data: {
+                remainingKg: Number((Number(srcBatch.remainingKg) - qty).toFixed(3)),
+                reservedKg: Math.max(0, Number((Number(srcBatch.reservedKg) - qty).toFixed(3))),
+              },
+            });
+          }
 
           const prodBatchCode = await nextProductionBatchCode(tx);
           const prodBatch = await tx.stockBatch.create({
@@ -896,15 +1593,16 @@ storeRouter.post(
               receivedById: actor.sub,
               receivedByName: actor.name,
               receivedAt: new Date(),
+              notes: input.notes?.trim() || mov.notes,
             },
           });
 
           await createRoleNotification(tx, {
             targetRole: Role.STORE,
-            title: `Production Received ${mov.movementCode}`,
+            title: `Production Confirmed Receipt (${mov.movementCode})`,
             message: `${actor.name} confirmed receipt of ${qty} kg (${srcBatch.product.name}) as ${prodBatchCode}.`,
             module: 'stock',
-            referenceType: 'movement',
+            referenceType: 'dispatch_confirmed',
             referenceId: updated.id,
           });
 
@@ -922,53 +1620,69 @@ storeRouter.post(
           return { movement: updated, batch: prodBatch };
         }
 
-        if (mov.movementType === StoreMovementType.PRODUCTION_TO_STORE) {
-          if (!hasCapability(actor.role, 'canManageStore')) {
-            throw new AppError(403, 'FORBIDDEN', 'Only Store or Management can receive Production returns.');
+        if (
+          mov.movementType === StoreMovementType.STORE_TO_BUTCHERY ||
+          mov.movementType === StoreMovementType.PRODUCTION_TO_BUTCHERY
+        ) {
+          if (!hasCapability(actor.role, 'canOperateButcheryPos')) {
+            throw new AppError(
+              403,
+              'FORBIDDEN',
+              'Only Butchery Counter / Cashier / Management staff can confirm receipt at the butchery.'
+            );
           }
-          if (!mov.batchId) {
-            throw new AppError(400, 'MISSING_SOURCE_BATCH', 'Source Production batch is missing.');
+          if (!mov.targetBranchId) {
+            throw new AppError(400, 'MISSING_TARGET_BRANCH', 'Destination butchery branch is missing.');
           }
-          const destRoomId = input.toColdRoomId ?? mov.toColdRoomId;
-          if (!destRoomId) {
-            throw new AppError(400, 'MISSING_COLD_ROOM', 'Target Store cold room is required.');
+          if (actor.role === Role.BUTCHERY_SALESPERSON && actor.branchId !== mov.targetBranchId) {
+            throw new AppError(
+              403,
+              'WRONG_BRANCH',
+              'You can only confirm stock dispatches addressed to your own butchery branch.'
+            );
           }
-          const destRoom = await tx.coldRoom.findUniqueOrThrow({ where: { id: destRoomId } });
 
-          await lockBatchesForUpdate(tx, { batchId: mov.batchId });
-          const srcBatch = await tx.stockBatch.findUniqueOrThrow({
-            where: { id: mov.batchId },
-            include: { product: true },
-          });
-          const qty = Number(mov.quantityKg);
-          if (Number(srcBatch.reservedKg) < qty - 0.001 || Number(srcBatch.remainingKg) < qty - 0.001) {
-            throw new AppError(409, 'BATCH_BALANCE_CONFLICT', 'Production reserved balance mismatch.');
+          const branch = await tx.branch.findUniqueOrThrow({ where: { id: mov.targetBranchId } });
+          let destRoom = mov.toColdRoomId
+            ? await tx.coldRoom.findUnique({ where: { id: mov.toColdRoomId } })
+            : await tx.coldRoom.findFirst({ where: { branchId: branch.id }, orderBy: { createdAt: 'asc' } });
+          if (!destRoom) {
+            destRoom = await tx.coldRoom.create({
+              data: {
+                branchId: branch.id,
+                name: `${branch.name} Cold Counter`,
+                zoneType: 'DISPATCH_CHILLER',
+                targetTempC: 2.0,
+                currentTempC: 2.0,
+                humidityPct: 82,
+                capacityKg: 3000,
+                status: 'optimal',
+              },
+            });
           }
 
-          await tx.stockBatch.update({
-            where: { id: srcBatch.id },
+          const product = await tx.product.findUniqueOrThrow({ where: { id: mov.productId } });
+          const srcBatch = mov.batchId
+            ? await tx.stockBatch.findUnique({ where: { id: mov.batchId } })
+            : null;
+
+          const destCodeSeq = await nextProductionBatchCode(tx);
+          const bchBatchCode = `${branch.code.split('-')[0]}-BCH-${destCodeSeq.slice(-4)}`;
+          const butcheryBatch = await tx.stockBatch.create({
             data: {
-              remainingKg: Number((Number(srcBatch.remainingKg) - qty).toFixed(3)),
-              reservedKg: Math.max(0, Number((Number(srcBatch.reservedKg) - qty).toFixed(3))),
-            },
-          });
-
-          const storeBatchCode = await nextProductionBatchCode(tx);
-          const storedBatch = await tx.stockBatch.create({
-            data: {
-              batchCode: `STR-${storeBatchCode.slice(-4)}`,
-              productId: srcBatch.productId,
-              branchId: destRoom.branchId,
+              batchCode: bchBatchCode,
+              productId: mov.productId,
+              branchId: branch.id,
               coldRoomId: destRoom.id,
               initialKg: qty,
               remainingKg: qty,
               reservedKg: 0,
-              unitCostPerKg: srcBatch.unitCostPerKg,
+              unitCostPerKg: mov.unitCostPerKg ?? srcBatch?.unitCostPerKg ?? product.standardCostPerKg,
               receivedDate: new Date(),
-              expiryDate: srcBatch.expiryDate,
-              sourceType: 'processing',
-              locationStage: 'STORE',
-              qualityGrade: srcBatch.qualityGrade,
+              expiryDate: srcBatch?.expiryDate ?? new Date(Date.now() + 7 * 86400_000),
+              sourceType: 'store_dispatch',
+              locationStage: 'BUTCHERY',
+              qualityGrade: srcBatch?.qualityGrade ?? 'Grade A',
             },
           });
 
@@ -977,7 +1691,6 @@ storeRouter.post(
             data: {
               status: DocumentStatus.COMPLETED,
               toColdRoomId: destRoom.id,
-              targetBranchId: destRoom.branchId,
               receivedById: actor.sub,
               receivedByName: actor.name,
               receivedAt: new Date(),
@@ -985,10 +1698,253 @@ storeRouter.post(
             },
           });
 
+          const senderRole =
+            mov.movementType === StoreMovementType.STORE_TO_BUTCHERY ? Role.STORE : Role.PRODUCTION;
+          await createRoleNotification(tx, {
+            targetRole: senderRole,
+            title: `${branch.name} Confirmed Receipt (${mov.movementCode})`,
+            message: `${actor.name} confirmed receipt of ${qty} kg of ${product.name} (${bchBatchCode}).`,
+            module: senderRole === Role.STORE ? 'stock' : 'processing',
+            referenceType: 'dispatch_confirmed',
+            referenceId: updated.id,
+          });
+
+          await writeAuditLog(tx, {
+            actorId: actor.sub,
+            actorRole: actor.role,
+            actorName: actor.name,
+            module: 'butchery',
+            action: 'BUTCHERY_CONFIRMED_RECEIPT',
+            summary: `${mov.movementCode}: ${branch.name} confirmed receipt of ${qty} kg of ${product.name} (${bchBatchCode}).`,
+            oldValue: 'In transit (Pending receipt)',
+            newValue: `${branch.code} BUTCHERY +${qty} kg (${bchBatchCode})`,
+          });
+
+          return { movement: updated, batch: butcheryBatch };
+        }
+
+        if (mov.movementType === StoreMovementType.STORE_TO_ORDER) {
+          if (actor.role !== Role.OPS && actor.role !== Role.ADMIN && actor.role !== Role.CASHIER) {
+            throw new AppError(
+              403,
+              'FORBIDDEN',
+              'Only Manager (OPS), Cashier, or Director can confirm customer delivery receipt for an order dispatch.'
+            );
+          }
+          const receiver = input.receiverName?.trim() || '';
+          if (receiver.length < 2) {
+            throw new AppError(
+              400,
+              'RECEIVER_NAME_REQUIRED',
+              'Enter the name of the customer/person who received this order.'
+            );
+          }
+
+          const product = await tx.product.findUniqueOrThrow({ where: { id: mov.productId } });
+          const updated = await tx.storeMovement.update({
+            where: { id: mov.id },
+            data: {
+              status: DocumentStatus.COMPLETED,
+              receivedById: actor.sub,
+              receivedByName: receiver,
+              receiverPhone: input.receiverPhone?.trim() || null,
+              receivedAt: new Date(),
+              notes: input.notes?.trim() || mov.notes,
+            },
+          });
+
+          await createRoleNotification(tx, {
+            targetRole: Role.STORE,
+            title: `Order Dispatch Confirmed (${mov.movementCode})`,
+            message: `${qty} kg of ${product.name} signed off as received by ${receiver} (logged by ${actor.name}).`,
+            module: 'stock',
+            referenceType: 'dispatch_confirmed',
+            referenceId: updated.id,
+          });
+
+          await writeAuditLog(tx, {
+            actorId: actor.sub,
+            actorRole: actor.role,
+            actorName: actor.name,
+            module: 'deliveries',
+            action: 'ORDER_DISPATCH_CONFIRMED',
+            summary: `${mov.movementCode}: confirmed ${qty} kg of ${product.name} received by ${receiver}.`,
+            oldValue: 'Pending customer receipt',
+            newValue: `Received by ${receiver}`,
+          });
+
+          return { movement: updated };
+        }
+
+        if (mov.movementType === StoreMovementType.PRODUCTION_TO_STORE) {
+          if (!hasCapability(actor.role, 'canManageStore')) {
+            throw new AppError(403, 'FORBIDDEN', 'Only Store or Management can inspect and confirm Production returns.');
+          }
+          if (!mov.batchId) {
+            throw new AppError(400, 'MISSING_SOURCE_BATCH', 'Source Production batch is missing.');
+          }
+
+          await lockBatchesForUpdate(tx, { batchId: mov.batchId });
+          const srcBatch = await tx.stockBatch.findUniqueOrThrow({
+            where: { id: mov.batchId },
+            include: { product: true },
+          });
+
+          if (!mov.deductedOnDispatch) {
+            if (Number(srcBatch.reservedKg) < qty - 0.001 || Number(srcBatch.remainingKg) < qty - 0.001) {
+              throw new AppError(409, 'BATCH_BALANCE_CONFLICT', 'Production reserved balance mismatch.');
+            }
+            await tx.stockBatch.update({
+              where: { id: srcBatch.id },
+              data: {
+                remainingKg: Number((Number(srcBatch.remainingKg) - qty).toFixed(3)),
+                reservedKg: Math.max(0, Number((Number(srcBatch.reservedKg) - qty).toFixed(3))),
+              },
+            });
+          }
+
+          // B5: Store inspects returned meat -> Usable Restock OR Loss/Write-Off OR Split
+          const isUnusableReason =
+            mov.returnReason === ProductionReturnReason.DAMAGED ||
+            mov.returnReason === ProductionReturnReason.SPOILED;
+          const outcomeType =
+            input.inspectionOutcome ??
+            (isUnusableReason
+              ? ReturnInspectionOutcome.WRITE_OFF_LOSS
+              : ReturnInspectionOutcome.RESTOCK_USABLE);
+
+          let usableKg = 0;
+          let lossKg = 0;
+          if (outcomeType === ReturnInspectionOutcome.RESTOCK_USABLE) {
+            usableKg = qty;
+            lossKg = 0;
+          } else if (outcomeType === ReturnInspectionOutcome.WRITE_OFF_LOSS) {
+            usableKg = 0;
+            lossKg = qty;
+          } else {
+            usableKg = Number((input.usableKg ?? 0).toFixed(3));
+            lossKg = Number((input.lossKg ?? 0).toFixed(3));
+            if (Math.abs(usableKg + lossKg - qty) > 0.05 || usableKg < 0 || lossKg < 0) {
+              throw new AppError(
+                400,
+                'INVALID_INSPECTION_SPLIT',
+                `Usable weight (${usableKg} kg) + Loss weight (${lossKg} kg) must equal returned weight (${qty} kg).`
+              );
+            }
+          }
+
+          let storedBatch = null;
+          let destRoom = null;
+          if (usableKg > 0) {
+            const destRoomId = input.toColdRoomId ?? mov.toColdRoomId;
+            if (!destRoomId) {
+              throw new AppError(
+                400,
+                'MISSING_COLD_ROOM',
+                'Select the Store cold room where usable returned meat will be kept.'
+              );
+            }
+            destRoom = await tx.coldRoom.findUniqueOrThrow({ where: { id: destRoomId } });
+            const storeBatchCode = await nextProductionBatchCode(tx);
+            storedBatch = await tx.stockBatch.create({
+              data: {
+                batchCode: `STR-${storeBatchCode.slice(-4)}`,
+                productId: srcBatch.productId,
+                branchId: destRoom.branchId,
+                coldRoomId: destRoom.id,
+                initialKg: usableKg,
+                remainingKg: usableKg,
+                reservedKg: 0,
+                unitCostPerKg: srcBatch.unitCostPerKg,
+                receivedDate: new Date(),
+                expiryDate: srcBatch.expiryDate,
+                sourceType: 'processing',
+                locationStage: 'STORE',
+                qualityGrade: srcBatch.qualityGrade,
+              },
+            });
+          }
+
+          let linkedWastageId: string | null = null;
+          let lossValueKes = 0;
+          if (lossKg > 0) {
+            await assertPeriodOpen(tx, new Date(), 'record a production return loss write-off');
+            const wastRoomId = destRoom?.id ?? mov.toColdRoomId ?? srcBatch.coldRoomId;
+            const wastageCode = await nextWastageCode(tx);
+            const reasonTag = mov.returnReason
+              ? PRODUCTION_RETURN_REASON_LABELS[mov.returnReason]
+              : 'Unusable Return';
+            const detailNote = input.inspectionNotes?.trim() || input.notes?.trim() || mov.notes || '';
+            const fullReason = `Production Return (${reasonTag} · ${mov.movementCode})${detailNote ? `: ${detailNote}` : ''}`;
+
+            const wastage = await tx.wastageAdjustment.create({
+              data: {
+                code: wastageCode,
+                batchId: srcBatch.id,
+                productId: srcBatch.productId,
+                coldRoomId: wastRoomId,
+                quantityKg: lossKg,
+                reason: fullReason,
+                reportedByName: `${mov.createdByName} -> Inspected by ${actor.name}`,
+                status: WastageStatus.APPLIED,
+                approvedByName: actor.name,
+              },
+            });
+            linkedWastageId = wastage.id;
+            lossValueKes = Math.round(lossKg * Number(srcBatch.unitCostPerKg ?? 0));
+
+            await tx.financialLedgerEntry.create({
+              data: {
+                entryType: LedgerEntryType.WASTAGE_WRITE_OFF,
+                referenceCode: wastageCode,
+                amountKes: lossValueKes,
+                branchId: srcBatch.branchId,
+                note: fullReason,
+              },
+            });
+
+            await createRoleNotification(tx, {
+              targetRole: Role.FINANCE,
+              title: `Production Return Written Off (${wastageCode})`,
+              message: `${actor.name} inspected ${mov.movementCode} and wrote off ${lossKg} kg of ${srcBatch.product.name} (${reasonTag}, est. KSh ${lossValueKes.toLocaleString()}). Shown in Loss Reports.`,
+              module: 'reports',
+              referenceType: 'wastage',
+              referenceId: wastage.id,
+            });
+          }
+
+          const updated = await tx.storeMovement.update({
+            where: { id: mov.id },
+            data: {
+              status: DocumentStatus.COMPLETED,
+              toColdRoomId: destRoom?.id ?? mov.toColdRoomId,
+              targetBranchId: destRoom?.branchId ?? mov.targetBranchId,
+              inspectionOutcome: outcomeType,
+              usableKg,
+              lossKg,
+              inspectionNotes: input.inspectionNotes?.trim() || input.notes?.trim() || null,
+              inspectedById: actor.sub,
+              inspectedByName: actor.name,
+              inspectedAt: new Date(),
+              linkedWastageId,
+              receivedById: actor.sub,
+              receivedByName: actor.name,
+              receivedAt: new Date(),
+              notes: input.notes?.trim() || mov.notes,
+            },
+          });
+
+          const prodMessage =
+            outcomeType === ReturnInspectionOutcome.WRITE_OFF_LOSS
+              ? `${actor.name} inspected ${mov.movementCode} (${lossKg} kg ${srcBatch.product.name}) and recorded it as Loss / Write-Off.`
+              : outcomeType === ReturnInspectionOutcome.PARTIAL_SPLIT
+                ? `${actor.name} inspected ${mov.movementCode}: ${usableKg} kg restocked in ${destRoom?.name ?? 'Store'}, ${lossKg} kg written off as loss.`
+                : `${actor.name} confirmed & stored ${usableKg} kg of ${srcBatch.product.name} in ${destRoom?.name ?? 'Store'}.`;
+
           await createRoleNotification(tx, {
             targetRole: Role.PRODUCTION,
-            title: `Store Stored Return ${mov.movementCode}`,
-            message: `${actor.name} stored ${qty} kg of ${srcBatch.product.name} in ${destRoom.name}.`,
+            title: `Store Inspected Return ${mov.movementCode}`,
+            message: prodMessage,
             module: 'processing',
             referenceType: 'movement',
             referenceId: updated.id,
@@ -999,13 +1955,14 @@ storeRouter.post(
             actorRole: actor.role,
             actorName: actor.name,
             module: 'stock',
-            action: 'STORE_RECEIVED_FROM_PRODUCTION',
-            summary: `${mov.movementCode}: Store checked in ${qty} kg of ${srcBatch.product.name} into ${destRoom.name}.`,
-            oldValue: 'Pending Store check-in',
-            newValue: `Completed (${destRoom.name})`,
+            action:
+              lossKg > 0 ? 'STORE_INSPECTED_RETURN_WITH_LOSS' : 'STORE_RECEIVED_FROM_PRODUCTION',
+            summary: `${mov.movementCode}: ${prodMessage}`,
+            oldValue: 'Pending Store inspection',
+            newValue: `Usable ${usableKg} kg · Loss ${lossKg} kg${lossValueKes > 0 ? ` (KSh ${lossValueKes.toLocaleString()})` : ''}`,
           });
 
-          return { movement: updated, batch: storedBatch };
+          return { movement: updated, batch: storedBatch, linkedWastageId };
         }
 
         throw new AppError(400, 'UNSUPPORTED_MOVEMENT_RECEIPT', 'This movement type does not require manual receipt.');
@@ -1020,7 +1977,14 @@ storeRouter.post(
 
 storeRouter.post(
   '/movements/:id/reject',
-  requireRoles(Role.STORE, Role.PRODUCTION, Role.ADMIN, Role.OPS),
+  requireRoles(
+    Role.STORE,
+    Role.PRODUCTION,
+    Role.BUTCHERY_SALESPERSON,
+    Role.CASHIER,
+    Role.ADMIN,
+    Role.OPS
+  ),
   validateBody(rejectMovementSchema),
   async (req, res, next) => {
     try {
@@ -1034,8 +1998,11 @@ storeRouter.post(
           throw new AppError(409, 'MOVEMENT_NOT_PENDING', 'Only Pending movements can be rejected.');
         }
 
-        const senderRole =
-          mov.movementType === StoreMovementType.STORE_TO_PRODUCTION ? Role.STORE : Role.PRODUCTION;
+        const isFromStore =
+          mov.movementType === StoreMovementType.STORE_TO_PRODUCTION ||
+          mov.movementType === StoreMovementType.STORE_TO_BUTCHERY ||
+          mov.movementType === StoreMovementType.STORE_TO_ORDER;
+        const senderRole = isFromStore ? Role.STORE : Role.PRODUCTION;
 
         if (mov.movementType === StoreMovementType.STORE_TO_PRODUCTION && !hasCapability(actor.role, 'canManageProduction')) {
           throw new AppError(403, 'FORBIDDEN', 'Only Production or Management can reject Store issues.');
@@ -1043,17 +2010,62 @@ storeRouter.post(
         if (mov.movementType === StoreMovementType.PRODUCTION_TO_STORE && !hasCapability(actor.role, 'canManageStore')) {
           throw new AppError(403, 'FORBIDDEN', 'Only Store or Management can reject Production returns.');
         }
+        if (
+          (mov.movementType === StoreMovementType.STORE_TO_BUTCHERY ||
+            mov.movementType === StoreMovementType.PRODUCTION_TO_BUTCHERY) &&
+          !hasCapability(actor.role, 'canOperateButcheryPos')
+        ) {
+          throw new AppError(403, 'FORBIDDEN', 'Only Butchery Counter / Cashier / Management can reject butchery dispatches.');
+        }
+        if (
+          mov.movementType === StoreMovementType.STORE_TO_ORDER &&
+          actor.role !== Role.OPS &&
+          actor.role !== Role.ADMIN &&
+          actor.role !== Role.CASHIER
+        ) {
+          throw new AppError(403, 'FORBIDDEN', 'Only Manager (OPS), Cashier, or Director can reject an order dispatch.');
+        }
 
+        const qty = Number(mov.quantityKg);
         if (mov.batchId) {
           await lockBatchesForUpdate(tx, { batchId: mov.batchId });
           const srcBatch = await tx.stockBatch.findUniqueOrThrow({ where: { id: mov.batchId } });
-          const qty = Number(mov.quantityKg);
-          await tx.stockBatch.update({
-            where: { id: srcBatch.id },
-            data: {
-              reservedKg: Math.max(0, Number((Number(srcBatch.reservedKg) - qty).toFixed(3))),
-            },
+          if (mov.deductedOnDispatch) {
+            // Restore deducted remainingKg back to sender batch!
+            await tx.stockBatch.update({
+              where: { id: srcBatch.id },
+              data: {
+                remainingKg: Number((Number(srcBatch.remainingKg) + qty).toFixed(3)),
+              },
+            });
+          } else {
+            await tx.stockBatch.update({
+              where: { id: srcBatch.id },
+              data: {
+                reservedKg: Math.max(0, Number((Number(srcBatch.reservedKg) - qty).toFixed(3))),
+              },
+            });
+          }
+        }
+
+        // Roll back issuedKg on linked ProductionStockRequest if any
+        if (mov.productionRequestId && typeof tx.productionStockRequest?.findUnique === 'function') {
+          const linkedReq = await tx.productionStockRequest.findUnique({
+            where: { id: mov.productionRequestId },
           });
+          if (linkedReq) {
+            const nextIssued = Math.max(0, Number((Number(linkedReq.issuedKg) - qty).toFixed(3)));
+            await tx.productionStockRequest.update({
+              where: { id: linkedReq.id },
+              data: {
+                issuedKg: nextIssued,
+                status:
+                  nextIssued > 0
+                    ? ProductionRequestStatus.PARTIALLY_FULFILLED
+                    : ProductionRequestStatus.APPROVED,
+              },
+            });
+          }
         }
 
         const saved = await tx.storeMovement.update({
@@ -1069,10 +2081,10 @@ storeRouter.post(
 
         await createRoleNotification(tx, {
           targetRole: senderRole,
-          title: `Movement ${mov.movementCode} Rejected`,
-          message: `Returned by ${actor.name}: ${rejectionReason.trim()}. Stock allocation released.`,
+          title: `Dispatch ${mov.movementCode} Rejected`,
+          message: `Returned by ${actor.name}: ${rejectionReason.trim()}. Stock (${qty} kg) restored to sender.`,
           module: senderRole === Role.STORE ? 'stock' : 'processing',
-          referenceType: 'movement',
+          referenceType: 'dispatch_confirmed',
           referenceId: saved.id,
         });
 
@@ -1080,9 +2092,9 @@ storeRouter.post(
           actorId: actor.sub,
           actorRole: actor.role,
           actorName: actor.name,
-          module: senderRole === Role.STORE ? 'processing' : 'stock',
+          module: senderRole === Role.STORE ? 'stock' : 'processing',
           action: 'MOVEMENT_REJECTED',
-          summary: `${actor.name} rejected ${mov.movementCode}: ${rejectionReason.trim()}.`,
+          summary: `${actor.name} rejected ${mov.movementCode}: ${rejectionReason.trim()}. Restored ${qty} kg.`,
           oldValue: DocumentStatus.PENDING,
           newValue: `REJECTED (${rejectionReason.trim()})`,
         });

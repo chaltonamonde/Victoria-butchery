@@ -1,4 +1,4 @@
-import { CustomerTier, ProductCategory, SellingUnit, TaxCategory } from '@prisma/client';
+import { CustomerTier, PriceChangeType, ProductCategory, Role, SellingUnit, TaxCategory } from '@prisma/client';
 import { Router } from 'express';
 import { z } from 'zod';
 import { writeAuditLog } from '../lib/audit.js';
@@ -207,6 +207,10 @@ catalogRouter.patch(
           where: { id },
           include: { tierPrices: true },
         });
+        const prevStdCost = Number(existing.standardCostPerKg);
+        const prevTiersSnapshot = new Map<CustomerTier, number>(
+          existing.tierPrices.map((t) => [t.tier, Number(t.priceKes)])
+        );
 
         if (input.standardCostPerKg !== undefined || input.reorderLevelKg !== undefined) {
           await tx.product.update({
@@ -222,12 +226,63 @@ catalogRouter.patch(
           });
         }
 
+        const TIER_TO_PRICE_TYPE: Record<CustomerTier, PriceChangeType> = {
+          [CustomerTier.INTERNAL_BRANCH]: PriceChangeType.TIER_INTERNAL_BRANCH,
+          [CustomerTier.KEY_SUPERMARKET]: PriceChangeType.TIER_KEY_SUPERMARKET,
+          [CustomerTier.CORPORATE_HOTEL]: PriceChangeType.TIER_CORPORATE_HOTEL,
+          [CustomerTier.SMALL_BUTCHERY]: PriceChangeType.TIER_SMALL_BUTCHERY,
+        };
+
+        const historyRows: Array<{
+          productId: string;
+          priceType: PriceChangeType;
+          oldPriceKes: number | null;
+          newPriceKes: number;
+          reason: string | null;
+          changedById: string;
+          changedByName: string;
+          changedByRole: Role;
+        }> = [];
+        const changedSummaries: string[] = [];
+
+        if (input.standardCostPerKg !== undefined && Number(input.standardCostPerKg) !== prevStdCost) {
+          historyRows.push({
+            productId: id,
+            priceType: PriceChangeType.STANDARD_COST,
+            oldPriceKes: prevStdCost,
+            newPriceKes: Number(input.standardCostPerKg),
+            reason: 'Catalog standard cost update',
+            changedById: actor.sub,
+            changedByName: actor.name,
+            changedByRole: actor.role,
+          });
+          changedSummaries.push(`Cost: KSh ${prevStdCost} -> KSh ${input.standardCostPerKg}`);
+        }
+
         for (const [tier, priceKes] of tierEntries) {
+          const prevNum = prevTiersSnapshot.has(tier) ? prevTiersSnapshot.get(tier)! : null;
+          if (prevNum !== Number(priceKes)) {
+            historyRows.push({
+              productId: id,
+              priceType: TIER_TO_PRICE_TYPE[tier],
+              oldPriceKes: prevNum,
+              newPriceKes: Number(priceKes),
+              reason: 'Catalog contract tier price update',
+              changedById: actor.sub,
+              changedByName: actor.name,
+              changedByRole: actor.role,
+            });
+            changedSummaries.push(`${tier}: KSh ${prevNum ?? 0} -> KSh ${priceKes}`);
+          }
           await tx.productTierPrice.upsert({
             where: { productId_tier: { productId: id, tier } },
             update: { priceKes },
             create: { productId: id, tier, priceKes },
           });
+        }
+
+        if (historyRows.length > 0 && typeof tx.priceHistory?.createMany === 'function') {
+          await tx.priceHistory.createMany({ data: historyRows });
         }
 
         const updated = await tx.product.findUniqueOrThrow({
@@ -244,9 +299,12 @@ catalogRouter.patch(
           actorName: actor.name,
           module: 'customers',
           action: 'CATALOG_PRICES_UPDATED',
-          summary: `Updated contract pricing/cost for ${existing.name} (${existing.sku}).`,
-          oldValue: `Supermarket KSh ${Number(oldSuper ?? 0).toLocaleString()}`,
-          newValue: `Supermarket KSh ${Number(newSuper ?? 0).toLocaleString()}`,
+          summary: `Updated pricing/cost for ${existing.name} (${existing.sku}).`,
+          oldValue: `Cost KSh ${prevStdCost} · Supermarket KSh ${Number(oldSuper ?? 0).toLocaleString()}`,
+          newValue:
+            changedSummaries.length > 0
+              ? changedSummaries.join(' · ')
+              : `Supermarket KSh ${Number(newSuper ?? 0).toLocaleString()}`,
         });
 
         return updated;

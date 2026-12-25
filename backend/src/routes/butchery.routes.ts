@@ -1,6 +1,7 @@
 import {
   CustomerTier,
   CutCostingMethod,
+  PriceChangeType,
   ProductCategory,
   RetailButcheryStatus,
   Role,
@@ -118,7 +119,7 @@ const STATUS_SORT_ORDER: Record<RetailButcheryStatus, number> = {
 
 butcheryRouter.get(
   '/overview',
-  requireCapability('canOperateButcheryPos'),
+  requireCapability('canViewButcheryAnalytics'),
   async (req, res, next) => {
     try {
       const actor = req.user!;
@@ -492,6 +493,71 @@ butcheryRouter.patch(
           },
         });
 
+        const priceHistoryEntries: Array<{
+          productId: string;
+          priceType: PriceChangeType;
+          oldPriceKes: number | null;
+          newPriceKes: number;
+          reason: string | null;
+          changedById: string;
+          changedByName: string;
+          changedByRole: Role;
+        }> = [];
+        const auditDeltas: string[] = [];
+
+        if (data.retailPriceKes !== undefined && Number(data.retailPriceKes) !== currentRetailPrice) {
+          priceHistoryEntries.push({
+            productId,
+            priceType: PriceChangeType.RETAIL_PRICE,
+            oldPriceKes: currentRetailPrice,
+            newPriceKes: Number(data.retailPriceKes),
+            reason: 'Retail butchery price update',
+            changedById: actor.sub,
+            changedByName: actor.name,
+            changedByRole: actor.role,
+          });
+          auditDeltas.push(`Retail: KSh ${currentRetailPrice} -> KSh ${data.retailPriceKes}`);
+        }
+        const prevStdCost = Number(existing.standardCostPerKg);
+        if (data.standardCostPerKg !== undefined && Number(data.standardCostPerKg) !== prevStdCost) {
+          priceHistoryEntries.push({
+            productId,
+            priceType: PriceChangeType.STANDARD_COST,
+            oldPriceKes: prevStdCost,
+            newPriceKes: Number(data.standardCostPerKg),
+            reason: 'Retail catalog cost update',
+            changedById: actor.sub,
+            changedByName: actor.name,
+            changedByRole: actor.role,
+          });
+          auditDeltas.push(`Std Cost: KSh ${prevStdCost} -> KSh ${data.standardCostPerKg}`);
+        }
+        const prevRecipeCost =
+          existing.butcherySetting?.manualRecipeCostKes != null
+            ? Number(existing.butcherySetting.manualRecipeCostKes)
+            : null;
+        if (
+          data.manualRecipeCostKes !== undefined &&
+          data.manualRecipeCostKes !== null &&
+          Number(data.manualRecipeCostKes) !== prevRecipeCost
+        ) {
+          priceHistoryEntries.push({
+            productId,
+            priceType: PriceChangeType.MANUAL_RECIPE_COST,
+            oldPriceKes: prevRecipeCost,
+            newPriceKes: Number(data.manualRecipeCostKes),
+            reason: 'Manual recipe cost update',
+            changedById: actor.sub,
+            changedByName: actor.name,
+            changedByRole: actor.role,
+          });
+          auditDeltas.push(`Recipe Cost: KSh ${prevRecipeCost ?? 0} -> KSh ${data.manualRecipeCostKes}`);
+        }
+
+        if (priceHistoryEntries.length > 0 && typeof tx.priceHistory?.createMany === 'function') {
+          await tx.priceHistory.createMany({ data: priceHistoryEntries });
+        }
+
         await writeAuditLog(tx, {
           actorId: actor.sub,
           actorRole: actor.role,
@@ -500,7 +566,10 @@ butcheryRouter.patch(
           action: 'BUTCHERY_PRODUCT_UPDATED',
           summary: `Updated retail settings for ${data.name ?? existing.name} (${existing.sku}).`,
           oldValue: `KES ${currentRetailPrice}/${existing.unit}`,
-          newValue: `KES ${Number(setting.retailPriceKes)}/${existing.unit} · available=${setting.availableInButchery} · ${setting.costingMethod}`,
+          newValue:
+            auditDeltas.length > 0
+              ? auditDeltas.join(' · ')
+              : `KES ${Number(setting.retailPriceKes)}/${existing.unit} · available=${setting.availableInButchery} · ${setting.costingMethod}`,
         });
 
         return setting;

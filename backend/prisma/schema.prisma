@@ -29,9 +29,54 @@ enum DocumentStatus {
 enum StoreMovementType {
   SUPPLIER_TO_STORE
   STORE_TO_PRODUCTION
+  STORE_TO_BUTCHERY
+  STORE_TO_ORDER
   PRODUCTION_TO_STORE
   PRODUCTION_TO_BUTCHERY
   PRODUCTION_TO_ORDER
+}
+
+enum ProductionRequestStatus {
+  DRAFT
+  PENDING_STORE_REVIEW
+  SENT_BACK_TO_PRODUCTION
+  APPROVED
+  PARTIALLY_FULFILLED
+  FULFILLED
+  REJECTED
+}
+
+enum ProductionReturnReason {
+  EXCESS_UNUSED
+  FINISHED_GOODS
+  DAMAGED
+  SPOILED
+}
+
+enum ReturnInspectionOutcome {
+  RESTOCK_USABLE
+  WRITE_OFF_LOSS
+  PARTIAL_SPLIT
+}
+
+enum FinancialPeriodType {
+  MONTHLY
+  ANNUAL
+}
+
+enum FinancialPeriodStatus {
+  OPEN
+  CLOSED
+}
+
+enum PriceChangeType {
+  STANDARD_COST
+  TIER_INTERNAL_BRANCH
+  TIER_KEY_SUPERMARKET
+  TIER_CORPORATE_HOTEL
+  TIER_SMALL_BUTCHERY
+  RETAIL_PRICE
+  MANUAL_RECIPE_COST
 }
 
 enum ColdRoomZone {
@@ -332,8 +377,10 @@ model Product {
   butcherySetting   ButcheryProductSetting?
   butcherySaleItems ButcherySaleItem[]
   butcheryLosses    ButcheryLossRecord[]
-  butcheryEodLines  ButcheryEndOfDayCountLine[]
-  carcassOrders     ButcheryCarcassOrder[]
+  butcheryEodLines    ButcheryEndOfDayCountLine[]
+  carcassOrders       ButcheryCarcassOrder[]
+  productionRequests  ProductionStockRequest[]
+  priceHistory        PriceHistory[]
 }
 
 model ProductTierPrice {
@@ -894,32 +941,74 @@ model StockRequisitionItem {
 }
 
 model StoreMovement {
-  id              String            @id @default(cuid())
-  movementCode    String            @unique
-  movementType    StoreMovementType
-  status          DocumentStatus    @default(PENDING)
-  batchId         String?
-  productId       String
-  fromColdRoomId  String?
-  toColdRoomId    String?
-  targetBranchId  String?
-  targetOrderId   String?
-  poId            String?
-  grnId           String?
-  processingRunId String?
-  quantityKg      Decimal           @db.Decimal(12, 3)
-  unitCostPerKg   Decimal?          @db.Decimal(14, 2)
-  notes           String?
-  rejectionReason String?
-  createdById     String
-  createdByName   String
-  receivedById    String?
-  receivedByName  String?
-  receivedAt      DateTime?
-  createdAt       DateTime          @default(now())
-  updatedAt       DateTime          @updatedAt
+  id                  String                   @id @default(cuid())
+  movementCode        String                   @unique
+  movementType        StoreMovementType
+  status              DocumentStatus           @default(PENDING)
+  batchId             String?
+  productId           String
+  fromColdRoomId      String?
+  toColdRoomId        String?
+  targetBranchId      String?
+  targetOrderId       String?
+  poId                String?
+  grnId               String?
+  processingRunId     String?
+  productionRequestId String?
+  deductedOnDispatch  Boolean                  @default(false)
+  quantityKg          Decimal                  @db.Decimal(12, 3)
+  unitCostPerKg       Decimal?                 @db.Decimal(14, 2)
+  notes               String?
+  rejectionReason     String?
+  returnReason        ProductionReturnReason?
+  inspectionOutcome   ReturnInspectionOutcome?
+  usableKg            Decimal?                 @db.Decimal(12, 3)
+  lossKg              Decimal?                 @db.Decimal(12, 3)
+  inspectionNotes     String?
+  inspectedById       String?
+  inspectedByName     String?
+  inspectedAt         DateTime?
+  linkedWastageId     String?
+  receiverPhone       String?
+  createdById         String
+  createdByName       String
+  receivedById        String?
+  receivedByName      String?
+  receivedAt          DateTime?
+  createdAt           DateTime                 @default(now())
+  updatedAt           DateTime                 @updatedAt
 
   @@index([movementType, status, createdAt])
+  @@index([productionRequestId])
+  @@index([targetOrderId])
+  @@index([targetBranchId, status])
+}
+
+model ProductionStockRequest {
+  id              String                  @id @default(cuid())
+  requestCode     String                  @unique
+  status          ProductionRequestStatus @default(PENDING_STORE_REVIEW)
+  productId       String
+  product         Product                 @relation(fields: [productId], references: [id])
+  requestedKg     Decimal                 @db.Decimal(12, 3)
+  approvedKg      Decimal?                @db.Decimal(12, 3)
+  issuedKg        Decimal                 @db.Decimal(12, 3) @default(0)
+  purpose         String
+  neededBy        DateTime
+  notes           String?
+  reviewComment   String?
+  rejectionReason String?
+  requestedById   String
+  requestedByName String
+  reviewedById    String?
+  reviewedByName  String?
+  reviewedAt      DateTime?
+  submittedAt     DateTime?               @default(now())
+  createdAt       DateTime                @default(now())
+  updatedAt       DateTime                @updatedAt
+
+  @@index([status, neededBy])
+  @@index([productId, status])
 }
 
 model RoleNotification {
@@ -966,6 +1055,7 @@ model CashTransaction {
   submittedAt     DateTime?
   reviewedByName  String?
   reviewedAt      DateTime?
+  transactionDate DateTime       @default(now())
   createdAt       DateTime       @default(now())
   updatedAt       DateTime       @updatedAt
 
@@ -977,6 +1067,7 @@ model CashTransaction {
   @@index([status, createdAt])
   @@index([cashAccountId, createdAt])
   @@index([branchId, createdAt])
+  @@index([category, transactionDate])
 }
 
 model ClientDebt {
@@ -1315,6 +1406,71 @@ model ButcheryMpesaPrompt {
 
   @@index([branchId, status, createdAt])
   @@index([mpesaReceiptCode])
+}
+
+model FinancialPeriod {
+  id                 String                 @id @default(cuid())
+  periodKey          String                 @unique
+  periodType         FinancialPeriodType
+  label              String
+  startDate          DateTime
+  endDate            DateTime
+  status             FinancialPeriodStatus  @default(OPEN)
+  revenueKes         Decimal                @db.Decimal(14, 2) @default(0)
+  cogsKes            Decimal                @db.Decimal(14, 2) @default(0)
+  grossProfitKes     Decimal                @db.Decimal(14, 2) @default(0)
+  expensesKes        Decimal                @db.Decimal(14, 2) @default(0)
+  lossesKes          Decimal                @db.Decimal(14, 2) @default(0)
+  netProfitKes       Decimal                @db.Decimal(14, 2) @default(0)
+  cashInKes          Decimal                @db.Decimal(14, 2) @default(0)
+  cashOutKes         Decimal                @db.Decimal(14, 2) @default(0)
+  closedById         String?
+  closedByName       String?
+  closedAt           DateTime?
+  reopenCount        Int                    @default(0)
+  lastReopenedById   String?
+  lastReopenedByName String?
+  lastReopenedAt     DateTime?
+  lastReopenReason   String?
+  notes              String?
+  createdAt          DateTime               @default(now())
+  updatedAt          DateTime               @updatedAt
+
+  events             FinancialPeriodEvent[]
+
+  @@index([periodType, status, startDate])
+}
+
+model FinancialPeriodEvent {
+  id             String          @id @default(cuid())
+  periodId       String
+  period         FinancialPeriod @relation(fields: [periodId], references: [id], onDelete: Cascade)
+  action         String
+  actorId        String
+  actorName      String
+  actorRole      Role
+  reason         String?
+  totalsSnapshot Json?
+  createdAt      DateTime        @default(now())
+
+  @@index([periodId, createdAt])
+}
+
+model PriceHistory {
+  id            String          @id @default(cuid())
+  productId     String
+  product       Product         @relation(fields: [productId], references: [id], onDelete: Cascade)
+  priceType     PriceChangeType
+  oldPriceKes   Decimal?        @db.Decimal(14, 2)
+  newPriceKes   Decimal         @db.Decimal(14, 2)
+  reason        String?
+  changedById   String
+  changedByName String
+  changedByRole Role
+  changedAt     DateTime        @default(now())
+
+  @@index([productId, changedAt])
+  @@index([changedAt])
 }
 
 

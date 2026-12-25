@@ -119,7 +119,7 @@ export interface StockBatch {
   receivedDate: string;
   expiryDate: string;
   sourceType: 'grn' | 'processing';
-  locationStage?: 'STORE' | 'PRODUCTION';
+  locationStage?: 'STORE' | 'PRODUCTION' | 'BUTCHERY';
   qualityGrade: 'Prime A' | 'Choice B' | 'Standard';
 }
 
@@ -526,7 +526,7 @@ export interface StaffUser {
   role: RoleId;
   branchId: string;
   active: boolean;
-  lastActiveAt: string;
+  lastActiveAt: string | null;
 }
 
 export type PrintableDocument =
@@ -540,16 +540,58 @@ export type PrintableDocument =
   | { kind: 'requisition'; requisitionId: string }
   | { kind: 'client_statement'; customerId: string; fromDate?: string; toDate?: string }
   | { kind: 'cash_flow_statement'; fromDate?: string; toDate?: string }
-  | { kind: 'payment_reminder'; customerId: string };
+  | { kind: 'payment_reminder'; customerId: string }
+  | { kind: 'petty_cash_voucher'; voucherId: string }
+  | { kind: 'petty_cash_sheet'; mode: 'daily' | 'monthly'; periodKey: string }
+  | { kind: 'store_dispatch_note'; movementId: string }
+  | { kind: 'production_return_note'; movementId: string };
 
 export type DocumentStatus = 'draft' | 'pending' | 'approved' | 'rejected' | 'completed';
 
 export type StoreMovementType =
   | 'SUPPLIER_TO_STORE'
   | 'STORE_TO_PRODUCTION'
+  | 'STORE_TO_BUTCHERY'
+  | 'STORE_TO_ORDER'
   | 'PRODUCTION_TO_STORE'
   | 'PRODUCTION_TO_BUTCHERY'
   | 'PRODUCTION_TO_ORDER';
+
+export type ProductionRequestStatus =
+  | 'DRAFT'
+  | 'PENDING_STORE_REVIEW'
+  | 'SENT_BACK_TO_PRODUCTION'
+  | 'APPROVED'
+  | 'PARTIALLY_FULFILLED'
+  | 'FULFILLED'
+  | 'REJECTED';
+
+export type ProductionReturnReason = 'EXCESS_UNUSED' | 'FINISHED_GOODS' | 'DAMAGED' | 'SPOILED';
+
+export type ReturnInspectionOutcome = 'RESTOCK_USABLE' | 'WRITE_OFF_LOSS' | 'PARTIAL_SPLIT';
+
+export interface ProductionStockRequest {
+  id: string;
+  requestCode: string;
+  status: ProductionRequestStatus;
+  productId: string;
+  requestedKg: number;
+  approvedKg?: number | null;
+  issuedKg: number;
+  purpose: string;
+  neededBy: string;
+  notes?: string | null;
+  reviewComment?: string | null;
+  rejectionReason?: string | null;
+  requestedById: string;
+  requestedByName: string;
+  reviewedById?: string | null;
+  reviewedByName?: string | null;
+  reviewedAt?: string | null;
+  submittedAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
 
 export interface StockRequisitionItem {
   id: string;
@@ -595,6 +637,17 @@ export interface StoreMovement {
   poId?: string | null;
   grnId?: string | null;
   processingRunId?: string | null;
+  productionRequestId?: string | null;
+  deductedOnDispatch?: boolean;
+  returnReason?: ProductionReturnReason | null;
+  inspectionOutcome?: ReturnInspectionOutcome | null;
+  usableKg?: number | null;
+  lossKg?: number | null;
+  inspectionNotes?: string | null;
+  inspectedByName?: string | null;
+  inspectedAt?: string | null;
+  linkedWastageId?: string | null;
+  receiverPhone?: string | null;
   quantityKg: number;
   unitCostPerKg?: number | null;
   notes?: string | null;

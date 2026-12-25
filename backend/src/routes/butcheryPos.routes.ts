@@ -15,6 +15,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { env } from '../config/env.js';
 import { writeAuditLog } from '../lib/audit.js';
+import { assertPeriodOpen } from '../lib/financialPeriods.js';
 import { createRoleNotification } from '../lib/notifications.js';
 import { prisma } from '../lib/prisma.js';
 import { hasCapability } from '../lib/rbac.js';
@@ -193,7 +194,7 @@ const submitEodCountSchema = z.object({
 
 butcheryPosRouter.get(
   '/pos-state',
-  requireCapability('canOperateButcheryPos'),
+  requireCapability('canViewButcheryAnalytics'),
   async (req, res, next) => {
     try {
       const actor = req.user!;
@@ -277,11 +278,13 @@ butcheryPosRouter.get(
         }),
         prisma.storeMovement.findMany({
           where: {
-            movementType: StoreMovementType.PRODUCTION_TO_BUTCHERY,
+            movementType: {
+              in: [StoreMovementType.STORE_TO_BUTCHERY, StoreMovementType.PRODUCTION_TO_BUTCHERY],
+            },
             targetBranchId: branch.id,
           },
           orderBy: { createdAt: 'desc' },
-          take: 20,
+          take: 30,
         }),
       ]);
 
@@ -382,11 +385,16 @@ butcheryPosRouter.get(
         incomingPlantTransfers: incomingPlantTransfers.map((m) => ({
           id: m.id,
           movementCode: m.movementCode,
+          movementType: m.movementType,
+          status: m.status,
           productId: m.productId,
           productName: productById.get(m.productId)?.name ?? 'Meat Cut',
           quantityKg: Number(m.quantityKg),
           notes: m.notes,
           createdByName: m.createdByName,
+          receivedByName: m.receivedByName,
+          receivedAt: m.receivedAt?.toISOString() ?? null,
+          rejectionReason: m.rejectionReason,
           createdAt: m.createdAt.toISOString(),
         })),
         creditCustomers: creditCustomers.map((c) => {
@@ -942,6 +950,13 @@ butcheryPosRouter.post(
     try {
       const data = req.body as z.infer<typeof receiveStockSchema>;
       const actor = req.user!;
+      if (data.sourceType === 'central_plant_transfer') {
+        throw new AppError(
+          409,
+          'USE_STORE_DISPATCH_RECEIPT',
+          'Meat from Nakuru Central Store must be dispatched by Store first and confirmed from your Incoming Store Deliveries list so Store stock is deducted accurately.'
+        );
+      }
       const branch = await resolveScopedBranch(actor, data.branchId);
 
       const [product, chiller] = await Promise.all([
@@ -967,6 +982,7 @@ butcheryPosRouter.post(
       const batchCode = `${branch.code.split('-')[0]}-RCV-${stamp}`;
 
       const batch = await prisma.$transaction(async (tx) => {
+        await assertPeriodOpen(tx, now, 'receive counter stock');
         const created = await tx.stockBatch.create({
           data: {
             batchCode,

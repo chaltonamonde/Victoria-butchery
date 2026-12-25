@@ -1,11 +1,13 @@
 import {
   ApprovalStatus,
   ApprovalType,
+  DocumentStatus,
   LedgerEntryType,
   OrderStatus,
   PaymentMode,
   Prisma,
   Role,
+  StoreMovementType,
   TaxCategory,
 } from '@prisma/client';
 import { Router } from 'express';
@@ -19,6 +21,7 @@ import {
   strictIsoDateSchema,
 } from '../lib/domainRules.js';
 import { buildKraEtimsPayload, submitToEtimsAdapter } from '../lib/etims.js';
+import { assertPeriodOpen } from '../lib/financialPeriods.js';
 import { prisma } from '../lib/prisma.js';
 import { lockBatchesForUpdate, nextOrderNumber } from '../lib/sequences.js';
 import { requireAuth, requireRoles } from '../middleware/auth.js';
@@ -70,13 +73,40 @@ export async function deductFefoStockAndPostReceivable(
     include: { items: true },
   });
 
-  let actualCogsKes = 0;
+  await assertPeriodOpen(tx, order.deliveryDate ?? new Date(), `finalize order ${order.orderNumber}`);
+
+  // Prevent double-deduction when STORE_TO_ORDER or PRODUCTION_TO_ORDER already physically deducted stock
+  const priorMovements =
+    typeof tx.storeMovement?.findMany === 'function'
+      ? await tx.storeMovement.findMany({
+          where: {
+            targetOrderId: order.id,
+            movementType: {
+              in: [StoreMovementType.STORE_TO_ORDER, StoreMovementType.PRODUCTION_TO_ORDER],
+            },
+            status: { not: DocumentStatus.REJECTED },
+          },
+          select: { productId: true, quantityKg: true },
+        })
+      : [];
+  const alreadyDispatchedByProduct = new Map<string, number>();
+  for (const m of priorMovements) {
+    alreadyDispatchedByProduct.set(
+      m.productId,
+      (alreadyDispatchedByProduct.get(m.productId) ?? 0) + Number(m.quantityKg)
+    );
+  }
+
+  let addedCogsKes = 0;
 
   for (const item of order.items) {
-    let remainingToDeduct = Number(item.weightKg);
+    const alreadyDispatched = alreadyDispatchedByProduct.get(item.productId) ?? 0;
+    let remainingToDeduct = Math.max(0, Number((Number(item.weightKg) - alreadyDispatched).toFixed(3)));
+    if (remainingToDeduct <= 0.001) continue;
+
     await lockBatchesForUpdate(tx, { productId: item.productId });
     const batches = await tx.stockBatch.findMany({
-      where: { productId: item.productId, remainingKg: { gt: 0 } },
+      where: { productId: item.productId, locationStage: 'STORE', remainingKg: { gt: 0 } },
       orderBy: { expiryDate: 'asc' },
     });
 
@@ -86,7 +116,7 @@ export async function deductFefoStockAndPostReceivable(
       const batchReserved = Number(batch.reservedKg);
       const take = Math.min(batchRemaining, remainingToDeduct);
       const releaseReserved = Math.min(batchReserved, take);
-      actualCogsKes += take * Number(batch.unitCostPerKg ?? 0);
+      addedCogsKes += take * Number(batch.unitCostPerKg ?? 0);
 
       await tx.stockBatch.update({
         where: { id: batch.id },
@@ -102,14 +132,15 @@ export async function deductFefoStockAndPostReceivable(
       throw new AppError(
         409,
         'STOCK_SHORTAGE',
-        `Insufficient physical stock while finalizing order ${order.orderNumber}.`
+        `Insufficient Store stock while finalizing order ${order.orderNumber}.`
       );
     }
   }
 
+  const finalCogsKes = Number((Number(order.actualCogsKes ?? 0) + addedCogsKes).toFixed(2));
   await tx.order.update({
     where: { id: order.id },
-    data: { actualCogsKes: Number(actualCogsKes.toFixed(2)) },
+    data: { actualCogsKes: finalCogsKes },
   });
 
   if (order.paymentMode === PaymentMode.CREDIT) {
@@ -192,7 +223,7 @@ ordersRouter.post(
         const neededKg = Number((line.quantityUnits * Number(product.unitWeightKg)).toFixed(3));
         await lockBatchesForUpdate(tx, { productId: product.id });
         const batches = await tx.stockBatch.findMany({
-          where: { productId: product.id, remainingKg: { gt: 0 } },
+          where: { productId: product.id, locationStage: 'STORE', remainingKg: { gt: 0 } },
           orderBy: { expiryDate: 'asc' },
         });
         const availableKg = batches.reduce(

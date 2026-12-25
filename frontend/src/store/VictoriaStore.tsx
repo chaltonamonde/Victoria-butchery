@@ -52,12 +52,17 @@ import {
   type CreateClientDebtInput,
   type CreateOrderInput,
   type CreatePOInput,
+  type CreateProductionRequestInput,
   type CreateRequisitionInput,
+  type DecideProductionRequestInput,
+  type DispatchStoreToButcheryInput,
+  type DispatchStoreToOrderInput,
   type IssueToProductionInput,
   type MatchMpesaC2bInput,
   type PaySupplierInvoiceInput,
   type PaySupplierInput,
   type QuickSaleInput,
+  type ReceiveStoreMovementOptions,
   type ReconcileBatchInput,
   type RecordCatchWeightInput,
   type RecordExpenseInput,
@@ -65,6 +70,7 @@ import {
   type RecordPaymentInput,
   type RecordProcessingInput,
   type RecordWastageInput,
+  type ResubmitProductionRequestInput,
   type SaveOrderGuideInput,
   type SendFromProductionInput,
   type SendStkPushInput,
@@ -143,6 +149,7 @@ import type {
   ProcessingRun,
   Product,
   ProductCategory,
+  ProductionStockRequest,
   PurchaseOrder,
   PurchaseOrderItem,
   RoleId,
@@ -317,6 +324,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
   const [stockRequisitions, setStockRequisitions] = useState<StockRequisition[]>(
     IS_DEMO_MODE_ALLOWED ? INITIAL_STOCK_REQUISITIONS : []
   );
+  const [productionRequests, setProductionRequests] = useState<ProductionStockRequest[]>([]);
   const [storeMovements, setStoreMovements] = useState<StoreMovement[]>(
     IS_DEMO_MODE_ALLOWED ? INITIAL_STORE_MOVEMENTS : []
   );
@@ -465,6 +473,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       setOrderGuideItems(data.orderGuideItems);
       setColdRoomReadings(data.coldRoomReadings);
       setStockRequisitions(data.stockRequisitions ?? []);
+      setProductionRequests(data.productionRequests ?? []);
       setStoreMovements(data.storeMovements ?? []);
       setNotifications(mergedNotifications);
       setCashAccounts(data.cashAccounts ?? []);
@@ -6160,6 +6169,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         orderGuideItems,
         coldRoomReadings,
         stockRequisitions,
+        productionRequests,
         storeMovements,
         notifications,
         latestIncomingNotification,
@@ -6469,15 +6479,76 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
           (input) => victoriaApi.issueToProduction(input),
           'Supplies Issued to Production'
         ),
+        dispatchStoreToButchery: liveWrap(
+          (_input: DispatchStoreToButcheryInput): ActionResult => ({
+            ok: false,
+            message: 'Connect to live server to dispatch to butcheries.',
+          }),
+          (input) => victoriaApi.dispatchStoreToButchery(input),
+          'Dispatched to Butchery — Waiting for Confirmation'
+        ),
+        dispatchStoreToOrder: liveWrap(
+          (_input: DispatchStoreToOrderInput): ActionResult => ({
+            ok: false,
+            message: 'Connect to live server to dispatch to customer orders.',
+          }),
+          (input) => victoriaApi.dispatchStoreToOrder(input),
+          'Dispatched for Customer Order — Waiting for Delivery Receipt'
+        ),
+        createProductionRequest: liveWrap(
+          (_input: CreateProductionRequestInput): ActionResult => ({
+            ok: false,
+            message: 'Connect to live server to raise a Production request.',
+          }),
+          (input) => victoriaApi.createProductionRequest(input),
+          'Stock Request Sent to Store — Please Wait'
+        ),
+        resubmitProductionRequest: liveWrap(
+          (_input: ResubmitProductionRequestInput): ActionResult => ({
+            ok: false,
+            message: 'Connect to live server to resubmit a Production request.',
+          }),
+          (input) =>
+            victoriaApi.resubmitProductionRequest(input.requestId, {
+              requestedKg: input.requestedKg,
+              purpose: input.purpose,
+              neededBy: input.neededBy,
+              notes: input.notes,
+            }),
+          'Updated Stock Request Re-Sent to Store'
+        ),
+        decideProductionRequest: liveWrap(
+          (_input: DecideProductionRequestInput): ActionResult => ({
+            ok: false,
+            message: 'Connect to live server to review Production requests.',
+          }),
+          (input) =>
+            victoriaApi.decideProductionRequest(input.requestId, {
+              decision: input.decision,
+              approvedKg: input.approvedKg,
+              reason: input.reason,
+              comment: input.comment,
+            }),
+          'Production Request Decision Saved'
+        ),
         sendFromProduction: liveWrap(
           sendFromProductionDemo,
           (input) => victoriaApi.sendFromProduction(input),
-          'Production Dispatch Completed'
+          'Production Handover Sent — Waiting for Confirmation'
         ),
         receiveStoreMovement: liveWrap(
-          receiveStoreMovementDemo,
-          (movementId, toColdRoomId, notes) =>
-            victoriaApi.receiveStoreMovement(movementId, { toColdRoomId, notes }),
+          (
+            movementId: string,
+            toColdRoomId?: string,
+            notes?: string,
+            _options?: ReceiveStoreMovementOptions
+          ): ActionResult => receiveStoreMovementDemo(movementId, toColdRoomId, notes),
+          (movementId, toColdRoomId, notes, options) =>
+            victoriaApi.receiveStoreMovement(movementId, {
+              toColdRoomId,
+              notes,
+              ...(options ?? {}),
+            }),
           'Transfer Receipt Confirmed'
         ),
         rejectStoreMovement: liveWrap(
@@ -6689,6 +6760,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
       processingRuns,
       printApprovedPurchaseOrderDemo,
       products,
+      productionRequests,
       purchaseOrders,
       pushToast,
       queryMpesaStkStatusDemo,

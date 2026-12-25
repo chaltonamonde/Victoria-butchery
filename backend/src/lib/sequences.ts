@@ -135,6 +135,19 @@ export async function nextButcherySaleCode(tx: Prisma.TransactionClient): Promis
   return `VB-DSL-2026-${String(n).padStart(4, '0')}`;
 }
 
+export async function nextProductionRequestCode(tx: Prisma.TransactionClient): Promise<string> {
+  const n = await nextSeqVal(
+    tx,
+    'seq_production_request',
+    100,
+    () =>
+      typeof tx.productionStockRequest?.count === 'function'
+        ? tx.productionStockRequest.count()
+        : Promise.resolve(0)
+  );
+  return `VB-PRQ-2026-${String(n).padStart(4, '0')}`;
+}
+
 /**
  * Locks relevant StockBatch rows FOR UPDATE in PostgreSQL transactions so
  * concurrent orders/wastage/processing cannot over-reserve or negative-deduct stock.

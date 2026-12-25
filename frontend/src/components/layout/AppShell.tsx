@@ -29,6 +29,7 @@ import {
 } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { useVictoriaStore } from '../../store/storeContext';
+import { resolveRequisitionStatus } from '../../lib/purchasingWorkflow';
 import type { ModuleId } from '../../types/domain';
 import { ChangePasswordModal } from '../auth/ChangePasswordModal';
 import { LiveLoginModal } from '../auth/LiveLoginModal';
@@ -191,6 +192,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     approvals,
     auditLog,
     stockRequisitions,
+    productionRequests,
     storeMovements,
     notifications,
     toasts,
@@ -204,7 +206,10 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   const visibleNav = NAV_ITEMS.filter((item) => roleMeta.allowedModules.includes(item.id));
   const pendingForRole = approvals.filter(
-    (a) => a.status === 'pending' && (role === 'admin' || a.requiredRole === role)
+    (a) =>
+      a.status === 'pending' &&
+      a.type !== 'po_over_250k' &&
+      (role === 'admin' || a.requiredRole === role)
   ).length;
   const myNotifications = notifications.filter(
     (n) => role === 'admin' || n.targetRole === role
@@ -216,7 +221,17 @@ export function AppShell({ children }: { children: ReactNode }) {
   const pendingStoreReturnsCount = storeMovements.filter(
     (m) => m.movementType === 'PRODUCTION_TO_STORE' && m.status === 'pending'
   ).length;
-  const pendingReqForProcCount = stockRequisitions.filter((r) => r.status === 'pending').length;
+  const pendingProductionReqForStoreCount = productionRequests.filter(
+    (r) => r.status === 'PENDING_STORE_REVIEW'
+  ).length;
+  const pendingReqForProcCount = stockRequisitions.filter(
+    (r) => resolveRequisitionStatus(r) === 'PENDING_PROCUREMENT'
+  ).length;
+  const pendingButcheryIncomingCount = storeMovements.filter(
+    (m) =>
+      (m.movementType === 'STORE_TO_BUTCHERY' || m.movementType === 'PRODUCTION_TO_BUTCHERY') &&
+      m.status === 'pending'
+  ).length;
   const activeUserName = liveUser?.name ?? roleMeta.userName;
   const firstName = activeUserName.split(' ')[0] || 'Team';
 
@@ -355,18 +370,25 @@ export function AppShell({ children }: { children: ReactNode }) {
             const Icon = item.icon;
             const navDisplay = getRoleNavDisplay(item);
             const isActive = item.id === activeModule;
+            const showStoreBadge = role === 'store' || role === 'ops' || role === 'admin';
+            const showProcBadge = role === 'procurement' || role === 'ops' || role === 'admin';
+            const showProdBadge = role === 'production' || role === 'ops' || role === 'admin';
+            const showButcheryBadge = role === 'butchery_salesperson' || role === 'ops' || role === 'admin';
+            const storeActionCount = pendingStoreReturnsCount + pendingProductionReqForStoreCount;
             const badgeCount =
               item.id === 'dashboard' && pendingForRole + unreadNotifCount > 0
                 ? pendingForRole + unreadNotifCount
-                : item.id === 'stock' && pendingStoreReturnsCount > 0
-                  ? pendingStoreReturnsCount
-                  : item.id === 'processing' && pendingProductionSuppliesCount > 0
+                : item.id === 'stock' && showStoreBadge && storeActionCount > 0
+                  ? storeActionCount
+                  : item.id === 'processing' && showProdBadge && pendingProductionSuppliesCount > 0
                     ? pendingProductionSuppliesCount
-                    : item.id === 'purchases' && pendingReqForProcCount > 0
+                    : item.id === 'purchases' && showProcBadge && pendingReqForProcCount > 0
                       ? pendingReqForProcCount
-                      : item.id === 'audit'
-                        ? auditLog.length
-                        : 0;
+                      : item.id === 'butchery_hub' && showButcheryBadge && pendingButcheryIncomingCount > 0
+                        ? pendingButcheryIncomingCount
+                        : item.id === 'audit'
+                          ? auditLog.length
+                          : 0;
 
             return (
               <button

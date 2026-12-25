@@ -3,6 +3,8 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { env } from '../config/env.js';
 import { writeAuditLog } from '../lib/audit.js';
+import { assertPeriodOpen } from '../lib/financialPeriods.js';
+import { createRoleNotification } from '../lib/notifications.js';
 import { isColdRoomExcursion } from '../lib/domainRules.js';
 import { prisma } from '../lib/prisma.js';
 import { hasCapability } from '../lib/rbac.js';
@@ -144,6 +146,7 @@ stockRouter.post(
           },
         });
 
+        await assertPeriodOpen(tx, new Date(), 'record stock wastage');
         if (needsFinanceApproval) {
           await tx.approvalRequest.create({
             data: {
@@ -157,6 +160,14 @@ stockRouter.post(
               referenceId: wastage.id,
               proposedAmount: quantityKg,
             },
+          });
+          await createRoleNotification(tx, {
+            targetRole: Role.FINANCE,
+            title: `Wastage Approval Needed (${code})`,
+            message: `${actor.name} reported ${quantityKg} kg loss on ${batch.product.name} (${reason.trim()}). Review in Approvals.`,
+            module: 'reports',
+            referenceType: 'approval',
+            referenceId: wastage.id,
           });
         }
 

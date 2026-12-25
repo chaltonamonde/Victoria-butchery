@@ -15,6 +15,7 @@ import { z } from 'zod';
 import { writeAuditLog } from '../lib/audit.js';
 import { checkLpoFundsAvailability, getAccountCashSummary } from '../lib/cashAccounts.js';
 import { strictIsoDateSchema } from '../lib/domainRules.js';
+import { assertPeriodOpen } from '../lib/financialPeriods.js';
 import { createRoleNotification } from '../lib/notifications.js';
 import { prisma } from '../lib/prisma.js';
 import {
@@ -211,9 +212,9 @@ purchasesRouter.get(
         canSeeAccountCash ? getAccountCashSummary(prisma) : Promise.resolve(null),
         canSeeAccountCash && typeof prisma.supplierInvoice?.findMany === 'function'
           ? prisma.supplierInvoice.findMany({
-              orderBy: { createdAt: 'desc' },
-              select: INVOICE_SAFE_SELECT,
-            })
+            orderBy: { createdAt: 'desc' },
+            select: INVOICE_SAFE_SELECT,
+          })
           : Promise.resolve([]),
       ]);
 
@@ -229,12 +230,12 @@ purchasesRouter.get(
       const sanitizedPos =
         actor.role === Role.STORE
           ? purchaseOrders
-              .filter((p) => LPO_STORE_VISIBLE_STATUSES.includes(resolveLpoWorkflowStatus(p)))
-              .map((p) => ({
-                ...p,
-                totalKes: 0,
-                items: p.items.map((i) => ({ ...i, unitCostPerKg: 0, lineTotalKes: 0 })),
-              }))
+            .filter((p) => LPO_STORE_VISIBLE_STATUSES.includes(resolveLpoWorkflowStatus(p)))
+            .map((p) => ({
+              ...p,
+              totalKes: 0,
+              items: p.items.map((i) => ({ ...i, unitCostPerKg: 0, lineTotalKes: 0 })),
+            }))
           : purchaseOrders;
 
       res.json({
@@ -458,14 +459,14 @@ purchasesRouter.patch(
 
         let itemsReplacement:
           | {
-              deleteMany: Record<string, never>;
-              create: {
-                productId: string;
-                orderedKg: number;
-                unitCostPerKg: number;
-                lineTotalKes: number;
-              }[];
-            }
+            deleteMany: Record<string, never>;
+            create: {
+              productId: string;
+              orderedKg: number;
+              unitCostPerKg: number;
+              lineTotalKes: number;
+            }[];
+          }
           | undefined;
 
         if (input.items) {
@@ -965,10 +966,10 @@ purchasesRouter.get(
       const responsePo =
         actor.role === Role.STORE
           ? {
-              ...po,
-              totalKes: 0,
-              items: po.items.map((i) => ({ ...i, unitCostPerKg: 0, lineTotalKes: 0 })),
-            }
+            ...po,
+            totalKes: 0,
+            items: po.items.map((i) => ({ ...i, unitCostPerKg: 0, lineTotalKes: 0 })),
+          }
           : po;
 
       res.json({ purchaseOrder: responsePo });
@@ -1080,7 +1081,7 @@ purchasesRouter.post(
         const grnCount = Array.isArray((po as { grns?: unknown[] }).grns)
           ? (po as { grns: unknown[] }).grns.length
           : poWf === LpoWorkflowStatus.PARTIALLY_RECEIVED ||
-              poWf === LpoWorkflowStatus.GOODS_RECEIVED
+            poWf === LpoWorkflowStatus.GOODS_RECEIVED
             ? 1
             : 0;
 
@@ -1192,7 +1193,7 @@ purchasesRouter.patch(
         const grnCount = Array.isArray((existing.po as { grns?: unknown[] }).grns)
           ? (existing.po as { grns: unknown[] }).grns.length
           : poWf === LpoWorkflowStatus.PARTIALLY_RECEIVED ||
-              poWf === LpoWorkflowStatus.GOODS_RECEIVED
+            poWf === LpoWorkflowStatus.GOODS_RECEIVED
             ? 1
             : 0;
         assertCanUploadInvoiceForPo({
@@ -1300,7 +1301,7 @@ purchasesRouter.post(
           const grnCount = Array.isArray((existing.po as { grns?: unknown[] }).grns)
             ? (existing.po as { grns: unknown[] }).grns.length
             : poWf === LpoWorkflowStatus.PARTIALLY_RECEIVED ||
-                poWf === LpoWorkflowStatus.GOODS_RECEIVED
+              poWf === LpoWorkflowStatus.GOODS_RECEIVED
               ? 1
               : 0;
           assertCanUploadInvoiceForPo({
@@ -1600,6 +1601,7 @@ purchasesRouter.post(
       }
 
       const grnOutcome = await prisma.$transaction(async (tx) => {
+        await assertPeriodOpen(tx, new Date(), 'receive supplier goods (GRN)');
         if (typeof (tx as { $queryRawUnsafe?: unknown }).$queryRawUnsafe === 'function') {
           await tx.$queryRawUnsafe(
             'SELECT "id" FROM "PurchaseOrder" WHERE "id" = $1 FOR UPDATE',
@@ -1611,6 +1613,17 @@ purchasesRouter.post(
           include: { items: true, supplier: true },
         });
         const currentWf = assertCanRecordGrn(po);
+
+        if (typeof tx.coldRoom?.findUnique === 'function') {
+          const targetRoom = await tx.coldRoom.findUnique({ where: { id: input.coldRoomId } });
+          if (targetRoom && targetRoom.branchId !== po.destinationBranchId) {
+            throw new AppError(
+              409,
+              'COLD_ROOM_BRANCH_MISMATCH',
+              `Cold room "${targetRoom.name}" belongs to a different branch than this LPO's destination. Pick a cold room at the receiving Store branch.`
+            );
+          }
+        }
 
         const targetItem = input.poItemId
           ? po.items.find((i) => i.id === input.poItemId)

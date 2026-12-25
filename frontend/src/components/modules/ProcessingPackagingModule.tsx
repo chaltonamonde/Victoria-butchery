@@ -22,6 +22,7 @@ import {
   resolveOptionId,
 } from '../../utils/formatters';
 import { StepFlowBar, type GuidedStepItem } from '../guided/StepFlowBar';
+import { ProductionStoreOrdersPanel } from '../production/ProductionStoreOrdersPanel';
 import {
   formatWaitDuration,
   getNairobiTodayKey,
@@ -75,9 +76,9 @@ export function ProcessingPackagingModule() {
       stockBatches.filter((b) => {
         const p = getProduct(b.productId);
         if (!p?.isRawInput || b.remainingKg - b.reservedKg <= 0) return false;
-        return role === 'production' ? b.locationStage === 'PRODUCTION' : true;
+        return b.locationStage === 'PRODUCTION';
       }),
-    [getProduct, role, stockBatches]
+    [getProduct, stockBatches]
   );
 
   const outputProducts = useMemo(() => products.filter((p) => !p.isRawInput), [products]);
@@ -462,6 +463,9 @@ export function ProcessingPackagingModule() {
           </button>
         </div>
       </section>
+
+      {/* B1/B2/B4: Production Stock Requests to Store & Damaged/Unused Returns */}
+      <ProductionStoreOrdersPanel />
 
       {/* Incoming Store Supplies & Active Production Floor Stock */}
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">

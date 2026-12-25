@@ -1,7 +1,8 @@
-import { DeliveryStatus, OrderStatus, Role } from '@prisma/client';
+import { DeliveryStatus, DocumentStatus, OrderStatus, Role, StoreMovementType } from '@prisma/client';
 import { Router } from 'express';
 import { z } from 'zod';
 import { writeAuditLog } from '../lib/audit.js';
+import { createRoleNotification } from '../lib/notifications.js';
 import { prisma } from '../lib/prisma.js';
 import { nextDispatchNumber } from '../lib/sequences.js';
 import { requireAuth, requireRoles } from '../middleware/auth.js';
@@ -152,11 +153,7 @@ deliveriesRouter.patch(
         const existing = await tx.deliveryDispatch.findUniqueOrThrow({ where: { id } });
 
         const DELIVERY_TRANSITIONS: Record<DeliveryStatus, DeliveryStatus[]> = {
-          [DeliveryStatus.STAGED]: [
-            DeliveryStatus.IN_TRANSIT,
-            DeliveryStatus.DELIVERED,
-            DeliveryStatus.ISSUE,
-          ],
+          [DeliveryStatus.STAGED]: [DeliveryStatus.IN_TRANSIT, DeliveryStatus.ISSUE],
           [DeliveryStatus.IN_TRANSIT]: [DeliveryStatus.DELIVERED, DeliveryStatus.ISSUE],
           [DeliveryStatus.ISSUE]: [DeliveryStatus.IN_TRANSIT, DeliveryStatus.DELIVERED],
           [DeliveryStatus.DELIVERED]: [],
@@ -170,12 +167,21 @@ deliveriesRouter.patch(
           );
         }
 
+        const effectiveReceiver = receiverName?.trim() || existing.receiverName?.trim() || '';
+        if (status === DeliveryStatus.DELIVERED && effectiveReceiver.length < 2) {
+          throw new AppError(
+            400,
+            'RECEIVER_NAME_REQUIRED',
+            'Enter the name of the customer/person who received this delivery before marking it Delivered.'
+          );
+        }
+
         const saved = await tx.deliveryDispatch.update({
           where: { id },
           data: {
             status,
             deliveredAt: status === DeliveryStatus.DELIVERED ? new Date() : existing.deliveredAt,
-            receiverName: receiverName?.trim() || existing.receiverName,
+            receiverName: effectiveReceiver || existing.receiverName,
             etaText: status === DeliveryStatus.DELIVERED ? 'Delivered & Signed' : existing.etaText,
           },
         });
@@ -196,6 +202,36 @@ deliveriesRouter.patch(
             where: { id: order.id },
             data: { status: OrderStatus.DELIVERED },
           });
+
+          // Complete any pending STORE_TO_ORDER dispatches linked to this order & notify Store
+          if (typeof tx.storeMovement?.findMany === 'function') {
+            const pendingOrderDispatches = await tx.storeMovement.findMany({
+              where: {
+                targetOrderId: order.id,
+                movementType: StoreMovementType.STORE_TO_ORDER,
+                status: DocumentStatus.PENDING,
+              },
+            });
+            for (const mov of pendingOrderDispatches) {
+              await tx.storeMovement.update({
+                where: { id: mov.id },
+                data: {
+                  status: DocumentStatus.COMPLETED,
+                  receivedById: actor.sub,
+                  receivedByName: effectiveReceiver,
+                  receivedAt: new Date(),
+                },
+              });
+              await createRoleNotification(tx, {
+                targetRole: Role.STORE,
+                title: `Order ${order.orderNumber} Delivered (${mov.movementCode})`,
+                message: `Customer receipt signed by ${effectiveReceiver} via dispatch ${existing.dispatchNumber}.`,
+                module: 'stock',
+                referenceType: 'dispatch_confirmed',
+                referenceId: mov.id,
+              });
+            }
+          }
         }
 
         await writeAuditLog(tx, {

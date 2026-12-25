@@ -37,10 +37,28 @@ import {
   resolveOptionId,
 } from '../../utils/formatters';
 import { formatWaitDuration } from '../guided/workTodayBuilder';
+import {
+  FinanceEmployeeAccountsPanel,
+  FinanceItemsPricesPanel,
+  FinancePeriodsPanel,
+  FinanceStockControlPanel,
+} from '../finance/FinanceControlsPanel';
+import { FinancePettyCashPanel } from '../finance/FinancePettyCashPanel';
+import { FinanceRevenueAnalysisPanel } from '../finance/FinanceRevenueAnalysisPanel';
 import { AnimatedNumber } from '../ui/AnimatedNumber';
 import { ModalShell, StatusPill } from '../ui/MotionPrimitives';
 
-type FinanceTab = 'pnl_sales' | 'cash_flow' | 'cash_register' | 'expenses';
+type FinanceTab =
+  | 'pnl_sales'
+  | 'revenue_analysis'
+  | 'petty_cash'
+  | 'financial_periods'
+  | 'stock_control'
+  | 'items_prices'
+  | 'employee_accounts'
+  | 'cash_flow'
+  | 'cash_register'
+  | 'expenses';
 type BreakdownTab = 'product' | 'customer' | 'route' | 'branch';
 type SalesPeriodTab = 'daily' | 'monthly';
 
@@ -642,10 +660,16 @@ export function AccountsReportsModule() {
       <div className="vb-card rounded-2xl p-3 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap gap-1.5">
           {([
-            { id: 'pnl_sales', label: 'Sales & Profit / Loss', badge: pendingSalesCount },
-            { id: 'cash_flow', label: 'Cash Flow Statement', badge: 0 },
+            { id: 'pnl_sales', label: 'Sales & P&L', badge: pendingSalesCount },
+            { id: 'revenue_analysis', label: 'Revenue Analysis', badge: 0 },
+            { id: 'petty_cash', label: 'Petty Cash', badge: 0 },
+            { id: 'financial_periods', label: 'Financial Periods', badge: 0 },
+            { id: 'stock_control', label: 'Stock Control', badge: 0 },
+            { id: 'items_prices', label: 'Items & Prices', badge: 0 },
+            { id: 'employee_accounts', label: "Employees' Accounts", badge: 0 },
+            { id: 'cash_flow', label: 'Cash Flow', badge: 0 },
             { id: 'cash_register', label: 'Money In & Out', badge: pendingCashCount },
-            { id: 'expenses', label: 'Operating Expenses', badge: 0 },
+            { id: 'expenses', label: 'Expenses', badge: 0 },
           ] as const).map((t) => (
             <button
               key={t.id}
@@ -670,6 +694,13 @@ export function AccountsReportsModule() {
           <StatusPill label="Finance & Accounts Hub" tone="gold" />
         </div>
       </div>
+
+      {mainTab === 'revenue_analysis' && <FinanceRevenueAnalysisPanel />}
+      {mainTab === 'petty_cash' && <FinancePettyCashPanel />}
+      {mainTab === 'financial_periods' && <FinancePeriodsPanel />}
+      {mainTab === 'stock_control' && <FinanceStockControlPanel />}
+      {mainTab === 'items_prices' && <FinanceItemsPricesPanel />}
+      {mainTab === 'employee_accounts' && <FinanceEmployeeAccountsPanel />}
 
       {/* TAB 1: PROFIT & LOSS + DAILY / MONTHLY SALES */}
       {mainTab === 'pnl_sales' && (

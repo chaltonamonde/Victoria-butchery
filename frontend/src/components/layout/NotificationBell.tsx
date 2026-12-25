@@ -199,15 +199,41 @@ function resolveNotificationTarget(
     return { module: 'purchases', section: 'invoices_list', itemId: n.referenceId };
   }
 
-  if (ref === 'movement') {
+  if (ref === 'production_request') {
+    if (n.module === 'processing' && canOpen('processing')) {
+      return { module: 'processing', section: 'prod_requests', itemId: n.referenceId };
+    }
+    if (canOpen('stock')) {
+      return { module: 'stock', section: 'store_distribution', itemId: n.referenceId };
+    }
+    if (canOpen('processing')) {
+      return { module: 'processing', section: 'prod_requests', itemId: n.referenceId };
+    }
+  }
+
+  if (ref === 'low_stock' && canOpen('stock')) {
+    return { module: 'stock', section: 'ask_to_buy', itemId: n.referenceId };
+  }
+
+  if (ref === 'financial_period' && canOpen('reports')) {
+    return { module: 'reports', section: 'periods', itemId: n.referenceId };
+  }
+
+  if (ref === 'movement' || ref === 'dispatch_confirmed') {
     if (n.module === 'processing' && canOpen('processing')) {
       return { module: 'processing', section: 'accept_from_store', itemId: n.referenceId };
     }
     if (n.module === 'butchery_hub' && canOpen('butchery_hub')) {
       return { module: 'butchery_hub', section: 'stock', itemId: n.referenceId };
     }
+    if (n.module === 'deliveries' && canOpen('deliveries')) {
+      return { module: 'deliveries', section: 'assign_truck', itemId: n.referenceId };
+    }
+    if (n.module === 'reports' && canOpen('reports')) {
+      return { module: 'reports', section: 'stock_control', itemId: n.referenceId };
+    }
     if (canOpen('stock')) {
-      return { module: 'stock', section: 'accept_returns', itemId: n.referenceId };
+      return { module: 'stock', section: 'store_distribution', itemId: n.referenceId };
     }
   }
 
@@ -537,15 +563,15 @@ export function NotificationBell() {
           style={
             open
               ? {
-                  borderColor: 'var(--vb-accent-strong)',
-                  backgroundColor: 'var(--vb-accent-soft)',
-                  color: 'var(--vb-accent-strong)',
-                }
+                borderColor: 'var(--vb-accent-strong)',
+                backgroundColor: 'var(--vb-accent-soft)',
+                color: 'var(--vb-accent-strong)',
+              }
               : unreadCount > 0
                 ? {
-                    borderColor: 'rgba(139, 30, 50, 0.35)',
-                    color: 'var(--vb-accent-strong)',
-                  }
+                  borderColor: 'rgba(139, 30, 50, 0.35)',
+                  color: 'var(--vb-accent-strong)',
+                }
                 : undefined
           }
         >
@@ -563,9 +589,8 @@ export function NotificationBell() {
           {unreadCount > 0 && (
             <span
               key={`bell-badge-${arrivalNonce}-${unreadCount}`}
-              className={`absolute -top-1 -right-1 min-w-[19px] h-[19px] px-1 rounded-full text-[10px] font-extrabold flex items-center justify-center text-white shadow-sm ring-2 ring-[var(--vb-panel)] ${
-                arrivalNonce > 0 && !prefersReducedMotion ? 'vb-badge-popping' : ''
-              }`}
+              className={`absolute -top-1 -right-1 min-w-[19px] h-[19px] px-1 rounded-full text-[10px] font-extrabold flex items-center justify-center text-white shadow-sm ring-2 ring-[var(--vb-panel)] ${arrivalNonce > 0 && !prefersReducedMotion ? 'vb-badge-popping' : ''
+                }`}
               style={{ backgroundColor: 'var(--vb-accent-strong)' }}
             >
               {unreadCount > 99 ? '99+' : unreadCount}

@@ -1,6 +1,7 @@
 import { AnimatePresence, motion } from 'framer-motion';
 import { Printer, QrCode, ShieldCheck, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { victoriaApi, type PettyCashRegisterResponse } from '../../api/victoriaApi';
 import { useVictoriaStore } from '../../store/storeContext';
 import {
   isLpoPrintable,
@@ -33,6 +34,9 @@ export function BrandedDocumentModal() {
     payments,
     stockBatches,
     stockRequisitions,
+    storeMovements,
+    cashTransactions,
+    cashAccounts,
     clientDebts,
     processingRuns,
     expenses,
@@ -52,6 +56,7 @@ export function BrandedDocumentModal() {
   const [showEtimsPayload, setShowEtimsPayload] = useState(false);
   const [statementData, setStatementData] = useState<CustomerStatementReport | null>(null);
   const [cashFlowData, setCashFlowData] = useState<CashFlowStatementReport | null>(null);
+  const [pettySheetData, setPettySheetData] = useState<PettyCashRegisterResponse | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -77,6 +82,15 @@ export function BrandedDocumentModal() {
         })
         .catch(() => {
           if (active) setCashFlowData(null);
+        });
+    } else if (activeDocument.kind === 'petty_cash_sheet') {
+      void victoriaApi
+        .fetchPettyCashRegister(activeDocument.mode, activeDocument.periodKey)
+        .then((res) => {
+          if (active) setPettySheetData(res);
+        })
+        .catch(() => {
+          if (active) setPettySheetData(null);
         });
     }
     return () => {
@@ -208,8 +222,17 @@ export function BrandedDocumentModal() {
                   {activeDocument.kind === 'purchase_order' && 'Purchase Order'}
                   {activeDocument.kind === 'delivery_note' && 'Delivery Note'}
                   {activeDocument.kind === 'daily_summary' && 'Daily Executive Summary'}
+                  {activeDocument.kind === 'haccp_cold_chain' && 'HACCP Cold-Chain Log'}
                   {activeDocument.kind === 'stock_sheet' && 'Store Stock Sheet'}
                   {activeDocument.kind === 'requisition' && 'Store Stock Requisition'}
+                  {activeDocument.kind === 'client_statement' && 'Customer Account Statement'}
+                  {activeDocument.kind === 'cash_flow_statement' && 'Cash Flow Statement'}
+                  {activeDocument.kind === 'payment_reminder' && 'Payment Reminder Notice'}
+                  {activeDocument.kind === 'petty_cash_voucher' && 'Petty Cash Voucher'}
+                  {activeDocument.kind === 'petty_cash_sheet' &&
+                    `${activeDocument.mode === 'daily' ? 'Daily' : 'Monthly'} Petty Cash Sheet`}
+                  {activeDocument.kind === 'store_dispatch_note' && 'Store Stock Dispatch Note'}
+                  {activeDocument.kind === 'production_return_note' && 'Production Return & Inspection Note'}
                 </span>
                 <p className="text-[11px] text-[#5c4d4f] mt-1.5">
                   Printed: {printedAtLabel} EAT
@@ -1252,6 +1275,233 @@ export function BrandedDocumentModal() {
                     <p>1. M-Pesa Paybill: <strong>522533</strong> · Account: <strong>{cust.code}</strong></p>
                     <p>2. Bank EFT / RTGS: KCB Corporate — {VICTORIA_BRAND.legalName}</p>
                     <p>3. Share payment confirmation to: {VICTORIA_BRAND.phones} / {VICTORIA_BRAND.email}</p>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* 12. PETTY CASH VOUCHER (C1) */}
+            {activeDocument.kind === 'petty_cash_voucher' && (() => {
+              const v = cashTransactions.find((c) => c.id === activeDocument.voucherId);
+              if (!v) return <p className="text-xs">Petty cash voucher record not found. Refresh and try again.</p>;
+              const acc = cashAccounts.find((a) => a.id === v.cashAccountId);
+              const br = v.branchId ? getBranch(v.branchId) : undefined;
+              return (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-4 rounded-xl border border-[#e6d6d7] bg-white">
+                    <div>
+                      <p className="text-[10px] uppercase tracking-wider text-[#b30d15] font-bold">
+                        {v.direction === 'OUT' ? 'Paid To (Payee)' : 'Received From (Payer)'}
+                      </p>
+                      <p className="text-base font-bold mt-0.5">{v.counterparty || v.submittedByName}</p>
+                      <p className="text-[#5c4d4f] text-xs">Branch: {br?.name ?? 'Nakuru HQ'}</p>
+                      <p className="text-[#5c4d4f] text-xs">Account: {acc?.name ?? 'Petty Cash Float'}</p>
+                    </div>
+                    <div className="sm:text-right">
+                      <p className="text-[10px] uppercase tracking-wider text-[#b30d15] font-bold">
+                        Voucher Reference
+                      </p>
+                      <p className="text-base font-bold font-mono mt-0.5">{v.txCode}</p>
+                      <p className="text-xs text-[#5c4d4f]">Date: {formatNairobiTime(v.createdAt)}</p>
+                      <p className="text-xs font-bold mt-1">
+                        {v.direction === 'IN' ? 'PETTY CASH IN' : 'PETTY CASH OUT'} · {v.status.toUpperCase()}
+                      </p>
+                    </div>
+                  </div>
+
+                  <table className="w-full border-collapse border border-[#e6d6d7] bg-white">
+                    <thead>
+                      <tr className="bg-[#f9efef] text-[10px] uppercase tracking-wider">
+                        <th className="py-2.5 px-3 text-left border-b border-[#e6d6d7]">Particulars / Reason</th>
+                        <th className="py-2.5 px-3 text-left border-b border-[#e6d6d7]">Reference</th>
+                        <th className="py-2.5 px-3 text-right border-b border-[#e6d6d7]">Amount (KSh)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr>
+                        <td className="py-3 px-3 font-semibold">{v.description}</td>
+                        <td className="py-3 px-3 font-mono text-xs">{v.referenceCode || '—'}</td>
+                        <td className="py-3 px-3 text-right text-base font-extrabold text-[#b30d15] tabular-nums">
+                          {formatKes(v.amountKes)}
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+
+                  <div className="grid grid-cols-3 gap-4 pt-6 text-[11px]">
+                    <div className="border-t border-[#8b7b7d] pt-2">
+                      <p className="font-bold">Prepared By</p>
+                      <p className="text-[#5c4d4f]">{v.submittedByName}</p>
+                    </div>
+                    <div className="border-t border-[#8b7b7d] pt-2">
+                      <p className="font-bold">Approved By (Finance)</p>
+                      <p className="text-[#5c4d4f]">{v.reviewedByName ?? '________________________'}</p>
+                    </div>
+                    <div className="border-t border-[#8b7b7d] pt-2">
+                      <p className="font-bold">Recipient Signature</p>
+                      <p className="text-[#5c4d4f]">{v.counterparty || '________________________'}</p>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* 13. DAILY / MONTHLY PETTY CASH SHEET (C1) */}
+            {activeDocument.kind === 'petty_cash_sheet' && (
+              <div className="space-y-4">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div className="p-3 rounded-xl border border-[#e6d6d7] bg-white">
+                    <p className="text-[10px] uppercase text-[#5c4d4f] font-bold">Period</p>
+                    <p className="text-sm font-extrabold mt-0.5">{activeDocument.periodKey}</p>
+                  </div>
+                  <div className="p-3 rounded-xl border border-[#e6d6d7] bg-white">
+                    <p className="text-[10px] uppercase text-[#5c4d4f] font-bold">Opening Float</p>
+                    <p className="text-sm font-extrabold mt-0.5">{formatKes(pettySheetData?.openingBalanceKes ?? 0)}</p>
+                  </div>
+                  <div className="p-3 rounded-xl border border-[#e6d6d7] bg-white">
+                    <p className="text-[10px] uppercase text-emerald-700 font-bold">Total In / Out</p>
+                    <p className="text-xs font-extrabold text-emerald-700">+{formatKes(pettySheetData?.totalInKes ?? 0)}</p>
+                    <p className="text-xs font-extrabold text-[#b30d15]">-{formatKes(pettySheetData?.totalOutKes ?? 0)}</p>
+                  </div>
+                  <div className="p-3 rounded-xl border border-[#e6d6d7] bg-[#fff5f5]">
+                    <p className="text-[10px] uppercase text-[#b30d15] font-bold">Closing Float</p>
+                    <p className="text-sm font-extrabold text-[#b30d15] mt-0.5">
+                      {formatKes(pettySheetData?.closingBalanceKes ?? 0)}
+                    </p>
+                  </div>
+                </div>
+
+                <table className="w-full border-collapse border border-[#e6d6d7] bg-white text-xs">
+                  <thead>
+                    <tr className="bg-[#f9efef] text-[10px] uppercase tracking-wider">
+                      <th className="py-2 px-2.5 text-left border-b border-[#e6d6d7]">Date</th>
+                      <th className="py-2 px-2.5 text-left border-b border-[#e6d6d7]">Voucher #</th>
+                      <th className="py-2 px-2.5 text-left border-b border-[#e6d6d7]">Who</th>
+                      <th className="py-2 px-2.5 text-left border-b border-[#e6d6d7]">Reason</th>
+                      <th className="py-2 px-2.5 text-right border-b border-[#e6d6d7]">In</th>
+                      <th className="py-2 px-2.5 text-right border-b border-[#e6d6d7]">Out</th>
+                      <th className="py-2 px-2.5 text-right border-b border-[#e6d6d7]">Balance</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {[...(pettySheetData?.vouchers ?? [])].reverse().map((row) => (
+                      <tr key={row.id} className="border-b border-[#f0e4e5]">
+                        <td className="py-2 px-2.5">{row.transactionDate}</td>
+                        <td className="py-2 px-2.5 font-mono font-bold">{row.txCode}</td>
+                        <td className="py-2 px-2.5">{row.counterparty}</td>
+                        <td className="py-2 px-2.5">{row.description}</td>
+                        <td className="py-2 px-2.5 text-right text-emerald-700 font-bold">
+                          {row.direction === 'IN' ? formatKes(row.amountKes) : '—'}
+                        </td>
+                        <td className="py-2 px-2.5 text-right text-[#b30d15] font-bold">
+                          {row.direction === 'OUT' ? formatKes(row.amountKes) : '—'}
+                        </td>
+                        <td className="py-2 px-2.5 text-right font-bold">{formatKes(row.runningBalanceKes)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+
+                <div className="grid grid-cols-2 gap-6 pt-6 text-[11px]">
+                  <div className="border-t border-[#8b7b7d] pt-2">
+                    <p className="font-bold">Finance &amp; Accounts Sign-Off</p>
+                    <p className="text-[#5c4d4f]">Signature &amp; Date</p>
+                  </div>
+                  <div className="border-t border-[#8b7b7d] pt-2">
+                    <p className="font-bold">Director / Manager Review</p>
+                    <p className="text-[#5c4d4f]">Signature &amp; Date</p>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* 14. STORE DISPATCH NOTE & PRODUCTION RETURN NOTE (OPT-3) */}
+            {(activeDocument.kind === 'store_dispatch_note' ||
+              activeDocument.kind === 'production_return_note') && (() => {
+              const mov = storeMovements.find((m) => m.id === activeDocument.movementId);
+              if (!mov) return <p className="text-xs">Stock movement record not found.</p>;
+              const prod = getProduct(mov.productId);
+              const fromRoom = mov.fromColdRoomId ? getColdRoom(mov.fromColdRoomId) : undefined;
+              const toRoom = mov.toColdRoomId ? getColdRoom(mov.toColdRoomId) : undefined;
+              const targetBr = mov.targetBranchId ? getBranch(mov.targetBranchId) : undefined;
+              const targetOrd = mov.targetOrderId ? getOrder(mov.targetOrderId) : undefined;
+              const isReturn = activeDocument.kind === 'production_return_note';
+              return (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-4 rounded-xl border border-[#e6d6d7] bg-white">
+                    <div>
+                      <p className="text-[10px] uppercase tracking-wider text-[#b30d15] font-bold">
+                        {isReturn ? 'Returned From' : 'Dispatched From'}
+                      </p>
+                      <p className="text-sm font-bold mt-0.5">
+                        {isReturn ? 'Production Floor' : fromRoom?.name ?? 'Nakuru Central Store'}
+                      </p>
+                      <p className="text-xs text-[#5c4d4f]">Sent By: {mov.createdByName}</p>
+                      <p className="text-xs text-[#5c4d4f]">Sent On: {formatNairobiTime(mov.createdAt)}</p>
+                    </div>
+                    <div className="sm:text-right">
+                      <p className="text-[10px] uppercase tracking-wider text-[#b30d15] font-bold">
+                        {isReturn ? 'Return Ref & Destination' : 'Dispatch Ref & Destination'}
+                      </p>
+                      <p className="text-sm font-bold font-mono mt-0.5">{mov.movementCode}</p>
+                      <p className="text-xs font-semibold">
+                        {targetOrd
+                          ? `Customer Order ${targetOrd.orderNumber}`
+                          : targetBr
+                            ? targetBr.name
+                            : toRoom?.name ?? 'Store Inspection Desk'}
+                      </p>
+                      <p className="text-xs text-[#5c4d4f]">
+                        Status: <strong>{mov.status.toUpperCase()}</strong>
+                      </p>
+                    </div>
+                  </div>
+
+                  <table className="w-full border-collapse border border-[#e6d6d7] bg-white text-xs">
+                    <thead>
+                      <tr className="bg-[#f9efef] text-[10px] uppercase tracking-wider">
+                        <th className="py-2 px-3 text-left border-b border-[#e6d6d7]">Item</th>
+                        <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Weight</th>
+                        <th className="py-2 px-3 text-left border-b border-[#e6d6d7]">
+                          {isReturn ? 'Return Reason & Inspection' : 'Notes'}
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr>
+                        <td className="py-3 px-3 font-bold">{prod?.name ?? mov.productId}</td>
+                        <td className="py-3 px-3 text-right font-extrabold">{formatKg(mov.quantityKg)}</td>
+                        <td className="py-3 px-3">
+                          {mov.returnReason && (
+                            <p className="font-bold text-[#b30d15]">
+                              Reason: {mov.returnReason.replace(/_/g, ' ')}
+                            </p>
+                          )}
+                          {mov.inspectionOutcome && (
+                            <p className="text-xs font-semibold">
+                              Store Inspection: Usable {formatKg(mov.usableKg ?? 0)} · Loss/Write-Off{' '}
+                              {formatKg(mov.lossKg ?? 0)}
+                            </p>
+                          )}
+                          <p className="text-[#5c4d4f]">{mov.inspectionNotes || mov.notes || '—'}</p>
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+
+                  <div className="grid grid-cols-2 gap-6 pt-6 text-[11px]">
+                    <div className="border-t border-[#8b7b7d] pt-2">
+                      <p className="font-bold">Dispatched / Sent By</p>
+                      <p className="text-[#5c4d4f]">{mov.createdByName}</p>
+                    </div>
+                    <div className="border-t border-[#8b7b7d] pt-2">
+                      <p className="font-bold">Confirmed Received By</p>
+                      <p className="text-[#5c4d4f]">
+                        {mov.receivedByName
+                          ? `${mov.receivedByName} (${mov.receivedAt ? formatNairobiTime(mov.receivedAt) : ''})`
+                          : 'Waiting for receiver confirmation'}
+                      </p>
+                    </div>
                   </div>
                 </div>
               );

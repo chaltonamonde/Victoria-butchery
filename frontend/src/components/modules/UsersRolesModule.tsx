@@ -156,7 +156,7 @@ export function UsersRolesModule() {
                   </td>
                   <td className="py-3 px-4">{getBranch(u.branchId)?.name}</td>
                   <td className="py-3 px-4" style={{ color: 'var(--vb-text-muted)' }}>
-                    {formatNairobiTime(u.lastActiveAt)}
+                    {u.lastActiveAt ? formatNairobiTime(u.lastActiveAt) : 'Never signed in'}
                   </td>
                   <td className="py-3 px-4">
                     <StatusPill

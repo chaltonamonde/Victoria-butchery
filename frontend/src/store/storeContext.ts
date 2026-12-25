@@ -34,7 +34,10 @@ import type {
   ProcessingRun,
   Product,
   ProductCategory,
+  ProductionReturnReason,
+  ProductionStockRequest,
   PurchaseOrder,
+  ReturnInspectionOutcome,
   RoleDefinition,
   RoleId,
   RoleNotification,
@@ -292,7 +295,47 @@ export interface SubmitShiftHandoverInput {
 export interface IssueToProductionInput {
   batchId: string;
   quantityKg: number;
+  productionRequestId?: string;
   notes?: string;
+}
+
+export interface DispatchStoreToButcheryInput {
+  batchId: string;
+  targetBranchId: string;
+  toColdRoomId?: string;
+  quantityKg: number;
+  notes?: string;
+}
+
+export interface DispatchStoreToOrderInput {
+  batchId: string;
+  targetOrderId: string;
+  quantityKg: number;
+  notes?: string;
+}
+
+export interface CreateProductionRequestInput {
+  productId: string;
+  requestedKg: number;
+  purpose: string;
+  neededBy: string;
+  notes?: string;
+}
+
+export interface ResubmitProductionRequestInput {
+  requestId: string;
+  requestedKg?: number;
+  purpose?: string;
+  neededBy?: string;
+  notes?: string;
+}
+
+export interface DecideProductionRequestInput {
+  requestId: string;
+  decision: 'APPROVE' | 'PARTIAL_APPROVE' | 'SEND_BACK' | 'REJECT';
+  approvedKg?: number;
+  reason?: string;
+  comment?: string;
 }
 
 export interface SendFromProductionInput {
@@ -302,7 +345,19 @@ export interface SendFromProductionInput {
   toColdRoomId?: string;
   targetBranchId?: string;
   targetOrderId?: string;
+  returnReason?: ProductionReturnReason;
   notes?: string;
+}
+
+export interface ReceiveStoreMovementOptions {
+  toColdRoomId?: string;
+  notes?: string;
+  receiverName?: string;
+  receiverPhone?: string;
+  inspectionOutcome?: ReturnInspectionOutcome;
+  usableKg?: number;
+  lossKg?: number;
+  inspectionNotes?: string;
 }
 
 export interface PaySupplierInvoiceInput {
@@ -322,6 +377,7 @@ export interface CreateCashTxInput {
   counterparty?: string;
   referenceCode?: string;
   description: string;
+  transactionDate?: string;
   submitNow: boolean;
   postImmediately?: boolean;
 }
@@ -423,6 +479,7 @@ export interface VictoriaStoreContextValue {
   orderGuideItems: CustomerOrderGuideItem[];
   coldRoomReadings: ColdRoomReading[];
   stockRequisitions: StockRequisition[];
+  productionRequests: ProductionStockRequest[];
   storeMovements: StoreMovement[];
   notifications: RoleNotification[];
   latestIncomingNotification: IncomingNotificationEvent | null;
@@ -511,11 +568,17 @@ export interface VictoriaStoreContextValue {
   ) => Promise<ActionResult>;
   submitShiftHandover: (input: SubmitShiftHandoverInput) => Promise<ActionResult>;
   issueToProduction: (input: IssueToProductionInput) => Promise<ActionResult>;
+  dispatchStoreToButchery: (input: DispatchStoreToButcheryInput) => Promise<ActionResult>;
+  dispatchStoreToOrder: (input: DispatchStoreToOrderInput) => Promise<ActionResult>;
+  createProductionRequest: (input: CreateProductionRequestInput) => Promise<ActionResult>;
+  resubmitProductionRequest: (input: ResubmitProductionRequestInput) => Promise<ActionResult>;
+  decideProductionRequest: (input: DecideProductionRequestInput) => Promise<ActionResult>;
   sendFromProduction: (input: SendFromProductionInput) => Promise<ActionResult>;
   receiveStoreMovement: (
     movementId: string,
     toColdRoomId?: string,
-    notes?: string
+    notes?: string,
+    options?: ReceiveStoreMovementOptions
   ) => Promise<ActionResult>;
   rejectStoreMovement: (movementId: string, rejectionReason: string) => Promise<ActionResult>;
   markNotificationRead: (notificationId: string) => Promise<ActionResult>;

@@ -33,6 +33,7 @@ import type {
   ProcessingRun,
   Product,
   ProductCategory,
+  ProductionStockRequest,
   PurchaseOrder,
   PurchaseOrderStatus,
   RequisitionWorkflowStatus,
@@ -187,6 +188,7 @@ export interface ApiBootstrapState {
   orderGuideItems: CustomerOrderGuideItem[];
   coldRoomReadings: ColdRoomReading[];
   stockRequisitions: StockRequisition[];
+  productionRequests: ProductionStockRequest[];
   storeMovements: StoreMovement[];
   notifications: RoleNotification[];
   cashAccounts: CashAccount[];
@@ -384,7 +386,12 @@ export function mapBootstrapResponse(raw: Record<string, any>): ApiBootstrapStat
     receivedDate: String(b.receivedDate).slice(0, 10),
     expiryDate: String(b.expiryDate).slice(0, 10),
     sourceType: b.sourceType === 'processing' ? 'processing' : 'grn',
-    locationStage: b.locationStage === 'PRODUCTION' ? 'PRODUCTION' : 'STORE',
+    locationStage:
+      b.locationStage === 'PRODUCTION'
+        ? 'PRODUCTION'
+        : b.locationStage === 'BUTCHERY'
+          ? 'BUTCHERY'
+          : 'STORE',
     qualityGrade: b.qualityGrade,
   }));
 
@@ -639,7 +646,7 @@ export function mapBootstrapResponse(raw: Record<string, any>): ApiBootstrapStat
     role: mapServerRole(u.role),
     branchId: u.branchId,
     active: Boolean(u.active),
-    lastActiveAt: u.lastLoginAt ?? new Date().toISOString(),
+    lastActiveAt: u.lastLoginAt ?? null,
   }));
 
   const approvals: ApprovalRequest[] = (raw.approvals ?? []).map((a: any) => ({
@@ -760,6 +767,28 @@ export function mapBootstrapResponse(raw: Record<string, any>): ApiBootstrapStat
         purpose: it.purpose ?? undefined,
       })),
     })),
+    productionRequests: (raw.productionRequests ?? []).map((pr: any) => ({
+      id: pr.id,
+      requestCode: pr.requestCode,
+      status: pr.status,
+      productId: pr.productId,
+      requestedKg: Number(pr.requestedKg),
+      approvedKg: pr.approvedKg != null ? Number(pr.approvedKg) : null,
+      issuedKg: Number(pr.issuedKg ?? 0),
+      purpose: pr.purpose,
+      neededBy: pr.neededBy,
+      notes: pr.notes ?? undefined,
+      reviewComment: pr.reviewComment ?? undefined,
+      rejectionReason: pr.rejectionReason ?? undefined,
+      requestedById: pr.requestedById,
+      requestedByName: pr.requestedByName,
+      reviewedById: pr.reviewedById ?? undefined,
+      reviewedByName: pr.reviewedByName ?? undefined,
+      reviewedAt: pr.reviewedAt ?? undefined,
+      submittedAt: pr.submittedAt ?? undefined,
+      createdAt: pr.createdAt,
+      updatedAt: pr.updatedAt,
+    })),
     storeMovements: (raw.storeMovements ?? []).map((m: any) => ({
       id: m.id,
       movementCode: m.movementCode,
@@ -774,6 +803,17 @@ export function mapBootstrapResponse(raw: Record<string, any>): ApiBootstrapStat
       poId: m.poId ?? undefined,
       grnId: m.grnId ?? undefined,
       processingRunId: m.processingRunId ?? undefined,
+      productionRequestId: m.productionRequestId ?? undefined,
+      deductedOnDispatch: Boolean(m.deductedOnDispatch),
+      returnReason: m.returnReason ?? undefined,
+      inspectionOutcome: m.inspectionOutcome ?? undefined,
+      usableKg: m.usableKg != null ? Number(m.usableKg) : undefined,
+      lossKg: m.lossKg != null ? Number(m.lossKg) : undefined,
+      inspectionNotes: m.inspectionNotes ?? undefined,
+      inspectedByName: m.inspectedByName ?? undefined,
+      inspectedAt: m.inspectedAt ?? undefined,
+      linkedWastageId: m.linkedWastageId ?? undefined,
+      receiverPhone: m.receiverPhone ?? undefined,
       quantityKg: Number(m.quantityKg),
       unitCostPerKg:
         m.unitCostPerKg !== null && m.unitCostPerKg !== undefined
@@ -1256,16 +1296,123 @@ export const victoriaApi = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  dispatchStoreToButchery: (body: {
+    batchId: string;
+    targetBranchId: string;
+    toColdRoomId?: string;
+    quantityKg: number;
+    notes?: string;
+  }) =>
+    apiRequest<{ movement: unknown }>('/store/movements/dispatch-to-butchery', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  dispatchStoreToOrder: (body: {
+    batchId: string;
+    targetOrderId: string;
+    quantityKg: number;
+    notes?: string;
+  }) =>
+    apiRequest<{ movement: unknown }>('/store/movements/dispatch-to-order', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  createProductionRequest: (body: {
+    productId: string;
+    requestedKg: number;
+    purpose: string;
+    neededBy: string;
+    notes?: string;
+  }) =>
+    apiRequest<{ request: unknown }>('/store/production-requests', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  resubmitProductionRequest: (
+    requestId: string,
+    body: { requestedKg?: number; purpose?: string; neededBy?: string; notes?: string }
+  ) =>
+    apiRequest<{ request: unknown }>(`/store/production-requests/${requestId}/resubmit`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  decideProductionRequest: (
+    requestId: string,
+    body: {
+      decision: 'APPROVE' | 'PARTIAL_APPROVE' | 'SEND_BACK' | 'REJECT';
+      approvedKg?: number;
+      reason?: string;
+      comment?: string;
+    }
+  ) =>
+    apiRequest<{ request: unknown }>(`/store/production-requests/${requestId}/decision`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   sendFromProduction: (body: unknown) =>
     apiRequest<{ movement: unknown }>('/store/movements/from-production', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  receiveStoreMovement: (movementId: string, body?: { toColdRoomId?: string; notes?: string }) =>
-    apiRequest<{ movement: unknown; batch?: unknown }>(`/store/movements/${movementId}/receive`, {
+  receiveStoreMovement: (
+    movementId: string,
+    body?: {
+      toColdRoomId?: string;
+      notes?: string;
+      receiverName?: string;
+      receiverPhone?: string;
+      inspectionOutcome?: 'RESTOCK_USABLE' | 'WRITE_OFF_LOSS' | 'PARTIAL_SPLIT';
+      usableKg?: number;
+      lossKg?: number;
+      inspectionNotes?: string;
+    }
+  ) =>
+    apiRequest<{ movement: unknown; batch?: unknown; linkedWastageId?: string | null }>(
+      `/store/movements/${movementId}/receive`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body ?? {}),
+      }
+    ),
+  fetchPettyCashRegister: (mode: 'daily' | 'monthly', period?: string) =>
+    apiRequest<PettyCashRegisterResponse>(
+      `/finance/petty-cash?mode=${mode}${period ? `&period=${encodeURIComponent(period)}` : ''}`
+    ),
+  topUpPettyCash: (body: {
+    fromAccountId: string;
+    amountKes: number;
+    transactionDate?: string;
+    notes?: string;
+  }) =>
+    apiRequest<{ voucher: unknown; nextPettyBal: number }>('/finance/petty-cash/topup', {
       method: 'POST',
-      body: JSON.stringify(body ?? {}),
+      body: JSON.stringify(body),
     }),
+  fetchRevenueAnalysis: () =>
+    apiRequest<RevenueAnalysisResponse>('/reports/revenue-analysis'),
+  fetchEmployeeAccountsReadOnly: () =>
+    apiRequest<{ readOnly: true; accounts: FinanceEmployeeAccount[] }>('/finance/employee-accounts'),
+  fetchFinancialPeriods: () =>
+    apiRequest<{ periods: FinancialPeriodItem[] }>('/finance/periods'),
+  openFinancialPeriod: (body: { periodType: 'MONTHLY' | 'ANNUAL'; periodKey: string; notes?: string }) =>
+    apiRequest<{ period: unknown }>('/finance/periods', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  closeFinancialPeriod: (periodId: string, notes?: string) =>
+    apiRequest<{ period: unknown }>(`/finance/periods/${periodId}/close`, {
+      method: 'POST',
+      body: JSON.stringify({ ...(notes ? { notes } : {}) }),
+    }),
+  reopenFinancialPeriod: (periodId: string, reason: string) =>
+    apiRequest<{ period: unknown }>(`/finance/periods/${periodId}/reopen`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
+  fetchFinanceStockControl: () =>
+    apiRequest<FinanceStockControlResponse>('/finance/stock-control'),
+  fetchFinanceItemsPrices: () =>
+    apiRequest<FinanceItemsPricesResponse>('/finance/items-prices'),
   rejectStoreMovement: (movementId: string, rejectionReason: string) =>
     apiRequest<{ movement: unknown }>(`/store/movements/${movementId}/reject`, {
       method: 'POST',
@@ -1675,11 +1822,16 @@ export interface ButcheryStockBatchItem {
 export interface ButcheryIncomingTransfer {
   id: string;
   movementCode: string;
+  movementType?: string;
+  status?: string;
   productId: string;
   productName: string;
   quantityKg: number;
   notes: string | null;
   createdByName: string;
+  receivedByName?: string | null;
+  receivedAt?: string | null;
+  rejectionReason?: string | null;
   createdAt: string;
 }
 
@@ -2175,6 +2327,277 @@ export interface CarcassCostPreviewResult {
     allocatedTotalCostKes: number;
     profitKes: number;
     marginPct: number;
+  }>;
+}
+
+export interface PettyCashVoucherItem {
+  id: string;
+  txCode: string;
+  direction: 'IN' | 'OUT';
+  category: string;
+  status: string;
+  amountKes: number;
+  counterparty: string;
+  referenceCode: string | null;
+  description: string;
+  transactionDate: string;
+  createdAt: string;
+  submittedByName: string;
+  reviewedByName: string | null;
+  cashAccountId: string;
+  cashAccountName: string;
+  branchName: string;
+  runningBalanceKes: number;
+}
+
+export interface PettyCashRegisterResponse {
+  mode: 'daily' | 'monthly';
+  periodKey: string;
+  pettyCashAccount: { id: string; code: string; name: string; balanceKes: number } | null;
+  openingBalanceKes: number;
+  totalInKes: number;
+  totalOutKes: number;
+  closingBalanceKes: number;
+  vouchers: PettyCashVoucherItem[];
+}
+
+export interface RevenueSeriesPoint {
+  periodKey: string;
+  revenueKes: number;
+  cogsKes: number;
+  lossesKes: number;
+  expensesKes: number;
+  grossProfitKes: number;
+  netProfitKes: number;
+  marginPct: number;
+  ordersCount: number;
+  previousRevenueKes: number | null;
+  deltaRevenueKes: number | null;
+  deltaRevenuePct: number | null;
+}
+
+export interface RevenueAnalysisResponse {
+  generatedAt: string;
+  comparisons: {
+    currentMonth: RevenueSeriesPoint | null;
+    previousMonth: RevenueSeriesPoint | null;
+    monthOverMonthPct: number | null;
+    currentYear: RevenueSeriesPoint | null;
+    previousYear: RevenueSeriesPoint | null;
+    yearOverYearPct: number | null;
+  };
+  dailySeries: RevenueSeriesPoint[];
+  monthlySeries: RevenueSeriesPoint[];
+  yearlySeries: RevenueSeriesPoint[];
+  byProduct: Array<{
+    productId: string;
+    sku: string;
+    name: string;
+    category: string;
+    kgSold: number;
+    revenueKes: number;
+    cogsKes: number;
+    profitKes: number;
+    marginPct: number;
+  }>;
+  byOutlet: Array<{
+    branchId: string;
+    branchCode: string;
+    branchName: string;
+    wholesaleRevKes: number;
+    retailRevKes: number;
+    revenueKes: number;
+    cogsKes: number;
+    profitKes: number;
+    marginPct: number;
+  }>;
+  byCustomerType: Array<{
+    customerType: string;
+    label: string;
+    revenueKes: number;
+    cogsKes: number;
+    profitKes: number;
+    marginPct: number;
+    count: number;
+  }>;
+}
+
+export interface FinanceEmployeeAccount {
+  id: string;
+  name: string;
+  email: string;
+  phone: string;
+  role: string;
+  active: boolean;
+  lastLoginAt: string | null;
+  createdAt: string;
+  branchId: string;
+  branchCode: string;
+  branchName: string;
+  branchCity: string;
+}
+
+export interface FinancialPeriodItem {
+  id: string;
+  periodKey: string;
+  periodType: 'MONTHLY' | 'ANNUAL';
+  label: string;
+  startDate: string;
+  endDate: string;
+  status: 'OPEN' | 'CLOSED';
+  revenueKes: number;
+  cogsKes: number;
+  grossProfitKes: number;
+  expensesKes: number;
+  lossesKes: number;
+  netProfitKes: number;
+  cashInKes: number;
+  cashOutKes: number;
+  pendingBlockers: {
+    pendingCashTransactions: number;
+    pendingDailySales: number;
+    pendingSupplierInvoices: number;
+    openChildMonths: number;
+  };
+  closedByName: string | null;
+  closedAt: string | null;
+  reopenCount: number;
+  lastReopenedByName: string | null;
+  lastReopenedAt: string | null;
+  lastReopenReason: string | null;
+  notes: string | null;
+  events: Array<{
+    id: string;
+    action: string;
+    actorName: string;
+    actorRole: string;
+    reason: string | null;
+    createdAt: string;
+  }>;
+}
+
+export interface FinanceStockControlResponse {
+  readOnly: true;
+  summary: {
+    totalStockKg: number;
+    totalStockValueKes: number;
+    lowStockCount: number;
+    totalLossKg: number;
+    totalLossValueKes: number;
+    byStage: Array<{
+      stage: string;
+      totalKg: number;
+      reservedKg: number;
+      valueKes: number;
+      batchCount: number;
+    }>;
+  };
+  batches: Array<{
+    id: string;
+    batchCode: string;
+    locationStage: string;
+    productId: string;
+    productSku: string;
+    productName: string;
+    category: string;
+    branchName: string;
+    coldRoomName: string;
+    remainingKg: number;
+    reservedKg: number;
+    unitCostPerKg: number;
+    stockValueKes: number;
+    expiryDate: string;
+  }>;
+  lowStockItems: Array<{
+    productId: string;
+    sku: string;
+    name: string;
+    category: string;
+    freeStoreKg: number;
+    reorderLevelKg: number;
+    shortfallKg: number;
+  }>;
+  movements: Array<{
+    id: string;
+    movementCode: string;
+    movementType: string;
+    direction: 'IN' | 'OUT';
+    status: string;
+    productName: string;
+    quantityKg: number;
+    unitCostPerKg: number | null;
+    valueKes: number | null;
+    fromColdRoomName: string | null;
+    toColdRoomName: string | null;
+    targetBranchName: string | null;
+    returnReason: string | null;
+    inspectionOutcome: string | null;
+    usableKg: number | null;
+    lossKg: number | null;
+    createdByName: string;
+    receivedByName: string | null;
+    createdAt: string;
+    receivedAt: string | null;
+    notes: string | null;
+  }>;
+  lossesByReason: Array<{
+    reasonGroup: string;
+    count: number;
+    totalKg: number;
+    totalValueKes: number;
+  }>;
+  losses: Array<{
+    id: string;
+    code: string;
+    source: 'STORE_WASTAGE' | 'PRODUCTION_RETURN' | 'PRODUCTION_TRIM' | 'BUTCHERY_LOSS';
+    reasonGroup: string;
+    detail: string;
+    productName: string;
+    location: string;
+    weightKg: number;
+    valueKes: number;
+    recordedBy: string;
+    recordedAt: string;
+    status: string;
+  }>;
+}
+
+export interface FinanceItemsPricesResponse {
+  items: Array<{
+    id: string;
+    sku: string;
+    name: string;
+    category: string;
+    isRawInput: boolean;
+    unit: string;
+    unitWeightKg: number;
+    taxCategory: string;
+    standardCostPerKg: number;
+    reorderLevelKg: number;
+    tierPrices: {
+      INTERNAL_BRANCH: number | null;
+      KEY_SUPERMARKET: number | null;
+      CORPORATE_HOTEL: number | null;
+      SMALL_BUTCHERY: number | null;
+    };
+    retailPriceKes: number | null;
+    marginPct: number | null;
+    lastChangedBy: string | null;
+    lastChangedAt: string;
+  }>;
+  history: Array<{
+    id: string;
+    productId: string;
+    productSku: string;
+    productName: string;
+    unit: string;
+    priceType: string;
+    oldPriceKes: number | null;
+    newPriceKes: number;
+    reason: string | null;
+    changedByName: string;
+    changedByRole: string;
+    changedAt: string;
   }>;
 }
 

@@ -46,6 +46,7 @@ import {
   formatNairobiTime,
   resolveOptionId,
 } from '../../utils/formatters';
+import { StoreDistributionHub } from '../store/StoreDistributionHub';
 import { MeatCategoryIcon } from '../brand/VictoriaCrest';
 import { StepFlowBar, type GuidedStepItem } from '../guided/StepFlowBar';
 import {
@@ -1019,11 +1020,14 @@ export function StockColdRoomsModule() {
           />
         </div>
       )}
+      {/* Store Distribution (3 Destinations), Production Requests & Return Inspection */}
+      <StoreDistributionHub />
+
       {/* Store Storage Areas Filter Bar */}
       <section className="vb-stock-rooms-grid grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
         {coldRooms.map((cr) => {
           const roomBatches = stockBatches.filter(
-            (b) => b.coldRoomId === cr.id && b.locationStage !== 'PRODUCTION' && b.remainingKg > 0
+            (b) => b.coldRoomId === cr.id && (!b.locationStage || b.locationStage === 'STORE') && b.remainingKg > 0
           );
           const usedKg = roomBatches.reduce((s, b) => s + b.remainingKg, 0);
           const pct = Math.min(100, Math.round((usedKg / cr.capacityKg) * 100));

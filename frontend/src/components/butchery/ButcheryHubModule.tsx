@@ -124,7 +124,7 @@ export function ButcheryHubModule() {
   );
   const [simulateOffline, setSimulateOffline] = useState(false);
   const isOffline = browserOffline || simulateOffline;
-  const [tab, setTab] = useState<HubTab>('pos');
+  const [tab, setTab] = useState<HubTab>(role === 'finance' ? 'analytics' : 'pos');
   const [categoryFilter, setCategoryFilter] = useState<'ALL' | ButcheryLiveProduct['category']>('ALL');
 
   // Add Product modal state
@@ -192,7 +192,9 @@ export function ButcheryHubModule() {
   const incomingFromPlant = useMemo(
     () =>
       storeMovements.filter(
-        (m) => m.movementType === 'PRODUCTION_TO_BUTCHERY' && m.status === 'pending'
+        (m) =>
+          (m.movementType === 'STORE_TO_BUTCHERY' || m.movementType === 'PRODUCTION_TO_BUTCHERY') &&
+          m.status === 'pending'
       ),
     [storeMovements]
   );
@@ -723,18 +725,20 @@ export function ButcheryHubModule() {
       {/* Navigation Tabs */}
       {data && (
         <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            onClick={() => setTab('pos')}
-            className={`inline-flex items-center gap-2 px-4 py-2 rounded-2xl text-xs font-bold border cursor-pointer ${tab === 'pos'
-              ? 'bg-rose-600 text-white border-rose-500'
-              : 'border-transparent hover:bg-[var(--vb-panel-hover)]'
-              }`}
-            style={tab === 'pos' ? undefined : { color: 'var(--vb-text)' }}
-          >
-            <ShoppingCart className="w-4 h-4" />
-            Fast POS Counter
-          </button>
+          {role !== 'finance' && (
+            <button
+              type="button"
+              onClick={() => setTab('pos')}
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-2xl text-xs font-bold border cursor-pointer ${tab === 'pos'
+                ? 'bg-rose-600 text-white border-rose-500'
+                : 'border-transparent hover:bg-[var(--vb-panel-hover)]'
+                }`}
+              style={tab === 'pos' ? undefined : { color: 'var(--vb-text)' }}
+            >
+              <ShoppingCart className="w-4 h-4" />
+              Fast POS Counter
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setTab('stock')}
