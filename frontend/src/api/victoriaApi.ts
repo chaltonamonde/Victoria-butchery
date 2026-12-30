@@ -10,8 +10,10 @@ import type {
   ClientDebt,
   ColdRoom,
   ColdRoomReading,
+  CreditNoteItem,
   Customer,
   CustomerOrderGuideItem,
+  CustomerSpecialPrice,
   CustomerStatementReport,
   CustomerTier,
   DeliveryDispatch,
@@ -23,6 +25,8 @@ import type {
   InvoiceWorkflowStatus,
   LpoWorkflowStatus,
   ModuleId,
+  MoneyRequestItem,
+  MoneyRequestType,
   MpesaC2bTransactionItem,
   MpesaStkRequestItem,
   Order,
@@ -41,6 +45,7 @@ import type {
   RequisitionWorkflowStatus,
   RoleId,
   RoleNotification,
+  SalesInvoice,
   SellingUnit,
   ShiftHandover,
   StaffUser,
@@ -112,6 +117,7 @@ export interface LiveAuthUser {
   email: string;
   phone: string;
   role: string;
+  customerId?: string | null;
   branch: { id: string; code: string; name: string; city: string };
   usingDefaultPassword?: boolean;
   hasPin?: boolean;
@@ -222,6 +228,11 @@ export interface ApiBootstrapState {
   cashTransactions: CashTransaction[];
   clientDebts: ClientDebt[];
   butcheryDailySales: ButcheryDailySale[];
+  customerSpecialPrices: CustomerSpecialPrice[];
+  invoices: SalesInvoice[];
+  creditNotes: CreditNoteItem[];
+  moneyRequests: MoneyRequestItem[];
+  pendingDirectorApprovalCount: number;
   todayHandover: ShiftHandover | null;
   teamHandoversToday: ShiftHandover[];
 }
@@ -317,7 +328,8 @@ export function mapOptionalServerRole(role: string | null | undefined): RoleId |
     lower === 'cashier' ||
     lower === 'store' ||
     lower === 'production' ||
-    lower === 'butchery_salesperson'
+    lower === 'butchery_salesperson' ||
+    lower === 'client'
   ) {
     return lower;
   }
@@ -431,7 +443,9 @@ export function mapBootstrapResponse(raw: Record<string, any>): ApiBootstrapStat
     route: c.route,
     branchId: c.branchId,
     phone: c.phone,
+    email: c.email ?? null,
     kraPin: c.kraPin || 'PENDING-PIN',
+    paymentTermsDays: Number(c.paymentTermsDays ?? 30),
     creditLimit: Number(c.creditLimitKes),
     currentBalance: Number(c.currentBalanceKes),
     overdueDays: Number(c.overdueDays),
@@ -451,6 +465,7 @@ export function mapBootstrapResponse(raw: Record<string, any>): ApiBootstrapStat
     items: (o.items ?? []).map((i: any) => ({
       id: i.id,
       productId: i.productId,
+      unit: i.unit ? (String(i.unit).toLowerCase() as SellingUnit) : undefined,
       quantityUnits: Number(i.quantity),
       weightKg: Number(i.weightKg),
       orderedWeightKg: i.orderedWeightKg !== null && i.orderedWeightKg !== undefined ? Number(i.orderedWeightKg) : undefined,
@@ -459,6 +474,23 @@ export function mapBootstrapResponse(raw: Record<string, any>): ApiBootstrapStat
       lineTotalKes: Number(i.lineTotalKes),
       taxCategory: i.taxCategory === 'VAT_16' ? 'VAT_16' : 'EXEMPT',
       vatKes: Number(i.vatKes),
+      isAddition: Boolean(i.isAddition),
+      addedAt: i.addedAt ?? undefined,
+      addedById: i.addedById ?? null,
+      addedByName: i.addedByName ?? null,
+      addedByRole: mapOptionalServerRole(i.addedByRole),
+      invoiceLine: i.invoiceLine ?? null,
+    })),
+    invoices: (o.invoices ?? []).map((inv: any) => ({
+      id: inv.id,
+      invoiceNumber: inv.invoiceNumber,
+      isSupplementary: Boolean(inv.isSupplementary),
+      status: inv.status,
+      issueDate: inv.issueDate,
+      dueDate: inv.dueDate,
+      totalKes: Number(inv.totalKes),
+      paidKes: Number(inv.paidKes ?? 0),
+      creditedKes: Number(inv.creditedKes ?? 0),
     })),
     subtotalKes: Number(o.subtotalKes),
     vatKes: Number(o.vatKes),
@@ -672,6 +704,7 @@ export function mapBootstrapResponse(raw: Record<string, any>): ApiBootstrapStat
     phone: u.phone,
     role: mapServerRole(u.role),
     branchId: u.branchId,
+    customerId: u.customerId ?? null,
     active: Boolean(u.active),
     totpEnabled: Boolean(u.totpEnabled),
     lastActiveAt: u.lastLoginAt ?? null,
@@ -867,6 +900,9 @@ export function mapBootstrapResponse(raw: Record<string, any>): ApiBootstrapStat
     cashSummary: raw.cashSummary
       ? {
         hasCashAccountsConfigured: Boolean(raw.cashSummary.hasCashAccountsConfigured),
+        hasLpoBudgetAccount: Boolean(raw.cashSummary.hasLpoBudgetAccount),
+        lpoBudgetAccountId: raw.cashSummary.lpoBudgetAccountId ?? null,
+        lpoBudgetBalanceKes: Number(raw.cashSummary.lpoBudgetBalanceKes ?? 0),
         accounts: (raw.cashSummary.accounts ?? []).map((a: any) => ({
           id: a.id,
           code: a.code,
@@ -978,6 +1014,133 @@ export function mapBootstrapResponse(raw: Record<string, any>): ApiBootstrapStat
       reviewedAt: s.reviewedAt ?? undefined,
       createdAt: s.createdAt,
     })),
+    customerSpecialPrices: (raw.customerSpecialPrices ?? []).map((sp: any) => ({
+      id: sp.id,
+      customerId: sp.customerId,
+      productId: sp.productId,
+      unitPriceKes: Number(sp.unitPriceKes),
+      active: Boolean(sp.active),
+      updatedByName: sp.updatedByName ?? null,
+      updatedAt: sp.updatedAt,
+    })),
+    invoices: (raw.invoices ?? []).map((inv: any) => ({
+      id: inv.id,
+      invoiceNumber: inv.invoiceNumber,
+      orderId: inv.orderId,
+      customerId: inv.customerId,
+      branchId: inv.branchId,
+      isSupplementary: Boolean(inv.isSupplementary),
+      parentInvoiceId: inv.parentInvoiceId ?? null,
+      status: inv.status,
+      issueDate: inv.issueDate,
+      dueDate: inv.dueDate,
+      paymentTermsDays: Number(inv.paymentTermsDays ?? 30),
+      subtotalKes: Number(inv.subtotalKes),
+      vatKes: Number(inv.vatKes),
+      totalKes: Number(inv.totalKes),
+      paidKes: Number(inv.paidKes ?? 0),
+      creditedKes: Number(inv.creditedKes ?? 0),
+      remainingBalanceKes: Math.max(
+        0,
+        Number((Number(inv.totalKes) - Number(inv.paidKes ?? 0) - Number(inv.creditedKes ?? 0)).toFixed(2))
+      ),
+      issuedByName: inv.issuedByName,
+      cancelledAt: inv.cancelledAt ?? null,
+      cancelledByName: inv.cancelledByName ?? null,
+      cancellationReason: inv.cancellationReason ?? null,
+      etimsStatus: inv.etimsStatus ?? 'PENDING',
+      etimsReceiptNo: inv.etimsReceiptNo ?? null,
+      etimsQrUrl: inv.etimsQrUrl ?? null,
+      etimsSubmittedAt: inv.etimsSubmittedAt ?? null,
+      notes: inv.notes ?? null,
+      createdAt: inv.createdAt,
+      lines: (inv.lines ?? []).map((l: any) => ({
+        id: l.id,
+        invoiceId: l.invoiceId,
+        orderItemId: l.orderItemId ?? null,
+        productId: l.productId,
+        productName: l.productName,
+        sku: l.sku,
+        unit: String(l.unit).toLowerCase() as SellingUnit,
+        quantity: Number(l.quantity),
+        weightKg: Number(l.weightKg),
+        unitPriceKes: Number(l.unitPriceKes),
+        taxCategory: l.taxCategory === 'VAT_16' ? 'VAT_16' : 'EXEMPT',
+        vatKes: Number(l.vatKes),
+        lineTotalKes: Number(l.lineTotalKes),
+      })),
+      creditNotes: (inv.creditNotes ?? []).map((cn: any) => ({
+        id: cn.id,
+        creditNoteNumber: cn.creditNoteNumber,
+        invoiceId: cn.invoiceId,
+        customerId: cn.customerId,
+        branchId: cn.branchId,
+        amountKes: Number(cn.amountKes),
+        vatKes: Number(cn.vatKes ?? 0),
+        totalKes: Number(cn.totalKes),
+        reason: cn.reason,
+        issuedByName: cn.issuedByName,
+        issuedAt: cn.issuedAt,
+      })),
+      allocations: (inv.allocations ?? []).map((al: any) => ({
+        id: al.id,
+        paymentId: al.paymentId,
+        invoiceId: al.invoiceId,
+        amountKes: Number(al.amountKes),
+        allocatedByName: al.allocatedByName,
+        allocatedAt: al.allocatedAt,
+      })),
+    })),
+    creditNotes: (raw.creditNotes ?? []).map((cn: any) => ({
+      id: cn.id,
+      creditNoteNumber: cn.creditNoteNumber,
+      invoiceId: cn.invoiceId,
+      customerId: cn.customerId,
+      branchId: cn.branchId,
+      amountKes: Number(cn.amountKes),
+      vatKes: Number(cn.vatKes ?? 0),
+      totalKes: Number(cn.totalKes),
+      reason: cn.reason,
+      issuedByName: cn.issuedByName,
+      issuedAt: cn.issuedAt,
+    })),
+    moneyRequests: (raw.moneyRequests ?? []).map((mr: any) => ({
+      id: mr.id,
+      requestNumber: mr.requestNumber,
+      requestType: mr.requestType as MoneyRequestType,
+      status: mr.status,
+      amountKes: Number(mr.amountKes),
+      reason: mr.reason,
+      payeeName: mr.payeeName ?? null,
+      paymentMethod: mr.paymentMethod ?? null,
+      paymentReference: mr.paymentReference ?? null,
+      supplierInvoiceId: mr.supplierInvoiceId ?? null,
+      purchaseOrderId: mr.purchaseOrderId ?? null,
+      clientDebtId: mr.clientDebtId ?? null,
+      expenseCategory: mr.expenseCategory ?? null,
+      reversalOfRequestId: mr.reversalOfRequestId ?? null,
+      reversalOfLedgerId: mr.reversalOfLedgerId ?? null,
+      reversalOfCashTxId: mr.reversalOfCashTxId ?? null,
+      resultingCashTxId: mr.resultingCashTxId ?? null,
+      resultingLedgerId: mr.resultingLedgerId ?? null,
+      branchId: mr.branchId ?? null,
+      sourceAccountId: mr.sourceAccountId ?? null,
+      targetAccountId: mr.targetAccountId ?? null,
+      sourceAccount: mr.sourceAccount ?? null,
+      targetAccount: mr.targetAccount ?? null,
+      requestedById: mr.requestedById,
+      requestedByName: mr.requestedByName,
+      requestedAt: mr.requestedAt,
+      directorDecisionById: mr.directorDecisionById ?? null,
+      directorDecisionByName: mr.directorDecisionByName ?? null,
+      directorDecisionAt: mr.directorDecisionAt ?? null,
+      rejectionReason: mr.rejectionReason ?? null,
+      executedById: mr.executedById ?? null,
+      executedByName: mr.executedByName ?? null,
+      executedAt: mr.executedAt ?? null,
+      createdAt: mr.createdAt,
+    })),
+    pendingDirectorApprovalCount: Number(raw.pendingDirectorApprovalCount ?? 0),
     todayHandover: raw.todayHandover
       ? {
           id: raw.todayHandover.id,
@@ -1187,6 +1350,151 @@ export const victoriaApi = {
       method: 'PATCH',
       body: JSON.stringify(body),
     }),
+  updateProductItem: (productId: string, body: unknown) =>
+    apiRequest<{ product: unknown }>(`/catalog/products/${productId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  fetchCustomerSpecialPrices: (customerId?: string) =>
+    apiRequest<{ customerSpecialPrices: CustomerSpecialPrice[] }>(
+      `/catalog/customer-prices${customerId ? `?customerId=${encodeURIComponent(customerId)}` : ''}`
+    ),
+  upsertCustomerSpecialPrice: (body: {
+    customerId: string;
+    productId: string;
+    unitPriceKes: number | null;
+    reason?: string;
+  }) =>
+    apiRequest<{ customerSpecialPrice: CustomerSpecialPrice | null }>('/catalog/customer-prices', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  updateCustomerProfile: (customerId: string, body: unknown) =>
+    apiRequest<{ customer: unknown }>(`/customers/${customerId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  addOrderItems: (
+    orderId: string,
+    body: { lines: Array<{ productId: string; quantityUnits: number }>; notes?: string }
+  ) =>
+    apiRequest<{
+      order: unknown;
+      addedItems: unknown[];
+      alreadyInvoiced: boolean;
+      needsSupplementaryInvoice: boolean;
+    }>(`/orders/${orderId}/items`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  fetchInvoices: (params?: { customerId?: string; orderId?: string }) => {
+    const q = new URLSearchParams();
+    if (params?.customerId) q.set('customerId', params.customerId);
+    if (params?.orderId) q.set('orderId', params.orderId);
+    const qs = q.toString();
+    return apiRequest<{ invoices: SalesInvoice[]; etimsReadiness: unknown }>(
+      `/invoices${qs ? `?${qs}` : ''}`
+    );
+  },
+  generateInvoiceFromOrder: (
+    orderId: string,
+    body?: { issueDate?: string; paymentTermsDays?: number; notes?: string }
+  ) =>
+    apiRequest<{ invoice: SalesInvoice }>(`/invoices/from-order/${orderId}`, {
+      method: 'POST',
+      body: JSON.stringify(body ?? {}),
+    }),
+  issueCreditNote: (
+    invoiceId: string,
+    body: { amountKes: number; vatKes?: number; reason: string }
+  ) =>
+    apiRequest<{ creditNote: CreditNoteItem; invoice: SalesInvoice }>(
+      `/invoices/${invoiceId}/credit-notes`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }
+    ),
+  cancelInvoice: (invoiceId: string, reason: string) =>
+    apiRequest<{ invoice: SalesInvoice }>(`/invoices/${invoiceId}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
+  submitInvoiceToEtims: (invoiceId: string) =>
+    apiRequest<{ invoice: unknown; etims: unknown; readiness: unknown }>(
+      `/invoices/${invoiceId}/etims-submit`,
+      { method: 'POST', body: JSON.stringify({}) }
+    ),
+  fetchLpoFundsCheck: (poId: string, totalKes: number) =>
+    apiRequest<{ funds: Record<string, unknown> }>(
+      `/purchases/lpo-funds-check?poId=${encodeURIComponent(poId)}&totalKes=${totalKes}`
+    ),
+  fetchMoneyRequests: (status?: string) =>
+    apiRequest<{
+      moneyRequests: MoneyRequestItem[];
+      pendingDirectorApprovalCount: number;
+      approvedReadyToExecuteCount: number;
+      ledgerEntries: Array<{
+        id: string;
+        entryType: string;
+        referenceCode: string;
+        amountKes: number;
+        note?: string | null;
+        createdByName?: string | null;
+        createdAt: string;
+      }>;
+      auditLogs: Array<{
+        id: string;
+        actorName: string;
+        actorRole: string | null;
+        action: string;
+        summary: string;
+        createdAt: string;
+      }>;
+    }>(`/finance/money-requests${status ? `?status=${encodeURIComponent(status)}` : ''}`),
+  createMoneyRequest: (body: {
+    requestType: MoneyRequestType;
+    sourceAccountId?: string;
+    targetAccountId?: string;
+    amountKes: number;
+    reason: string;
+    payeeName?: string;
+    paymentMethod?: 'BANK' | 'MPESA' | 'CASH';
+    paymentReference?: string;
+    supplierInvoiceId?: string;
+    purchaseOrderId?: string;
+    expenseCategory?: string;
+    branchId?: string;
+    reversalOfRequestId?: string;
+    reversalOfCashTxId?: string;
+  }) =>
+    apiRequest<{ moneyRequest: MoneyRequestItem }>('/finance/money-requests', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  decideMoneyRequest: (
+    requestId: string,
+    decision: 'APPROVED' | 'REJECTED',
+    rejectionReason?: string
+  ) =>
+    apiRequest<{ moneyRequest: MoneyRequestItem }>(
+      `/finance/money-requests/${requestId}/decision`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ decision, ...(rejectionReason ? { rejectionReason } : {}) }),
+      }
+    ),
+  executeMoneyRequest: (
+    requestId: string,
+    body?: { paymentReference?: string; note?: string }
+  ) =>
+    apiRequest<{ moneyRequest: MoneyRequestItem }>(
+      `/finance/money-requests/${requestId}/execute`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body ?? {}),
+      }
+    ),
   addSupplier: (body: unknown) =>
     apiRequest('/purchases/suppliers', { method: 'POST', body: JSON.stringify(body) }),
   paySupplierBalance: (supplierId: string, body: unknown) =>
@@ -2667,6 +2975,20 @@ export interface FinanceItemsPricesResponse {
     lastChangedBy: string | null;
     lastChangedAt: string;
   }>;
+  customerSpecialPrices?: Array<{
+    id: string;
+    customerId: string;
+    customerCode: string;
+    customerName: string;
+    customerTier: string;
+    productId: string;
+    productSku: string;
+    productName: string;
+    unit: string;
+    unitPriceKes: number;
+    updatedByName: string | null;
+    updatedAt: string;
+  }>;
   history: Array<{
     id: string;
     productId: string;
@@ -2676,6 +2998,8 @@ export interface FinanceItemsPricesResponse {
     priceType: string;
     oldPriceKes: number | null;
     newPriceKes: number;
+    customerId?: string | null;
+    customerName?: string | null;
     reason: string | null;
     changedByName: string;
     changedByRole: string;

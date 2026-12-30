@@ -19,8 +19,10 @@ import type {
   ColdRoomReading,
   Customer,
   CustomerOrderGuideItem,
+  CustomerSpecialPrice,
   CustomerStatementReport,
   CustomerTier,
+  CreditNoteItem,
   DeliveryDispatch,
   DeliveryStatus,
   ExpenseCategory,
@@ -28,6 +30,8 @@ import type {
   GoodsReceivedNote,
   GuidedFocusTarget,
   ModuleId,
+  MoneyRequestItem,
+  MoneyRequestType,
   MpesaC2bTransactionItem,
   MpesaStkRequestItem,
   Order,
@@ -47,6 +51,7 @@ import type {
   RoleDefinition,
   RoleId,
   RoleNotification,
+  SalesInvoice,
   SellingUnit,
   ShiftHandover,
   StaffUser,
@@ -146,6 +151,7 @@ export interface RecordPaymentInput {
   method: Exclude<PaymentMode, 'credit'>;
   referenceCode: string;
   note?: string;
+  allocations?: Array<{ invoiceId: string; amountKes: number }>;
 }
 
 export interface QuickSaleInput {
@@ -163,8 +169,62 @@ export interface AddCustomerInput {
   route: string;
   branchId: string;
   phone: string;
+  email?: string;
   kraPin: string;
+  paymentTermsDays?: number;
   creditLimit: number;
+}
+
+export interface UpdateCustomerProfileInput {
+  customerId: string;
+  phone?: string;
+  email?: string | null;
+  kraPin?: string | null;
+  city?: string;
+  route?: string;
+  paymentTermsDays?: number;
+  creditLimitKes?: number;
+}
+
+export interface AddOrderItemsInput {
+  orderId: string;
+  lines: Array<{ productId: string; quantityUnits: number }>;
+  notes?: string;
+}
+
+export interface UpdateProductItemInput {
+  productId: string;
+  name?: string;
+  unit?: SellingUnit;
+  unitWeightKg?: number;
+  reorderLevelKg?: number;
+  taxCategory?: 'EXEMPT' | 'VAT_16';
+  etimsItemCode?: string;
+  reason?: string;
+}
+
+export interface SetCustomerSpecialPriceInput {
+  customerId: string;
+  productId: string;
+  unitPriceKes: number | null;
+  reason?: string;
+}
+
+export interface CreateMoneyRequestInput {
+  requestType: MoneyRequestType;
+  sourceAccountId?: string;
+  targetAccountId?: string;
+  amountKes: number;
+  reason: string;
+  payeeName?: string;
+  paymentMethod?: 'BANK' | 'MPESA' | 'CASH';
+  paymentReference?: string;
+  supplierInvoiceId?: string;
+  purchaseOrderId?: string;
+  expenseCategory?: string;
+  branchId?: string;
+  reversalOfRequestId?: string;
+  reversalOfCashTxId?: string;
 }
 
 export interface RecordExpenseInput {
@@ -181,6 +241,7 @@ export interface AddStaffUserInput {
   password?: string;
   role: RoleId;
   branchId: string;
+  customerId?: string | null;
 }
 
 export interface SendStkPushInput {
@@ -508,6 +569,11 @@ export interface VictoriaStoreContextValue {
   cashTransactions: CashTransaction[];
   clientDebts: ClientDebt[];
   butcheryDailySales: ButcheryDailySale[];
+  customerSpecialPrices: CustomerSpecialPrice[];
+  invoices: SalesInvoice[];
+  creditNotes: CreditNoteItem[];
+  moneyRequests: MoneyRequestItem[];
+  pendingDirectorApprovalCount: number;
   todayHandover: ShiftHandover | null;
   teamHandoversToday: ShiftHandover[];
   guidedFocus: GuidedFocusTarget | null;
@@ -528,8 +594,35 @@ export interface VictoriaStoreContextValue {
   getColdRoom: (id: string) => ColdRoom | undefined;
   getSupplier: (id: string) => Supplier | undefined;
   getOrder: (id: string) => Order | undefined;
+  getEffectiveProductPrice: (customerId: string, productId: string) => number | null;
 
   createOrder: (input: CreateOrderInput) => Promise<ActionResult>;
+  addOrderItems: (input: AddOrderItemsInput) => Promise<ActionResult>;
+  generateInvoiceFromOrder: (
+    orderId: string,
+    opts?: { issueDate?: string; paymentTermsDays?: number; notes?: string }
+  ) => Promise<ActionResult & { invoice?: SalesInvoice }>;
+  issueCreditNote: (
+    invoiceId: string,
+    amountKes: number,
+    reason: string,
+    vatKes?: number
+  ) => Promise<ActionResult>;
+  cancelInvoice: (invoiceId: string, reason: string) => Promise<ActionResult>;
+  submitInvoiceToEtims: (invoiceId: string) => Promise<ActionResult>;
+  updateCustomerProfile: (input: UpdateCustomerProfileInput) => Promise<ActionResult>;
+  updateProductItem: (input: UpdateProductItemInput) => Promise<ActionResult>;
+  setCustomerSpecialPrice: (input: SetCustomerSpecialPriceInput) => Promise<ActionResult>;
+  createMoneyRequest: (input: CreateMoneyRequestInput) => Promise<ActionResult & { moneyRequest?: MoneyRequestItem }>;
+  decideMoneyRequest: (
+    requestId: string,
+    decision: 'APPROVED' | 'REJECTED',
+    rejectionReason?: string
+  ) => Promise<ActionResult>;
+  executeMoneyRequest: (
+    requestId: string,
+    opts?: { paymentReference?: string; note?: string }
+  ) => Promise<ActionResult>;
   advanceOrderStatus: (orderId: string, nextStatus: OrderStatus) => Promise<ActionResult>;
   recordWastage: (input: RecordWastageInput) => Promise<ActionResult>;
   recordProcessingRun: (input: RecordProcessingInput) => Promise<ActionResult>;

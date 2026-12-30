@@ -53,6 +53,7 @@ import {
     VictoriaStoreContext,
     type ActionResult,
     type AddCustomerInput,
+    type AddOrderItemsInput,
     type AddProductInput,
     type AddStaffUserInput,
     type AddSupplierInput,
@@ -60,6 +61,7 @@ import {
     type CreateButcheryDailySaleInput,
     type CreateCashTxInput,
     type CreateClientDebtInput,
+    type CreateMoneyRequestInput,
     type CreateOrderInput,
     type CreatePOInput,
     type CreateProductionRequestInput,
@@ -85,11 +87,14 @@ import {
     type SendFromProductionInput,
     type SendStkPushInput,
     type SettleClientDebtInput,
+    type SetCustomerSpecialPriceInput,
     type SimulateMpesaC2bInput,
     type SubmitPOInput,
     type SubmitRequisitionPatchInput,
     type SubmitShiftHandoverInput,
     type UpdateColdRoomInput,
+    type UpdateCustomerProfileInput,
+    type UpdateProductItemInput,
     type UpdateProductPricesInput,
     type UploadSupplierInvoiceInput,
     type VictoriaStoreContextValue,
@@ -137,8 +142,10 @@ import type {
     ClientDebt,
     ColdRoom,
     ColdRoomReading,
+    CreditNoteItem,
     Customer,
     CustomerOrderGuideItem,
+    CustomerSpecialPrice,
     CustomerStatementReport,
     CustomerTier,
     DeliveryDispatch,
@@ -147,6 +154,7 @@ import type {
     GoodsReceivedNote,
     GuidedFocusTarget,
     ModuleId,
+    MoneyRequestItem,
     MpesaC2bTransactionItem,
     MpesaStkRequestItem,
     NotificationCategory,
@@ -166,6 +174,7 @@ import type {
     PurchaseOrderItem,
     RoleId,
     RoleNotification,
+    SalesInvoice,
     ShiftHandover,
     StaffUser,
     StockBatch,
@@ -385,6 +394,11 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
     const [butcheryDailySales, setButcheryDailySales] = useState<ButcheryDailySale[]>(
         IS_DEMO_MODE_ALLOWED ? INITIAL_BUTCHERY_DAILY_SALES : []
     );
+    const [customerSpecialPrices, setCustomerSpecialPrices] = useState<CustomerSpecialPrice[]>([]);
+    const [invoices, setInvoices] = useState<SalesInvoice[]>([]);
+    const [creditNotes, setCreditNotes] = useState<CreditNoteItem[]>([]);
+    const [moneyRequests, setMoneyRequests] = useState<MoneyRequestItem[]>([]);
+    const [pendingDirectorApprovalCount, setPendingDirectorApprovalCount] = useState<number>(0);
     const [todayHandover, setTodayHandover] = useState<ShiftHandover | null>(null);
     const [teamHandoversToday, setTeamHandoversToday] = useState<ShiftHandover[]>([]);
     const [guidedFocus, setGuidedFocus] = useState<GuidedFocusTarget | null>(null);
@@ -568,6 +582,11 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
             setCashTransactions(data.cashTransactions ?? []);
             setClientDebts(data.clientDebts ?? []);
             setButcheryDailySales(data.butcheryDailySales ?? []);
+            setCustomerSpecialPrices(data.customerSpecialPrices ?? []);
+            setInvoices(data.invoices ?? []);
+            setCreditNotes(data.creditNotes ?? []);
+            setMoneyRequests(data.moneyRequests ?? []);
+            setPendingDirectorApprovalCount(data.pendingDirectorApprovalCount ?? 0);
             setTodayHandover(data.todayHandover ?? null);
             setTeamHandoversToday(data.teamHandoversToday ?? []);
         },
@@ -664,6 +683,20 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
     const getColdRoom = useCallback((id: string) => coldRooms.find((c) => c.id === id), [coldRooms]);
     const getSupplier = useCallback((id: string) => suppliers.find((s) => s.id === id), [suppliers]);
     const getOrder = useCallback((id: string) => orders.find((o) => o.id === id), [orders]);
+    const getEffectiveProductPrice = useCallback(
+        (customerId: string, productId: string): number | null => {
+            const special = customerSpecialPrices.find(
+                (sp) => sp.customerId === customerId && sp.productId === productId && sp.active
+            );
+            if (special && special.unitPriceKes > 0) return special.unitPriceKes;
+            const cust = customers.find((c) => c.id === customerId);
+            const prod = products.find((p) => p.id === productId);
+            if (!cust || !prod) return null;
+            const tierVal = prod.tierPrices[cust.tier];
+            return tierVal && tierVal > 0 ? tierVal : null;
+        },
+        [customerSpecialPrices, customers, products]
+    );
 
     const getAvailableStockKg = useCallback(
         (productId: string) =>
@@ -6386,6 +6419,11 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                 cashTransactions,
                 clientDebts,
                 butcheryDailySales,
+                customerSpecialPrices,
+                invoices,
+                creditNotes,
+                moneyRequests,
+                pendingDirectorApprovalCount,
                 todayHandover,
                 teamHandoversToday,
                 guidedFocus,
@@ -6405,6 +6443,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                 getColdRoom,
                 getSupplier,
                 getOrder,
+                getEffectiveProductPrice,
                 createOrder: liveWrap(
                     createOrder,
                     (input) =>
@@ -6461,6 +6500,9 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                         victoriaApi.recordPayment({
                             ...input,
                             method: input.method.toUpperCase(),
+                            ...(input.allocations && input.allocations.length > 0
+                                ? { allocations: input.allocations }
+                                : {}),
                         }),
                     'Payment Receipt Issued'
                 ),
@@ -6489,11 +6531,173 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                             route: input.route,
                             branchId: input.branchId,
                             phone: input.phone,
+                            ...(input.email?.trim() ? { email: input.email.trim().toLowerCase() } : {}),
                             kraPin: input.kraPin,
+                            ...(input.paymentTermsDays !== undefined
+                                ? { paymentTermsDays: input.paymentTermsDays }
+                                : {}),
                             creditLimitKes: input.creditLimit,
                         }),
                     'Customer Onboarded'
                 ),
+                updateCustomerProfile: async (input: UpdateCustomerProfileInput) =>
+                    runLiveMutation(
+                        () =>
+                            victoriaApi.updateCustomerProfile(input.customerId, {
+                                ...(input.phone !== undefined ? { phone: input.phone } : {}),
+                                ...(input.email !== undefined ? { email: input.email } : {}),
+                                ...(input.kraPin !== undefined ? { kraPin: input.kraPin } : {}),
+                                ...(input.city !== undefined ? { city: input.city } : {}),
+                                ...(input.route !== undefined ? { route: input.route } : {}),
+                                ...(input.paymentTermsDays !== undefined
+                                    ? { paymentTermsDays: input.paymentTermsDays }
+                                    : {}),
+                                ...(input.creditLimitKes !== undefined
+                                    ? { creditLimitKes: input.creditLimitKes }
+                                    : {}),
+                            }),
+                        'Customer Terms Updated'
+                    ),
+                addOrderItems: async (input: AddOrderItemsInput) =>
+                    runLiveMutation(
+                        () =>
+                            victoriaApi.addOrderItems(input.orderId, {
+                                lines: input.lines,
+                                ...(input.notes?.trim() ? { notes: input.notes.trim() } : {}),
+                            }),
+                        'Added Items to Existing Order'
+                    ),
+                generateInvoiceFromOrder: async (
+                    orderId: string,
+                    opts?: { issueDate?: string; paymentTermsDays?: number; notes?: string }
+                ): Promise<ActionResult & { invoice?: SalesInvoice }> => {
+                    if (sessionMode !== 'live') {
+                        return { ok: false, message: 'Live server connection required to issue invoices.' };
+                    }
+                    setIsSyncingApi(true);
+                    try {
+                        const res = await victoriaApi.generateInvoiceFromOrder(orderId, opts);
+                        const fresh = await victoriaApi.fetchBootstrap();
+                        applyBootstrapState(fresh);
+                        pushToast({
+                            tone: 'success',
+                            title: res.invoice.isSupplementary
+                                ? `Supplementary Invoice ${res.invoice.invoiceNumber} Issued`
+                                : `Invoice ${res.invoice.invoiceNumber} Issued`,
+                            description: `Due ${String(res.invoice.dueDate).slice(0, 10)} (${res.invoice.paymentTermsDays}d terms)`,
+                        });
+                        return { ok: true, message: res.invoice.invoiceNumber, invoice: res.invoice };
+                    } catch (err) {
+                        const msg = err instanceof Error ? err.message : 'Unable to generate invoice.';
+                        pushToast({ tone: 'danger', title: 'Invoice Blocked', description: msg });
+                        return { ok: false, message: msg };
+                    } finally {
+                        setIsSyncingApi(false);
+                    }
+                },
+                issueCreditNote: async (
+                    invoiceId: string,
+                    amountKes: number,
+                    reason: string,
+                    vatKes?: number
+                ) =>
+                    runLiveMutation(
+                        () => victoriaApi.issueCreditNote(invoiceId, { amountKes, vatKes, reason }),
+                        'Credit Note Issued'
+                    ),
+                cancelInvoice: async (invoiceId: string, reason: string) =>
+                    runLiveMutation(
+                        () => victoriaApi.cancelInvoice(invoiceId, reason),
+                        'Invoice Cancelled'
+                    ),
+                submitInvoiceToEtims: async (invoiceId: string) =>
+                    runLiveMutation(
+                        () => victoriaApi.submitInvoiceToEtims(invoiceId),
+                        'eTIMS Invoice Synced'
+                    ),
+                updateProductItem: async (input: UpdateProductItemInput) =>
+                    runLiveMutation(
+                        () =>
+                            victoriaApi.updateProductItem(input.productId, {
+                                ...(input.name !== undefined ? { name: input.name } : {}),
+                                ...(input.unit !== undefined ? { unit: input.unit.toUpperCase() } : {}),
+                                ...(input.unitWeightKg !== undefined
+                                    ? { unitWeightKg: input.unitWeightKg }
+                                    : {}),
+                                ...(input.reorderLevelKg !== undefined
+                                    ? { reorderLevelKg: input.reorderLevelKg }
+                                    : {}),
+                                ...(input.taxCategory !== undefined
+                                    ? { taxCategory: input.taxCategory }
+                                    : {}),
+                                ...(input.etimsItemCode !== undefined
+                                    ? { etimsItemCode: input.etimsItemCode }
+                                    : {}),
+                                ...(input.reason ? { reason: input.reason } : {}),
+                            }),
+                        'Product Item Updated'
+                    ),
+                setCustomerSpecialPrice: async (input: SetCustomerSpecialPriceInput) =>
+                    runLiveMutation(
+                        () =>
+                            victoriaApi.upsertCustomerSpecialPrice({
+                                customerId: input.customerId,
+                                productId: input.productId,
+                                unitPriceKes: input.unitPriceKes,
+                                ...(input.reason ? { reason: input.reason } : {}),
+                            }),
+                        input.unitPriceKes === null
+                            ? 'Client Special Price Cleared'
+                            : 'Client Special Price Saved'
+                    ),
+                createMoneyRequest: async (
+                    input: CreateMoneyRequestInput
+                ): Promise<ActionResult & { moneyRequest?: MoneyRequestItem }> => {
+                    if (sessionMode !== 'live') {
+                        return { ok: false, message: 'Live server connection required for money requests.' };
+                    }
+                    setIsSyncingApi(true);
+                    try {
+                        const res = await victoriaApi.createMoneyRequest(input);
+                        const fresh = await victoriaApi.fetchBootstrap();
+                        applyBootstrapState(fresh);
+                        pushToast({
+                            tone: 'success',
+                            title: `Money Request ${res.moneyRequest.requestNumber} Submitted`,
+                            description: 'Sent to Director for approval — no money balance changed yet.',
+                        });
+                        return {
+                            ok: true,
+                            message: res.moneyRequest.requestNumber,
+                            moneyRequest: res.moneyRequest,
+                        };
+                    } catch (err) {
+                        const msg = err instanceof Error ? err.message : 'Unable to submit request.';
+                        pushToast({ tone: 'danger', title: 'Request Blocked', description: msg });
+                        return { ok: false, message: msg };
+                    } finally {
+                        setIsSyncingApi(false);
+                    }
+                },
+                decideMoneyRequest: async (
+                    requestId: string,
+                    decision: 'APPROVED' | 'REJECTED',
+                    rejectionReason?: string
+                ) =>
+                    runLiveMutation(
+                        () => victoriaApi.decideMoneyRequest(requestId, decision, rejectionReason),
+                        decision === 'APPROVED'
+                            ? 'Request Approved (Ready for Finance Execution)'
+                            : 'Request Rejected'
+                    ),
+                executeMoneyRequest: async (
+                    requestId: string,
+                    opts?: { paymentReference?: string; note?: string }
+                ) =>
+                    runLiveMutation(
+                        () => victoriaApi.executeMoneyRequest(requestId, opts),
+                        'Money Request Executed & Posted to Ledger'
+                    ),
                 addProduct: liveWrap(
                     addProduct,
                     (input) =>
@@ -6586,6 +6790,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                             password: input.password ?? '',
                             role: input.role.toUpperCase(),
                             branchId: input.branchId,
+                            ...(input.customerId ? { customerId: input.customerId } : {}),
                         }),
                     'Staff Account Created'
                 ),
@@ -6906,6 +7111,12 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
             closeDocument,
             coldRoomReadings,
             coldRooms,
+            customerSpecialPrices,
+            getEffectiveProductPrice,
+            invoices,
+            creditNotes,
+            moneyRequests,
+            pendingDirectorApprovalCount,
             createOrder,
             createPurchaseOrder,
             createQuickSale,

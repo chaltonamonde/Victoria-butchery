@@ -33,7 +33,9 @@ export function OrdersModule() {
   const {
     role,
     roleMeta,
+    liveUser,
     orders,
+    invoices,
     deliveries,
     orderGuideItems,
     customers,
@@ -43,7 +45,13 @@ export function OrdersModule() {
     getBranch,
     getProduct,
     getAvailableStockKg,
+    getEffectiveProductPrice,
     createOrder,
+    addOrderItems,
+    generateInvoiceFromOrder,
+    issueCreditNote,
+    cancelInvoice,
+    submitInvoiceToEtims,
     advanceOrderStatus,
     recordOrderCatchWeight,
     resolveApproval,
@@ -57,6 +65,16 @@ export function OrdersModule() {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | OrderStatus>('all');
   const [createOpen, setCreateOpen] = useState(false);
+  const [orderMode, setOrderMode] = useState<'new' | 'add_existing'>('new');
+  const [targetExistingOrderId, setTargetExistingOrderId] = useState('');
+
+  // Invoice correction modals (Finance / Admin)
+  const [creditNoteInvId, setCreditNoteInvId] = useState<string | null>(null);
+  const [creditNoteAmt, setCreditNoteAmt] = useState<number>(0);
+  const [creditNoteReason, setCreditNoteReason] = useState('');
+  const [cancelInvId, setCancelInvId] = useState<string | null>(null);
+  const [cancelInvReason, setCancelInvReason] = useState('');
+  const [invModalError, setInvModalError] = useState<string | null>(null);
 
   // Form state
   const [customerId, setCustomerId] = useState('');
@@ -78,14 +96,30 @@ export function OrdersModule() {
   const [weighError, setWeighError] = useState<string | null>(null);
   const [weighBusy, setWeighBusy] = useState(false);
 
-  const canCreate = roleMeta.canEditStockAndOrders || role === 'cashier';
+  const isClientPortal = role === 'client';
+  const isFinanceOrAdmin = role === 'finance' || role === 'admin';
+  const canCreate =
+    roleMeta.canEditStockAndOrders || role === 'cashier' || role === 'finance' || isClientPortal;
   const sellableProducts = useMemo(() => products.filter((p) => !p.isRawInput), [products]);
   const operationalBranches = useMemo(
     () => branches.filter(isOperationalBranch),
     [branches]
   );
-  const effectiveCustomerId = resolveOptionId(customerId, customers);
+  const effectiveCustomerId = isClientPortal
+    ? liveUser?.customerId || customers[0]?.id || ''
+    : resolveOptionId(customerId, customers);
   const effectiveBranchId = resolveOptionId(branchId, operationalBranches);
+  const clientOpenOrders = useMemo(
+    () =>
+      orders.filter(
+        (o) =>
+          o.customerId === effectiveCustomerId &&
+          (o.status === 'approved' ||
+            o.status === 'packing' ||
+            o.status === 'pending_credit_override')
+      ),
+    [effectiveCustomerId, orders]
+  );
   const resolvedLines = useMemo(
     () =>
       lines.map((l) => ({
@@ -288,7 +322,7 @@ export function OrdersModule() {
     for (const line of resolvedLines) {
       const prod = getProduct(line.productId);
       if (!prod || line.quantityUnits <= 0) continue;
-      const unitPrice = prod.tierPrices[selectedCustomer.tier];
+      const unitPrice = getEffectiveProductPrice(selectedCustomer.id, prod.id) ?? 0;
       const lineTotal = unitPrice * line.quantityUnits;
       subtotal += lineTotal;
       totalKg += line.quantityUnits * prod.unitWeightKg;
@@ -320,7 +354,8 @@ export function OrdersModule() {
     if (selectedCustomer) {
       const unpricedLine = resolvedLines.find((line) => {
         const prod = getProduct(line.productId);
-        return !prod || !(prod.tierPrices[selectedCustomer.tier] > 0);
+        const effPrice = prod ? getEffectiveProductPrice(selectedCustomer.id, prod.id) : null;
+        return !prod || !(effPrice && effPrice > 0);
       });
       if (unpricedLine) {
         const prod = getProduct(unpricedLine.productId);
@@ -332,19 +367,28 @@ export function OrdersModule() {
     }
     setOrderBusy(true);
     try {
-      const res = await createOrder({
-        customerId: effectiveCustomerId,
-        branchId: effectiveBranchId,
-        deliveryDate,
-        paymentMode,
-        notes,
-        lines: resolvedLines,
-      });
+      const res =
+        orderMode === 'add_existing' && targetExistingOrderId
+          ? await addOrderItems({
+              orderId: targetExistingOrderId,
+              lines: resolvedLines,
+              notes: notes.trim() || undefined,
+            })
+          : await createOrder({
+              customerId: effectiveCustomerId,
+              branchId: effectiveBranchId,
+              deliveryDate,
+              paymentMode,
+              notes,
+              lines: resolvedLines,
+            });
       if (!res.ok) {
         setFormError(res.message);
         return;
       }
       setCreateOpen(false);
+      setOrderMode('new');
+      setTargetExistingOrderId('');
       setNotes('');
       setLines([{ productId: sellableProducts[0]?.id ?? '', quantityUnits: 25 }]);
     } finally {
@@ -588,15 +632,15 @@ export function OrdersModule() {
 
                 {/* Order Line Items */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                  {ord.items.map((item) => {
+                  {ord.items.map((item, idx) => {
                     const prod = getProduct(item.productId);
                     return (
                       <div
-                        key={item.productId}
+                        key={item.id ?? `${item.productId}-${idx}`}
                         className="p-2.5 rounded-xl border flex items-center gap-3 text-xs"
                         style={{
                           backgroundColor: 'var(--vb-bg-elevated)',
-                          borderColor: 'var(--vb-line)',
+                          borderColor: item.isAddition ? 'var(--vb-line-gold)' : 'var(--vb-line)',
                         }}
                       >
                         {prod && (
@@ -608,9 +652,23 @@ export function OrdersModule() {
                           />
                         )}
                         <div className="min-w-0 flex-1">
-                          <p className="font-semibold truncate">{prod?.name}</p>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <p className="font-semibold truncate">{prod?.name}</p>
+                            {item.isAddition && (
+                              <span
+                                className="text-[9px] font-bold px-1.5 py-0.5 rounded-full uppercase"
+                                style={{
+                                  backgroundColor: 'var(--vb-accent-soft)',
+                                  color: 'var(--vb-accent-strong)',
+                                }}
+                              >
+                                Added {item.addedAt ? formatNairobiTime(item.addedAt) : ''}
+                                {item.addedByName ? ` · ${item.addedByName}` : ''}
+                              </span>
+                            )}
+                          </div>
                           <p style={{ color: 'var(--vb-text-muted)' }}>
-                            {item.quantityUnits} {prod?.unit} ({formatKg(item.weightKg)}) @{' '}
+                            {item.quantityUnits} {item.unit ?? prod?.unit} ({formatKg(item.weightKg)}) @{' '}
                             {formatKes(item.unitPriceKes)}
                           </p>
                           {item.orderedWeightKg !== undefined &&
@@ -632,28 +690,189 @@ export function OrdersModule() {
                   })}
                 </div>
 
-                {/* Operational & Document Actions */}
-                <div
-                  className="pt-3 border-t flex flex-wrap items-center justify-between gap-2"
-                  style={{ borderColor: 'var(--vb-line)' }}
-                >
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => openDocument({ kind: 'invoice', orderId: ord.id })}
-                      className="px-3.5 py-1.5 text-xs vb-btn-secondary inline-flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <FileText className="w-3.5 h-3.5" />
-                      View Invoice
-                    </button>
-                    <span className="text-[11px] hidden sm:inline" style={{ color: 'var(--vb-text-soft)' }}>
-                      {ord.status === 'pending_credit_override'
-                        ? 'Blocked until Finance approves credit limit.'
-                        : ord.status === 'delivered'
-                          ? 'Invoice finished & delivered.'
-                          : 'Next: Enter scale weight, mark ready, or send order to deduct stock and update balance.'}
-                    </span>
-                  </div>
+                {/* Linked Formal Invoices for This Order */}
+                {(() => {
+                  const ordInvoices = invoices.filter((inv) => inv.orderId === ord.id);
+                  const hasActiveInv = ordInvoices.some((inv) => inv.status !== 'CANCELLED');
+                  const hasUnbilledItems = ord.items.some((it) => !it.invoiceLine);
+                  const canAddToThisOrder =
+                    canCreate &&
+                    (ord.status === 'approved' ||
+                      ord.status === 'packing' ||
+                      ord.status === 'pending_credit_override');
+
+                  return (
+                    <>
+                      {ordInvoices.length > 0 && (
+                        <div className="space-y-2 pt-2">
+                          {ordInvoices.map((inv) => (
+                            <div
+                              key={inv.id}
+                              className="p-2.5 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs"
+                              style={{
+                                backgroundColor: 'var(--vb-bg-elevated)',
+                                borderColor:
+                                  inv.status === 'CANCELLED'
+                                    ? 'var(--vb-danger)'
+                                    : inv.status === 'PAID'
+                                      ? 'rgba(20,122,80,0.4)'
+                                      : 'var(--vb-line-gold)',
+                              }}
+                            >
+                              <div className="space-y-0.5">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="font-mono font-bold">{inv.invoiceNumber}</span>
+                                  {inv.isSupplementary && (
+                                    <StatusPill label="Supplementary" tone="gold" />
+                                  )}
+                                  <StatusPill
+                                    label={inv.status}
+                                    tone={
+                                      inv.status === 'PAID'
+                                        ? 'success'
+                                        : inv.status === 'CANCELLED'
+                                          ? 'danger'
+                                          : inv.status === 'PARTIALLY_PAID'
+                                            ? 'info'
+                                            : 'warning'
+                                    }
+                                  />
+                                  {inv.etimsStatus && (
+                                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded border" style={{ borderColor: 'var(--vb-line)' }}>
+                                      eTIMS: {inv.etimsStatus}
+                                    </span>
+                                  )}
+                                </div>
+                                <p style={{ color: 'var(--vb-text-muted)' }}>
+                                  Issued {String(inv.issueDate).slice(0, 10)} · Due{' '}
+                                  <strong>{String(inv.dueDate).slice(0, 10)}</strong> ({inv.paymentTermsDays}d terms) · Total{' '}
+                                  <strong>{formatKes(inv.totalKes)}</strong> · Open{' '}
+                                  <strong>{formatKes(inv.remainingBalanceKes)}</strong>
+                                  {inv.cancellationReason ? ` · Cancelled: ${inv.cancellationReason}` : ''}
+                                </p>
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    openDocument({
+                                      kind: 'invoice',
+                                      orderId: ord.id,
+                                      invoiceId: inv.id,
+                                    })
+                                  }
+                                  className="px-2.5 py-1 text-[11px] vb-btn-secondary inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <FileText className="w-3 h-3" /> Print / PDF
+                                </button>
+                                {isFinanceOrAdmin && inv.status !== 'CANCELLED' && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => void submitInvoiceToEtims(inv.id)}
+                                      className="px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer"
+                                      style={{ borderColor: 'var(--vb-line-gold)', color: 'var(--vb-gold)' }}
+                                    >
+                                      Sync eTIMS
+                                    </button>
+                                    {inv.remainingBalanceKes > 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setInvModalError(null);
+                                          setCreditNoteInvId(inv.id);
+                                          setCreditNoteAmt(inv.remainingBalanceKes);
+                                          setCreditNoteReason('');
+                                        }}
+                                        className="px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer"
+                                        style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-text)' }}
+                                      >
+                                        Credit Note
+                                      </button>
+                                    )}
+                                    {inv.paidKes <= 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setInvModalError(null);
+                                          setCancelInvId(inv.id);
+                                          setCancelInvReason('');
+                                        }}
+                                        className="px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer"
+                                        style={{ borderColor: 'var(--vb-danger)', color: 'var(--vb-danger)' }}
+                                      >
+                                        Cancel
+                                      </button>
+                                    )}
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {/* Operational & Document Actions */}
+                      <div
+                        className="pt-3 border-t flex flex-wrap items-center justify-between gap-2"
+                        style={{ borderColor: 'var(--vb-line)' }}
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          {isFinanceOrAdmin && hasUnbilledItems && ord.status !== 'cancelled' && (
+                            <button
+                              type="button"
+                              disabled={actionBusyId === ord.id}
+                              onClick={async () => {
+                                setActionBusyId(ord.id);
+                                try {
+                                  const res = await generateInvoiceFromOrder(ord.id);
+                                  if (res.ok && res.invoice) {
+                                    openDocument({
+                                      kind: 'invoice',
+                                      orderId: ord.id,
+                                      invoiceId: res.invoice.id,
+                                    });
+                                  }
+                                } finally {
+                                  setActionBusyId(null);
+                                }
+                              }}
+                              className="px-3.5 py-1.5 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
+                            >
+                              <FileText className="w-3.5 h-3.5" />
+                              {hasActiveInv ? 'Issue Supplementary Invoice' : 'Generate & Print Invoice'}
+                            </button>
+                          )}
+
+                          {canAddToThisOrder && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setFormError(null);
+                                setCustomerId(ord.customerId);
+                                setOrderMode('add_existing');
+                                setTargetExistingOrderId(ord.id);
+                                setCreateOpen(true);
+                              }}
+                              className="px-3.5 py-1.5 text-xs vb-btn-secondary inline-flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              Add Items to Order
+                            </button>
+                          )}
+
+                          {!hasActiveInv && (
+                            <button
+                              type="button"
+                              onClick={() => openDocument({ kind: 'invoice', orderId: ord.id })}
+                              className="px-3.5 py-1.5 text-xs vb-btn-secondary inline-flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <FileText className="w-3.5 h-3.5" />
+                              Preview Order Sheet
+                            </button>
+                          )}
+                        </div>
 
                   {roleMeta.canEditStockAndOrders && ord.status !== 'delivered' && ord.status !== 'cancelled' && (
                     <div className="flex flex-wrap gap-2">
@@ -729,6 +948,9 @@ export function OrdersModule() {
                     </div>
                   )}
                 </div>
+                </>
+              );
+            })()}
               </div>
             );
           })}
@@ -758,79 +980,158 @@ export function OrdersModule() {
           )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-semibold mb-1">Customer (Tier Auto-Priced)</label>
-              <select
-                value={effectiveCustomerId}
-                onChange={(e) => setCustomerId(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border text-sm"
-                style={{
-                  backgroundColor: 'var(--vb-bg-elevated)',
-                  borderColor: 'var(--vb-line)',
-                  color: 'var(--vb-text)',
-                }}
-              >
-                {customers.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name} ({TIER_LABELS[c.tier]})
-                  </option>
-                ))}
-              </select>
-            </div>
+            {!isClientPortal ? (
+              <div>
+                <label className="block text-xs font-semibold mb-1">Customer (Special / Tier Priced)</label>
+                <select
+                  value={effectiveCustomerId}
+                  onChange={(e) => {
+                    setCustomerId(e.target.value);
+                    setOrderMode('new');
+                    setTargetExistingOrderId('');
+                  }}
+                  className="w-full px-3 py-2 rounded-xl border text-sm"
+                  style={{
+                    backgroundColor: 'var(--vb-bg-elevated)',
+                    borderColor: 'var(--vb-line)',
+                    color: 'var(--vb-text)',
+                  }}
+                >
+                  {customers.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} ({TIER_LABELS[c.tier]})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : (
+              <div>
+                <label className="block text-xs font-semibold mb-1">Customer Account</label>
+                <div
+                  className="px-3 py-2 rounded-xl border text-sm font-semibold"
+                  style={{
+                    backgroundColor: 'var(--vb-bg-elevated)',
+                    borderColor: 'var(--vb-line)',
+                  }}
+                >
+                  {selectedCustomer?.name ?? 'Your Account'}
+                </div>
+              </div>
+            )}
 
-            <div>
-              <label className="block text-xs font-semibold mb-1">Dispatch Branch / Hub</label>
-              <select
-                value={effectiveBranchId}
-                onChange={(e) => setBranchId(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border text-sm"
-                style={{
-                  backgroundColor: 'var(--vb-bg-elevated)',
-                  borderColor: 'var(--vb-line)',
-                  color: 'var(--vb-text)',
-                }}
-              >
-                {operationalBranches.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.name}
-                  </option>
-                ))}
-              </select>
-            </div>
+            {clientOpenOrders.length > 0 && (
+              <div>
+                <label className="block text-xs font-semibold mb-1">Order Action</label>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOrderMode('new');
+                      setTargetExistingOrderId('');
+                    }}
+                    className={`flex-1 px-3 py-2 rounded-xl text-xs font-bold border cursor-pointer ${
+                      orderMode === 'new'
+                        ? 'bg-[var(--vb-accent)] text-white border-transparent'
+                        : 'border-[var(--vb-line)]'
+                    }`}
+                  >
+                    New Order
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOrderMode('add_existing');
+                      setTargetExistingOrderId(clientOpenOrders[0].id);
+                    }}
+                    className={`flex-1 px-3 py-2 rounded-xl text-xs font-bold border cursor-pointer ${
+                      orderMode === 'add_existing'
+                        ? 'bg-[var(--vb-accent)] text-white border-transparent'
+                        : 'border-[var(--vb-line)]'
+                    }`}
+                  >
+                    Add to Existing ({clientOpenOrders.length})
+                  </button>
+                </div>
+              </div>
+            )}
 
-            <div>
-              <label className="block text-xs font-semibold mb-1">Payment Mode</label>
-              <select
-                value={paymentMode}
-                onChange={(e) => setPaymentMode(e.target.value as PaymentMode)}
-                className="w-full px-3 py-2 rounded-xl border text-sm"
-                style={{
-                  backgroundColor: 'var(--vb-bg-elevated)',
-                  borderColor: 'var(--vb-line)',
-                  color: 'var(--vb-text)',
-                }}
-              >
-                <option value="credit">Account Credit (Net Terms)</option>
-                <option value="mpesa">M-Pesa Paybill / Till</option>
-                <option value="bank">Bank EFT / RTGS</option>
-                <option value="cash">Cash on Dispatch</option>
-              </select>
-            </div>
+            {orderMode === 'add_existing' && clientOpenOrders.length > 0 ? (
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-semibold mb-1">Select Open Order to Append Items</label>
+                <select
+                  value={targetExistingOrderId || clientOpenOrders[0].id}
+                  onChange={(e) => setTargetExistingOrderId(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border text-sm"
+                  style={{
+                    backgroundColor: 'var(--vb-bg-elevated)',
+                    borderColor: 'var(--vb-line)',
+                    color: 'var(--vb-text)',
+                  }}
+                >
+                  {clientOpenOrders.map((o) => (
+                    <option key={o.id} value={o.id}>
+                      {o.orderNumber} · {formatKes(o.totalKes)} · Delivery {o.deliveryDate} ({o.status.toUpperCase()})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : (
+              <>
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Dispatch Branch / Hub</label>
+                  <select
+                    value={effectiveBranchId}
+                    onChange={(e) => setBranchId(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border text-sm"
+                    style={{
+                      backgroundColor: 'var(--vb-bg-elevated)',
+                      borderColor: 'var(--vb-line)',
+                      color: 'var(--vb-text)',
+                    }}
+                  >
+                    {operationalBranches.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
-            <div>
-              <label className="block text-xs font-semibold mb-1">Delivery Date</label>
-              <input
-                type="date"
-                value={deliveryDate}
-                onChange={(e) => setDeliveryDate(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border text-sm"
-                style={{
-                  backgroundColor: 'var(--vb-bg-elevated)',
-                  borderColor: 'var(--vb-line)',
-                  color: 'var(--vb-text)',
-                }}
-              />
-            </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Payment Mode</label>
+                  <select
+                    value={paymentMode}
+                    onChange={(e) => setPaymentMode(e.target.value as PaymentMode)}
+                    className="w-full px-3 py-2 rounded-xl border text-sm"
+                    style={{
+                      backgroundColor: 'var(--vb-bg-elevated)',
+                      borderColor: 'var(--vb-line)',
+                      color: 'var(--vb-text)',
+                    }}
+                  >
+                    <option value="credit">Account Credit (Net Terms)</option>
+                    <option value="mpesa">M-Pesa Paybill / Till</option>
+                    <option value="bank">Bank EFT / RTGS</option>
+                    <option value="cash">Cash on Dispatch</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Delivery Date</label>
+                  <input
+                    type="date"
+                    value={deliveryDate}
+                    onChange={(e) => setDeliveryDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border text-sm"
+                    style={{
+                      backgroundColor: 'var(--vb-bg-elevated)',
+                      borderColor: 'var(--vb-line)',
+                      color: 'var(--vb-text)',
+                    }}
+                  />
+                </div>
+              </>
+            )}
           </div>
 
           {/* Live Credit Guardrail Banner */}
@@ -943,7 +1244,9 @@ export function OrdersModule() {
               const prod = getProduct(line.productId);
               const avail = prod ? getAvailableStockKg(prod.id) : 0;
               const price =
-                prod && selectedCustomer ? prod.tierPrices[selectedCustomer.tier] : 0;
+                prod && selectedCustomer
+                  ? (getEffectiveProductPrice(selectedCustomer.id, prod.id) ?? 0)
+                  : 0;
               return (
                 <div
                   key={idx}
@@ -1066,9 +1369,122 @@ export function OrdersModule() {
                 disabled={orderBusy}
                 className="px-5 py-2 text-xs vb-btn-primary cursor-pointer disabled:opacity-50"
               >
-                {orderBusy ? 'Submitting...' : 'Submit & Reserve Stock'}
+                {orderBusy
+                  ? 'Submitting...'
+                  : orderMode === 'add_existing'
+                    ? 'Add Items to Open Order'
+                    : 'Submit & Reserve Stock'}
               </button>
             </div>
+          </div>
+        </form>
+      </ModalShell>
+
+      {/* Credit Note Modal */}
+      <ModalShell
+        open={Boolean(creditNoteInvId)}
+        onClose={() => setCreditNoteInvId(null)}
+        title="Issue Credit Note"
+        subtitle="Creates a permanent credit note against an issued invoice without mutating historical lines."
+        maxWidthClass="max-w-md"
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!creditNoteInvId) return;
+            setInvModalError(null);
+            const res = await issueCreditNote(creditNoteInvId, creditNoteAmt, creditNoteReason);
+            if (!res.ok) {
+              setInvModalError(res.message);
+              return;
+            }
+            setCreditNoteInvId(null);
+          }}
+          className="space-y-3"
+        >
+          {invModalError && (
+            <div className="p-2.5 rounded-xl border text-xs" style={{ backgroundColor: 'var(--vb-danger-soft)', borderColor: 'var(--vb-danger)', color: 'var(--vb-danger)' }}>
+              {invModalError}
+            </div>
+          )}
+          <div>
+            <label className="block text-xs font-semibold mb-1">Credit Amount (KSh)</label>
+            <input
+              type="number"
+              min={1}
+              step="0.01"
+              required
+              value={creditNoteAmt || ''}
+              onChange={(e) => setCreditNoteAmt(Number(e.target.value))}
+              className="w-full vb-input text-sm tabular-nums"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold mb-1">Mandatory Reason</label>
+            <textarea
+              required
+              minLength={5}
+              rows={3}
+              value={creditNoteReason}
+              onChange={(e) => setCreditNoteReason(e.target.value)}
+              placeholder="e.g. Price/weight allowance or damaged carton credit"
+              className="w-full vb-input text-sm"
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setCreditNoteInvId(null)} className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer">
+              Cancel
+            </button>
+            <button type="submit" className="px-5 py-2 text-xs vb-btn-primary cursor-pointer">
+              Issue Credit Note
+            </button>
+          </div>
+        </form>
+      </ModalShell>
+
+      {/* Cancel Invoice Modal */}
+      <ModalShell
+        open={Boolean(cancelInvId)}
+        onClose={() => setCancelInvId(null)}
+        title="Cancel Unpaid Invoice"
+        subtitle="Marks issued invoice as Cancelled with a mandatory audit reason (never deletes record)."
+        maxWidthClass="max-w-md"
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!cancelInvId) return;
+            setInvModalError(null);
+            const res = await cancelInvoice(cancelInvId, cancelInvReason);
+            if (!res.ok) {
+              setInvModalError(res.message);
+              return;
+            }
+            setCancelInvId(null);
+          }}
+          className="space-y-3"
+        >
+          {invModalError && (
+            <div className="p-2.5 rounded-xl border text-xs" style={{ backgroundColor: 'var(--vb-danger-soft)', borderColor: 'var(--vb-danger)', color: 'var(--vb-danger)' }}>
+              {invModalError}
+            </div>
+          )}
+          <textarea
+            required
+            minLength={5}
+            rows={3}
+            value={cancelInvReason}
+            onChange={(e) => setCancelInvReason(e.target.value)}
+            placeholder="Mandatory reason for cancelling this unpaid invoice..."
+            className="w-full vb-input text-sm"
+          />
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setCancelInvId(null)} className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer">
+              Back
+            </button>
+            <button type="submit" className="px-4 py-2 rounded-full text-xs font-semibold text-white cursor-pointer" style={{ backgroundColor: 'var(--vb-danger)' }}>
+              Confirm Cancellation
+            </button>
           </div>
         </form>
       </ModalShell>

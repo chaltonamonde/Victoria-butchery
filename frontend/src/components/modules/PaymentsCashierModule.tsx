@@ -65,10 +65,12 @@ export function PaymentsCashierModule() {
     cashTransactions,
     butcheryDailySales,
     orders,
+    invoices,
     guidedFocus,
     clearGuidedFocus,
     getCustomer,
     getProduct,
+    getEffectiveProductPrice,
     getBranch,
     getAvailableStockKg,
     recordPayment,
@@ -109,6 +111,8 @@ export function PaymentsCashierModule() {
   const [payAmount, setPayAmount] = useState(75000);
   const [payRef, setPayRef] = useState('UBL8K41MNP');
   const [payNote, setPayNote] = useState('');
+  const [allocMode, setAllocMode] = useState<'auto_oldest' | 'manual'>('auto_oldest');
+  const [manualAllocByInv, setManualAllocByInv] = useState<Record<string, number>>({});
   const [payError, setPayError] = useState<string | null>(null);
   const [payBusy, setPayBusy] = useState(false);
 
@@ -247,6 +251,18 @@ export function PaymentsCashierModule() {
 
   const checkedCustomer = getCustomer(effectiveBalanceCheckCustomerId) ?? customers[0];
   const posCustomer = getCustomer(effectivePosCustomerId);
+  const payCustomerOpenInvoices = useMemo(
+    () =>
+      invoices
+        .filter(
+          (i) =>
+            i.customerId === effectivePayCustomerId &&
+            (i.status === 'ISSUED' || i.status === 'PARTIALLY_PAID') &&
+            i.remainingBalanceKes > 0
+        )
+        .sort((a, b) => new Date(a.dueDate).getTime() - new Date(b.dueDate).getTime()),
+    [effectivePayCustomerId, invoices]
+  );
 
   const posTotals = useMemo(() => {
     if (!posCustomer) return { subtotal: 0, vat: 0, total: 0 };
@@ -255,12 +271,13 @@ export function PaymentsCashierModule() {
     for (const l of resolvedPosLines) {
       const p = getProduct(l.productId);
       if (!p || l.quantityUnits <= 0) continue;
-      const lineTotal = p.tierPrices[posCustomer.tier] * l.quantityUnits;
+      const eff = getEffectiveProductPrice(posCustomer.id, p.id) ?? 0;
+      const lineTotal = eff * l.quantityUnits;
       subtotal += lineTotal;
       if (p.taxCategory === 'VAT_16') vat += Math.round(lineTotal * 0.16);
     }
     return { subtotal, vat, total: subtotal + vat };
-  }, [getProduct, posCustomer, resolvedPosLines]);
+  }, [getEffectiveProductPrice, getProduct, posCustomer, resolvedPosLines]);
 
   const filteredPayments = useMemo(() => {
     return payments.filter((p) => {
@@ -290,6 +307,12 @@ export function PaymentsCashierModule() {
     e.preventDefault();
     if (payBusy) return;
     setPayError(null);
+    const chosenAllocs =
+      allocMode === 'manual'
+        ? Object.entries(manualAllocByInv)
+            .filter(([, amt]) => Number(amt) > 0)
+            .map(([invoiceId, amountKes]) => ({ invoiceId, amountKes: Number(amountKes) }))
+        : undefined;
     setPayBusy(true);
     try {
       const res = await recordPayment({
@@ -299,6 +322,7 @@ export function PaymentsCashierModule() {
         method: payMethod,
         referenceCode: payRef,
         note: payNote,
+        ...(chosenAllocs && chosenAllocs.length > 0 ? { allocations: chosenAllocs } : {}),
       });
       if (!res.ok) {
         setPayError(res.message);
@@ -306,6 +330,8 @@ export function PaymentsCashierModule() {
       }
       setPayOpen(false);
       setPayNote('');
+      setAllocMode('auto_oldest');
+      setManualAllocByInv({});
     } finally {
       setPayBusy(false);
     }
@@ -317,7 +343,11 @@ export function PaymentsCashierModule() {
     setPosError(null);
     const missingPriceProd = resolvedPosLines
       .map((l) => getProduct(l.productId))
-      .find((p) => p && !(posCustomer && p.tierPrices[posCustomer.tier] > 0));
+      .find((p) => {
+        if (!p || !posCustomer) return true;
+        const eff = getEffectiveProductPrice(posCustomer.id, p.id);
+        return !(eff && eff > 0);
+      });
     if (missingPriceProd) {
       setPosError(`${missingPriceProd.name} has no selling price set yet. Finance must set its price first.`);
       return;
@@ -1090,6 +1120,75 @@ export function PaymentsCashierModule() {
               <span>
                 M-Pesa Paybill / Till <strong>Daraja Connected</strong> · Use STK Push for automated webhook reconciliation or record verified M-Pesa confirmation codes directly.
               </span>
+            </div>
+          )}
+
+          {payCustomerOpenInvoices.length > 0 && (
+            <div
+              className="p-3 rounded-xl border space-y-2.5 text-xs"
+              style={{ backgroundColor: 'var(--vb-bg-elevated)', borderColor: 'var(--vb-line-gold)' }}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-bold">Invoice Settlement Allocation</span>
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setAllocMode('auto_oldest')}
+                    className={`px-2.5 py-1 rounded-lg font-semibold cursor-pointer ${
+                      allocMode === 'auto_oldest'
+                        ? 'bg-[var(--vb-accent)] text-white'
+                        : 'border border-[var(--vb-line)]'
+                    }`}
+                  >
+                    Oldest Due First (Auto)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAllocMode('manual')}
+                    className={`px-2.5 py-1 rounded-lg font-semibold cursor-pointer ${
+                      allocMode === 'manual'
+                        ? 'bg-[var(--vb-accent)] text-white'
+                        : 'border border-[var(--vb-line)]'
+                    }`}
+                  >
+                    Choose Specific Invoices
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-1.5 max-h-36 overflow-y-auto">
+                {payCustomerOpenInvoices.map((inv) => (
+                  <div key={inv.id} className="flex items-center justify-between gap-2">
+                    <span>
+                      <strong className="font-mono">{inv.invoiceNumber}</strong> · Due{' '}
+                      {String(inv.dueDate).slice(0, 10)} · Open{' '}
+                      <strong>{formatKes(inv.remainingBalanceKes)}</strong>
+                    </span>
+                    {allocMode === 'manual' && (
+                      <input
+                        type="number"
+                        min={0}
+                        max={inv.remainingBalanceKes}
+                        step="1"
+                        placeholder="0"
+                        value={manualAllocByInv[inv.id] ?? ''}
+                        onChange={(e) =>
+                          setManualAllocByInv((prev) => ({
+                            ...prev,
+                            [inv.id]: Number(e.target.value),
+                          }))
+                        }
+                        className="w-28 px-2 py-1 rounded-lg border text-right tabular-nums"
+                        style={{
+                          backgroundColor: 'var(--vb-panel)',
+                          borderColor: 'var(--vb-line)',
+                          color: 'var(--vb-text)',
+                        }}
+                      />
+                    )}
+                  </div>
+                ))}
+              </div>
             </div>
           )}
 

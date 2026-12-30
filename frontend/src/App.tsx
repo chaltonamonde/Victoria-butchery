@@ -17,6 +17,12 @@ const BrandedDocumentModal = lazy(() =>
   }))
 );
 
+const RoleDashboardModule = lazy(() =>
+  import('./components/modules/DirectorApprovalsModule').then((m) => ({
+    default: m.DirectorApprovalsModule,
+  }))
+);
+
 const OrdersModule = lazy(() =>
   import('./components/modules/OrdersModule').then((m) => ({ default: m.OrdersModule }))
 );
@@ -72,6 +78,8 @@ function ActiveModuleView() {
   switch (activeModule) {
     case 'dashboard':
       return <RoleDashboard />;
+    case 'approvals':
+      return <RoleDashboardModule />;
     case 'orders':
       return <OrdersModule />;
     case 'stock':

@@ -4,6 +4,7 @@ import {
   BarChart3,
   Building2,
   ChevronRight,
+  ClipboardCheck,
   Compass,
   CreditCard,
   Factory,
@@ -57,6 +58,14 @@ const NAV_ITEMS: NavItem[] = [
     summary: 'Your starting point — pending tasks, quick shortcuts, and today’s status',
     stepsHint: 'Pick any quick task below to jump straight to what you need.',
     icon: LayoutDashboard,
+  },
+  {
+    id: 'approvals',
+    label: 'Pending Approvals',
+    shortHint: 'Director sign-off',
+    summary: 'Approve or reject outgoing money payments, transfers, LPO top-ups, and reversals',
+    stepsHint: 'Review Finance requests here. Zero money moves until Director approves and Finance executes.',
+    icon: ClipboardCheck,
   },
   {
     id: 'orders',
@@ -188,6 +197,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     activeModule,
     setActiveModule,
     openGuidedTask,
+    pendingDirectorApprovalCount,
     theme,
     toggleTheme,
     approvals,
@@ -249,6 +259,24 @@ export function AppShell({ children }: { children: ReactNode }) {
     role === 'butchery_salesperson';
 
   const getRoleNavDisplay = (item: NavItem) => {
+    if (role === 'client') {
+      if (item.id === 'orders') {
+        return {
+          label: 'My Orders',
+          shortHint: 'Order & add items',
+          summary: 'Place a new order or add items to an open order and view your invoices',
+          stepsHint: 'Choose New Order or Add to Existing Order.',
+        };
+      }
+      if (item.id === 'customers') {
+        return {
+          label: 'My Statement & Prices',
+          shortHint: 'Balance & due dates',
+          summary: 'View your account statement, due dates, payments, and contract prices',
+          stepsHint: 'Print your consolidated statement anytime.',
+        };
+      }
+    }
     if (item.id === 'dashboard') {
       return {
         label: 'My Home',
@@ -329,6 +357,13 @@ export function AppShell({ children }: { children: ReactNode }) {
     if (role === 'finance') return { label: 'Money & Approvals', module: 'reports', section: 'approvals_section' };
     if (role === 'cashier') return { label: 'Take payment / Sale', module: 'payments', section: 'take_payment' };
     if (role === 'butchery_salesperson') return { label: 'Sell meat', module: 'butchery_hub', section: 'pos' };
+    if (role === 'client') return { label: 'Place Order', module: 'orders', section: 'new_order' };
+    if (role === 'admin' && pendingDirectorApprovalCount > 0) {
+      return {
+        label: `Pending Approvals (${pendingDirectorApprovalCount})`,
+        module: 'approvals',
+      };
+    }
     return { label: 'New Order', module: 'orders', section: 'new_order' };
   })();
 
@@ -381,8 +416,10 @@ export function AppShell({ children }: { children: ReactNode }) {
             const showButcheryBadge = role === 'butchery_salesperson' || role === 'ops' || role === 'admin';
             const storeActionCount = pendingStoreReturnsCount + pendingProductionReqForStoreCount;
             const badgeCount =
-              item.id === 'dashboard' && pendingForRole + unreadNotifCount > 0
-                ? pendingForRole + unreadNotifCount
+              item.id === 'approvals' && pendingDirectorApprovalCount > 0
+                ? pendingDirectorApprovalCount
+                : item.id === 'dashboard' && pendingForRole + unreadNotifCount > 0
+                  ? pendingForRole + unreadNotifCount
                 : item.id === 'stock' && showStoreBadge && storeActionCount > 0
                   ? storeActionCount
                   : item.id === 'processing' && showProdBadge && pendingProductionSuppliesCount > 0

@@ -128,6 +128,8 @@ export function rolePlainLabel(role?: RoleId | string | null): string {
       return 'Production';
     case 'cashier':
       return 'Cashier';
+    case 'client':
+      return 'Wholesale Client';
     default:
       return 'Staff';
   }
@@ -269,12 +271,15 @@ export function computeAvailableCashForLpo(
       return sum + Math.max(0, p.totalKes - paid);
     }, 0);
 
-  const availableForThisLpoKes = Math.max(0, cashSummary.totalCashKes - committedOtherPosKes);
+  const lpoPoolKes = cashSummary.hasLpoBudgetAccount
+    ? Number(cashSummary.lpoBudgetBalanceKes ?? 0)
+    : cashSummary.totalCashKes;
+  const availableForThisLpoKes = Math.max(0, lpoPoolKes - committedOtherPosKes);
   const shortfallKes = Math.max(0, targetPo.totalKes - availableForThisLpoKes);
 
   return {
     hasCashAccountsConfigured: true,
-    totalCashKes: cashSummary.totalCashKes,
+    totalCashKes: lpoPoolKes,
     committedOtherPosKes,
     availableForThisLpoKes,
     lpoTotalKes: targetPo.totalKes,

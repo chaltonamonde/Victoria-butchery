@@ -46,11 +46,13 @@ import {
 } from '../finance/FinanceControlsPanel';
 import { FinancePettyCashPanel } from '../finance/FinancePettyCashPanel';
 import { FinanceRevenueAnalysisPanel } from '../finance/FinanceRevenueAnalysisPanel';
+import { DirectorApprovalsModule } from './DirectorApprovalsModule';
 import { AnimatedNumber } from '../ui/AnimatedNumber';
 import { ModalShell, StatusPill } from '../ui/MotionPrimitives';
 
 type FinanceTab =
   | 'pnl_sales'
+  | 'money_approvals'
   | 'revenue_analysis'
   | 'petty_cash'
   | 'financial_periods'
@@ -77,6 +79,7 @@ export function AccountsReportsModule() {
     cashAccounts,
     cashTransactions,
     butcheryDailySales,
+    moneyRequests,
     pnlSummary,
     guidedFocus,
     clearGuidedFocus,
@@ -208,7 +211,9 @@ export function AccountsReportsModule() {
     const { section } = guidedFocus;
     const timer = window.setTimeout(() => {
       if (section === 'approvals_section') {
-        if (cashTransactions.some((c) => c.status === 'pending')) {
+        if (moneyRequests.some((m) => m.status === 'PENDING_DIRECTOR_APPROVAL' || m.status === 'APPROVED')) {
+          setMainTab('money_approvals');
+        } else if (cashTransactions.some((c) => c.status === 'pending')) {
           setMainTab('cash_register');
           setCashFilterOverride('pending');
         } else {
@@ -675,6 +680,11 @@ export function AccountsReportsModule() {
         <div className="flex flex-wrap gap-1.5">
           {([
             { id: 'pnl_sales', label: 'Sales & P&L', badge: pendingSalesCount },
+            {
+              id: 'money_approvals',
+              label: 'Money Approvals & Ledger',
+              badge: moneyRequests.filter((m) => m.status === 'PENDING_DIRECTOR_APPROVAL' || m.status === 'APPROVED').length,
+            },
             { id: 'revenue_analysis', label: 'Revenue Analysis', badge: 0 },
             { id: 'petty_cash', label: 'Petty Cash', badge: 0 },
             { id: 'financial_periods', label: 'Financial Periods', badge: 0 },
@@ -709,6 +719,7 @@ export function AccountsReportsModule() {
         </div>
       </div>
 
+      {mainTab === 'money_approvals' && <DirectorApprovalsModule embedded />}
       {mainTab === 'revenue_analysis' && <FinanceRevenueAnalysisPanel />}
       {mainTab === 'petty_cash' && <FinancePettyCashPanel />}
       {mainTab === 'financial_periods' && <FinancePeriodsPanel />}

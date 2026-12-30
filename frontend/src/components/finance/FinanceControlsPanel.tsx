@@ -1115,6 +1115,11 @@ export function FinanceItemsPricesPanel() {
           >
             <History className="w-3.5 h-3.5" /> Price History ({data?.history.length ?? 0})
           </button>
+          {(data?.customerSpecialPrices?.length ?? 0) > 0 && (
+            <span className="px-2.5 py-1 rounded-xl text-[11px] font-bold bg-[var(--vb-gold-soft)] text-[var(--vb-gold)]">
+              {data?.customerSpecialPrices?.length} Client Special Price(s)
+            </span>
+          )}
           <button
             type="button"
             onClick={() => void load()}
@@ -1222,6 +1227,11 @@ export function FinanceItemsPricesPanel() {
                       <td className="px-4 py-2.5 font-bold text-[var(--vb-text)]">
                         {h.productName}{' '}
                         <span className="text-[10px] text-[var(--vb-text-muted)]">({h.productSku})</span>
+                        {h.customerName && (
+                          <span className="block text-[10px] text-[var(--vb-accent)]">
+                            Client: {h.customerName}
+                          </span>
+                        )}
                       </td>
                       <td className="px-4 py-2.5">
                         <span className="px-2 py-0.5 rounded-full bg-[var(--vb-bg-elevated)] text-[10px] font-bold">

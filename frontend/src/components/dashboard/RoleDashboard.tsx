@@ -98,6 +98,7 @@ export function RoleDashboard() {
     stockBatches,
     customers,
     orders,
+    invoices,
     deliveries,
     processingRuns,
     suppliers,
@@ -113,6 +114,7 @@ export function RoleDashboard() {
     butcheryDailySales,
     payments,
     pnlSummary,
+    pendingDirectorApprovalCount,
     teamHandoversToday,
     guidedFocus,
     clearGuidedFocus,
@@ -871,14 +873,41 @@ export function RoleDashboard() {
         },
       ];
     }
+    if (role === 'client') {
+      const ownCustomer = customers[0];
+      const unpaidInvs = invoices.filter(
+        (i) => i.status === 'ISSUED' || i.status === 'PARTIALLY_PAID'
+      );
+      return [
+        {
+          step: 'Step 1',
+          title: 'Place Order / Add to Open Order',
+          hint: 'Start a new wholesale order or add cuts to an existing open order',
+          target: 'orders',
+          icon: ShoppingBag,
+          badge: `${orders.length} order(s)`,
+        },
+        {
+          step: 'Step 2',
+          title: 'Track Invoices & Due Dates',
+          hint: ownCustomer
+            ? `Terms: Net ${ownCustomer.paymentTermsDays ?? 30}d · Open: ${unpaidInvs.length} invoice(s)`
+            : 'View issued tax invoices and payment schedule',
+          target: 'orders',
+          icon: FileText,
+          badge: unpaidInvs.length > 0 ? `${unpaidInvs.length} due` : undefined,
+        },
+      ];
+    }
+    const dirWaitingCount = myPendingApprovals.length + pendingDirectorApprovalCount;
     return [
       {
         step: 'Step 1',
         title: 'Approve Waiting Items',
-        hint: 'Clear credit overrides, POs & wastage requests',
+        hint: 'Clear money approvals, credit overrides & POs',
         target: 'approvals',
         icon: ShieldAlert,
-        badge: myPendingApprovals.length > 0 ? `${myPendingApprovals.length} waiting` : undefined,
+        badge: dirWaitingCount > 0 ? `${dirWaitingCount} waiting` : undefined,
       },
       {
         step: 'Step 2',
@@ -903,6 +932,155 @@ export function RoleDashboard() {
       },
     ];
   })();
+
+  if (role === 'client') {
+    const ownCustomer = customers[0];
+    const openInvoices = invoices.filter(
+      (i) => i.status === 'ISSUED' || i.status === 'PARTIALLY_PAID'
+    );
+    const openOrderCount = orders.filter(
+      (o) => o.status !== 'delivered' && o.status !== 'cancelled'
+    ).length;
+
+    return (
+      <div className="space-y-5">
+        <section className="vb-card rounded-[20px] p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <span
+                className="text-[11px] font-bold uppercase tracking-wider px-2.5 py-1 rounded-full"
+                style={{
+                  backgroundColor: 'var(--vb-accent-soft)',
+                  color: 'var(--vb-accent-strong)',
+                }}
+              >
+                Client Ordering Portal
+              </span>
+              <h1 className="text-xl font-extrabold tracking-tight mt-2">
+                {ownCustomer?.name ?? 'Your Client Account'}
+              </h1>
+              <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+                {ownCustomer
+                  ? `${ownCustomer.code} · Terms: Net ${ownCustomer.paymentTermsDays ?? 30} Days · Credit Limit ${formatKes(ownCustomer.creditLimit)}`
+                  : 'Place orders and view your own invoices and consolidated statement.'}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setActiveModule('orders')}
+                className="px-4 py-2.5 rounded-xl text-xs font-bold text-white cursor-pointer"
+                style={{ backgroundColor: 'var(--vb-accent-strong)' }}
+              >
+                Place / Manage Orders
+              </button>
+              {ownCustomer && (
+                <button
+                  type="button"
+                  onClick={() => openDocument({ kind: 'client_statement', customerId: ownCustomer.id })}
+                  className="px-4 py-2.5 rounded-xl border text-xs font-bold cursor-pointer"
+                  style={{ borderColor: 'var(--vb-border)', backgroundColor: 'var(--vb-bg-card)' }}
+                >
+                  Print Account Statement
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="vb-card-solid rounded-2xl p-4">
+              <p className="text-[11px] uppercase tracking-wider" style={{ color: 'var(--vb-text-muted)' }}>
+                Unpaid Account Balance
+              </p>
+              <p className="font-display text-2xl font-bold mt-1 tabular-nums text-[#b30d15]">
+                {formatKes(ownCustomer?.currentBalance ?? 0)}
+              </p>
+            </div>
+            <div className="vb-card-solid rounded-2xl p-4">
+              <p className="text-[11px] uppercase tracking-wider" style={{ color: 'var(--vb-text-muted)' }}>
+                Open Orders
+              </p>
+              <p className="font-display text-2xl font-bold mt-1 tabular-nums">
+                {openOrderCount}
+              </p>
+            </div>
+            <div className="vb-card-solid rounded-2xl p-4">
+              <p className="text-[11px] uppercase tracking-wider" style={{ color: 'var(--vb-text-muted)' }}>
+                Unpaid Invoices
+              </p>
+              <p className="font-display text-2xl font-bold mt-1 tabular-nums">
+                {openInvoices.length}
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="vb-card-solid rounded-2xl p-4 space-y-2">
+              <h3 className="text-sm font-bold">Recent Orders</h3>
+              {orders.length === 0 ? (
+                <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+                  No orders yet. Click Place / Manage Orders to submit your first order.
+                </p>
+              ) : (
+                orders.slice(0, 5).map((ord) => (
+                  <div
+                    key={ord.id}
+                    className="flex items-center justify-between gap-2 text-xs py-1.5 border-b last:border-b-0"
+                    style={{ borderColor: 'var(--vb-border)' }}
+                  >
+                    <div>
+                      <span className="font-mono font-bold">{ord.orderNumber}</span>
+                      <span className="ml-2 text-[11px]" style={{ color: 'var(--vb-text-muted)' }}>
+                        Delivery {ord.deliveryDate}
+                      </span>
+                    </div>
+                    <span className="font-bold tabular-nums">{formatKes(ord.totalKes)}</span>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div className="vb-card-solid rounded-2xl p-4 space-y-2">
+              <h3 className="text-sm font-bold">Invoices &amp; Due Dates</h3>
+              {invoices.length === 0 ? (
+                <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+                  No invoices issued yet.
+                </p>
+              ) : (
+                invoices.slice(0, 5).map((inv) => (
+                  <div
+                    key={inv.id}
+                    className="flex items-center justify-between gap-2 text-xs py-1.5 border-b last:border-b-0"
+                    style={{ borderColor: 'var(--vb-border)' }}
+                  >
+                    <div>
+                      <span className="font-mono font-bold">{inv.invoiceNumber}</span>
+                      <span className="ml-2 text-[11px]" style={{ color: 'var(--vb-text-muted)' }}>
+                        Due {String(inv.dueDate).slice(0, 10)}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-bold tabular-nums">
+                        {formatKes(inv.remainingBalanceKes)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => openDocument({ kind: 'invoice', invoiceId: inv.id, orderId: inv.orderId })}
+                        className="text-[11px] font-bold underline cursor-pointer"
+                        style={{ color: 'var(--vb-accent-strong)' }}
+                      >
+                        View PDF
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </section>
+      </div>
+    );
+  }
 
   if (role === 'store') {
     const storeBatches = stockBatches.filter(
@@ -2050,6 +2228,19 @@ export function RoleDashboard() {
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
+                  {role === 'admin' && pendingDirectorApprovalCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setActiveModule('approvals')}
+                      className="px-2.5 py-1 rounded-full text-[11px] font-semibold cursor-pointer"
+                      style={{
+                        backgroundColor: 'var(--vb-danger-soft)',
+                        color: 'var(--vb-danger)',
+                      }}
+                    >
+                      {pendingDirectorApprovalCount} Money Request(s) →
+                    </button>
+                  )}
                   {role === 'finance' &&
                     cashTransactions.filter((c) => c.status === 'pending').length +
                       butcheryDailySales.filter((s) => s.status === 'pending').length >
