@@ -254,6 +254,36 @@ export async function nextCarcassOrderCode(
   return `${prefix}${String(n).padStart(3, '0')}`;
 }
 
+export async function nextSalesInvoiceNumber(tx: Prisma.TransactionClient): Promise<string> {
+  const n = await nextSeqVal(
+    tx,
+    'seq_sales_invoice',
+    1001,
+    () => (typeof tx.invoice?.count === 'function' ? tx.invoice.count() : Promise.resolve(1000))
+  );
+  return `INV-2026-${String(n).padStart(4, '0')}`;
+}
+
+export async function nextCreditNoteNumber(tx: Prisma.TransactionClient): Promise<string> {
+  const n = await nextSeqVal(
+    tx,
+    'seq_credit_note',
+    101,
+    () => (typeof tx.creditNote?.count === 'function' ? tx.creditNote.count() : Promise.resolve(100))
+  );
+  return `CN-2026-${String(n).padStart(4, '0')}`;
+}
+
+export async function nextMoneyRequestNumber(tx: Prisma.TransactionClient): Promise<string> {
+  const n = await nextSeqVal(
+    tx,
+    'seq_money_request',
+    101,
+    () => (typeof tx.moneyRequest?.count === 'function' ? tx.moneyRequest.count() : Promise.resolve(100))
+  );
+  return `MREQ-2026-${String(n).padStart(4, '0')}`;
+}
+
 /**
  * Locks relevant StockBatch rows FOR UPDATE in PostgreSQL transactions so
  * concurrent orders/wastage/processing cannot over-reserve or negative-deduct stock.
@@ -298,7 +328,9 @@ export type LockableTable =
   | 'SupplierInvoice'
   | 'StoreMovement'
   | 'ApprovalRequest'
-  | 'ButcheryCarcassOrder';
+  | 'ButcheryCarcassOrder'
+  | 'Invoice'
+  | 'MoneyRequest';
 
 /**
  * Locks a single business row FOR UPDATE inside a PostgreSQL transaction using an allowlisted table name.

@@ -2366,7 +2366,7 @@ financeRouter.get(
   async (req, res, next) => {
     try {
       const canSeeCosts = hasCapability(req.user!.role, 'canViewCompanyProfit');
-      const [products, priceHistory] = await Promise.all([
+      const [products, priceHistory, customerSpecialPrices] = await Promise.all([
         prisma.product.findMany({
           where: { active: true },
           include: {
@@ -2381,6 +2381,16 @@ financeRouter.get(
             orderBy: { changedAt: 'desc' },
             take: 150,
           })
+          : Promise.resolve([]),
+        typeof prisma.customerProductPrice?.findMany === 'function'
+          ? prisma.customerProductPrice.findMany({
+              where: { active: true },
+              include: {
+                customer: { select: { id: true, code: true, name: true, tier: true } },
+                product: { select: { id: true, sku: true, name: true, unit: true } },
+              },
+              orderBy: [{ customerId: 'asc' }, { updatedAt: 'desc' }],
+            })
           : Promise.resolve([]),
       ]);
 
@@ -2431,6 +2441,20 @@ financeRouter.get(
             lastChangedAt: latest?.changedAt.toISOString() ?? p.updatedAt.toISOString(),
           };
         }),
+        customerSpecialPrices: customerSpecialPrices.map((sp) => ({
+          id: sp.id,
+          customerId: sp.customerId,
+          customerCode: sp.customer.code,
+          customerName: sp.customer.name,
+          customerTier: sp.customer.tier,
+          productId: sp.productId,
+          productSku: sp.product.sku,
+          productName: sp.product.name,
+          unit: sp.product.unit,
+          unitPriceKes: Number(sp.unitPriceKes),
+          updatedByName: sp.updatedByName ?? null,
+          updatedAt: sp.updatedAt.toISOString(),
+        })),
         history: priceHistory
           .filter(
             (h) =>
@@ -2446,6 +2470,8 @@ financeRouter.get(
           priceType: h.priceType,
           oldPriceKes: h.oldPriceKes != null ? Number(h.oldPriceKes) : null,
           newPriceKes: Number(h.newPriceKes),
+          customerId: h.customerId ?? null,
+          customerName: h.customerName ?? null,
           reason: h.reason,
           changedByName: h.changedByName,
           changedByRole: h.changedByRole,

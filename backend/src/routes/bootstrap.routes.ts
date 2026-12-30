@@ -39,16 +39,21 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
     }
 
     const isButcherySalesperson = actor.role === Role.BUTCHERY_SALESPERSON;
+    const isClientPortal = actor.role === Role.CLIENT;
+    if (isClientPortal && !actor.customerId) {
+      throw new AppError(403, 'CLIENT_NOT_LINKED', 'Your portal login is not linked to a customer.');
+    }
     const canSeeProfit = hasCapability(actor.role, 'canViewCompanyProfit');
     const canSeeCashSummary = actor.role === Role.ADMIN || actor.role === Role.FINANCE;
-    const canSeePayments = hasCapability(actor.role, 'canRecordPayments');
+    const canSeePayments = hasCapability(actor.role, 'canRecordPayments') || isClientPortal;
     const canSeeOrdersAndCustomers =
       actor.role !== Role.PROCUREMENT && !isButcherySalesperson;
     const canSeeCustomerFinancials =
       actor.role === Role.ADMIN ||
       actor.role === Role.FINANCE ||
       actor.role === Role.OPS ||
-      actor.role === Role.CASHIER;
+      actor.role === Role.CASHIER ||
+      isClientPortal;
     const canSeeSellingPrices =
       actor.role !== Role.PROCUREMENT && actor.role !== Role.STORE && actor.role !== Role.PRODUCTION;
     const canSeeStockAndPurchases =
@@ -104,13 +109,20 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
             })
           : Promise.resolve([]),
       canSeeOrdersAndCustomers
-        ? prisma.customer.findMany({ where: { active: true }, orderBy: { name: 'asc' } })
+        ? prisma.customer.findMany({
+            where: isClientPortal
+              ? { id: actor.customerId!, active: true }
+              : { active: true },
+            orderBy: { name: 'asc' },
+          })
         : Promise.resolve([]),
       canSeeOrdersAndCustomers
         ? prisma.order.findMany({
-            ...(actor.role === Role.PRODUCTION || actor.role === Role.STORE
-              ? { where: { status: { in: ['APPROVED', 'PACKING', 'DISPATCHED'] } } }
-              : {}),
+            ...(isClientPortal
+              ? { where: { customerId: actor.customerId! } }
+              : actor.role === Role.PRODUCTION || actor.role === Role.STORE
+                ? { where: { status: { in: ['APPROVED', 'PACKING', 'DISPATCHED'] } } }
+                : {}),
             orderBy: { createdAt: 'desc' },
             include: { items: true, createdBy: { select: { name: true, role: true } } },
           })
@@ -153,12 +165,17 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
     const [payments, mpesaRequests, approvals] = await Promise.all([
       canSeePayments
         ? prisma.paymentRecord.findMany({
+            ...(isClientPortal ? { where: { customerId: actor.customerId! } } : {}),
             orderBy: { recordedAt: 'desc' },
             include: { recordedBy: { select: { name: true } } },
           })
         : Promise.resolve([]),
       canSeePayments
-        ? prisma.mpesaStkRequest.findMany({ orderBy: { createdAt: 'desc' }, take: 25 })
+        ? prisma.mpesaStkRequest.findMany({
+            ...(isClientPortal ? { where: { customerId: actor.customerId! } } : {}),
+            orderBy: { createdAt: 'desc' },
+            take: 25,
+          })
         : Promise.resolve([]),
       canSeeApprovals
         ? prisma.approvalRequest.findMany({
@@ -207,7 +224,10 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
       butcheryDailySales,
     ] = await Promise.all([
       canSeeCustomerFinancials && actor.role !== Role.PRODUCTION
-        ? prisma.customerOrderGuideItem.findMany({ orderBy: { updatedAt: 'desc' } })
+        ? prisma.customerOrderGuideItem.findMany({
+            ...(isClientPortal ? { where: { customerId: actor.customerId! } } : {}),
+            orderBy: { updatedAt: 'desc' },
+          })
         : Promise.resolve([]),
       canSeeStockAndPurchases
         ? prisma.coldRoomReading.findMany({ orderBy: { recordedAt: 'desc' }, take: 150 })
@@ -468,6 +488,50 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
       };
     });
 
+    const canSeeInvoicesAndPricing =
+      actor.role === Role.ADMIN ||
+      actor.role === Role.FINANCE ||
+      actor.role === Role.OPS ||
+      actor.role === Role.CASHIER ||
+      isClientPortal;
+    const [customerSpecialPrices, invoices, creditNotes, moneyRequests] = await Promise.all([
+      canSeeInvoicesAndPricing && typeof prisma.customerProductPrice?.findMany === 'function'
+        ? prisma.customerProductPrice.findMany({
+            where: isClientPortal ? { customerId: actor.customerId!, active: true } : { active: true },
+            orderBy: { updatedAt: 'desc' },
+          })
+        : Promise.resolve([]),
+      canSeeInvoicesAndPricing && typeof prisma.invoice?.findMany === 'function'
+        ? prisma.invoice.findMany({
+            where: isClientPortal ? { customerId: actor.customerId! } : undefined,
+            orderBy: { createdAt: 'desc' },
+            include: { lines: true, creditNotes: true, allocations: true },
+            take: 150,
+          })
+        : Promise.resolve([]),
+      canSeeInvoicesAndPricing && typeof prisma.creditNote?.findMany === 'function'
+        ? prisma.creditNote.findMany({
+            where: isClientPortal ? { customerId: actor.customerId! } : undefined,
+            orderBy: { issuedAt: 'desc' },
+            take: 100,
+          })
+        : Promise.resolve([]),
+      (actor.role === Role.ADMIN || actor.role === Role.FINANCE) &&
+      typeof prisma.moneyRequest?.findMany === 'function'
+        ? prisma.moneyRequest.findMany({
+            orderBy: { createdAt: 'desc' },
+            include: {
+              sourceAccount: { select: { id: true, code: true, name: true, accountType: true } },
+              targetAccount: { select: { id: true, code: true, name: true, accountType: true } },
+            },
+            take: 150,
+          })
+        : Promise.resolve([]),
+    ]);
+    const pendingDirectorApprovalCount = moneyRequests.filter(
+      (mr) => mr.status === 'PENDING_DIRECTOR_APPROVAL'
+    ).length;
+
     res.json({
       branches: formattedBranches,
       coldRooms,
@@ -502,6 +566,11 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
       cashTransactions,
       clientDebts,
       butcheryDailySales,
+      customerSpecialPrices,
+      invoices,
+      creditNotes,
+      moneyRequests,
+      pendingDirectorApprovalCount,
       todayHandover,
       teamHandoversToday,
     });

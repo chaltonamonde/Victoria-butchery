@@ -8,6 +8,8 @@ import {
   OrderStatus,
   PaymentMode,
   Prisma,
+  Product,
+  Customer,
   RetailButcheryStatus,
   Role,
   StoreMovementType,
@@ -52,6 +54,59 @@ const createOrderSchema = z.object({
     )
     .min(1),
 });
+
+const addOrderItemsSchema = z.object({
+  notes: z.string().max(400).optional(),
+  lines: z
+    .array(
+      z.object({
+        productId: z.string().min(1),
+        quantityUnits: z.number().positive(),
+      })
+    )
+    .min(1),
+});
+
+async function resolveClientProductPrice(
+  tx: Prisma.TransactionClient,
+  customerId: string,
+  customerTier: Customer['tier'],
+  product: {
+    id: string;
+    name: string;
+    tierPrices: Array<{ tier: Customer['tier']; priceKes: Prisma.Decimal | number }>;
+  }
+): Promise<{ unitPriceKes: number; priceSource: 'CUSTOMER_SPECIAL_PRICE' | 'TIER_PRICE' }> {
+  if (typeof tx.customerProductPrice?.findUnique === 'function') {
+    const special = await tx.customerProductPrice.findUnique({
+      where: {
+        customerId_productId: {
+          customerId,
+          productId: product.id,
+        },
+      },
+    });
+    if (special && special.active && Number(special.unitPriceKes) > 0) {
+      return {
+        unitPriceKes: Number(special.unitPriceKes),
+        priceSource: 'CUSTOMER_SPECIAL_PRICE',
+      };
+    }
+  }
+
+  const tierPrice = product.tierPrices.find((tp) => tp.tier === customerTier);
+  if (!tierPrice || !(Number(tierPrice.priceKes) > 0)) {
+    throw new AppError(
+      400,
+      'PRICE_MISSING',
+      `${product.name} has no selling price set yet. Finance must set a price before it can be sold.`
+    );
+  }
+  return {
+    unitPriceKes: Number(tierPrice.priceKes),
+    priceSource: 'TIER_PRICE',
+  };
+}
 
 const updateStatusSchema = z.object({
   status: z.nativeEnum(OrderStatus),
@@ -149,39 +204,86 @@ export async function deductFefoStockAndPostReceivable(
   });
 
   if (order.paymentMode === PaymentMode.CREDIT) {
-    const cust = await tx.customer.findUniqueOrThrow({ where: { id: order.customerId } });
-    const nextBalance = Number((Number(cust.currentBalanceKes) + Number(order.totalKes)).toFixed(2));
-    await tx.customer.update({
-      where: { id: cust.id },
-      data: { currentBalanceKes: nextBalance },
-    });
+    const existingInvoices =
+      typeof tx.invoice?.findMany === 'function'
+        ? await tx.invoice.findMany({
+            where: { orderId: order.id, status: { not: 'CANCELLED' } },
+            select: { totalKes: true },
+          })
+        : [];
+    const alreadyBilledKes = existingInvoices.reduce(
+      (sum, inv) => sum + Number(inv.totalKes),
+      0
+    );
+    const unbilledAmountKes = Math.max(
+      0,
+      Number((Number(order.totalKes) - alreadyBilledKes).toFixed(2))
+    );
+    if (unbilledAmountKes > 0.009) {
+      const cust = await tx.customer.findUniqueOrThrow({ where: { id: order.customerId } });
+      const nextBalance = Number((Number(cust.currentBalanceKes) + unbilledAmountKes).toFixed(2));
+      await tx.customer.update({
+        where: { id: cust.id },
+        data: { currentBalanceKes: nextBalance },
+      });
 
-    await tx.financialLedgerEntry.create({
-      data: {
-        entryType: LedgerEntryType.INVOICE_CHARGE,
-        referenceCode: order.orderNumber,
-        amountKes: order.totalKes,
-        customerId: order.customerId,
-        branchId: order.branchId,
-        note: 'Invoice finalized upon dispatch/delivery',
-      },
-    });
+      await tx.financialLedgerEntry.create({
+        data: {
+          entryType: LedgerEntryType.INVOICE_CHARGE,
+          referenceCode: order.orderNumber,
+          amountKes: unbilledAmountKes,
+          customerId: order.customerId,
+          branchId: order.branchId,
+          note: 'Invoice finalized upon dispatch/delivery',
+        },
+      });
+    }
   }
 }
 
 ordersRouter.get(
   '/',
-  requireRoles(Role.ADMIN, Role.OPS, Role.FINANCE, Role.CASHIER),
+  requireRoles(Role.ADMIN, Role.OPS, Role.FINANCE, Role.CASHIER, Role.CLIENT),
   async (req, res, next) => {
   try {
-    const canSeeProfit = hasCapability(req.user!.role, 'canViewCompanyProfit');
+    const actor = req.user!;
+    if (actor.role === Role.CLIENT && !actor.customerId) {
+      throw new AppError(403, 'CLIENT_NOT_LINKED', 'Your portal login is not linked to a customer.');
+    }
+    const canSeeProfit = hasCapability(actor.role, 'canViewCompanyProfit');
     const orders = await prisma.order.findMany({
+      ...(actor.role === Role.CLIENT ? { where: { customerId: actor.customerId! } } : {}),
       orderBy: { createdAt: 'desc' },
       include: {
-        items: { include: { product: { select: { sku: true, name: true, unit: true, etimsItemCode: true } } } },
-        customer: { select: { id: true, code: true, name: true, tier: true, city: true, route: true } },
+        items: {
+          include: {
+            product: { select: { sku: true, name: true, unit: true, etimsItemCode: true } },
+            ...(typeof prisma.invoiceLine?.findMany === 'function'
+              ? { invoiceLine: { select: { id: true, invoiceId: true } } }
+              : {}),
+          },
+        },
+        customer: { select: { id: true, code: true, name: true, tier: true, city: true, route: true, paymentTermsDays: true } },
         branch: { select: { id: true, code: true, name: true } },
         createdBy: { select: { id: true, name: true, role: true } },
+        ...(typeof prisma.invoice?.findMany === 'function'
+          ? {
+              invoices: {
+                select: {
+                  id: true,
+                  invoiceNumber: true,
+                  isSupplementary: true,
+                  status: true,
+                  issueDate: true,
+                  dueDate: true,
+                  totalKes: true,
+                  paidKes: true,
+                  creditedKes: true,
+                },
+                orderBy: { createdAt: 'asc' },
+              },
+            }
+          : {}),
       },
     });
     res.json({
@@ -197,18 +299,28 @@ ordersRouter.get(
 
 ordersRouter.post(
   '/',
-  requireRoles(Role.ADMIN, Role.OPS, Role.CASHIER),
+  requireRoles(Role.ADMIN, Role.OPS, Role.CASHIER, Role.FINANCE, Role.CLIENT),
   validateBody(createOrderSchema),
   async (req, res, next) => {
     try {
       const actor = req.user!;
 
     const input = req.body as z.infer<typeof createOrderSchema>;
+    if (actor.role === Role.CLIENT) {
+      if (!actor.customerId) {
+        throw new AppError(403, 'CLIENT_NOT_LINKED', 'Your portal login is not linked to a customer.');
+      }
+      if (input.customerId !== actor.customerId) {
+        throw new AppError(403, 'FORBIDDEN', 'Clients may only place orders for their own account.');
+      }
+    }
+
+    const effectiveCustomerId = actor.role === Role.CLIENT ? actor.customerId! : input.customerId;
 
     const created = await prisma.$transaction(async (tx) => {
-      await lockRowForUpdate(tx, 'Customer', input.customerId);
+      await lockRowForUpdate(tx, 'Customer', effectiveCustomerId);
       const customer = await tx.customer.findUniqueOrThrow({
-        where: { id: input.customerId },
+        where: { id: effectiveCustomerId },
       });
       if ('active' in customer && customer.active === false) {
         throw new AppError(400, 'CUSTOMER_INACTIVE', `${customer.name} account is inactive.`);
@@ -235,6 +347,7 @@ ordersRouter.post(
 
       const resolvedItems: {
         productId: string;
+        unit?: Product['unit'];
         quantity: number;
         weightKg: number;
         orderedWeightKg: number;
@@ -242,21 +355,25 @@ ordersRouter.post(
         lineTotalKes: number;
         taxCategory: TaxCategory;
         vatKes: number;
+        isAddition?: boolean;
+        addedAt?: Date;
+        addedById?: string;
+        addedByName?: string;
+        addedByRole?: Role;
       }[] = [];
+      const orderNow = new Date();
 
       for (const line of input.lines) {
         const product = await tx.product.findUniqueOrThrow({
           where: { id: line.productId },
           include: { tierPrices: true },
         });
-        const tierPrice = product.tierPrices.find((tp) => tp.tier === customer.tier);
-        if (!tierPrice || !(Number(tierPrice.priceKes) > 0)) {
-          throw new AppError(
-            400,
-            'PRICE_MISSING',
-            `${product.name} has no selling price set yet. Finance must set a price before it can be sold.`
-          );
-        }
+        const { unitPriceKes: unitPrice } = await resolveClientProductPrice(
+          tx,
+          customer.id,
+          customer.tier,
+          product
+        );
 
         const neededKg = Number((line.quantityUnits * Number(product.unitWeightKg)).toFixed(3));
         await lockBatchesForUpdate(tx, { productId: product.id });
@@ -277,13 +394,13 @@ ordersRouter.post(
           );
         }
 
-        const unitPrice = Number(tierPrice.priceKes);
         const lineTotal = Number((line.quantityUnits * unitPrice).toFixed(2));
         const vatKes =
           product.taxCategory === TaxCategory.VAT_16 ? Math.round(lineTotal * 0.16) : 0;
 
         resolvedItems.push({
           productId: product.id,
+          unit: product.unit,
           quantity: line.quantityUnits,
           weightKg: neededKg,
           orderedWeightKg: neededKg,
@@ -291,6 +408,11 @@ ordersRouter.post(
           lineTotalKes: lineTotal,
           taxCategory: product.taxCategory,
           vatKes,
+          isAddition: false,
+          addedAt: orderNow,
+          addedById: actor.sub,
+          addedByName: actor.name,
+          addedByRole: actor.role,
         });
 
         // Reserve FEFO batches
@@ -426,6 +548,19 @@ ordersRouter.post(
             referenceType: 'order',
             referenceId: order.id,
           },
+          {
+            targetRole: Role.FINANCE,
+            severity: NotificationSeverity.INFO,
+            category: NotificationCategory.ORDERS,
+            actorId: actor.sub,
+            actorName: actor.name,
+            actionLabel: 'Invoice Order',
+            title: `New Order Placed: ${orderNumber}`,
+            message: `${customer.name} placed order ${orderNumber} (KSh ${totalKes.toLocaleString()}) via ${actor.name}. Ready for immediate invoicing.`,
+            module: 'orders',
+            referenceType: 'order',
+            referenceId: order.id,
+          },
         ]);
       }
 
@@ -437,6 +572,265 @@ ordersRouter.post(
     next(err);
   }
 });
+
+ordersRouter.post(
+  '/:id/items',
+  requireRoles(Role.ADMIN, Role.OPS, Role.CASHIER, Role.FINANCE, Role.CLIENT),
+  validateBody(addOrderItemsSchema),
+  async (req, res, next) => {
+    try {
+      const orderId = String(req.params.id);
+      const actor = req.user!;
+      const input = req.body as z.infer<typeof addOrderItemsSchema>;
+
+      const result = await prisma.$transaction(async (tx) => {
+        const order = await tx.order.findUniqueOrThrow({
+          where: { id: orderId },
+          include: {
+            customer: true,
+            items: true,
+            ...(typeof tx.invoice?.findMany === 'function'
+              ? {
+                  invoices: {
+                    where: { status: { not: 'CANCELLED' } },
+                    select: { id: true, invoiceNumber: true },
+                  },
+                }
+              : {}),
+          },
+        });
+
+        if (actor.role === Role.CLIENT) {
+          if (!actor.customerId || order.customerId !== actor.customerId) {
+            throw new AppError(
+              403,
+              'FORBIDDEN',
+              'Clients may only add items to their own open orders.'
+            );
+          }
+        }
+
+        const openStatuses: OrderStatus[] = [
+          OrderStatus.PENDING_CREDIT_OVERRIDE,
+          OrderStatus.APPROVED,
+          OrderStatus.PACKING,
+        ];
+        if (!openStatuses.includes(order.status)) {
+          throw new AppError(
+            409,
+            'ORDER_CLOSED_FOR_ADDITIONS',
+            `Cannot add items to order ${order.orderNumber} in status ${order.status}. Create a new order instead.`
+          );
+        }
+
+        await lockRowForUpdate(tx, 'Customer', order.customerId);
+        const customer = await tx.customer.findUniqueOrThrow({ where: { id: order.customerId } });
+
+        const addedNow = new Date();
+        const addedItems: Array<{
+          id: string;
+          productId: string;
+          unit: Product['unit'];
+          quantity: number;
+          weightKg: number;
+          unitPriceKes: number;
+          lineTotalKes: number;
+          vatKes: number;
+        }> = [];
+        let addedSubtotal = 0;
+        let addedVat = 0;
+
+        for (const line of input.lines) {
+          const product = await tx.product.findUniqueOrThrow({
+            where: { id: line.productId },
+            include: { tierPrices: true },
+          });
+          const { unitPriceKes: unitPrice } = await resolveClientProductPrice(
+            tx,
+            customer.id,
+            customer.tier,
+            product
+          );
+          const neededKg = Number((line.quantityUnits * Number(product.unitWeightKg)).toFixed(3));
+          await lockBatchesForUpdate(tx, { productId: product.id });
+          const batches = await tx.stockBatch.findMany({
+            where: { productId: product.id, locationStage: 'STORE', remainingKg: { gt: 0 } },
+            orderBy: { expiryDate: 'asc' },
+          });
+          const availableKg = batches.reduce(
+            (sum, b) => sum + Math.max(0, Number(b.remainingKg) - Number(b.reservedKg)),
+            0
+          );
+          if (neededKg > availableKg) {
+            throw new AppError(
+              409,
+              'INSUFFICIENT_STOCK',
+              `Insufficient stock for ${product.name}: needed ${neededKg} kg, available ${availableKg.toFixed(1)} kg.`
+            );
+          }
+
+          let toReserve = neededKg;
+          for (const batch of batches) {
+            if (toReserve <= 0) break;
+            const free = Number(batch.remainingKg) - Number(batch.reservedKg);
+            if (free <= 0) continue;
+            const take = Math.min(free, toReserve);
+            await tx.stockBatch.update({
+              where: { id: batch.id },
+              data: { reservedKg: Number((Number(batch.reservedKg) + take).toFixed(3)) },
+            });
+            toReserve = Number((toReserve - take).toFixed(3));
+          }
+
+          const lineTotal = Number((line.quantityUnits * unitPrice).toFixed(2));
+          const vatKes =
+            product.taxCategory === TaxCategory.VAT_16 ? Math.round(lineTotal * 0.16) : 0;
+          addedSubtotal = Number((addedSubtotal + lineTotal).toFixed(2));
+          addedVat = Number((addedVat + vatKes).toFixed(2));
+
+          const createdItem = await tx.orderItem.create({
+            data: {
+              orderId: order.id,
+              productId: product.id,
+              unit: product.unit,
+              quantity: line.quantityUnits,
+              weightKg: neededKg,
+              orderedWeightKg: neededKg,
+              unitPriceKes: unitPrice,
+              lineTotalKes: lineTotal,
+              taxCategory: product.taxCategory,
+              vatKes,
+              isAddition: true,
+              addedAt: addedNow,
+              addedById: actor.sub,
+              addedByName: actor.name,
+              addedByRole: actor.role,
+            },
+          });
+
+          addedItems.push({
+            id: createdItem.id,
+            productId: product.id,
+            unit: product.unit,
+            quantity: line.quantityUnits,
+            weightKg: neededKg,
+            unitPriceKes: unitPrice,
+            lineTotalKes: lineTotal,
+            vatKes,
+          });
+        }
+
+        const nextSubtotalKes = Number((Number(order.subtotalKes) + addedSubtotal).toFixed(2));
+        const nextVatKes = Number((Number(order.vatKes) + addedVat).toFixed(2));
+        const nextTotalKes = Number((nextSubtotalKes + nextVatKes).toFixed(2));
+
+        const addedGrandTotal = Number((addedSubtotal + addedVat).toFixed(2));
+        const creditEval = evaluateOrderCreditGuard({
+          paymentMode: order.paymentMode,
+          overdueDays: customer.overdueDays,
+          currentBalanceKes: Number(customer.currentBalanceKes),
+          creditLimitKes: Number(customer.creditLimitKes),
+          orderTotalKes: addedGrandTotal,
+          hardLockOverdueDays: env.CREDIT_HARD_LOCK_OVERDUE_DAYS,
+        });
+        if (creditEval.status === 'HARD_BLOCK_OVERDUE') {
+          throw new AppError(422, 'CREDIT_HARD_LOCK', creditEval.reason);
+        }
+
+        const nextStatus =
+          creditEval.status === 'SOFT_BLOCK_OVERRIDE' &&
+          order.status !== OrderStatus.PENDING_CREDIT_OVERRIDE
+            ? OrderStatus.PENDING_CREDIT_OVERRIDE
+            : order.status;
+
+        const savedOrder = await tx.order.update({
+          where: { id: order.id },
+          data: {
+            subtotalKes: nextSubtotalKes,
+            vatKes: nextVatKes,
+            totalKes: nextTotalKes,
+            status: nextStatus,
+            creditFlagReason:
+              creditEval.status === 'SOFT_BLOCK_OVERRIDE'
+                ? creditEval.reason
+                : order.creditFlagReason,
+            notes: input.notes
+              ? `${order.notes ? `${order.notes} | ` : ''}[Added by ${actor.name}]: ${input.notes}`
+              : order.notes,
+          },
+          include: {
+            items: {
+              include: {
+                product: { select: { sku: true, name: true, unit: true, etimsItemCode: true } },
+              },
+            },
+            customer: { select: { id: true, code: true, name: true, tier: true, city: true, route: true } },
+            branch: { select: { id: true, code: true, name: true } },
+          },
+        });
+
+        const activeInvoices =
+          (order as { invoices?: Array<{ id: string; invoiceNumber: string }> }).invoices ?? [];
+        const alreadyInvoiced = activeInvoices.length > 0;
+
+        await writeAuditLog(tx, {
+          actorId: actor.sub,
+          actorRole: actor.role,
+          actorName: actor.name,
+          module: 'orders',
+          action: 'ORDER_ITEMS_ADDED',
+          summary: `Added ${addedItems.length} item(s) (+KSh ${addedGrandTotal.toLocaleString()}) to ${order.orderNumber}${alreadyInvoiced ? ' (after initial invoice — supplementary invoice needed)' : ''}.`,
+          oldValue: `KSh ${Number(order.totalKes).toLocaleString()}`,
+          newValue: `KSh ${nextTotalKes.toLocaleString()}`,
+        });
+
+        await createRoleNotifications(tx, [
+          {
+            targetRole: Role.FINANCE,
+            severity: alreadyInvoiced
+              ? NotificationSeverity.ACTION_REQUIRED
+              : NotificationSeverity.INFO,
+            category: NotificationCategory.ORDERS,
+            actorId: actor.sub,
+            actorName: actor.name,
+            actionLabel: alreadyInvoiced ? 'Issue Supplementary Invoice' : 'View Order',
+            title: alreadyInvoiced
+              ? `Supplementary Invoice Needed: ${order.orderNumber}`
+              : `Order Updated: ${order.orderNumber}`,
+            message: `${actor.name} added ${addedItems.length} line(s) (+KSh ${addedGrandTotal.toLocaleString()}) to ${customer.name} order ${order.orderNumber}.${alreadyInvoiced ? ' Prior invoice stays unchanged.' : ''}`,
+            module: 'orders',
+            referenceType: 'order',
+            referenceId: order.id,
+          },
+          {
+            targetRole: Role.STORE,
+            severity: NotificationSeverity.ACTION_REQUIRED,
+            category: NotificationCategory.ORDERS,
+            actorId: actor.sub,
+            actorName: actor.name,
+            actionLabel: 'Prepare Added Stock',
+            title: `Added Items on Order: ${order.orderNumber}`,
+            message: `${addedItems.length} additional item(s) reserved for ${customer.name} (${order.orderNumber}).`,
+            module: 'stock',
+            referenceType: 'order',
+            referenceId: order.id,
+          },
+        ]);
+
+        return {
+          order: savedOrder,
+          addedItems,
+          alreadyInvoiced,
+          needsSupplementaryInvoice: alreadyInvoiced,
+        };
+      });
+
+      res.status(201).json(result);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
 
 ordersRouter.patch(
   '/:id/status',

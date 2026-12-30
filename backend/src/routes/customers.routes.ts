@@ -21,8 +21,20 @@ const createCustomerSchema = z.object({
   route: z.string().min(2).max(160),
   branchId: z.string().min(1),
   phone: z.string().min(8).max(30),
+  email: z.string().email().max(160).optional(),
   kraPin: z.string().max(30).optional(),
+  paymentTermsDays: z.number().int().min(0).max(365).default(30),
   creditLimitKes: z.number().min(0).default(0),
+});
+
+const updateCustomerSchema = z.object({
+  phone: z.string().min(8).max(30).optional(),
+  email: z.string().email().max(160).nullable().optional(),
+  kraPin: z.string().max(30).nullable().optional(),
+  city: z.string().min(2).max(80).optional(),
+  route: z.string().min(2).max(160).optional(),
+  paymentTermsDays: z.number().int().min(0).max(365).optional(),
+  creditLimitKes: z.number().min(0).optional(),
 });
 
 const updateLimitSchema = z.object({
@@ -45,11 +57,18 @@ const orderGuideSchema = z.object({
 
 customersRouter.get(
   '/',
-  requireRoles(Role.ADMIN, Role.OPS, Role.FINANCE, Role.CASHIER),
-  async (_req, res, next) => {
+  requireRoles(Role.ADMIN, Role.OPS, Role.FINANCE, Role.CASHIER, Role.CLIENT),
+  async (req, res, next) => {
   try {
+    const actor = req.user!;
+    if (actor.role === Role.CLIENT && !actor.customerId) {
+      throw new AppError(403, 'CLIENT_NOT_LINKED', 'Your portal account is not linked to a customer.');
+    }
     const customers = await prisma.customer.findMany({
-      where: { active: true },
+      where:
+        actor.role === Role.CLIENT
+          ? { id: actor.customerId!, active: true }
+          : { active: true },
       orderBy: { name: 'asc' },
     });
     res.json({ customers });
@@ -80,7 +99,9 @@ customersRouter.post(
           route: input.route.trim(),
           branchId: input.branchId,
           phone: input.phone.trim(),
+          email: input.email?.trim().toLowerCase(),
           kraPin: input.kraPin?.trim().toUpperCase(),
+          paymentTermsDays: input.paymentTermsDays,
           creditLimitKes: allowedLimit,
           currentBalanceKes: 0,
           overdueDays: 0,
@@ -181,13 +202,70 @@ customersRouter.patch(
   }
 );
 
+customersRouter.patch(
+  '/:id',
+  requireRoles(Role.ADMIN, Role.FINANCE),
+  validateBody(updateCustomerSchema),
+  async (req, res, next) => {
+    try {
+      const id = String(req.params.id);
+      const actor = req.user!;
+      const input = req.body as z.infer<typeof updateCustomerSchema>;
+
+      const customer = await prisma.$transaction(async (tx) => {
+        const prev = await tx.customer.findUniqueOrThrow({ where: { id } });
+        const updated = await tx.customer.update({
+          where: { id },
+          data: {
+            ...(input.phone !== undefined ? { phone: input.phone.trim() } : {}),
+            ...(input.email !== undefined
+              ? { email: input.email ? input.email.trim().toLowerCase() : null }
+              : {}),
+            ...(input.kraPin !== undefined
+              ? { kraPin: input.kraPin ? input.kraPin.trim().toUpperCase() : null }
+              : {}),
+            ...(input.city !== undefined ? { city: input.city.trim() } : {}),
+            ...(input.route !== undefined ? { route: input.route.trim() } : {}),
+            ...(input.paymentTermsDays !== undefined
+              ? { paymentTermsDays: input.paymentTermsDays }
+              : {}),
+            ...(input.creditLimitKes !== undefined ? { creditLimitKes: input.creditLimitKes } : {}),
+          },
+        });
+
+        await writeAuditLog(tx, {
+          actorId: actor.sub,
+          actorRole: actor.role,
+          actorName: actor.name,
+          module: 'customers',
+          action: 'CUSTOMER_PROFILE_UPDATED',
+          summary: `Updated terms/profile for ${prev.name} (terms ${updated.paymentTermsDays} days).`,
+          oldValue: `Terms ${prev.paymentTermsDays ?? 30}d`,
+          newValue: `Terms ${updated.paymentTermsDays}d`,
+        });
+
+        return updated;
+      });
+
+      res.json({ customer });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
 customersRouter.get(
   '/:id/order-guide',
-  requireRoles(Role.ADMIN, Role.OPS, Role.FINANCE, Role.CASHIER),
+  requireRoles(Role.ADMIN, Role.OPS, Role.FINANCE, Role.CASHIER, Role.CLIENT),
   async (req, res, next) => {
   try {
+    const actor = req.user!;
+    const id = String(req.params.id);
+    if (actor.role === Role.CLIENT && actor.customerId !== id) {
+      throw new AppError(403, 'FORBIDDEN', 'Clients can only view their own order guide.');
+    }
     const guideItems = await prisma.customerOrderGuideItem.findMany({
-      where: { customerId: String(req.params.id) },
+      where: { customerId: id },
       include: { product: { select: { id: true, sku: true, name: true, unit: true, unitWeightKg: true } } },
       orderBy: { createdAt: 'asc' },
     });

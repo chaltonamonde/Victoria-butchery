@@ -272,6 +272,7 @@ function authenticateSession(options: { allowWhenLocked: boolean; touchActivity:
         name: session.user.name,
         role: session.user.role,
         branchId: session.user.branchId,
+        customerId: session.user.customerId ?? null,
         sessionId: session.id,
       };
 

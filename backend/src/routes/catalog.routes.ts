@@ -39,22 +39,36 @@ const createProductSchema = z.object({
   isRawInput: z.boolean().default(false),
   unit: z.nativeEnum(SellingUnit),
   unitWeightKg: z.number().positive(),
-  standardCostPerKg: z.number().positive(),
+  standardCostPerKg: z.number().min(0).default(0),
   reorderLevelKg: z.number().min(0),
   taxCategory: z.nativeEnum(TaxCategory).default(TaxCategory.EXEMPT),
   etimsItemCode: z.string().min(3).max(40),
   imageUrl: z.string().max(300).optional(),
-  tierPrices: z.object({
-    INTERNAL_BRANCH: z.number().positive(),
-    KEY_SUPERMARKET: z.number().positive(),
-    CORPORATE_HOTEL: z.number().positive(),
-    SMALL_BUTCHERY: z.number().positive(),
-  }),
+  tierPrices: z
+    .object({
+      INTERNAL_BRANCH: z.number().positive().nullable().optional(),
+      KEY_SUPERMARKET: z.number().positive().nullable().optional(),
+      CORPORATE_HOTEL: z.number().positive().nullable().optional(),
+      SMALL_BUTCHERY: z.number().positive().nullable().optional(),
+    })
+    .optional(),
+});
+
+const updateProductSchema = z.object({
+  name: z.string().min(2).max(150).optional(),
+  unit: z.nativeEnum(SellingUnit).optional(),
+  unitWeightKg: z.number().positive().optional(),
+  reorderLevelKg: z.number().min(0).optional(),
+  taxCategory: z.nativeEnum(TaxCategory).optional(),
+  etimsItemCode: z.string().min(3).max(40).optional(),
+  active: z.boolean().optional(),
+  reason: z.string().max(240).optional(),
 });
 
 const updatePricesSchema = z.object({
   standardCostPerKg: z.number().positive().optional(),
   reorderLevelKg: z.number().min(0).optional(),
+  reason: z.string().max(240).optional(),
   tierPrices: z
     .object({
       INTERNAL_BRANCH: z.number().positive().optional(),
@@ -65,17 +79,26 @@ const updatePricesSchema = z.object({
     .optional(),
 });
 
+const upsertCustomerSpecialPriceSchema = z.object({
+  customerId: z.string().min(1),
+  productId: z.string().min(1),
+  unitPriceKes: z.number().positive().nullable(),
+  reason: z.string().max(240).optional(),
+});
+
 catalogRouter.get('/overview', async (req, res, next) => {
   try {
-    const actorRole = req.user!.role;
+    const actor = req.user!;
+    const actorRole = actor.role;
     const canSeeCosts = hasCapability(actorRole, 'canViewCompanyProfit');
     const canSeeCustomersAndSellingPrices =
       actorRole === Role.ADMIN ||
       actorRole === Role.OPS ||
       actorRole === Role.FINANCE ||
-      actorRole === Role.CASHIER;
+      actorRole === Role.CASHIER ||
+      actorRole === Role.CLIENT;
 
-    const [branches, coldRooms, products, customers] = await Promise.all([
+    const [branches, coldRooms, products, customers, customerSpecialPrices] = await Promise.all([
       prisma.branch.findMany({
         include: { butcheryConfig: { select: { retailStatus: true, isMainButchery: true } } },
         orderBy: { isCentralPlant: 'desc' },
@@ -87,7 +110,23 @@ catalogRouter.get('/overview', async (req, res, next) => {
         orderBy: { sku: 'asc' },
       }),
       canSeeCustomersAndSellingPrices
-        ? prisma.customer.findMany({ where: { active: true }, orderBy: { name: 'asc' } })
+        ? prisma.customer.findMany({
+            where:
+              actorRole === Role.CLIENT
+                ? { id: actor.customerId ?? '__none__', active: true }
+                : { active: true },
+            orderBy: { name: 'asc' },
+          })
+        : Promise.resolve([]),
+      canSeeCustomersAndSellingPrices &&
+      typeof prisma.customerProductPrice?.findMany === 'function'
+        ? prisma.customerProductPrice.findMany({
+            where:
+              actorRole === Role.CLIENT
+                ? { customerId: actor.customerId ?? '__none__', active: true }
+                : { active: true },
+            orderBy: { updatedAt: 'desc' },
+          })
         : Promise.resolve([]),
     ]);
 
@@ -109,6 +148,7 @@ catalogRouter.get('/overview', async (req, res, next) => {
       coldRooms,
       products: sanitizedProducts,
       customers,
+      customerSpecialPrices,
     });
   } catch (err) {
     next(err);
@@ -164,7 +204,10 @@ catalogRouter.post(
           throw new AppError(409, 'DUPLICATE_SKU', `Product SKU ${sku} already exists.`);
         }
 
-        const tiers = Object.entries(input.tierPrices) as [CustomerTier, number][];
+        const tiers = Object.entries(input.tierPrices ?? {}).filter(
+          (entry): entry is [CustomerTier, number] =>
+            typeof entry[1] === 'number' && Number(entry[1]) > 0
+        );
         const created = await tx.product.create({
           data: {
             sku,
@@ -178,20 +221,27 @@ catalogRouter.post(
             taxCategory: input.taxCategory,
             etimsItemCode: input.etimsItemCode.trim().toUpperCase(),
             imageUrl: input.imageUrl?.trim() || CATEGORY_DEFAULT_IMAGE[input.category],
-            tierPrices: {
-              create: tiers.map(([tier, priceKes]) => ({ tier, priceKes })),
-            },
+            ...(tiers.length > 0
+              ? {
+                  tierPrices: {
+                    create: tiers.map(([tier, priceKes]) => ({ tier, priceKes })),
+                  },
+                }
+              : {}),
           },
           include: { tierPrices: true },
         });
 
+        const superRate = input.tierPrices?.KEY_SUPERMARKET;
         await writeAuditLog(tx, {
           actorId: actor.sub,
           actorRole: actor.role,
           actorName: actor.name,
           module: 'customers',
           action: 'PRODUCT_CREATED',
-          summary: `Added catalog cut ${created.name} (${sku}) at KSh ${input.tierPrices.KEY_SUPERMARKET.toLocaleString()} supermarket rate.`,
+          summary: superRate
+            ? `Added catalog cut ${created.name} (${sku}) at KSh ${superRate.toLocaleString()} supermarket rate.`
+            : `Added catalog cut ${created.name} (${sku}) with prices left blank for Finance.`,
           oldValue: 'New SKU',
           newValue: `${sku} (${created.unit})`,
         });
@@ -380,6 +430,260 @@ catalogRouter.patch(
       });
 
       res.json({ product });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+catalogRouter.patch(
+  '/products/:id',
+  requireCapability('canEditFinance'),
+  validateBody(updateProductSchema),
+  async (req, res, next) => {
+    try {
+      const id = String(req.params.id);
+      const actor = req.user!;
+      const input = req.body as z.infer<typeof updateProductSchema>;
+
+      const updated = await prisma.$transaction(async (tx) => {
+        const existing = await tx.product.findUniqueOrThrow({ where: { id } });
+        const saved = await tx.product.update({
+          where: { id },
+          data: {
+            ...(input.name !== undefined ? { name: input.name.trim() } : {}),
+            ...(input.unit !== undefined ? { unit: input.unit } : {}),
+            ...(input.unitWeightKg !== undefined ? { unitWeightKg: input.unitWeightKg } : {}),
+            ...(input.reorderLevelKg !== undefined ? { reorderLevelKg: input.reorderLevelKg } : {}),
+            ...(input.taxCategory !== undefined ? { taxCategory: input.taxCategory } : {}),
+            ...(input.etimsItemCode !== undefined
+              ? { etimsItemCode: input.etimsItemCode.trim().toUpperCase() }
+              : {}),
+            ...(input.active !== undefined ? { active: input.active } : {}),
+          },
+          include: { tierPrices: true },
+        });
+
+        if (typeof tx.priceHistory?.create === 'function') {
+          await tx.priceHistory.create({
+            data: {
+              productId: id,
+              priceType: PriceChangeType.ITEM_METADATA,
+              oldPriceKes: Number(existing.standardCostPerKg),
+              newPriceKes: Number(saved.standardCostPerKg),
+              reason:
+                input.reason?.trim() ||
+                `Item updated: ${existing.name} (${existing.unit}) -> ${saved.name} (${saved.unit})`,
+              changedById: actor.sub,
+              changedByName: actor.name,
+              changedByRole: actor.role,
+            },
+          });
+        }
+
+        await writeAuditLog(tx, {
+          actorId: actor.sub,
+          actorRole: actor.role,
+          actorName: actor.name,
+          module: 'customers',
+          action: 'PRODUCT_UPDATED',
+          summary: `Updated product item ${saved.name} (${saved.unit}).`,
+          oldValue: `${existing.name} (${existing.unit})`,
+          newValue: `${saved.name} (${saved.unit})`,
+        });
+
+        return saved;
+      });
+
+      res.json({ product: updated });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+catalogRouter.get('/customer-prices', async (req, res, next) => {
+  try {
+    const actor = req.user!;
+    const allowed =
+      actor.role === Role.ADMIN ||
+      actor.role === Role.FINANCE ||
+      actor.role === Role.OPS ||
+      actor.role === Role.CASHIER ||
+      actor.role === Role.CLIENT;
+    if (!allowed) {
+      throw new AppError(403, 'FORBIDDEN', 'Role cannot view customer pricing.');
+    }
+
+    const requestedCustomerId =
+      typeof req.query.customerId === 'string' && req.query.customerId.length > 0
+        ? req.query.customerId
+        : undefined;
+
+    if (actor.role === Role.CLIENT) {
+      if (!actor.customerId) {
+        throw new AppError(403, 'CLIENT_NOT_LINKED', 'Your portal login is not linked to a customer.');
+      }
+      if (requestedCustomerId && requestedCustomerId !== actor.customerId) {
+        throw new AppError(403, 'FORBIDDEN', 'Clients can only view their own special prices.');
+      }
+    }
+
+    const whereCustomerId =
+      actor.role === Role.CLIENT ? actor.customerId! : requestedCustomerId;
+
+    const prices = await prisma.customerProductPrice.findMany({
+      where: {
+        active: true,
+        ...(whereCustomerId ? { customerId: whereCustomerId } : {}),
+      },
+      include: {
+        customer: { select: { id: true, code: true, name: true, tier: true } },
+        product: { select: { id: true, sku: true, name: true, unit: true, taxCategory: true } },
+      },
+      orderBy: [{ customerId: 'asc' }, { updatedAt: 'desc' }],
+    });
+
+    res.json({ customerSpecialPrices: prices });
+  } catch (err) {
+    next(err);
+  }
+});
+
+catalogRouter.put(
+  '/customer-prices',
+  requireCapability('canEditFinance'),
+  validateBody(upsertCustomerSpecialPriceSchema),
+  async (req, res, next) => {
+    try {
+      const actor = req.user!;
+      const input = req.body as z.infer<typeof upsertCustomerSpecialPriceSchema>;
+
+      const result = await prisma.$transaction(async (tx) => {
+        const [customer, product] = await Promise.all([
+          tx.customer.findUniqueOrThrow({ where: { id: input.customerId } }),
+          tx.product.findUniqueOrThrow({ where: { id: input.productId } }),
+        ]);
+
+        const existing = await tx.customerProductPrice.findUnique({
+          where: {
+            customerId_productId: {
+              customerId: customer.id,
+              productId: product.id,
+            },
+          },
+        });
+        const oldPriceKes =
+          existing && existing.active ? Number(existing.unitPriceKes) : null;
+
+        let saved;
+        if (input.unitPriceKes === null) {
+          saved = existing
+            ? await tx.customerProductPrice.update({
+                where: { id: existing.id },
+                data: {
+                  active: false,
+                  updatedById: actor.sub,
+                  updatedByName: actor.name,
+                },
+              })
+            : null;
+        } else {
+          saved = await tx.customerProductPrice.upsert({
+            where: {
+              customerId_productId: {
+                customerId: customer.id,
+                productId: product.id,
+              },
+            },
+            update: {
+              unitPriceKes: input.unitPriceKes,
+              active: true,
+              updatedById: actor.sub,
+              updatedByName: actor.name,
+            },
+            create: {
+              customerId: customer.id,
+              productId: product.id,
+              unitPriceKes: input.unitPriceKes,
+              active: true,
+              updatedById: actor.sub,
+              updatedByName: actor.name,
+            },
+          });
+        }
+
+        if (typeof tx.priceHistory?.create === 'function') {
+          await tx.priceHistory.create({
+            data: {
+              productId: product.id,
+              priceType: PriceChangeType.CUSTOMER_SPECIAL_PRICE,
+              oldPriceKes,
+              newPriceKes: input.unitPriceKes ?? 0,
+              customerId: customer.id,
+              customerName: customer.name,
+              reason:
+                input.reason?.trim() ||
+                (input.unitPriceKes === null
+                  ? `Cleared special price for ${customer.name} (reverted to ${customer.tier} tier)`
+                  : `Special client price for ${customer.name}`),
+              changedById: actor.sub,
+              changedByName: actor.name,
+              changedByRole: actor.role,
+            },
+          });
+        }
+
+        await writeAuditLog(tx, {
+          actorId: actor.sub,
+          actorRole: actor.role,
+          actorName: actor.name,
+          module: 'customers',
+          action: 'CUSTOMER_SPECIAL_PRICE_UPDATED',
+          summary:
+            input.unitPriceKes === null
+              ? `Removed special price for ${customer.name} on ${product.name}.`
+              : `Set special price for ${customer.name} on ${product.name} to KSh ${input.unitPriceKes.toLocaleString()}/${product.unit}.`,
+          oldValue: oldPriceKes != null ? `KSh ${oldPriceKes}` : 'Tier default',
+          newValue:
+            input.unitPriceKes === null
+              ? 'Tier default'
+              : `KSh ${input.unitPriceKes}`,
+        });
+
+        await createRoleNotifications(tx, [
+          {
+            targetRole: Role.FINANCE,
+            severity: NotificationSeverity.INFO,
+            category: NotificationCategory.PRICING,
+            actorId: actor.sub,
+            actorName: actor.name,
+            actionLabel: 'View Prices',
+            title: `Client Special Price: ${customer.name}`,
+            message: `${actor.name} ${input.unitPriceKes === null ? 'cleared special rate' : `set KSh ${input.unitPriceKes}/${product.unit}`} on ${product.name} for ${customer.name}.`,
+            module: 'reports',
+            referenceType: 'price_change',
+            referenceId: product.id,
+          },
+          {
+            targetRole: Role.ADMIN,
+            severity: NotificationSeverity.INFO,
+            category: NotificationCategory.PRICING,
+            actorId: actor.sub,
+            actorName: actor.name,
+            actionLabel: 'View Prices',
+            title: `Client Special Price: ${customer.name}`,
+            message: `${actor.name} ${input.unitPriceKes === null ? 'cleared special rate' : `set KSh ${input.unitPriceKes}/${product.unit}`} on ${product.name} for ${customer.name}.`,
+            module: 'reports',
+            referenceType: 'price_change',
+            referenceId: product.id,
+          },
+        ]);
+
+        return saved;
+      });
+
+      res.json({ customerSpecialPrice: result });
     } catch (err) {
       next(err);
     }
