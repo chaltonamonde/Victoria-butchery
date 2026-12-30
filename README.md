@@ -60,3 +60,28 @@ Seeded development accounts (default dev password in `SEED_STAFF_PASSWORD` or `V
    - Local full-stack testing with Vercel routing: run `vercel dev` from the repo root.
 3. **Alternative Split Hosting (Optional):** `backend/` also ships with [Dockerfile](backend/Dockerfile), [railway.toml](backend/railway.toml), and [render.yaml](backend/render.yaml) for standalone EU-Frankfurt container hosting (`CORS_ORIGIN`, `VITE_API_URL`).
 
+---
+
+## Pre-Launch Operations, Backups, Monitoring & Rollback Runbook
+
+### 1. Required Production Environment Variables (Names Only — Configure in Vercel & Neon)
+- **Database:** `DATABASE_URL` (pooled Neon string, `?sslmode=require`), `DIRECT_URL` (direct unpooled Neon string for Prisma migrations).
+- **Auth & Security:** `NODE_ENV=production`, `JWT_SECRET` (>=32 random chars), `MFA_ENFORCE_PRIVILEGED_ROLES=true`, `CORS_ORIGIN` (`https://victoriabutchery.com` or exact Vercel origin), `VITE_DEMO_MODE=false`.
+- **M-Pesa Daraja:** `MPESA_ENV=production`, `MPESA_CONSUMER_KEY`, `MPESA_CONSUMER_SECRET`, `MPESA_PASSKEY`, `MPESA_SHORTCODE`, `MPESA_TRANSACTION_TYPE`, `MPESA_PARTY_B`, `MPESA_CALLBACK_URL`, `MPESA_CALLBACK_TOKEN` (>=16 random chars), `MPESA_SIMULATOR_ENABLED=false`.
+- **Tax Compliance:** `KRA_ETIMS_ENABLED`, `KRA_ETIMS_PIN`, `KRA_ETIMS_BRANCH_ID`, `KRA_ETIMS_API_KEY`.
+- **Optional Monitoring:** `SENTRY_DSN` / Vercel Log Drain (recommended prior to live cutover).
+
+### 2. Database Backup & Point-in-Time Recovery (PITR) Runbook
+- **Pre-migration logical snapshot:** Before running any migration against Neon production:
+  ```bash
+  pg_dump "$DIRECT_URL" --format=custom --no-owner --no-acl -f "victoria-backup-$(date +%Y%m%d-%H%M).dump"
+  ```
+- **Safe migration command:** Run `cd backend && npm run prisma:deploy:safe` (or `npx prisma migrate deploy` with `DIRECT_URL`) against a **Neon Staging Branch** first, verify `/api/health`, then run against Production. Never run `prisma migrate reset` or seed scripts against production.
+- **Restore & PITR drill:** In Neon Console (`Branches -> Create Branch -> From Timestamp`), pick a timestamp right before the bad write, point `DATABASE_URL`/`DIRECT_URL` to a temporary branch to inspect or promote it, or restore a `pg_dump` archive into a clean target database with `pg_restore --clean --if-exists -d "$TARGET_DIRECT_URL" victoria-backup-*.dump`.
+
+### 3. Production Deployment & Instant Rollback Plan
+- **Deploy check:** Verify `backend` (`npx tsc --noEmit && npm test`), `frontend` (`npm run lint && npm run build`), and `GET /api/health` (`200 {"status":"ok"}`).
+- **Vercel rollback (< 60s):** In **Vercel Dashboard -> Project -> Deployments**, click the last known healthy Production deployment -> **... -> Promote to Production**. Wait for status **Ready**, then confirm `/api/health`.
+- **Database schema rule:** Only deploy additive backward-compatible SQL migrations so rolling back the Vercel app revision never crashes against missing columns or renamed tables.
+
+
