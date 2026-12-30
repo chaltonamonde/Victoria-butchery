@@ -16,6 +16,7 @@ enum Role {
   STORE
   PRODUCTION
   BUTCHERY_SALESPERSON
+  CLIENT
 }
 
 enum DocumentStatus {
@@ -77,6 +78,8 @@ enum PriceChangeType {
   TIER_SMALL_BUTCHERY
   RETAIL_PRICE
   MANUAL_RECIPE_COST
+  CUSTOMER_SPECIAL_PRICE
+  ITEM_METADATA
 }
 
 enum NotificationSeverity {
@@ -124,6 +127,7 @@ enum SellingUnit {
   CARTON
   PIECE
   CUP
+  PACK
 }
 
 enum RetailButcheryStatus {
@@ -286,6 +290,33 @@ enum LedgerEntryType {
   WASTAGE_WRITE_OFF
   STOCK_RECONCILIATION_GAIN
   STOCK_RECONCILIATION_LOSS
+  MONEY_TRANSFER
+  REVERSAL
+}
+
+enum InvoiceStatus {
+  ISSUED
+  PARTIALLY_PAID
+  PAID
+  CANCELLED
+}
+
+enum MoneyRequestType {
+  SUPPLIER_PAYMENT
+  DEBT_PAYOUT
+  WAGES
+  ACCOUNT_TRANSFER
+  LPO_TOPUP
+  PETTY_CASH_TOPUP
+  EXPENSE_PAYOUT
+  REVERSAL
+}
+
+enum MoneyRequestStatus {
+  PENDING_DIRECTOR_APPROVAL
+  APPROVED
+  REJECTED
+  EXECUTED
 }
 
 enum CashDirection {
@@ -322,6 +353,8 @@ model Branch {
   butcheryEodCounts  ButcheryEndOfDayCount[]
   carcassOrders      ButcheryCarcassOrder[]
   butcheryMpesaPrompts ButcheryMpesaPrompt[]
+  invoices             Invoice[]
+  creditNotes          CreditNote[]
 }
 
 model StaffUser {
@@ -344,6 +377,8 @@ model StaffUser {
 
   branchId           String
   branch             Branch            @relation(fields: [branchId], references: [id])
+  customerId         String?
+  customer           Customer?         @relation(fields: [customerId], references: [id])
 
   orders             Order[]
   payments           PaymentRecord[]
@@ -353,6 +388,11 @@ model StaffUser {
   trustedDevices     DeviceUserTrust[]
   requisitions       StockRequisition[]
   butcherySales      ButcherySale[]
+  moneyRequestsRequested MoneyRequest[] @relation("MoneyReqRequester")
+  moneyRequestsDecided   MoneyRequest[] @relation("MoneyReqDecider")
+  moneyRequestsExecuted  MoneyRequest[] @relation("MoneyReqExecutor")
+
+  @@index([customerId])
 }
 
 model ColdRoom {
@@ -407,8 +447,10 @@ model Product {
   butcheryLosses    ButcheryLossRecord[]
   butcheryEodLines    ButcheryEndOfDayCountLine[]
   carcassOrders       ButcheryCarcassOrder[]
-  productionRequests  ProductionStockRequest[]
-  priceHistory        PriceHistory[]
+  productionRequests    ProductionStockRequest[]
+  priceHistory          PriceHistory[]
+  customerSpecialPrices CustomerProductPrice[]
+  invoiceLines          InvoiceLine[]
 }
 
 model ProductTierPrice {
@@ -462,9 +504,11 @@ model Customer {
   city              String
   route             String
   phone             String
+  email             String?
   kraPin            String?
   creditLimitKes    Decimal      @db.Decimal(14, 2) @default(0)
   currentBalanceKes Decimal      @db.Decimal(14, 2) @default(0)
+  paymentTermsDays  Int          @default(30)
   overdueDays       Int          @default(0)
   active            Boolean      @default(true)
   createdAt         DateTime     @default(now())
@@ -480,6 +524,10 @@ model Customer {
   clientDebts       ClientDebt[]
   butcherySales     ButcherySale[]
   carcassOrders     ButcheryCarcassOrder[]
+  portalUsers       StaffUser[]
+  specialPrices     CustomerProductPrice[]
+  invoices          Invoice[]
+  creditNotes       CreditNote[]
 }
 
 model Order {
@@ -512,26 +560,34 @@ model Order {
   items              OrderItem[]
   dispatches         DeliveryDispatch[]
   payments           PaymentRecord[]
+  invoices           Invoice[]
 
   @@index([status, deliveryDate])
   @@index([customerId, createdAt])
 }
 
 model OrderItem {
-  id              String      @id @default(cuid())
-  quantity        Decimal     @db.Decimal(12, 3)
-  weightKg        Decimal     @db.Decimal(12, 3)
-  orderedWeightKg Decimal?    @db.Decimal(12, 3)
-  actualWeightKg  Decimal?    @db.Decimal(12, 3)
-  unitPriceKes    Decimal     @db.Decimal(14, 2)
-  lineTotalKes    Decimal     @db.Decimal(14, 2)
+  id              String       @id @default(cuid())
+  unit            SellingUnit  @default(KG)
+  quantity        Decimal      @db.Decimal(12, 3)
+  weightKg        Decimal      @db.Decimal(12, 3)
+  orderedWeightKg Decimal?     @db.Decimal(12, 3)
+  actualWeightKg  Decimal?     @db.Decimal(12, 3)
+  unitPriceKes    Decimal      @db.Decimal(14, 2)
+  lineTotalKes    Decimal      @db.Decimal(14, 2)
   taxCategory     TaxCategory
-  vatKes          Decimal     @db.Decimal(14, 2)
+  vatKes          Decimal      @db.Decimal(14, 2)
+  isAddition      Boolean      @default(false)
+  addedAt         DateTime     @default(now())
+  addedById       String?
+  addedByName     String?
+  addedByRole     Role?
 
-  orderId      String
-  order        Order       @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  productId    String
-  product      Product     @relation(fields: [productId], references: [id])
+  orderId         String
+  order           Order        @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  productId       String
+  product         Product      @relation(fields: [productId], references: [id])
+  invoiceLine     InvoiceLine?
 }
 
 model ProcessingRun {
@@ -746,23 +802,31 @@ model PaymentRecord {
   recordedById  String
   recordedBy    StaffUser   @relation(fields: [recordedById], references: [id])
 
+  allocations   PaymentAllocation[]
+
   @@unique([method, referenceCode])
   @@index([customerId, recordedAt])
 }
 
 model FinancialLedgerEntry {
-  id            String          @id @default(cuid())
-  entryType     LedgerEntryType
-  referenceCode String
-  amountKes     Decimal         @db.Decimal(14, 2)
-  customerId    String?
-  supplierId    String?
-  branchId      String?
-  note          String?
-  createdAt     DateTime        @default(now())
+  id               String          @id @default(cuid())
+  entryType        LedgerEntryType
+  referenceCode    String
+  amountKes        Decimal         @db.Decimal(14, 2)
+  customerId       String?
+  supplierId       String?
+  branchId         String?
+  cashAccountId    String?
+  moneyRequestId   String?
+  reversedLedgerId String?
+  createdById      String?
+  createdByName    String?
+  note             String?
+  createdAt        DateTime        @default(now())
 
   @@index([entryType, createdAt])
   @@index([customerId, createdAt])
+  @@index([moneyRequestId])
 }
 
 model ExpenseRecord {
@@ -1110,11 +1174,13 @@ model CashAccount {
   code             String            @unique
   name             String
   accountType      String
-  balanceKes       Decimal           @db.Decimal(14, 2) @default(0)
-  active           Boolean           @default(true)
-  createdAt        DateTime          @default(now())
-  updatedAt        DateTime          @updatedAt
-  cashTransactions CashTransaction[]
+  balanceKes            Decimal           @db.Decimal(14, 2) @default(0)
+  active                Boolean           @default(true)
+  createdAt             DateTime          @default(now())
+  updatedAt             DateTime          @updatedAt
+  cashTransactions      CashTransaction[]
+  outgoingMoneyRequests MoneyRequest[]    @relation("MoneyReqSource")
+  incomingMoneyRequests MoneyRequest[]    @relation("MoneyReqTarget")
 }
 
 model CashTransaction {
@@ -1543,6 +1609,8 @@ model PriceHistory {
   priceType     PriceChangeType
   oldPriceKes   Decimal?        @db.Decimal(14, 2)
   newPriceKes   Decimal         @db.Decimal(14, 2)
+  customerId    String?
+  customerName  String?
   reason        String?
   changedById   String
   changedByName String
@@ -1550,7 +1618,182 @@ model PriceHistory {
   changedAt     DateTime        @default(now())
 
   @@index([productId, changedAt])
+  @@index([customerId, changedAt])
   @@index([changedAt])
+}
+
+model CustomerProductPrice {
+  id            String   @id @default(cuid())
+  customerId    String
+  customer      Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  productId     String
+  product       Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  unitPriceKes  Decimal  @db.Decimal(14, 2)
+  active        Boolean  @default(true)
+  updatedById   String?
+  updatedByName String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@unique([customerId, productId])
+  @@index([customerId, active])
+}
+
+model Invoice {
+  id                 String        @id @default(cuid())
+  invoiceNumber      String        @unique
+  isSupplementary    Boolean       @default(false)
+  parentInvoiceId    String?
+  status             InvoiceStatus @default(ISSUED)
+  issueDate          DateTime
+  dueDate            DateTime
+  paymentTermsDays   Int
+  subtotalKes        Decimal       @db.Decimal(14, 2)
+  vatKes             Decimal       @db.Decimal(14, 2)
+  totalKes           Decimal       @db.Decimal(14, 2)
+  paidKes            Decimal       @db.Decimal(14, 2) @default(0)
+  creditedKes        Decimal       @db.Decimal(14, 2) @default(0)
+  issuedById         String
+  issuedByName       String
+  cancelledAt        DateTime?
+  cancelledById      String?
+  cancelledByName    String?
+  cancellationReason String?
+  etimsStatus        String        @default("PENDING")
+  etimsReceiptNo     String?
+  etimsQrUrl         String?
+  etimsSubmittedAt   DateTime?
+  etimsPayload       Json?
+  notes              String?
+  createdAt          DateTime      @default(now())
+  updatedAt          DateTime      @updatedAt
+
+  orderId            String
+  order              Order         @relation(fields: [orderId], references: [id])
+  customerId         String
+  customer           Customer      @relation(fields: [customerId], references: [id])
+  branchId           String
+  branch             Branch        @relation(fields: [branchId], references: [id])
+
+  lines              InvoiceLine[]
+  creditNotes        CreditNote[]
+  allocations        PaymentAllocation[]
+
+  @@index([customerId, status, dueDate])
+  @@index([orderId, createdAt])
+  @@index([dueDate, status])
+}
+
+model InvoiceLine {
+  id           String      @id @default(cuid())
+  productName  String
+  sku          String
+  unit         SellingUnit
+  quantity     Decimal     @db.Decimal(12, 3)
+  weightKg     Decimal     @db.Decimal(12, 3)
+  unitPriceKes Decimal     @db.Decimal(14, 2)
+  taxCategory  TaxCategory
+  vatKes       Decimal     @db.Decimal(14, 2)
+  lineTotalKes Decimal     @db.Decimal(14, 2)
+  createdAt    DateTime    @default(now())
+
+  invoiceId    String
+  invoice      Invoice     @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  orderItemId  String?     @unique
+  orderItem    OrderItem?  @relation(fields: [orderItemId], references: [id])
+  productId    String
+  product      Product     @relation(fields: [productId], references: [id])
+
+  @@index([invoiceId])
+}
+
+model CreditNote {
+  id               String   @id @default(cuid())
+  creditNoteNumber String   @unique
+  amountKes        Decimal  @db.Decimal(14, 2)
+  vatKes           Decimal  @db.Decimal(14, 2) @default(0)
+  totalKes         Decimal  @db.Decimal(14, 2)
+  reason           String
+  issuedById       String
+  issuedByName     String
+  issuedAt         DateTime @default(now())
+
+  invoiceId        String
+  invoice          Invoice  @relation(fields: [invoiceId], references: [id])
+  customerId       String
+  customer         Customer @relation(fields: [customerId], references: [id])
+  branchId         String
+  branch           Branch   @relation(fields: [branchId], references: [id])
+
+  @@index([customerId, issuedAt])
+  @@index([invoiceId])
+}
+
+model PaymentAllocation {
+  id              String        @id @default(cuid())
+  amountKes       Decimal       @db.Decimal(14, 2)
+  allocatedById   String
+  allocatedByName String
+  allocatedAt     DateTime      @default(now())
+
+  paymentId       String
+  payment         PaymentRecord @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  invoiceId       String
+  invoice         Invoice       @relation(fields: [invoiceId], references: [id])
+
+  @@unique([paymentId, invoiceId])
+  @@index([invoiceId, allocatedAt])
+}
+
+model MoneyRequest {
+  id                     String             @id @default(cuid())
+  requestNumber          String             @unique
+  requestType            MoneyRequestType
+  status                 MoneyRequestStatus @default(PENDING_DIRECTOR_APPROVAL)
+  amountKes              Decimal            @db.Decimal(14, 2)
+  reason                 String
+  payeeName              String?
+  paymentMethod          PaymentMode?
+  paymentReference       String?
+  supplierInvoiceId      String?
+  purchaseOrderId        String?
+  clientDebtId           String?
+  expenseCategory        String?
+  reversalOfRequestId    String?
+  reversalOfLedgerId     String?
+  reversalOfCashTxId     String?
+  resultingCashTxId      String?
+  resultingLedgerId      String?
+  branchId               String?
+
+  sourceAccountId        String?
+  sourceAccount          CashAccount?       @relation("MoneyReqSource", fields: [sourceAccountId], references: [id])
+  targetAccountId        String?
+  targetAccount          CashAccount?       @relation("MoneyReqTarget", fields: [targetAccountId], references: [id])
+
+  requestedById          String
+  requestedBy            StaffUser          @relation("MoneyReqRequester", fields: [requestedById], references: [id])
+  requestedByName        String
+  requestedAt            DateTime           @default(now())
+
+  directorDecisionById   String?
+  directorDecisionBy     StaffUser?         @relation("MoneyReqDecider", fields: [directorDecisionById], references: [id])
+  directorDecisionByName String?
+  directorDecisionAt     DateTime?
+  rejectionReason        String?
+
+  executedById           String?
+  executedBy             StaffUser?         @relation("MoneyReqExecutor", fields: [executedById], references: [id])
+  executedByName         String?
+  executedAt             DateTime?
+
+  createdAt              DateTime           @default(now())
+  updatedAt              DateTime           @updatedAt
+
+  @@index([status, createdAt])
+  @@index([requestType, status])
+  @@index([purchaseOrderId])
+  @@index([supplierInvoiceId])
 }
 
 
