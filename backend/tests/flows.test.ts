@@ -5,6 +5,8 @@ import {
   DocumentStatus,
   InvoiceWorkflowStatus,
   LpoWorkflowStatus,
+  MoneyRequestStatus,
+  MoneyRequestType,
   OrderStatus,
   PaymentMode,
   PurchaseOrderStatus,
@@ -226,6 +228,9 @@ const dbState = {
   createdGrns: [] as Array<Record<string, unknown>>,
   createdInvoices: [] as Array<Record<string, unknown>>,
   createdCashTxs: [] as Array<Record<string, unknown>>,
+  createdMoneyRequests: [] as Array<Record<string, unknown>>,
+  createdSalesInvoices: [] as Array<Record<string, unknown>>,
+  createdExpenses: [] as Array<Record<string, unknown>>,
   createdClientDebts: [] as Array<Record<string, unknown>>,
   createdDailySales: [] as Array<Record<string, unknown>>,
   createdBatches: [] as Array<Record<string, unknown>>,
@@ -685,14 +690,122 @@ const txMock = {
   },
   cashAccount: {
     findMany: vi.fn(async () => dbState.cashAccounts),
-    findUnique: vi.fn(async ({ where }: { where: { id: string } }) =>
-      dbState.cashAccounts.find((a) => a.id === where.id) ?? null
+    findFirst: vi.fn(async ({ where }: { where?: { code?: string; OR?: Array<{ code?: string; accountType?: string }> } } = {}) => {
+      if (where?.code) return dbState.cashAccounts.find((a) => a.code === where.code) ?? null;
+      if (where?.OR) {
+        return dbState.cashAccounts.find((a) =>
+          where.OR!.some((cond) => (cond.code && a.code === cond.code) || (cond.accountType && a.accountType === cond.accountType))
+        ) ?? null;
+      }
+      return dbState.cashAccounts[0] ?? null;
+    }),
+    findUnique: vi.fn(async ({ where }: { where: { id?: string; code?: string } }) =>
+      dbState.cashAccounts.find((a) => (where.id ? a.id === where.id : a.code === where.code)) ?? null
     ),
+    findUniqueOrThrow: vi.fn(async ({ where }: { where: { id: string } }) => {
+      const acc = dbState.cashAccounts.find((a) => a.id === where.id);
+      if (!acc) throw new Error('CashAccount not found');
+      return acc;
+    }),
     update: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
       const acc = dbState.cashAccounts.find((a) => a.id === where.id)!;
       Object.assign(acc, data);
       return acc;
     }),
+  },
+  moneyRequest: {
+    count: vi.fn(async () => dbState.createdMoneyRequests.length),
+    findMany: vi.fn(async () =>
+      dbState.createdMoneyRequests.map((r) => ({
+        ...r,
+        sourceAccount: dbState.cashAccounts.find((a) => a.id === r.sourceAccountId) ?? null,
+        targetAccount: dbState.cashAccounts.find((a) => a.id === r.targetAccountId) ?? null,
+      }))
+    ),
+    findFirst: vi.fn(async () => null),
+    findUnique: vi.fn(async ({ where }: { where: { id: string } }) => {
+      const found = dbState.createdMoneyRequests.find((r) => r.id === where.id);
+      if (!found) return null;
+      return {
+        ...found,
+        sourceAccount: dbState.cashAccounts.find((a) => a.id === found.sourceAccountId) ?? null,
+        targetAccount: dbState.cashAccounts.find((a) => a.id === found.targetAccountId) ?? null,
+      };
+    }),
+    findUniqueOrThrow: vi.fn(async ({ where }: { where: { id: string } }) => {
+      const found = dbState.createdMoneyRequests.find((r) => r.id === where.id);
+      if (!found) throw new Error('MoneyRequest not found');
+      return {
+        ...found,
+        sourceAccount: dbState.cashAccounts.find((a) => a.id === found.sourceAccountId) ?? null,
+        targetAccount: dbState.cashAccounts.find((a) => a.id === found.targetAccountId) ?? null,
+      };
+    }),
+    create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+      const row: Record<string, unknown> = {
+        id: `mreq-${dbState.createdMoneyRequests.length + 1}`,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        executedAt: null,
+        ...data,
+      };
+      dbState.createdMoneyRequests.push(row);
+      return {
+        ...row,
+        sourceAccount: dbState.cashAccounts.find((a) => a.id === row.sourceAccountId) ?? null,
+        targetAccount: dbState.cashAccounts.find((a) => a.id === row.targetAccountId) ?? null,
+      };
+    }),
+    update: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+      const found = dbState.createdMoneyRequests.find((r) => r.id === where.id)!;
+      Object.assign(found, data, { updatedAt: new Date() });
+      return {
+        ...found,
+        sourceAccount: dbState.cashAccounts.find((a) => a.id === found.sourceAccountId) ?? null,
+        targetAccount: dbState.cashAccounts.find((a) => a.id === found.targetAccountId) ?? null,
+      };
+    }),
+    updateMany: vi.fn(
+      async ({
+        where,
+        data,
+      }: {
+        where: { id?: string; status?: MoneyRequestStatus; executedAt?: null };
+        data: Record<string, unknown>;
+      }) => {
+        const found = dbState.createdMoneyRequests.find(
+          (r) =>
+            (!where.id || r.id === where.id) &&
+            (!where.status || r.status === where.status) &&
+            (where.executedAt === undefined || r.executedAt === where.executedAt)
+        );
+        if (found) Object.assign(found, data, { updatedAt: new Date() });
+        return { count: found ? 1 : 0 };
+      }
+    ),
+  },
+  expenseRecord: {
+    count: vi.fn(async () => dbState.createdExpenses.length),
+    create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+      const row = { id: `exp-${dbState.createdExpenses.length + 1}`, ...data };
+      dbState.createdExpenses.push(row);
+      return row;
+    }),
+  },
+  invoice: {
+    count: vi.fn(async () => dbState.createdSalesInvoices.length),
+    findMany: vi.fn(async () => []),
+  },
+  creditNote: {
+    findMany: vi.fn(async () => []),
+  },
+  customerProductPrice: {
+    findUnique: vi.fn(async () => null),
+    findMany: vi.fn(async () => []),
+  },
+  paymentAllocation: {
+    findMany: vi.fn(async () => []),
+    create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => data),
   },
   cashTransaction: {
     count: vi.fn(async () => dbState.createdCashTxs.length),
@@ -882,6 +995,9 @@ vi.mock('../src/lib/prisma.js', () => ({
     branch: { findMany: vi.fn(async () => []) },
     wastageAdjustment: { findMany: vi.fn(async () => []) },
     financialLedgerEntry: { findMany: vi.fn(async () => []) },
+    invoice: { findMany: vi.fn(async () => []) },
+    creditNote: { findMany: vi.fn(async () => []) },
+    moneyRequest: { findMany: vi.fn(async () => []) },
     paymentRecord: {
       findMany: vi.fn(async () =>
         (dbState.createdPayments as Array<Record<string, unknown>>).map((p) => ({
@@ -909,6 +1025,10 @@ vi.mock('../src/lib/prisma.js', () => ({
   },
   cashAccount: {
       findMany: vi.fn(async () => dbState.cashAccounts),
+      findFirst: vi.fn(async () => null),
+      findUnique: vi.fn(async ({ where }: { where: { id?: string; code?: string } }) =>
+        dbState.cashAccounts.find((a) => (where.id ? a.id === where.id : a.code === where.code)) ?? null
+      ),
     },
     cashTransaction: {
       findMany: vi.fn(async () =>
@@ -1083,6 +1203,9 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
     dbState.createdGrns = [];
     dbState.createdInvoices = [];
     dbState.createdCashTxs = [];
+    dbState.createdMoneyRequests = [];
+    dbState.createdSalesInvoices = [];
+    dbState.createdExpenses = [];
     dbState.createdClientDebts = [];
     dbState.createdDailySales = [];
     dbState.cashAccounts[0].balanceKes = 500000;
@@ -2238,8 +2361,8 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
       .set(finAuth)
       .send({ decision: 'APPROVED' });
 
-    // Finance pays approved invoice from KCB Bank (500k -> 450k); supplier payable was 100k + 50k (GRN) - 50k (paid) = 100k
-    const payInvRes = await request(app)
+    // Direct payout without Director-approved MoneyRequest MUST be blocked on server (409)
+    const directPayBlocked = await request(app)
       .post(`/api/purchases/invoices/${invId}/pay`)
       .set(finAuth)
       .send({
@@ -2247,9 +2370,40 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
         paymentMethod: 'BANK',
         paymentReference: 'KCB-EFT-8821',
       });
-    expect(payInvRes.status).toBe(201);
-    expect(payInvRes.body.invoice.status).toBe(DocumentStatus.COMPLETED);
-    expect(payInvRes.body.invoice.workflowStatus).toBe(InvoiceWorkflowStatus.PAID);
+    expect(directPayBlocked.status).toBe(409);
+    expect(dbState.cashAccounts[0].balanceKes).toBe(500000);
+
+    // Finance requests -> Director approves (still zero balance change!) -> Finance executes
+    const reqPayRes = await request(app)
+      .post('/api/finance/money-requests')
+      .set(finAuth)
+      .send({
+        requestType: MoneyRequestType.SUPPLIER_PAYMENT,
+        sourceAccountId: 'acc-1',
+        supplierInvoiceId: invId,
+        amountKes: 50000,
+        paymentMethod: 'BANK',
+        paymentReference: 'KCB-EFT-8821',
+        reason: 'Pay approved ranch invoice after GRN',
+      });
+    expect(reqPayRes.status).toBe(201);
+    const payReqId = reqPayRes.body.moneyRequest.id as string;
+    expect(dbState.cashAccounts[0].balanceKes).toBe(500000);
+
+    const dirApprovePay = await request(app)
+      .post(`/api/finance/money-requests/${payReqId}/decision`)
+      .set(adminAuth)
+      .send({ decision: 'APPROVED' });
+    expect(dirApprovePay.status).toBe(200);
+    expect(dbState.cashAccounts[0].balanceKes).toBe(500000);
+
+    const payInvRes = await request(app)
+      .post(`/api/finance/money-requests/${payReqId}/execute`)
+      .set(finAuth)
+      .send({ paymentReference: 'KCB-EFT-8821' });
+    expect(payInvRes.status).toBe(200);
+    expect(dbState.createdInvoices[0].status).toBe(DocumentStatus.COMPLETED);
+    expect(dbState.createdInvoices[0].workflowStatus).toBe(InvoiceWorkflowStatus.PAID);
     expect(dbState.cashAccounts[0].balanceKes).toBe(450000);
     expect(dbState.supplier.payableBalanceKes).toBe(100000);
 
@@ -2291,12 +2445,43 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
     expect(resubmitTx.status).toBe(200);
     expect(resubmitTx.body.cashTransaction.status).toBe(DocumentStatus.PENDING);
 
-    const opsApproveTx = await request(app)
+    const opsApproveTxBlocked = await request(app)
       .post(`/api/finance/cash-transactions/${txId}/decision`)
       .set(opsAuth)
       .send({ decision: 'APPROVED' });
-    expect(opsApproveTx.status).toBe(200);
-    expect(opsApproveTx.body.cashTransaction.status).toBe(DocumentStatus.COMPLETED);
+    expect(opsApproveTxBlocked.status).toBe(403);
+    expect(dbState.cashAccounts[1].balanceKes).toBe(100000);
+
+    const dirApproveCashOut = await request(app)
+      .post(`/api/finance/cash-transactions/${txId}/decision`)
+      .set(adminAuth)
+      .send({ decision: 'APPROVED' });
+    expect(dirApproveCashOut.status).toBe(200);
+    expect(dirApproveCashOut.body.cashTransaction.status).toBe(DocumentStatus.APPROVED);
+    expect(dbState.cashAccounts[1].balanceKes).toBe(100000);
+
+    const outReq = await request(app)
+      .post('/api/finance/money-requests')
+      .set(finAuth)
+      .send({
+        requestType: MoneyRequestType.EXPENSE_PAYOUT,
+        sourceAccountId: 'acc-2',
+        amountKes: 15000,
+        payeeName: 'Nakuru Packaging Mart',
+        expenseCategory: 'packaging',
+        reason: 'Packaging bags & ice blocks',
+      });
+    expect(outReq.status).toBe(201);
+    const outReqId = outReq.body.moneyRequest.id as string;
+    await request(app)
+      .post(`/api/finance/money-requests/${outReqId}/decision`)
+      .set(adminAuth)
+      .send({ decision: 'APPROVED' });
+    const execOutReq = await request(app)
+      .post(`/api/finance/money-requests/${outReqId}/execute`)
+      .set(finAuth)
+      .send({});
+    expect(execOutReq.status).toBe(200);
     expect(dbState.cashAccounts[1].balanceKes).toBe(85000);
 
     // 3. Client Debt + Settlement + Statement + WhatsApp Reminder
@@ -2816,7 +3001,7 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
     expect(invApprove.status).toBe(200);
     expect(invApprove.body.invoice.workflowStatus).toBe(InvoiceWorkflowStatus.APPROVED_FOR_PAYMENT);
 
-    const invPay = await request(app)
+    const invPayBlocked = await request(app)
       .post(`/api/purchases/invoices/${invId}/pay`)
       .set(finAuth)
       .send({
@@ -2824,8 +3009,32 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
         paymentMethod: 'BANK',
         paymentReference: 'KCB-EFT-7788',
       });
-    expect(invPay.status).toBe(201);
-    expect(invPay.body.invoice.status).toBe(DocumentStatus.COMPLETED);
+    expect(invPayBlocked.status).toBe(409);
+
+    const invPayReq = await request(app)
+      .post('/api/finance/money-requests')
+      .set(finAuth)
+      .send({
+        requestType: MoneyRequestType.SUPPLIER_PAYMENT,
+        sourceAccountId: 'acc-1',
+        supplierInvoiceId: invId,
+        amountKes: 50000,
+        paymentMethod: 'BANK',
+        paymentReference: 'KCB-EFT-7788',
+        reason: 'E2E supplier settlement',
+      });
+    expect(invPayReq.status).toBe(201);
+    const invPayReqId = invPayReq.body.moneyRequest.id as string;
+    await request(app)
+      .post(`/api/finance/money-requests/${invPayReqId}/decision`)
+      .set(adminAuth)
+      .send({ decision: 'APPROVED' });
+    const invPay = await request(app)
+      .post(`/api/finance/money-requests/${invPayReqId}/execute`)
+      .set(finAuth)
+      .send({ paymentReference: 'KCB-EFT-7788' });
+    expect(invPay.status).toBe(200);
+    expect(dbState.createdInvoices[0].status).toBe(DocumentStatus.COMPLETED);
     expect(dbState.cashAccounts[0].balanceKes).toBe(450000);
 
     // ------------------------------------------------------------------
@@ -2984,12 +3193,18 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
     expect(cashFix.status).toBe(200);
     expect(cashFix.body.cashTransaction.status).toBe(DocumentStatus.PENDING);
 
-    const cashOpsApprove = await request(app)
+    const cashOpsBlocked = await request(app)
       .post(`/api/finance/cash-transactions/${cashTxId}/decision`)
       .set(opsAuth)
       .send({ decision: 'APPROVED' });
-    expect(cashOpsApprove.status).toBe(200);
-    expect(cashOpsApprove.body.cashTransaction.status).toBe(DocumentStatus.COMPLETED);
+    expect(cashOpsBlocked.status).toBe(403);
+
+    const cashDirApprove = await request(app)
+      .post(`/api/finance/cash-transactions/${cashTxId}/decision`)
+      .set(adminAuth)
+      .send({ decision: 'APPROVED' });
+    expect(cashDirApprove.status).toBe(200);
+    expect(cashDirApprove.body.cashTransaction.status).toBe(DocumentStatus.APPROVED);
 
     // Finish my day for Cashier (all done)
     const eodRes = await request(app)
@@ -3305,13 +3520,30 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
     const step8d = await request(app).post(`/api/purchases/invoices/${invId}/decision`).set(finAuth).send({ decision: 'APPROVED', comment: 'Matched GRN' });
     expect(step8d.status).toBe(200);
 
-    const step8e = await request(app).post(`/api/purchases/invoices/${invId}/pay`).set(finAuth).send({
+    const step8eBlocked = await request(app).post(`/api/purchases/invoices/${invId}/pay`).set(finAuth).send({
       cashAccountId: 'acc-1',
       paymentMethod: 'BANK',
       paymentReference: 'KCB-STRICT-001',
     });
-    expect(step8e.status).toBe(201);
-    expect(step8e.body.invoice.workflowStatus).toBe(InvoiceWorkflowStatus.PAID);
+    expect(step8eBlocked.status).toBe(409);
+
+    const step8Req = await request(app).post('/api/finance/money-requests').set(finAuth).send({
+      requestType: MoneyRequestType.SUPPLIER_PAYMENT,
+      sourceAccountId: 'acc-1',
+      supplierInvoiceId: invId,
+      amountKes: 50000,
+      paymentMethod: 'BANK',
+      paymentReference: 'KCB-STRICT-001',
+      reason: 'Strict 8-step approved invoice settlement',
+    });
+    expect(step8Req.status).toBe(201);
+    const step8ReqId = step8Req.body.moneyRequest.id as string;
+    await request(app).post(`/api/finance/money-requests/${step8ReqId}/decision`).set(adminAuth).send({ decision: 'APPROVED' });
+    const step8e = await request(app).post(`/api/finance/money-requests/${step8ReqId}/execute`).set(finAuth).send({
+      paymentReference: 'KCB-STRICT-001',
+    });
+    expect(step8e.status).toBe(200);
+    expect(dbState.createdInvoices[0].workflowStatus).toBe(InvoiceWorkflowStatus.PAID);
 
     const closedPo = dbState.createdPos.find((p) => p.id === poId);
     expect(closedPo?.workflowStatus).toBe(LpoWorkflowStatus.CLOSED_PAID);
@@ -3329,7 +3561,7 @@ describe('Critical Business Flows — Stock, Payments, Approvals & Permissions',
     expect(auditActions).toContain('GRN_RECEIVED_STOCKED');
     expect(auditActions).toContain('SUPPLIER_INVOICE_SUBMITTED');
     expect(auditActions).toContain('SUPPLIER_INVOICE_APPROVED');
-    expect(auditActions).toContain('SUPPLIER_INVOICE_PAID');
+    expect(auditActions).toContain('MONEY_REQUEST_EXECUTED');
   });
 });
 
