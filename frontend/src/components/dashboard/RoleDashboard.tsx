@@ -130,6 +130,7 @@ export function RoleDashboard() {
   const [selectedOrderId, setSelectedOrderId] = useState<string>('');
   const [mapZoom, setMapZoom] = useState<1 | 1.15>(1);
   const [inboxBusyId, setInboxBusyId] = useState<string | null>(null);
+  const [rejectConfirmId, setRejectConfirmId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!guidedFocus) return;
@@ -2280,8 +2281,16 @@ export function RoleDashboard() {
                         <div className="flex flex-wrap items-center gap-2 shrink-0">
                           <button
                             type="button"
-                            onClick={() => void resolveApproval(req.id, 'approved')}
-                            className="px-3.5 py-2 rounded-full text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                            disabled={inboxBusyId === req.id}
+                            onClick={async () => {
+                              setInboxBusyId(req.id);
+                              try {
+                                await resolveApproval(req.id, 'approved');
+                              } finally {
+                                setInboxBusyId(null);
+                              }
+                            }}
+                            className="px-3.5 py-2 rounded-full text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                             style={{
                               backgroundColor: 'var(--vb-success-soft)',
                               color: 'var(--vb-success)',
@@ -2289,21 +2298,55 @@ export function RoleDashboard() {
                             }}
                           >
                             <Check className="w-3.5 h-3.5" />
-                            Approve
+                            {inboxBusyId === req.id ? 'Working...' : 'Approve'}
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => void resolveApproval(req.id, 'rejected')}
-                            className="px-3.5 py-2 rounded-full text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
-                            style={{
-                              backgroundColor: 'var(--vb-danger-soft)',
-                              color: 'var(--vb-danger)',
-                              border: '1px solid rgba(185, 43, 59, 0.28)',
-                            }}
-                          >
-                            <X className="w-3.5 h-3.5" />
-                            Reject
-                          </button>
+                          {rejectConfirmId === req.id ? (
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={inboxBusyId === req.id}
+                                onClick={async () => {
+                                  setInboxBusyId(req.id);
+                                  try {
+                                    await resolveApproval(req.id, 'rejected');
+                                    setRejectConfirmId(null);
+                                  } finally {
+                                    setInboxBusyId(null);
+                                  }
+                                }}
+                                className="px-3 py-2 rounded-full text-xs font-bold cursor-pointer disabled:opacity-45"
+                                style={{
+                                  backgroundColor: 'var(--vb-danger)',
+                                  color: '#ffffff',
+                                }}
+                              >
+                                {inboxBusyId === req.id ? 'Rejecting...' : 'Confirm Reject'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setRejectConfirmId(null)}
+                                className="px-2.5 py-2 rounded-full text-xs font-semibold border cursor-pointer"
+                                style={{ borderColor: 'var(--vb-line-strong)', color: 'var(--vb-text-muted)' }}
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={inboxBusyId === req.id}
+                              onClick={() => setRejectConfirmId(req.id)}
+                              className="px-3.5 py-2 rounded-full text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                              style={{
+                                backgroundColor: 'var(--vb-danger-soft)',
+                                color: 'var(--vb-danger)',
+                                border: '1px solid rgba(185, 43, 59, 0.28)',
+                              }}
+                            >
+                              <X className="w-3.5 h-3.5" />
+                              Reject
+                            </button>
+                          )}
                         </div>
                       </div>
                     </div>

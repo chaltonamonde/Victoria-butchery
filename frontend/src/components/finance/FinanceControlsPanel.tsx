@@ -703,7 +703,7 @@ export function FinanceStockControlPanel() {
         <div className="vb-soft-glass rounded-2xl p-4">
           <div className="text-[11px] font-bold uppercase text-[var(--vb-accent)]">Total Stock Value</div>
           <div className="text-xl font-extrabold text-[var(--vb-accent)] mt-1">
-            {formatKes(data?.summary.totalStockValueKes ?? 0)}
+            {data?.summary.totalStockValueKes != null ? formatKes(data.summary.totalStockValueKes) : '—'}
           </div>
           <div className="text-[11px] text-[var(--vb-text-muted)] mt-0.5">At unit cost per batch</div>
         </div>
@@ -717,7 +717,7 @@ export function FinanceStockControlPanel() {
         <div className="vb-soft-glass rounded-2xl p-4">
           <div className="text-[11px] font-bold uppercase text-[var(--vb-danger)]">Total Recorded Losses</div>
           <div className="text-xl font-extrabold text-[var(--vb-danger)] mt-1">
-            {formatKes(data?.summary.totalLossValueKes ?? 0)}
+            {data?.summary.totalLossValueKes != null ? formatKes(data.summary.totalLossValueKes) : '—'}
           </div>
           <div className="text-[11px] text-[var(--vb-text-muted)] mt-0.5">
             {formatKg(data?.summary.totalLossKg ?? 0)} across Store, Prod &amp; Outlets
@@ -737,7 +737,9 @@ export function FinanceStockControlPanel() {
               <div className="text-[11px] text-[var(--vb-text-muted)]">{st.batchCount} active batch(es)</div>
             </div>
             <div className="text-right">
-              <div className="text-xs font-extrabold text-[var(--vb-accent)]">{formatKes(st.valueKes)}</div>
+              <div className="text-xs font-extrabold text-[var(--vb-accent)]">
+                {st.valueKes != null ? formatKes(st.valueKes) : '—'}
+              </div>
             </div>
           </div>
         ))}
@@ -813,10 +815,10 @@ export function FinanceStockControlPanel() {
                     <td className="px-4 py-2.5 font-semibold">{b.productName}</td>
                     <td className="px-4 py-2.5 text-right font-bold">{formatKg(b.remainingKg)}</td>
                     <td className="px-4 py-2.5 text-right text-[var(--vb-text-muted)]">
-                      {formatKes(b.unitCostPerKg)}
+                      {b.unitCostPerKg != null ? formatKes(b.unitCostPerKg) : '—'}
                     </td>
                     <td className="px-4 py-2.5 text-right font-extrabold text-[var(--vb-accent)]">
-                      {formatKes(b.stockValueKes)}
+                      {b.stockValueKes != null ? formatKes(b.stockValueKes) : '—'}
                     </td>
                   </tr>
                 ))}
@@ -973,7 +975,9 @@ export function FinanceStockControlPanel() {
                   <div className="text-[11px] text-[var(--vb-text-muted)]">{r.count} incident(s)</div>
                 </div>
                 <div className="text-right">
-                  <div className="font-extrabold text-[var(--vb-danger)]">{formatKes(r.totalValueKes)}</div>
+                  <div className="font-extrabold text-[var(--vb-danger)]">
+                    {r.totalValueKes != null ? formatKes(r.totalValueKes) : '—'}
+                  </div>
                   <div className="text-[11px] text-[var(--vb-text-muted)]">{formatKg(r.totalKg)}</div>
                 </div>
               </div>
@@ -1010,7 +1014,7 @@ export function FinanceStockControlPanel() {
                       </td>
                       <td className="px-4 py-2.5 text-right font-bold">{formatKg(l.weightKg)}</td>
                       <td className="px-4 py-2.5 text-right font-extrabold text-[var(--vb-danger)]">
-                        {formatKes(l.valueKes)}
+                        {l.valueKes != null ? formatKes(l.valueKes) : '—'}
                       </td>
                       <td className="px-4 py-2.5 text-[11px]">{l.recordedBy}</td>
                     </tr>

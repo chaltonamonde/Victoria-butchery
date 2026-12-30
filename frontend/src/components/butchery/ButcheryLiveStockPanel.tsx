@@ -69,6 +69,10 @@ export function ButcheryLiveStockPanel({
   const [lossQty, setLossQty] = useState('');
   const [lossNotes, setLossNotes] = useState('');
 
+  // Reject incoming dispatch inline modal
+  const [rejectTrId, setRejectTrId] = useState<string | null>(null);
+  const [rejectReasonText, setRejectReasonText] = useState('');
+
   // End-of-Day physical count inputs keyed by productId
   const [eodInputs, setEodInputs] = useState<Record<string, string>>({});
   const [reconcileStock, setReconcileStock] = useState(true);
@@ -525,13 +529,9 @@ export function ButcheryLiveStockPanel({
                             <button
                               type="button"
                               disabled={submitting}
-                              onClick={async () => {
-                                const reason = window.prompt('Why are you rejecting this delivery back to Store?');
-                                if (!reason || reason.trim().length < 3) return;
-                                setSubmitting(true);
-                                const res = await rejectStoreMovement(tr.id, reason.trim());
-                                setSubmitting(false);
-                                if (res.ok) await onStockChanged();
+                              onClick={() => {
+                                setRejectTrId(tr.id);
+                                setRejectReasonText('');
                               }}
                               className="px-2.5 py-1.5 rounded-xl border border-rose-300 text-rose-600 text-[11px] font-bold"
                             >
@@ -555,6 +555,50 @@ export function ButcheryLiveStockPanel({
                     </div>
                   );
                 })}
+              </div>
+            )}
+
+            {rejectTrId && (
+              <div className="mt-3 p-3 rounded-xl border border-rose-400/50 bg-rose-500/10 space-y-2">
+                <label className="block text-[11px] font-bold text-rose-300">
+                  Reason for rejecting delivery back to Nakuru Store
+                </label>
+                <input
+                  type="text"
+                  value={rejectReasonText}
+                  onChange={(e) => setRejectReasonText(e.target.value)}
+                  placeholder="e.g. Wrong cut sent or spoiled meat"
+                  className="w-full rounded-xl border px-3 py-1.5 text-xs bg-black/20 border-rose-400/40"
+                />
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRejectTrId(null);
+                      setRejectReasonText('');
+                    }}
+                    className="px-3 py-1 rounded-lg border text-[11px]"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={submitting || rejectReasonText.trim().length < 3}
+                    onClick={async () => {
+                      setSubmitting(true);
+                      const res = await rejectStoreMovement(rejectTrId, rejectReasonText.trim());
+                      setSubmitting(false);
+                      if (res.ok) {
+                        setRejectTrId(null);
+                        setRejectReasonText('');
+                        await onStockChanged();
+                      }
+                    }}
+                    className="px-3 py-1 rounded-lg bg-rose-600 text-white text-[11px] font-bold disabled:opacity-45"
+                  >
+                    {submitting ? 'Rejecting...' : 'Confirm Reject'}
+                  </button>
+                </div>
               </div>
             )}
           </div>

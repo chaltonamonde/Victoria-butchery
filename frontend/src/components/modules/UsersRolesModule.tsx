@@ -36,6 +36,7 @@ export function UsersRolesModule() {
     const [resetPwd, setResetPwd] = useState('');
     const [resetError, setResetError] = useState<string | null>(null);
     const [resetBusy, setResetBusy] = useState(false);
+    const [rowBusyId, setRowBusyId] = useState<string | null>(null);
 
     const handleResetSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -190,16 +191,22 @@ export function UsersRolesModule() {
                                                     </button>
                                                     <button
                                                         type="button"
-                                                        onClick={() => {
-                                                            void adminResetUserPin(u.id).catch((err) =>
+                                                        disabled={rowBusyId === u.id}
+                                                        onClick={async () => {
+                                                            setRowBusyId(u.id);
+                                                            try {
+                                                                await adminResetUserPin(u.id);
+                                                            } catch (err) {
                                                                 pushToast({
                                                                     tone: 'danger',
                                                                     title: 'Unable to Clear PIN',
                                                                     description: err instanceof Error ? err.message : 'Request failed.',
-                                                                })
-                                                            );
+                                                                });
+                                                            } finally {
+                                                                setRowBusyId(null);
+                                                            }
                                                         }}
-                                                        className="px-3 py-1 rounded-lg border text-xs font-semibold cursor-pointer"
+                                                        className="px-3 py-1 rounded-lg border text-xs font-semibold cursor-pointer disabled:opacity-45"
                                                         style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-text-muted)' }}
                                                     >
                                                         Clear PIN
@@ -207,16 +214,22 @@ export function UsersRolesModule() {
                                                     {(u.role === 'admin' || u.role === 'ops' || u.role === 'finance' || u.totpEnabled) && (
                                                         <button
                                                             type="button"
-                                                            onClick={() => {
-                                                                void adminResetUser2fa(u.id).catch((err) =>
+                                                            disabled={rowBusyId === u.id}
+                                                            onClick={async () => {
+                                                                setRowBusyId(u.id);
+                                                                try {
+                                                                    await adminResetUser2fa(u.id);
+                                                                } catch (err) {
                                                                     pushToast({
                                                                         tone: 'danger',
                                                                         title: 'Unable to Reset 2-Step Login',
                                                                         description: err instanceof Error ? err.message : 'Request failed.',
-                                                                    })
-                                                                );
+                                                                    });
+                                                                } finally {
+                                                                    setRowBusyId(null);
+                                                                }
                                                             }}
-                                                            className="px-3 py-1 rounded-lg border text-xs font-semibold cursor-pointer"
+                                                            className="px-3 py-1 rounded-lg border text-xs font-semibold cursor-pointer disabled:opacity-45"
                                                             style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-text-muted)' }}
                                                         >
                                                             Reset 2FA
@@ -226,8 +239,15 @@ export function UsersRolesModule() {
                                             )}
                                             <button
                                                 type="button"
-                                                disabled={role !== 'admin'}
-                                                onClick={() => void toggleStaffActive(u.id)}
+                                                disabled={role !== 'admin' || rowBusyId === u.id}
+                                                onClick={async () => {
+                                                    setRowBusyId(u.id);
+                                                    try {
+                                                        await toggleStaffActive(u.id);
+                                                    } finally {
+                                                        setRowBusyId(null);
+                                                    }
+                                                }}
                                                 className="px-3 py-1 rounded-lg border text-xs font-semibold cursor-pointer disabled:opacity-40"
                                                 style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-text-muted)' }}
                                             >

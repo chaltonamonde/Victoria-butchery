@@ -59,7 +59,9 @@ export function DeliveriesModule() {
 
   // Receiver confirmation state
   const [receiverName, setReceiverName] = useState('');
+  const [deliverError, setDeliverError] = useState<string | null>(null);
   const [deliverBusy, setDeliverBusy] = useState(false);
+  const [statusBusyId, setStatusBusyId] = useState<string | null>(null);
 
   const filtered = useMemo(
     () =>
@@ -200,6 +202,7 @@ export function DeliveriesModule() {
   const handleConfirmDeliver = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!confirmDeliverTarget || deliverBusy) return;
+    setDeliverError(null);
     setDeliverBusy(true);
     try {
       const res = await updateDeliveryStatus(
@@ -207,10 +210,12 @@ export function DeliveriesModule() {
         'delivered',
         receiverName || 'Client Receiver'
       );
-      if (res.ok) {
-        setConfirmDeliverTarget(null);
-        setReceiverName('');
+      if (!res.ok) {
+        setDeliverError(res.message);
+        return;
       }
+      setConfirmDeliverTarget(null);
+      setReceiverName('');
     } finally {
       setDeliverBusy(false);
     }
@@ -388,10 +393,18 @@ export function DeliveriesModule() {
                     {roleMeta.canEditStockAndOrders && dsp.status === 'staged' && (
                       <button
                         type="button"
-                        onClick={() => void updateDeliveryStatus(dsp.id, 'in_transit')}
-                        className="px-3.5 py-1.5 text-xs vb-btn-primary cursor-pointer"
+                        disabled={statusBusyId === dsp.id}
+                        onClick={async () => {
+                          setStatusBusyId(dsp.id);
+                          try {
+                            await updateDeliveryStatus(dsp.id, 'in_transit');
+                          } finally {
+                            setStatusBusyId(null);
+                          }
+                        }}
+                        className="px-3.5 py-1.5 text-xs vb-btn-primary cursor-pointer disabled:opacity-50"
                       >
-                        Mark Departed
+                        {statusBusyId === dsp.id ? 'Updating...' : 'Mark Departed'}
                       </button>
                     )}
 
@@ -400,6 +413,7 @@ export function DeliveriesModule() {
                         <button
                           type="button"
                           onClick={() => {
+                            setDeliverError(null);
                             setReceiverName(cust?.name.split(' ')[0] ?? '');
                             setConfirmDeliverTarget(dsp);
                           }}
@@ -554,9 +568,10 @@ export function DeliveriesModule() {
             </button>
             <button
               type="submit"
-              className="px-5 py-2 text-xs vb-btn-primary cursor-pointer"
+              disabled={assignBusy}
+              className="px-5 py-2 text-xs vb-btn-primary cursor-pointer disabled:opacity-50"
             >
-              Dispatch Truck &amp; Deduct Stock
+              {assignBusy ? 'Assigning Truck...' : 'Dispatch Truck & Deduct Stock'}
             </button>
           </div>
         </form>
@@ -570,6 +585,18 @@ export function DeliveriesModule() {
         subtitle="Logs client sign-off and marks the linked order as Delivered."
       >
         <form onSubmit={handleConfirmDeliver} className="space-y-4">
+          {deliverError && (
+            <div
+              className="p-3 rounded-xl border text-xs"
+              style={{
+                backgroundColor: 'var(--vb-danger-soft)',
+                borderColor: 'var(--vb-danger)',
+                color: 'var(--vb-danger)',
+              }}
+            >
+              {deliverError}
+            </div>
+          )}
           <div>
             <label className="block text-xs font-semibold mb-1">
               Receiver Name &amp; Title (Delivery Note Sign-Off)
@@ -598,9 +625,10 @@ export function DeliveriesModule() {
             </button>
             <button
               type="submit"
-              className="px-5 py-2 text-xs vb-btn-primary cursor-pointer"
+              disabled={deliverBusy}
+              className="px-5 py-2 text-xs vb-btn-primary cursor-pointer disabled:opacity-50"
             >
-              Confirm Delivery Signed
+              {deliverBusy ? 'Confirming...' : 'Confirm Delivery Signed'}
             </button>
           </div>
         </form>

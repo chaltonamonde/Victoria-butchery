@@ -44,6 +44,7 @@ import {
   formatKes,
   formatKg,
   formatNairobiTime,
+  getNairobiDateOffsetKey,
   resolveOptionId,
 } from '../../utils/formatters';
 import { StoreDistributionHub } from '../store/StoreDistributionHub';
@@ -127,7 +128,7 @@ export function StockColdRoomsModule() {
   const [grnWeightKg, setGrnWeightKg] = useState(250);
   const [grnQualityGrade, setGrnQualityGrade] = useState<'Prime A' | 'Choice B' | 'Standard'>('Prime A');
   const [grnQualityPassed, setGrnQualityPassed] = useState(true);
-  const [grnExpiryDate, setGrnExpiryDate] = useState('2026-12-22');
+  const [grnExpiryDate, setGrnExpiryDate] = useState(() => getNairobiDateOffsetKey(7));
   const [grnError, setGrnError] = useState<string | null>(null);
   const [grnBusy, setGrnBusy] = useState(false);
 

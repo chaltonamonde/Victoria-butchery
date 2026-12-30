@@ -23,6 +23,12 @@ import { VICTORIA_BRAND } from '../brand/brandConstants';
 import { VictoriaCrest } from '../brand/VictoriaCrest';
 
 export function BrandedDocumentModal() {
+  const { activeDocument } = useVictoriaStore();
+  if (!activeDocument) return null;
+  return <BrandedDocumentSheet key={JSON.stringify(activeDocument)} />;
+}
+
+function BrandedDocumentSheet() {
   const {
     activeDocument,
     closeDocument,
@@ -52,7 +58,7 @@ export function BrandedDocumentModal() {
     getCashFlowStatement,
   } = useVictoriaStore();
 
-  const [printedAtLabel] = useState(() => formatNairobiTime(new Date().toISOString()));
+  const [printedAtLabel, setPrintedAtLabel] = useState(() => formatNairobiTime(new Date().toISOString()));
   const [showEtimsPayload, setShowEtimsPayload] = useState(false);
   const [statementData, setStatementData] = useState<CustomerStatementReport | null>(null);
   const [cashFlowData, setCashFlowData] = useState<CashFlowStatementReport | null>(null);
@@ -113,6 +119,7 @@ export function BrandedDocumentModal() {
 
   const handlePrint = () => {
     if (isPoPrintBlocked) return;
+    setPrintedAtLabel(formatNairobiTime(new Date().toISOString()));
     window.print();
   };
 
@@ -183,7 +190,7 @@ export function BrandedDocumentModal() {
           />
 
           {/* Printable Paper Canvas */}
-          <div className="p-6 sm:p-8 space-y-6 text-xs">
+          <div className="p-4 sm:p-8 space-y-6 text-xs overflow-x-auto">
             {/* Shared Brand Letterhead */}
             <header
               className="pb-5 border-b-2 flex flex-col sm:flex-row sm:items-start justify-between gap-4"

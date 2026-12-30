@@ -35,6 +35,7 @@ import {
   formatKes,
   formatKg,
   formatNairobiTime,
+  getNairobiDateKey,
   resolveOptionId,
   TIER_LABELS,
 } from '../../utils/formatters';
@@ -51,6 +52,7 @@ type PaidMethod = Exclude<PaymentMode, 'credit'>;
 
 export function PaymentsCashierModule() {
   const {
+    isDemoModeAllowed,
     sessionMode,
     role,
     customers,
@@ -142,7 +144,7 @@ export function PaymentsCashierModule() {
   const [dailySaleOpen, setDailySaleOpen] = useState(false);
   const [editingSale, setEditingSale] = useState<ButcheryDailySale | null>(null);
   const [dsBranchId, setDsBranchId] = useState('');
-  const [dsDate, setDsDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [dsDate, setDsDate] = useState(() => getNairobiDateKey());
   const [dsCashKes, setDsCashKes] = useState(0);
   const [dsMpesaKes, setDsMpesaKes] = useState(0);
   const [dsBankKes, setDsBankKes] = useState(0);
@@ -313,6 +315,13 @@ export function PaymentsCashierModule() {
     e.preventDefault();
     if (posBusy) return;
     setPosError(null);
+    const missingPriceProd = resolvedPosLines
+      .map((l) => getProduct(l.productId))
+      .find((p) => p && !(posCustomer && p.tierPrices[posCustomer.tier] > 0));
+    if (missingPriceProd) {
+      setPosError(`${missingPriceProd.name} has no selling price set yet. Finance must set its price first.`);
+      return;
+    }
     setPosBusy(true);
     try {
       const res = await createQuickSale({
@@ -701,30 +710,34 @@ export function PaymentsCashierModule() {
                         <RefreshCw className="w-3 h-3" />
                         Verify M-Pesa Status
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => void simulateMpesaCallback(req.checkoutRequestId, true)}
-                        className="px-3 py-1.5 rounded-lg font-semibold cursor-pointer"
-                        style={{
-                          backgroundColor: 'var(--vb-success-soft)',
-                          color: 'var(--vb-success)',
-                          border: '1px solid rgba(70,196,134,0.4)',
-                        }}
-                      >
-                        Simulate PIN Paid
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void simulateMpesaCallback(req.checkoutRequestId, false)}
-                        className="px-3 py-1.5 rounded-lg font-semibold cursor-pointer"
-                        style={{
-                          backgroundColor: 'var(--vb-danger-soft)',
-                          color: 'var(--vb-danger)',
-                          border: '1px solid var(--vb-danger)',
-                        }}
-                      >
-                        Simulate Cancel
-                      </button>
+                      {isDemoModeAllowed && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => void simulateMpesaCallback(req.checkoutRequestId, true)}
+                            className="px-3 py-1.5 rounded-lg font-semibold cursor-pointer"
+                            style={{
+                              backgroundColor: 'var(--vb-success-soft)',
+                              color: 'var(--vb-success)',
+                              border: '1px solid rgba(70,196,134,0.4)',
+                            }}
+                          >
+                            Simulate PIN Paid
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void simulateMpesaCallback(req.checkoutRequestId, false)}
+                            className="px-3 py-1.5 rounded-lg font-semibold cursor-pointer"
+                            style={{
+                              backgroundColor: 'var(--vb-danger-soft)',
+                              color: 'var(--vb-danger)',
+                              border: '1px solid var(--vb-danger)',
+                            }}
+                          >
+                            Simulate Cancel
+                          </button>
+                        </>
+                      )}
                     </div>
                   )}
                 </div>
@@ -753,7 +766,7 @@ export function PaymentsCashierModule() {
             </p>
           </div>
 
-          {canTransact && (
+          {canTransact && isDemoModeAllowed && (
             <button
               type="button"
               onClick={() =>
@@ -1580,7 +1593,7 @@ export function PaymentsCashierModule() {
                 setDsError(null);
                 setEditingSale(null);
                 setDsBranchId(activeButcheries[0]?.id ?? '');
-                setDsDate(new Date().toISOString().slice(0, 10));
+                setDsDate(getNairobiDateKey());
                 setDsCashKes(0);
                 setDsMpesaKes(0);
                 setDsBankKes(0);

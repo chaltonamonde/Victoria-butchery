@@ -20,7 +20,7 @@ import {
   type CarcassOrderStatusApi,
 } from '../../api/victoriaApi';
 import { useVictoriaStore } from '../../store/storeContext';
-import { formatKes } from '../../utils/formatters';
+import { formatKes, getNairobiDateOffsetKey } from '../../utils/formatters';
 
 interface Props {
   ordersDebts: ButcheryOrdersDebtsResponse | null;
@@ -72,10 +72,7 @@ export function ButcheryLiveOrdersDebtsPanel({ ordersDebts, branchId, onChanged 
   const [carcassCount, setCarcassCount] = useState('1');
   const [estWeightKg, setEstWeightKg] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<'CREDIT' | 'CASH' | 'MPESA'>('CREDIT');
-  const [deliveryDate, setDeliveryDate] = useState(() => {
-    const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000);
-    return tomorrow.toISOString().slice(0, 10);
-  });
+  const [deliveryDate, setDeliveryDate] = useState(() => getNairobiDateOffsetKey(1));
   const [orderNotes, setOrderNotes] = useState('');
 
   // Weigh & Dispatch modal state
