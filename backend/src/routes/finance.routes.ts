@@ -753,10 +753,14 @@ financeRouter.post(
 
 financeRouter.get(
   '/customers/:id/statement',
-  requireRoles(Role.FINANCE, Role.ADMIN, Role.CASHIER),
+  requireRoles(Role.FINANCE, Role.ADMIN, Role.CASHIER, Role.CLIENT),
   async (req, res, next) => {
     try {
+      const actor = req.user!;
       const customerId = String(req.params.id);
+      if (actor.role === Role.CLIENT && actor.customerId !== customerId) {
+        throw new AppError(403, 'FORBIDDEN', 'Clients can only view their own account statement.');
+      }
       const fromStr = typeof req.query.from === 'string' ? req.query.from : undefined;
       const toStr = typeof req.query.to === 'string' ? req.query.to : undefined;
       const fromDate = fromStr ? parseNairobiDateBoundary(fromStr, 'start') : null;
@@ -767,25 +771,95 @@ financeRouter.get(
         include: { branch: { select: { name: true } } },
       });
 
-      const [orders, clientDebts, payments] = await Promise.all([
+      const [orders, invoices, creditNotes, clientDebts, payments] = await Promise.all([
         prisma.order.findMany({
           where: { customerId, status: { not: OrderStatus.CANCELLED } },
+          include: {
+            items: { include: { product: { select: { sku: true, name: true, unit: true } } } },
+          },
           orderBy: { createdAt: 'asc' },
         }),
+        typeof prisma.invoice?.findMany === 'function'
+          ? prisma.invoice.findMany({
+              where: { customerId },
+              include: { lines: true, creditNotes: true, allocations: true },
+              orderBy: { issueDate: 'asc' },
+            })
+          : Promise.resolve([]),
+        typeof prisma.creditNote?.findMany === 'function'
+          ? prisma.creditNote.findMany({
+              where: { customerId },
+              include: { invoice: { select: { invoiceNumber: true } } },
+              orderBy: { issuedAt: 'asc' },
+            })
+          : Promise.resolve([]),
         prisma.clientDebt.findMany({
           where: { customerId },
           orderBy: { createdAt: 'asc' },
         }),
         prisma.paymentRecord.findMany({
           where: { customerId },
+          include:
+            typeof prisma.paymentAllocation?.findMany === 'function'
+              ? {
+                  allocations: {
+                    include: { invoice: { select: { invoiceNumber: true } } },
+                  },
+                }
+              : undefined,
           orderBy: { recordedAt: 'asc' },
         }),
       ]);
 
+      const now = new Date();
+      const todayKey = getNairobiDateKey(now);
+      const todayMidnightMs = new Date(`${todayKey}T00:00:00.000+03:00`).getTime();
+
+      const activeInvoiceByOrder = new Map<string, number>();
+      for (const inv of invoices) {
+        if (inv.status !== 'CANCELLED') {
+          activeInvoiceByOrder.set(
+            inv.orderId,
+            Number(((activeInvoiceByOrder.get(inv.orderId) ?? 0) + Number(inv.totalKes)).toFixed(2))
+          );
+        }
+      }
+
+      const formattedInvoices = invoices.map((inv) => {
+        const total = Number(inv.totalKes);
+        const paid = Number(inv.paidKes);
+        const credited = Number(inv.creditedKes);
+        const remaining =
+          inv.status === 'CANCELLED'
+            ? 0
+            : Math.max(0, Number((total - paid - credited).toFixed(2)));
+        const dueDaysDiff = Math.ceil((new Date(inv.dueDate).getTime() - todayMidnightMs) / 86_400_000);
+        const isSettled = remaining <= 0.009 || inv.status === 'CANCELLED';
+        const isOverdue = !isSettled && dueDaysDiff < 0;
+        const isDueSoon = !isSettled && !isOverdue && dueDaysDiff <= 7;
+        return {
+          ...inv,
+          totalKes: total,
+          paidKes: paid,
+          creditedKes: credited,
+          remainingBalanceKes: remaining,
+          isOverdue,
+          daysOverdue: isOverdue ? Math.abs(dueDaysDiff) : 0,
+          isDueSoon,
+          daysUntilDue: !isSettled && dueDaysDiff >= 0 ? dueDaysDiff : 0,
+        };
+      });
+
+      const uninvoicedOrders = orders.filter((o) => {
+        const billed = activeInvoiceByOrder.get(o.id) ?? 0;
+        return billed <= 0.009;
+      });
+
       type RawLine = {
         id: string;
         date: string;
-        type: 'INVOICE' | 'DEBT' | 'PAYMENT';
+        dueDate?: string | null;
+        type: 'INVOICE' | 'ORDER' | 'CREDIT_NOTE' | 'DEBT' | 'PAYMENT';
         reference: string;
         description: string;
         debitKes: number;
@@ -795,20 +869,48 @@ financeRouter.get(
       };
 
       const allLines: RawLine[] = [
-        ...orders.map((o) => ({
+        ...formattedInvoices
+          .filter((inv) => inv.status !== 'CANCELLED')
+          .map((inv) => ({
+            id: `inv-${inv.id}`,
+            date: inv.issueDate.toISOString(),
+            dueDate: inv.dueDate.toISOString(),
+            type: 'INVOICE' as const,
+            reference: inv.invoiceNumber,
+            description: `${inv.isSupplementary ? 'Supplementary Invoice' : 'Invoice'} (${inv.paymentTermsDays}d terms) · Due ${getNairobiDateKey(inv.dueDate)} · Open KSh ${inv.remainingBalanceKes.toLocaleString()}`,
+            debitKes: inv.totalKes,
+            creditKes: 0,
+            status: inv.isOverdue ? 'OVERDUE' : inv.isDueSoon ? 'DUE_SOON' : inv.status,
+            sortMs: inv.issueDate.getTime(),
+          })),
+        ...uninvoicedOrders.map((o) => ({
           id: `ord-${o.id}`,
           date: o.createdAt.toISOString(),
-          type: 'INVOICE' as const,
+          dueDate: o.deliveryDate.toISOString(),
+          type: (invoices.length > 0 ? 'ORDER' : 'INVOICE') as 'ORDER' | 'INVOICE',
           reference: o.orderNumber,
-          description: `Meat order (${o.paymentMode}) · Delivery ${getNairobiDateKey(o.deliveryDate)}`,
+          description: `Meat order (${o.paymentMode}) · Delivery ${getNairobiDateKey(o.deliveryDate)}${invoices.length > 0 ? ' (Awaiting Invoice)' : ''}`,
           debitKes: Number(o.totalKes),
           creditKes: 0,
           status: o.status,
           sortMs: o.createdAt.getTime(),
         })),
+        ...creditNotes.map((cn) => ({
+          id: `cn-${cn.id}`,
+          date: cn.issuedAt.toISOString(),
+          dueDate: null,
+          type: 'CREDIT_NOTE' as const,
+          reference: cn.creditNoteNumber,
+          description: `Credit Note on ${cn.invoice.invoiceNumber}: ${cn.reason}`,
+          debitKes: 0,
+          creditKes: Number(cn.totalKes),
+          status: 'COMPLETED',
+          sortMs: cn.issuedAt.getTime(),
+        })),
         ...clientDebts.map((d) => ({
           id: `dbt-${d.id}`,
           date: d.createdAt.toISOString(),
+          dueDate: d.dueDate.toISOString(),
           type: 'DEBT' as const,
           reference: d.debtCode,
           description: `${d.description} (Ref ${d.referenceCode} · Due ${getNairobiDateKey(d.dueDate)})`,
@@ -817,17 +919,31 @@ financeRouter.get(
           status: d.status,
           sortMs: d.createdAt.getTime(),
         })),
-        ...payments.map((p) => ({
-          id: `pay-${p.id}`,
-          date: p.recordedAt.toISOString(),
-          type: 'PAYMENT' as const,
-          reference: p.receiptNumber,
-          description: `${p.method} (${p.referenceCode})${p.note ? ` · ${p.note}` : ''}`,
-          debitKes: 0,
-          creditKes: Number(p.amountKes),
-          status: 'COMPLETED',
-          sortMs: p.recordedAt.getTime(),
-        })),
+        ...payments.map((p) => {
+          const pAllocs = (
+            p as unknown as {
+              allocations?: Array<{ invoice: { invoiceNumber: string }; amountKes: unknown }>;
+            }
+          ).allocations;
+          const allocText =
+            Array.isArray(pAllocs) && pAllocs.length > 0
+              ? ` -> ${pAllocs
+                  .map((a) => `${a.invoice.invoiceNumber} (KSh ${Number(a.amountKes).toLocaleString()})`)
+                  .join(', ')}`
+              : '';
+          return {
+            id: `pay-${p.id}`,
+            date: p.recordedAt.toISOString(),
+            dueDate: null,
+            type: 'PAYMENT' as const,
+            reference: p.receiptNumber,
+            description: `${p.method} (${p.referenceCode})${allocText}${p.note ? ` · ${p.note}` : ''}`,
+            debitKes: 0,
+            creditKes: Number(p.amountKes),
+            status: 'COMPLETED',
+            sortMs: p.recordedAt.getTime(),
+          };
+        }),
       ].sort((a, b) => a.sortMs - b.sortMs);
 
       let running = 0;
@@ -849,14 +965,58 @@ financeRouter.get(
         });
 
       const currentBal = Number(customer.currentBalanceKes);
-      const aging = {
-        currentKes: customer.overdueDays <= 0 ? Math.max(0, currentBal) : 0,
-        days1to30Kes:
-          customer.overdueDays >= 1 && customer.overdueDays <= 30 ? Math.max(0, currentBal) : 0,
-        days31to60Kes:
-          customer.overdueDays >= 31 && customer.overdueDays <= 60 ? Math.max(0, currentBal) : 0,
-        over60Kes: customer.overdueDays > 60 ? Math.max(0, currentBal) : 0,
-      };
+      const dueSoonInvoicesKes = Number(
+        formattedInvoices
+          .filter((i) => i.isDueSoon)
+          .reduce((s, i) => s + i.remainingBalanceKes, 0)
+          .toFixed(2)
+      );
+      const overdueInvoicesKes = Number(
+        formattedInvoices
+          .filter((i) => i.isOverdue)
+          .reduce((s, i) => s + i.remainingBalanceKes, 0)
+          .toFixed(2)
+      );
+      const notDueYetKes = Number(
+        formattedInvoices
+          .filter((i) => !i.isOverdue && !i.isDueSoon && i.remainingBalanceKes > 0)
+          .reduce((s, i) => s + i.remainingBalanceKes, 0)
+          .toFixed(2)
+      );
+      const aging = formattedInvoices.length > 0
+        ? {
+            currentKes: notDueYetKes + dueSoonInvoicesKes,
+            dueSoonKes: dueSoonInvoicesKes,
+            overdueKes: overdueInvoicesKes,
+            days1to30Kes: Number(
+              formattedInvoices
+                .filter((i) => i.isOverdue && i.daysOverdue >= 1 && i.daysOverdue <= 30)
+                .reduce((s, i) => s + i.remainingBalanceKes, 0)
+                .toFixed(2)
+            ),
+            days31to60Kes: Number(
+              formattedInvoices
+                .filter((i) => i.isOverdue && i.daysOverdue >= 31 && i.daysOverdue <= 60)
+                .reduce((s, i) => s + i.remainingBalanceKes, 0)
+                .toFixed(2)
+            ),
+            over60Kes: Number(
+              formattedInvoices
+                .filter((i) => i.isOverdue && i.daysOverdue > 60)
+                .reduce((s, i) => s + i.remainingBalanceKes, 0)
+                .toFixed(2)
+            ),
+          }
+        : {
+            currentKes: customer.overdueDays <= 0 ? Math.max(0, currentBal) : 0,
+            dueSoonKes: 0,
+            overdueKes: customer.overdueDays > 0 ? Math.max(0, currentBal) : 0,
+            days1to30Kes:
+              customer.overdueDays >= 1 && customer.overdueDays <= 30 ? Math.max(0, currentBal) : 0,
+            days31to60Kes:
+              customer.overdueDays >= 31 && customer.overdueDays <= 60 ? Math.max(0, currentBal) : 0,
+            over60Kes: customer.overdueDays > 60 ? Math.max(0, currentBal) : 0,
+          };
 
       res.json({
         customerId: customer.id,
@@ -865,10 +1025,21 @@ financeRouter.get(
           creditLimitKes: Number(customer.creditLimitKes),
           currentBalanceKes: currentBal,
         },
+        orders: orders.map((o) => ({
+          ...o,
+          totalKes: Number(o.totalKes),
+          invoicedKes: activeInvoiceByOrder.get(o.id) ?? 0,
+          uninvoicedKes: Math.max(0, Number((Number(o.totalKes) - (activeInvoiceByOrder.get(o.id) ?? 0)).toFixed(2))),
+        })),
+        invoices: formattedInvoices,
+        creditNotes,
+        payments,
         statementLines: lines,
         totalDebitsKes: Number(lines.reduce((s, l) => s + l.debitKes, 0).toFixed(2)),
         totalCreditsKes: Number(lines.reduce((s, l) => s + l.creditKes, 0).toFixed(2)),
         closingBalanceKes: currentBal,
+        dueSoonKes: dueSoonInvoicesKes,
+        overdueKes: overdueInvoicesKes,
         aging,
         openDebts: clientDebts.filter((d) => d.status !== DocumentStatus.COMPLETED),
       });

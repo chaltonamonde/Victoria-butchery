@@ -15,6 +15,7 @@ import { deliveriesRouter } from './routes/deliveries.routes.js';
 import { financeRouter } from './routes/finance.routes.js';
 import { healthRouter } from './routes/health.routes.js';
 import { mpesaRouter } from './routes/mpesa.routes.js';
+import { invoicesRouter } from './routes/invoices.routes.js';
 import { ordersRouter } from './routes/orders.routes.js';
 import { paymentsRouter } from './routes/payments.routes.js';
 import { processingRouter } from './routes/processing.routes.js';
@@ -86,6 +87,7 @@ export function createApp() {
   mountSecuredRouter(app, '/api/users', usersRouter);
   mountSecuredRouter(app, '/api/catalog', catalogRouter);
   mountSecuredRouter(app, '/api/orders', ordersRouter);
+  mountSecuredRouter(app, '/api/invoices', invoicesRouter);
   mountSecuredRouter(app, '/api/stock', stockRouter);
   mountSecuredRouter(app, '/api/store', storeRouter);
   mountSecuredRouter(app, '/api/processing', processingRouter);
