@@ -14,7 +14,12 @@ import { writeAuditLog } from '../lib/audit.js';
 import { assertPeriodOpen } from '../lib/financialPeriods.js';
 import { createRoleNotification, createRoleNotifications } from '../lib/notifications.js';
 import { prisma } from '../lib/prisma.js';
-import { lockBatchesForUpdate, nextOrderNumber, nextReceiptNumber } from '../lib/sequences.js';
+import {
+  lockBatchesForUpdate,
+  lockRowForUpdate,
+  nextOrderNumber,
+  nextReceiptNumber,
+} from '../lib/sequences.js';
 import { requireAuth, requireCapability } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { validateBody } from '../middleware/validate.js';
@@ -91,9 +96,13 @@ paymentsRouter.post(
           }
         }
 
+        await lockRowForUpdate(tx, 'Customer', input.customerId);
         const customer = await tx.customer.findUniqueOrThrow({
           where: { id: input.customerId },
         });
+        if ('active' in customer && customer.active === false) {
+          throw new AppError(400, 'CUSTOMER_INACTIVE', `${customer.name} account is inactive.`);
+        }
         if (input.orderId && typeof tx.order?.findUnique === 'function') {
           const linkedOrder = await tx.order.findUnique({ where: { id: input.orderId } });
           if (!linkedOrder || linkedOrder.customerId !== customer.id) {
@@ -204,9 +213,13 @@ paymentsRouter.post(
           }
         }
 
+        await lockRowForUpdate(tx, 'Customer', input.customerId);
         const customer = await tx.customer.findUniqueOrThrow({
           where: { id: input.customerId },
         });
+        if ('active' in customer && customer.active === false) {
+          throw new AppError(400, 'CUSTOMER_INACTIVE', `${customer.name} account is inactive.`);
+        }
 
         if (typeof tx.branch?.findUnique === 'function') {
           const targetBranch = await tx.branch.findUnique({

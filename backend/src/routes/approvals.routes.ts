@@ -11,10 +11,11 @@ import {
 import { Router } from 'express';
 import { z } from 'zod';
 import { writeAuditLog } from '../lib/audit.js';
+import { assertPeriodOpen } from '../lib/financialPeriods.js';
 import { createRoleNotifications } from '../lib/notifications.js';
 import { prisma } from '../lib/prisma.js';
 import { hasCapability } from '../lib/rbac.js';
-import { lockBatchesForUpdate } from '../lib/sequences.js';
+import { lockBatchesForUpdate, lockRowForUpdate } from '../lib/sequences.js';
 import { requireAuth, requireRoles } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { validateBody } from '../middleware/validate.js';
@@ -62,6 +63,7 @@ approvalsRouter.post(
       const actor = req.user!;
 
       const updated = await prisma.$transaction(async (tx) => {
+        await lockRowForUpdate(tx, 'ApprovalRequest', id);
         const reqRow = await tx.approvalRequest.findUniqueOrThrow({ where: { id } });
         if (reqRow.status !== ApprovalStatus.PENDING) {
           throw new AppError(409, 'ALREADY_DECIDED', 'Approval request was already decided.');
@@ -137,6 +139,13 @@ approvalsRouter.post(
             where: { id: reqRow.referenceId },
             include: { items: true },
           });
+          if (order.status !== OrderStatus.PENDING_CREDIT_OVERRIDE) {
+            throw new AppError(
+              409,
+              'ORDER_ALREADY_HANDLED',
+              `Order ${order.orderNumber} is already ${order.status}.`
+            );
+          }
           await tx.order.update({
             where: { id: order.id },
             data: {
@@ -151,9 +160,9 @@ approvalsRouter.post(
           if (decision === ApprovalStatus.REJECTED) {
             for (const item of order.items) {
               let toRelease = Number(item.weightKg);
-              await lockBatchesForUpdate(tx, { productId: item.productId });
+              await lockBatchesForUpdate(tx, { productId: item.productId, locationStage: 'STORE' });
               const batches = await tx.stockBatch.findMany({
-                where: { productId: item.productId, reservedKg: { gt: 0 } },
+                where: { productId: item.productId, locationStage: 'STORE', reservedKg: { gt: 0 } },
                 orderBy: { expiryDate: 'asc' },
               });
               for (const batch of batches) {
@@ -168,6 +177,9 @@ approvalsRouter.post(
             }
           }
         } else if (reqRow.type === ApprovalType.WASTAGE_OVER_15KG) {
+          if (decision === ApprovalStatus.APPROVED) {
+            await assertPeriodOpen(tx, new Date(), 'approve wastage write-off');
+          }
           const wst = await tx.wastageAdjustment.findUniqueOrThrow({
             where: { id: reqRow.referenceId },
           });
@@ -212,18 +224,24 @@ approvalsRouter.post(
             }
           }
         } else if (reqRow.type === ApprovalType.STOCK_RECONCILE_GAIN && decision === ApprovalStatus.APPROVED) {
+          await assertPeriodOpen(tx, new Date(), 'approve stock reconciliation gain');
           const meta = (reqRow.metadata ?? {}) as {
             batchId?: string;
             targetColdRoomId?: string;
             countedRemainingKg?: number;
+            deltaKg?: number;
             reason?: string;
           };
           const targetBatchId = meta.batchId ?? reqRow.referenceId;
           await lockBatchesForUpdate(tx, { batchId: targetBatchId });
           const batch = await tx.stockBatch.findUniqueOrThrow({ where: { id: targetBatchId } });
-          const nextRemaining = Number(
-            meta.countedRemainingKg ?? Number(batch.remainingKg) + Number(reqRow.proposedAmount ?? 0)
-          );
+          const deltaVal =
+            meta.deltaKg !== undefined && Number.isFinite(Number(meta.deltaKg))
+              ? Number(meta.deltaKg)
+              : reqRow.proposedAmount != null
+                ? Number(reqRow.proposedAmount)
+                : Number(meta.countedRemainingKg ?? batch.remainingKg) - Number(batch.remainingKg);
+          const nextRemaining = Number((Number(batch.remainingKg) + Math.max(0, deltaVal)).toFixed(3));
           if (nextRemaining < Number(batch.reservedKg)) {
             throw new AppError(
               409,

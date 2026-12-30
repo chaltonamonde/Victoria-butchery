@@ -77,6 +77,15 @@ export function errorHandler(
       });
       return;
     }
+    if (code === 'P2004' || code === '23514') {
+      res.status(409).json({
+        error: {
+          code: 'CONSTRAINT_VIOLATION',
+          message: 'Stock or financial balance constraint prevented an invalid state (e.g. negative stock or over-reservation).',
+        },
+      });
+      return;
+    }
     if (code === 'P2025') {
       res.status(404).json({
         error: {

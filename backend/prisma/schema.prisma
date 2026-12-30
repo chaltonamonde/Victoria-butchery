@@ -451,6 +451,7 @@ model StockBatch {
 
   @@index([productId, expiryDate])
   @@index([locationStage, remainingKg])
+  @@index([branchId, locationStage, remainingKg])
 }
 
 model Customer {
@@ -511,6 +512,9 @@ model Order {
   items              OrderItem[]
   dispatches         DeliveryDispatch[]
   payments           PaymentRecord[]
+
+  @@index([status, deliveryDate])
+  @@index([customerId, createdAt])
 }
 
 model OrderItem {
@@ -743,6 +747,7 @@ model PaymentRecord {
   recordedBy    StaffUser   @relation(fields: [recordedById], references: [id])
 
   @@unique([method, referenceCode])
+  @@index([customerId, recordedAt])
 }
 
 model FinancialLedgerEntry {
@@ -757,6 +762,7 @@ model FinancialLedgerEntry {
   createdAt     DateTime        @default(now())
 
   @@index([entryType, createdAt])
+  @@index([customerId, createdAt])
 }
 
 model ExpenseRecord {
@@ -807,6 +813,7 @@ model AuditLog {
   actor     StaffUser? @relation(fields: [actorId], references: [id])
 
   @@index([module, createdAt])
+  @@index([createdAt])
 }
 
 model MpesaStkRequest {
@@ -1166,6 +1173,7 @@ model ClientDebt {
   branch              Branch         @relation(fields: [branchId], references: [id])
 
   @@index([customerId, status, dueDate])
+  @@index([status, dueDate])
 }
 
 model ButcheryDailySale {

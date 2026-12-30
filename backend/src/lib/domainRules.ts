@@ -2,6 +2,31 @@ import { PaymentMode, TaxCategory } from '@prisma/client';
 import { z } from 'zod';
 import { AppError } from '../middleware/errorHandler.js';
 
+export function parseNairobiDateBoundary(
+  raw: string,
+  boundary: 'start' | 'noon' | 'end' = 'noon'
+): Date {
+  const trimmed = raw.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    const suffix =
+      boundary === 'start'
+        ? 'T00:00:00.000+03:00'
+        : boundary === 'end'
+          ? 'T23:59:59.999+03:00'
+          : 'T12:00:00.000+03:00';
+    const dt = new Date(`${trimmed}${suffix}`);
+    if (Number.isNaN(dt.getTime())) {
+      throw new AppError(400, 'INVALID_DATE', 'Enter a valid calendar date.');
+    }
+    return dt;
+  }
+  const dt = new Date(trimmed);
+  if (Number.isNaN(dt.getTime())) {
+    throw new AppError(400, 'INVALID_DATE', 'Enter a valid ISO-8601 date.');
+  }
+  return dt;
+}
+
 export const strictIsoDateSchema = z
   .string()
   .min(1)

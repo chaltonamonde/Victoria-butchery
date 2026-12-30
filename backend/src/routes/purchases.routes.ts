@@ -39,6 +39,7 @@ import {
 } from '../lib/purchasingWorkflow.js';
 import { hasCapability } from '../lib/rbac.js';
 import {
+  lockRowForUpdate,
   nextCashTxCode,
   nextGrnBatchCode,
   nextGrnNumber,
@@ -1409,6 +1410,11 @@ purchasesRouter.post(
       const input = req.body as z.infer<typeof payInvoiceSchema>;
 
       const updated = await prisma.$transaction(async (tx) => {
+        const now = new Date();
+        await assertPeriodOpen(tx, now, 'pay a supplier bill');
+        await lockRowForUpdate(tx, 'SupplierInvoice', id);
+        await lockRowForUpdate(tx, 'CashAccount', input.cashAccountId);
+
         const existing = await tx.supplierInvoice.findUniqueOrThrow({
           where: { id },
           include: { po: true, supplier: true },
@@ -1446,7 +1452,6 @@ purchasesRouter.post(
           );
         }
 
-        const now = new Date();
         const refCode = input.paymentReference.trim().toUpperCase();
 
         await tx.cashAccount.update({
@@ -1477,17 +1482,34 @@ purchasesRouter.post(
           select: INVOICE_SAFE_SELECT,
         });
 
-        // Mark fully received PO as CLOSED_PAID
+        // Mark fully received PO as CLOSED_PAID only once paid bills cover PO total
         const poWf = resolveLpoWorkflowStatus(existing.po);
         if (poWf === LpoWorkflowStatus.GOODS_RECEIVED) {
-          await tx.purchaseOrder.update({
-            where: { id: existing.poId },
-            data: {
-              workflowStatus: LpoWorkflowStatus.CLOSED_PAID,
-              status: toLegacyPoStatus(LpoWorkflowStatus.CLOSED_PAID),
-              docStatus: toLegacyPoDocStatus(LpoWorkflowStatus.CLOSED_PAID),
-            },
-          });
+          const poTotalKes = Number(existing.po.totalKes ?? 0);
+          let totalPaidOnPo = amount;
+          if (typeof tx.supplierInvoice?.findMany === 'function') {
+            const paidInvoicesForPo = await tx.supplierInvoice.findMany({
+              where: {
+                poId: existing.poId,
+                OR: [{ status: DocumentStatus.COMPLETED }, { workflowStatus: InvoiceWorkflowStatus.PAID }],
+              },
+              select: { id: true, amountKes: true },
+            });
+            const paidSum = paidInvoicesForPo.reduce((s, inv) => s + Number(inv.amountKes), 0);
+            totalPaidOnPo = paidInvoicesForPo.some((inv) => inv.id === saved.id)
+              ? paidSum
+              : paidSum + amount;
+          }
+          if (poTotalKes <= 0 || totalPaidOnPo + 0.01 >= poTotalKes) {
+            await tx.purchaseOrder.update({
+              where: { id: existing.poId },
+              data: {
+                workflowStatus: LpoWorkflowStatus.CLOSED_PAID,
+                status: toLegacyPoStatus(LpoWorkflowStatus.CLOSED_PAID),
+                docStatus: toLegacyPoDocStatus(LpoWorkflowStatus.CLOSED_PAID),
+              },
+            });
+          }
         }
 
         if (typeof tx.cashTransaction?.create === 'function') {

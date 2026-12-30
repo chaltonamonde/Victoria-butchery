@@ -16,7 +16,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { writeAuditLog } from '../lib/audit.js';
 import { getAccountCashSummary } from '../lib/cashAccounts.js';
-import { strictIsoDateSchema } from '../lib/domainRules.js';
+import { parseNairobiDateBoundary, strictIsoDateSchema } from '../lib/domainRules.js';
 import {
   assertPeriodOpen,
   computePeriodTotalsAndChecks,
@@ -29,6 +29,7 @@ import { createRoleNotification } from '../lib/notifications.js';
 import { prisma } from '../lib/prisma.js';
 import { hasCapability } from '../lib/rbac.js';
 import {
+  lockRowForUpdate,
   nextButcherySaleCode,
   nextCashTxCode,
   nextClientDebtCode,
@@ -112,6 +113,7 @@ async function applyCashTxSettlement(
     referenceCode: string | null;
   }
 ) {
+  await lockRowForUpdate(tx, 'CashAccount', cashTx.cashAccountId);
   const account = await tx.cashAccount.findUnique({ where: { id: cashTx.cashAccountId } });
   if (!account || !account.active) {
     throw new AppError(404, 'CASH_ACCOUNT_NOT_FOUND', 'Target cash account is missing or inactive.');
@@ -225,7 +227,9 @@ financeRouter.post(
       const postImmediately = canPostDirect && Boolean(input.postImmediately);
 
       const saved = await prisma.$transaction(async (tx) => {
-        const txDate = input.transactionDate ? new Date(`${input.transactionDate}T12:00:00.000+03:00`) : new Date();
+        const txDate = input.transactionDate
+          ? parseNairobiDateBoundary(input.transactionDate, 'noon')
+          : new Date();
         await assertPeriodOpen(tx, txDate, 'record a cash or petty cash transaction');
 
         if (
@@ -618,6 +622,12 @@ financeRouter.post(
       const input = req.body as z.infer<typeof settleDebtSchema>;
 
       const result = await prisma.$transaction(async (tx) => {
+        await assertPeriodOpen(tx, new Date(), 'settle a client debt');
+        await lockRowForUpdate(tx, 'ClientDebt', debtId);
+        await lockRowForUpdate(tx, 'Customer', customerId);
+        if (input.cashAccountId) {
+          await lockRowForUpdate(tx, 'CashAccount', input.cashAccountId);
+        }
         const debt = await tx.clientDebt.findUniqueOrThrow({ where: { id: debtId } });
         if (debt.customerId !== customerId) {
           throw new AppError(400, 'DEBT_CUSTOMER_MISMATCH', 'Debt does not belong to customer.');
@@ -749,8 +759,8 @@ financeRouter.get(
       const customerId = String(req.params.id);
       const fromStr = typeof req.query.from === 'string' ? req.query.from : undefined;
       const toStr = typeof req.query.to === 'string' ? req.query.to : undefined;
-      const fromDate = fromStr ? new Date(`${fromStr}T00:00:00.000Z`) : null;
-      const toDate = toStr ? new Date(`${toStr}T23:59:59.999Z`) : null;
+      const fromDate = fromStr ? parseNairobiDateBoundary(fromStr, 'start') : null;
+      const toDate = toStr ? parseNairobiDateBoundary(toStr, 'end') : null;
 
       const customer = await prisma.customer.findUniqueOrThrow({
         where: { id: customerId },
@@ -790,7 +800,7 @@ financeRouter.get(
           date: o.createdAt.toISOString(),
           type: 'INVOICE' as const,
           reference: o.orderNumber,
-          description: `Meat order (${o.paymentMode}) Â· Delivery ${o.deliveryDate.toISOString().slice(0, 10)}`,
+          description: `Meat order (${o.paymentMode}) · Delivery ${getNairobiDateKey(o.deliveryDate)}`,
           debitKes: Number(o.totalKes),
           creditKes: 0,
           status: o.status,
@@ -801,7 +811,7 @@ financeRouter.get(
           date: d.createdAt.toISOString(),
           type: 'DEBT' as const,
           reference: d.debtCode,
-          description: `${d.description} (Ref ${d.referenceCode} Â· Due ${d.dueDate.toISOString().slice(0, 10)})`,
+          description: `${d.description} (Ref ${d.referenceCode} · Due ${getNairobiDateKey(d.dueDate)})`,
           debitKes: Number(d.amountKes),
           creditKes: 0,
           status: d.status,
@@ -812,7 +822,7 @@ financeRouter.get(
           date: p.recordedAt.toISOString(),
           type: 'PAYMENT' as const,
           reference: p.receiptNumber,
-          description: `${p.method} (${p.referenceCode})${p.note ? ` Â· ${p.note}` : ''}`,
+          description: `${p.method} (${p.referenceCode})${p.note ? ` · ${p.note}` : ''}`,
           debitKes: 0,
           creditKes: Number(p.amountKes),
           status: 'COMPLETED',
@@ -919,8 +929,8 @@ financeRouter.get(
     try {
       const fromStr = typeof req.query.from === 'string' ? req.query.from : undefined;
       const toStr = typeof req.query.to === 'string' ? req.query.to : undefined;
-      const fromDate = fromStr ? new Date(`${fromStr}T00:00:00.000Z`) : undefined;
-      const toDate = toStr ? new Date(`${toStr}T23:59:59.999Z`) : undefined;
+      const fromDate = fromStr ? parseNairobiDateBoundary(fromStr, 'start') : undefined;
+      const toDate = toStr ? parseNairobiDateBoundary(toStr, 'end') : undefined;
 
       const dateFilter = (field: string) =>
         fromDate || toDate
@@ -1572,11 +1582,12 @@ financeRouter.post(
       const actor = req.user!;
       const input = req.body as z.infer<typeof pettyCashTopUpSchema>;
       const txDate = input.transactionDate
-        ? new Date(`${input.transactionDate}T12:00:00.000+03:00`)
+        ? parseNairobiDateBoundary(input.transactionDate, 'noon')
         : new Date();
 
       const result = await prisma.$transaction(async (tx) => {
         await assertPeriodOpen(tx, txDate, 'top up the petty cash float');
+        await lockRowForUpdate(tx, 'CashAccount', input.fromAccountId);
         const fromAcc = await tx.cashAccount.findUnique({ where: { id: input.fromAccountId } });
         if (!fromAcc || !fromAcc.active) {
           throw new AppError(404, 'CASH_ACCOUNT_NOT_FOUND', 'Source cash account not found.');
@@ -1585,6 +1596,7 @@ financeRouter.post(
         if (!pettyAcc || !pettyAcc.active) {
           throw new AppError(404, 'PETTY_CASH_ACCOUNT_MISSING', 'Petty Cash Float account is missing.');
         }
+        await lockRowForUpdate(tx, 'CashAccount', pettyAcc.id);
         if (fromAcc.id === pettyAcc.id) {
           throw new AppError(400, 'SAME_ACCOUNT', 'Pick a different account (such as Cash Safe or KCB Bank) to fund Petty Cash.');
         }
@@ -1671,7 +1683,7 @@ financeRouter.get(
     try {
       const accounts = await prisma.staffUser.findMany({
         orderBy: [{ active: 'desc' }, { role: 'asc' }, { name: 'asc' }],
-        // Strictly read-only safe fields â€” NEVER select passwordHash, pinHash, or sessions
+        // Strictly read-only safe fields — NEVER select passwordHash, pinHash, or sessions
         select: {
           id: true,
           name: true,
@@ -2202,8 +2214,8 @@ financeRouter.get(
         const isProdReturn = w.reason.toLowerCase().includes('production return');
         const reasonGroup = isProdReturn
           ? w.reason.toLowerCase().includes('spoiled')
-            ? 'Production Return â€” Spoiled'
-            : 'Production Return â€” Damaged'
+            ? 'Production Return — Spoiled'
+            : 'Production Return — Damaged'
           : w.reason.toLowerCase().includes('frost') || w.reason.toLowerCase().includes('chiller')
             ? 'Cold Room / Frost Trim'
             : 'Store Wastage / Spoilage';
@@ -2228,7 +2240,7 @@ financeRouter.get(
           id: bl.id,
           code: bl.lossCode,
           source: 'BUTCHERY_LOSS',
-          reasonGroup: `Butchery â€” ${bl.reason.replace(/_/g, ' ')}`,
+          reasonGroup: `Butchery — ${bl.reason.replace(/_/g, ' ')}`,
           detail: bl.notes || bl.reason,
           productName: bl.product.name,
           location: bl.branch.name,
