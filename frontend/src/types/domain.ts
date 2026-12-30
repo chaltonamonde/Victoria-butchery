@@ -526,6 +526,7 @@ export interface StaffUser {
   role: RoleId;
   branchId: string;
   active: boolean;
+  totpEnabled?: boolean;
   lastActiveAt: string | null;
 }
 

@@ -499,8 +499,9 @@ describe('Phase 4 — M-Pesa Daraja STK Push, Callbacks & KRA eTIMS Adapter', ()
         LastName: 'Westlands',
       });
     expect(unmatchedCb.status).toBe(200);
-    expect(unmatchedCb.body.outcome.status).toBe('UNMATCHED');
+    expect(unmatchedCb.body).toEqual({ ResultCode: 0, ResultDesc: 'Accepted' });
     expect(mpesaState.c2bTransactions).toHaveLength(1);
+    expect(mpesaState.c2bTransactions[0].status).toBe('UNMATCHED');
 
     // Cashier reconciles unmatched slip manually & replay guard prevents double-match
     const slipId = mpesaState.c2bTransactions[0].id;
@@ -531,7 +532,8 @@ describe('Phase 4 — M-Pesa Daraja STK Push, Callbacks & KRA eTIMS Adapter', ()
         FirstName: 'Naivas',
       });
     expect(autoCb.status).toBe(200);
-    expect(autoCb.body.outcome.status).toBe('MATCHED');
+    expect(autoCb.body).toEqual({ ResultCode: 0, ResultDesc: 'Accepted' });
+    expect(mpesaState.c2bTransactions[1].status).toBe('MATCHED');
     expect(mpesaState.customer.currentBalanceKes).toBe(100000);
     expect(mpesaState.payments).toHaveLength(2);
   });

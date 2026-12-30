@@ -101,6 +101,61 @@ function ActiveModuleView() {
   }
 }
 
+function RecoveryCodesModal({
+  codes,
+  onDone,
+}: {
+  codes: string[];
+  onDone: () => void;
+}) {
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs">
+      <div
+        className="vb-shell-frame w-full max-w-md rounded-3xl p-6 space-y-4 shadow-2xl"
+        style={{ backgroundColor: 'var(--vb-bg)' }}
+      >
+        <div className="space-y-1">
+          <p className="text-[11px] font-bold uppercase tracking-wider" style={{ color: 'var(--vb-accent-strong)' }}>
+            Save These Backup Codes Now
+          </p>
+          <h2 className="text-lg font-bold">Your 8 Emergency Recovery Codes</h2>
+          <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+            Print or write down these codes and keep them in a safe place. If you ever lose your phone, any one code will let you sign in once. These codes will not be shown again.
+          </p>
+        </div>
+
+        <div
+          className="grid grid-cols-2 gap-2 p-3.5 rounded-2xl border font-mono text-sm font-bold text-center"
+          style={{ backgroundColor: 'var(--vb-surface)', borderColor: 'var(--vb-line-gold)' }}
+        >
+          {codes.map((c) => (
+            <div key={c} className="py-1.5 rounded-lg border select-all" style={{ borderColor: 'var(--vb-line)' }}>
+              {c}
+            </div>
+          ))}
+        </div>
+
+        <div className="flex items-center justify-between gap-2 pt-2">
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer"
+          >
+            Print Codes
+          </button>
+          <button
+            type="button"
+            onClick={onDone}
+            className="px-5 py-2 text-xs vb-btn-primary cursor-pointer"
+          >
+            I Have Saved These Codes
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function AppContent() {
   const {
     isDemoModeAllowed,
@@ -108,6 +163,8 @@ function AppContent() {
     sessionMode,
     liveUser,
     isSessionLocked,
+    freshRecoveryCodes,
+    clearFreshRecoveryCodes,
     toasts,
     dismissToast,
   } = useVictoriaStore();
@@ -177,11 +234,34 @@ function AppContent() {
       <Suspense fallback={null}>
         <BrandedDocumentModal />
       </Suspense>
+      {freshRecoveryCodes && freshRecoveryCodes.length > 0 && (
+        <RecoveryCodesModal
+          codes={freshRecoveryCodes}
+          onDone={clearFreshRecoveryCodes}
+        />
+      )}
     </>
   );
 }
 
+function PlainNotFound() {
+  return (
+    <main className="min-h-screen flex items-center justify-center bg-white text-zinc-900 p-8 text-center">
+      <div>
+        <h1 className="text-3xl font-bold mb-2">404</h1>
+        <p className="text-sm text-zinc-600">The page you requested could not be found.</p>
+      </div>
+    </main>
+  );
+}
+
 export function App() {
+  if (typeof window !== 'undefined') {
+    const p = window.location.pathname;
+    if (p !== '/' && p !== '/index.html') {
+      return <PlainNotFound />;
+    }
+  }
   return (
     <VictoriaStoreProvider>
       <AppContent />

@@ -115,7 +115,18 @@ export interface LiveAuthUser {
   branch: { id: string; code: string; name: string; city: string };
   usingDefaultPassword?: boolean;
   hasPin?: boolean;
+  totpEnabled?: boolean;
+  requiresMfa?: boolean;
   pinUpdatedAt?: string | null;
+}
+
+export interface MfaChallengeResponse {
+  mfaRequired: true;
+  mfaMode: 'VERIFY' | 'ENROLL';
+  challengeToken: string;
+  manualKey?: string;
+  qrCodeDataUrl?: string;
+  userHint: { name: string; email: string; role: string };
 }
 
 export interface AuthSessionInfo {
@@ -143,7 +154,12 @@ export interface AuthSessionResponse {
   session: AuthSessionInfo;
   trustMeta: DeviceTrustMeta;
   csrfToken: string;
+  recoveryCodes?: string[];
+  usedRecoveryCode?: boolean;
+  remainingRecoveryCodes?: number;
 }
+
+export type LoginApiResponse = AuthSessionResponse | MfaChallengeResponse;
 
 export interface NotificationFeedResponse {
   notifications: RoleNotification[];
@@ -655,6 +671,7 @@ export function mapBootstrapResponse(raw: Record<string, any>): ApiBootstrapStat
     role: mapServerRole(u.role),
     branchId: u.branchId,
     active: Boolean(u.active),
+    totpEnabled: Boolean(u.totpEnabled),
     lastActiveAt: u.lastLoginAt ?? null,
   }));
 
@@ -998,9 +1015,19 @@ export const victoriaApi = {
   baseUrl: API_BASE,
   fetchCsrf: () => apiRequest<{ csrfToken: string }>('/auth/csrf'),
   login: async (email: string, password: string) =>
-    apiRequest<AuthSessionResponse>('/auth/login', {
+    apiRequest<LoginApiResponse>('/auth/login', {
       method: 'POST',
       body: JSON.stringify({ email, password }),
+    }),
+  completeMfaEnroll: (challengeToken: string, code: string) =>
+    apiRequest<AuthSessionResponse>('/auth/2fa/enroll', {
+      method: 'POST',
+      body: JSON.stringify({ challengeToken, code }),
+    }),
+  verifyMfaCode: (challengeToken: string, code: string) =>
+    apiRequest<AuthSessionResponse>('/auth/2fa/verify', {
+      method: 'POST',
+      body: JSON.stringify({ challengeToken, code }),
     }),
   fetchMe: () => apiRequest<AuthSessionResponse>('/auth/me'),
   sendActivityHeartbeat: () =>
@@ -1033,6 +1060,8 @@ export const victoriaApi = {
   logout: async () => apiRequest<{ ok: boolean; csrfToken?: string }>('/auth/logout', { method: 'POST' }),
   adminResetUserPin: (userId: string) =>
     apiRequest<{ ok: boolean; message: string }>(`/users/${userId}/pin`, { method: 'DELETE' }),
+  adminResetUser2fa: (userId: string) =>
+    apiRequest<{ ok: boolean; message: string }>(`/users/${userId}/2fa`, { method: 'DELETE' }),
   fetchBootstrap: async (): Promise<ApiBootstrapState> => {
     const raw = await apiRequest<Record<string, unknown[]>>('/bootstrap');
     return mapBootstrapResponse(raw);

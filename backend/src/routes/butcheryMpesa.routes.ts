@@ -4,13 +4,13 @@ import { z } from 'zod';
 import { env } from '../config/env.js';
 import { writeAuditLog } from '../lib/audit.js';
 import {
+  assertMpesaWebhookAuthorized,
   initiateDarajaStkPush,
   normalizeKenyanPhone,
   parseDarajaCallback,
   queryDarajaStkPushStatus,
 } from '../lib/daraja.js';
 import { prisma } from '../lib/prisma.js';
-import { timingSafeEqualStrings } from '../lib/sessions.js';
 import { requireCapability } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { validateBody } from '../middleware/validate.js';
@@ -103,15 +103,10 @@ async function resolveBranchForMpesa(
   return branch;
 }
 
-// Public Daraja callback route (secured by MPESA_CALLBACK_TOKEN query parameter)
+// Public Daraja callback route (secured by shared fail-closed MPESA_CALLBACK_TOKEN check)
 butcheryMpesaCallbackRouter.post('/mpesa/callback', async (req, res, next) => {
   try {
-    if (env.MPESA_CALLBACK_TOKEN) {
-      const provided = typeof req.query.token === 'string' ? req.query.token : '';
-      if (!provided || !timingSafeEqualStrings(provided, env.MPESA_CALLBACK_TOKEN)) {
-        throw new AppError(403, 'INVALID_CALLBACK_TOKEN', 'Invalid M-Pesa callback token.');
-      }
-    }
+    assertMpesaWebhookAuthorized(req);
 
     const parsed = parseDarajaCallback(req.body);
     const existing = await prisma.butcheryMpesaPrompt.findUnique({

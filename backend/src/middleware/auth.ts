@@ -1,5 +1,5 @@
 import type { Role } from '@prisma/client';
-import type { NextFunction, Request, Response } from 'express';
+import type { Express, NextFunction, Request, RequestHandler, Response, Router } from 'express';
 import { env } from '../config/env.js';
 import { prisma } from '../lib/prisma.js';
 import { hasCapability, type RoleCapabilities } from '../lib/rbac.js';
@@ -94,8 +94,11 @@ export function createCsrfMiddleware(allowedOrigins: Set<string>) {
     const headerCsrf = req.get(CSRF_HEADER_NAME);
 
     // For unauthenticated routes (e.g. POST /api/orders without cookie), let requireAuth return 401.
-    // On login with a pre-auth CSRF cookie, enforce double-submit match.
-    const isPreAuthEndpoint = requestPath === '/api/auth/login';
+    // On login / 2FA challenge with a pre-auth CSRF cookie, enforce double-submit match.
+    const isPreAuthEndpoint =
+      requestPath === '/api/auth/login' ||
+      requestPath === '/api/auth/2fa/verify' ||
+      requestPath === '/api/auth/2fa/enroll';
 
     if (isPreAuthEndpoint) {
       if (typeof cookieCsrf === 'string' && cookieCsrf.length > 0) {
@@ -129,6 +132,21 @@ export function createCsrfMiddleware(allowedOrigins: Set<string>) {
 
 function authenticateSession(options: { allowWhenLocked: boolean; touchActivity: boolean }) {
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    if (req.user && req.authSession) {
+      if (req.authSession.isLocked && !options.allowWhenLocked) {
+        next(
+          new AppError(
+            423,
+            'SESSION_LOCKED',
+            'Session is locked. Unlock with your PIN or password to continue.'
+          )
+        );
+        return;
+      }
+      next();
+      return;
+    }
+
     const rawToken = req.cookies?.[env.COOKIE_NAME];
     if (typeof rawToken !== 'string' || rawToken.length === 0) {
       next(new AppError(401, 'UNAUTHORIZED', 'Authentication required. Please sign in.'));
@@ -273,6 +291,115 @@ export const requireAuthAllowLocked = authenticateSession({
   allowWhenLocked: true,
   touchActivity: false,
 });
+
+const PUBLIC_API_ROUTES = new Set([
+  'GET /api/health',
+  'GET /api/auth/csrf',
+  'POST /api/auth/login',
+  'POST /api/auth/logout',
+  'POST /api/auth/2fa/verify',
+  'POST /api/auth/2fa/enroll',
+  'POST /api/payments/mpesa/callback',
+  'POST /api/payments/mpesa/c2b-validation',
+  'POST /api/payments/mpesa/c2b-confirmation',
+  'POST /api/butchery/mpesa/callback',
+]);
+
+const ALLOW_LOCKED_API_ROUTES = new Set([
+  'GET /api/auth/me',
+  'POST /api/auth/lock',
+  'POST /api/auth/unlock',
+]);
+
+const PASSIVE_API_ROUTES = new Set(['GET /api/notifications/feed']);
+
+function joinApiPath(prefix: string, subPath: string): string {
+  const combined = `${prefix}/${subPath}`.replace(/\/+/g, '/');
+  return combined.length > 1 ? combined.replace(/\/+$/, '') : combined;
+}
+
+interface ExpressLayerLike {
+  name?: string;
+  route?: {
+    path?: string | string[];
+    methods?: Record<string, boolean>;
+    stack: Array<{
+      name?: string;
+      handle: RequestHandler;
+      method?: string;
+      keys?: unknown[];
+      regexp?: RegExp;
+    }>;
+  };
+  handle?: { stack?: ExpressLayerLike[] };
+}
+
+function guardRouterTree(router: Router, mountPrefix: string): void {
+  const stack = (router as unknown as { stack?: ExpressLayerLike[] }).stack;
+  if (!Array.isArray(stack)) return;
+
+  for (const layer of stack) {
+    if (layer.route && layer.route.path) {
+      const routePaths = Array.isArray(layer.route.path) ? layer.route.path : [layer.route.path];
+      const methods = Object.entries(layer.route.methods ?? {})
+        .filter(([, enabled]) => Boolean(enabled))
+        .map(([m]) => m.toUpperCase());
+
+      // Determine whether this registered route is explicitly public, allow-locked, passive, or default-deny protected
+      let allPublic = methods.length > 0;
+      let useAllowLocked = false;
+      let usePassive = false;
+
+      for (const rp of routePaths) {
+        const fullPath = joinApiPath(mountPrefix, String(rp));
+        for (const method of methods) {
+          const key = `${method} ${fullPath}`;
+          if (!PUBLIC_API_ROUTES.has(key)) {
+            allPublic = false;
+          }
+          if (ALLOW_LOCKED_API_ROUTES.has(key)) {
+            useAllowLocked = true;
+          }
+          if (PASSIVE_API_ROUTES.has(key)) {
+            usePassive = true;
+          }
+        }
+      }
+
+      if (!allPublic) {
+        const guardFn = useAllowLocked
+          ? requireAuthAllowLocked
+          : usePassive
+            ? requireAuthPassive
+            : requireAuth;
+        const alreadyGuarded = layer.route.stack.some((s) => s.handle === guardFn);
+        if (!alreadyGuarded && layer.route.stack.length > 0) {
+          const sample = layer.route.stack[0];
+          const LayerCtor = Object.getPrototypeOf(sample).constructor as new (
+            path: string,
+            options: Record<string, unknown>,
+            fn: RequestHandler
+          ) => { method?: string; handle: RequestHandler };
+          const guardLayer = new LayerCtor('/', {}, guardFn);
+          guardLayer.method = sample.method;
+          layer.route.stack.unshift(guardLayer);
+        }
+      }
+    } else if (layer.handle && Array.isArray(layer.handle.stack)) {
+      guardRouterTree(layer.handle as unknown as Router, mountPrefix);
+    }
+  }
+}
+
+/**
+ * Shared centralized mount helper: automatically applies default-deny authentication
+ * to every registered API route not in PUBLIC_API_ROUTES while allowing unknown paths
+ * to return a clean 404 Not Found without hinting at protected routes.
+ */
+export function mountSecuredRouter(app: Express, prefix: string, router: Router): void {
+  guardRouterTree(router, prefix);
+  app.use(prefix, router);
+}
 
 export function requireRoles(...allowedRoles: Role[]) {
   return (req: Request, _res: Response, next: NextFunction): void => {

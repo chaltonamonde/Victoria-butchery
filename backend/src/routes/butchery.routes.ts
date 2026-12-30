@@ -14,9 +14,10 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { writeAuditLog } from '../lib/audit.js';
 import { createRoleNotifications } from '../lib/notifications.js';
-import { hashPassword } from '../lib/password.js';
+import { hashPassword, strongPasswordSchema } from '../lib/password.js';
 import { prisma } from '../lib/prisma.js';
 import { hasCapability } from '../lib/rbac.js';
+import { extractRequestMeta } from '../lib/sessions.js';
 import { requireAuth, requireCapability } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { validateBody } from '../middleware/validate.js';
@@ -103,14 +104,14 @@ const createSalespersonSchema = z.object({
   name: z.string().trim().min(2).max(120),
   email: z.string().trim().email(),
   phone: z.string().trim().min(9).max(30),
-  password: z.string().min(8, 'Password must be at least 8 characters').max(120),
+  password: strongPasswordSchema,
   branchId: z.string().trim().min(1),
 });
 
 const updateSalespersonSchema = z.object({
   active: z.boolean().optional(),
   branchId: z.string().trim().min(1).optional(),
-  password: z.string().min(8, 'Password must be at least 8 characters').max(120).optional(),
+  password: strongPasswordSchema.optional(),
 });
 
 const STATUS_SORT_ORDER: Record<RetailButcheryStatus, number> = {
@@ -775,6 +776,7 @@ butcheryRouter.post(
           },
         });
 
+        const meta = extractRequestMeta(req);
         await writeAuditLog(tx, {
           actorId: actor.sub,
           actorRole: actor.role,
@@ -784,6 +786,9 @@ butcheryRouter.post(
           summary: `Created Butchery Salesperson ${user.name} for ${branch.name}.`,
           oldValue: 'None',
           newValue: `${user.email} (${branch.code})`,
+          ipAddress: meta.ipAddress,
+          userAgent: meta.userAgent,
+          sessionId: req.authSession?.id,
         });
 
         return user;
@@ -861,6 +866,7 @@ butcheryRouter.patch(
           });
         }
 
+        const meta = extractRequestMeta(req);
         await writeAuditLog(tx, {
           actorId: actor.sub,
           actorRole: actor.role,
@@ -870,6 +876,9 @@ butcheryRouter.patch(
           summary: `Updated Butchery Salesperson ${user.name}${nextPasswordHash ? ' (password updated)' : ''}.`,
           oldValue: `active=${target.active}, branch=${target.branch.code}`,
           newValue: `active=${user.active}, branch=${user.branch.code}`,
+          ipAddress: meta.ipAddress,
+          userAgent: meta.userAgent,
+          sessionId: req.authSession?.id,
         });
 
         return user;

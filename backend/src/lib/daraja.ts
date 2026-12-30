@@ -1,5 +1,50 @@
+import type { Request } from 'express';
 import { env } from '../config/env.js';
 import { AppError } from '../middleware/errorHandler.js';
+import { extractRequestMeta, timingSafeEqualStrings } from './sessions.js';
+
+const WEBHOOK_FAIL_WINDOW_MS = 5 * 60 * 1000;
+const WEBHOOK_MAX_FAILS_PER_IP = 60;
+const failedWebhookByIp = new Map<string, { count: number; resetAt: number }>();
+
+/**
+ * Shared fail-closed M-Pesa Daraja webhook authorization + failed-token flood protection.
+ * Keeps public Daraja callbacks reachable for Safaricom while rejecting unauthorized probes.
+ */
+export function assertMpesaWebhookAuthorized(req: Request): void {
+  const { ipAddress } = extractRequestMeta(req);
+  const ipKey = ipAddress || 'unknown';
+  const now = Date.now();
+  const failEntry = failedWebhookByIp.get(ipKey);
+  if (failEntry && failEntry.resetAt > now && failEntry.count >= WEBHOOK_MAX_FAILS_PER_IP) {
+    throw new AppError(429, 'TOO_MANY_WEBHOOK_FAILURES', 'Too many unauthorized webhook requests.');
+  }
+
+  const expected = env.MPESA_CALLBACK_TOKEN?.trim() ?? '';
+  if (!expected) {
+    if (env.NODE_ENV === 'production' || !env.MPESA_SIMULATOR_ENABLED) {
+      throw new AppError(403, 'FORBIDDEN_WEBHOOK', 'Webhook callback token is required.');
+    }
+    return;
+  }
+
+  const headerToken =
+    typeof req.headers['x-mpesa-callback-token'] === 'string'
+      ? req.headers['x-mpesa-callback-token'].trim()
+      : '';
+  const queryToken = typeof req.query.token === 'string' ? req.query.token.trim() : '';
+  const supplied = headerToken || queryToken;
+
+  if (!supplied || !timingSafeEqualStrings(supplied, expected)) {
+    const prev = failedWebhookByIp.get(ipKey);
+    const nextCount = prev && prev.resetAt > now ? prev.count + 1 : 1;
+    failedWebhookByIp.set(ipKey, {
+      count: nextCount,
+      resetAt: prev && prev.resetAt > now ? prev.resetAt : now + WEBHOOK_FAIL_WINDOW_MS,
+    });
+    throw new AppError(403, 'FORBIDDEN_WEBHOOK', 'Invalid M-Pesa webhook token.');
+  }
+}
 
 export function normalizeKenyanPhone(raw: string): string {
   const digits = raw.replace(/[\s\-()+]/g, '');

@@ -2,8 +2,9 @@ import { NotificationCategory, NotificationSeverity, Role } from '@prisma/client
 import { Router } from 'express';
 import { z } from 'zod';
 import { createRoleNotification, createRoleNotifications } from '../lib/notifications.js';
-import { hashPassword } from '../lib/password.js';
+import { hashPassword, strongPasswordSchema } from '../lib/password.js';
 import { prisma } from '../lib/prisma.js';
+import { extractRequestMeta } from '../lib/sessions.js';
 import { requireAuth, requireRoles } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { validateBody } from '../middleware/validate.js';
@@ -16,7 +17,7 @@ const createUserSchema = z.object({
   name: z.string().min(2).max(120),
   email: z.string().email(),
   phone: z.string().min(9).max(30),
-  password: z.string().min(8, 'Password must be at least 8 characters'),
+  password: strongPasswordSchema,
   role: z.nativeEnum(Role),
   branchId: z.string().min(1),
 });
@@ -25,8 +26,12 @@ const toggleStatusSchema = z.object({
   active: z.boolean(),
 });
 
+const updateRoleSchema = z.object({
+  role: z.nativeEnum(Role),
+});
+
 const resetPasswordSchema = z.object({
-  password: z.string().min(8, 'New password must be at least 8 characters'),
+  password: strongPasswordSchema,
 });
 
 usersRouter.get('/', async (_req, res, next) => {
@@ -40,6 +45,7 @@ usersRouter.get('/', async (_req, res, next) => {
         phone: true,
         role: true,
         active: true,
+        totpEnabled: true,
         lastLoginAt: true,
         branchId: true,
         branch: { select: { code: true, name: true, city: true } },
@@ -55,6 +61,14 @@ usersRouter.post('/', validateBody(createUserSchema), async (req, res, next) => 
   try {
     const data = req.body as z.infer<typeof createUserSchema>;
     const actor = req.user!;
+    const meta = extractRequestMeta(req);
+    if (data.password === 'Victoria#2026!') {
+      throw new AppError(
+        400,
+        'WEAK_OR_REUSED_PASSWORD',
+        'Choose a unique personal password instead of the default onboarding password.'
+      );
+    }
     const passwordHash = await hashPassword(data.password);
 
     const created = await prisma.$transaction(async (tx) => {
@@ -88,6 +102,9 @@ usersRouter.post('/', validateBody(createUserSchema), async (req, res, next) => 
           summary: `Provisioned ${user.name} (${user.role}).`,
           oldValue: 'None',
           newValue: `${user.email} (${user.role})`,
+          ipAddress: meta.ipAddress,
+          userAgent: meta.userAgent,
+          sessionId: req.authSession?.id,
         },
       });
 
@@ -134,6 +151,7 @@ usersRouter.patch('/:id/status', validateBody(toggleStatusSchema), async (req, r
     const { id } = req.params;
     const { active } = req.body as z.infer<typeof toggleStatusSchema>;
     const actor = req.user!;
+    const meta = extractRequestMeta(req);
 
     if (id === actor.sub && !active) {
       throw new AppError(400, 'CANNOT_SUSPEND_SELF', 'Admin cannot suspend their own active session.');
@@ -170,6 +188,9 @@ usersRouter.patch('/:id/status', validateBody(toggleStatusSchema), async (req, r
           summary: `${active ? 'Reactivated' : 'Suspended'} ${user.name}.`,
           oldValue: prev.active ? 'Active' : 'Suspended',
           newValue: active ? 'Active' : 'Suspended',
+          ipAddress: meta.ipAddress,
+          userAgent: meta.userAgent,
+          sessionId: req.authSession?.id,
         },
       });
 
@@ -196,11 +217,76 @@ usersRouter.patch('/:id/status', validateBody(toggleStatusSchema), async (req, r
   }
 });
 
+usersRouter.patch('/:id/role', validateBody(updateRoleSchema), async (req, res, next) => {
+  try {
+    const id = String(req.params.id);
+    const { role } = req.body as z.infer<typeof updateRoleSchema>;
+    const actor = req.user!;
+    const meta = extractRequestMeta(req);
+
+    if (id === actor.sub && role !== Role.ADMIN) {
+      throw new AppError(400, 'CANNOT_DEMOTE_SELF', 'You cannot remove your own Director/Admin role.');
+    }
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const prev = await tx.staffUser.findUniqueOrThrow({ where: { id } });
+      const user = await tx.staffUser.update({
+        where: { id },
+        data: { role },
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          role: true,
+          active: true,
+        },
+      });
+
+      if (prev.role !== role) {
+        await tx.authSession.updateMany({
+          where: { userId: id, revokedAt: null },
+          data: { revokedAt: new Date(), revokedReason: 'ADMIN_ROLE_CHANGED' },
+        });
+      }
+
+      await tx.auditLog.create({
+        data: {
+          actorId: actor.sub,
+          actorRole: actor.role,
+          actorName: actor.name,
+          module: 'users',
+          action: 'USER_ROLE_CHANGED',
+          summary: `Admin ${actor.name} changed role for ${user.name} from ${prev.role} to ${role}.`,
+          oldValue: prev.role,
+          newValue: role,
+          ipAddress: meta.ipAddress,
+          userAgent: meta.userAgent,
+          sessionId: req.authSession?.id,
+        },
+      });
+
+      return user;
+    });
+
+    res.json({ user: updated });
+  } catch (err) {
+    next(err);
+  }
+});
+
 usersRouter.patch('/:id/password', validateBody(resetPasswordSchema), async (req, res, next) => {
   try {
     const id = String(req.params.id);
     const { password } = req.body as z.infer<typeof resetPasswordSchema>;
     const actor = req.user!;
+    const meta = extractRequestMeta(req);
+    if (password === 'Victoria#2026!') {
+      throw new AppError(
+        400,
+        'WEAK_OR_REUSED_PASSWORD',
+        'Choose a unique personal password instead of the default onboarding password.'
+      );
+    }
     const passwordHash = await hashPassword(password);
 
     const target = await prisma.$transaction(async (tx) => {
@@ -229,6 +315,9 @@ usersRouter.patch('/:id/password', validateBody(resetPasswordSchema), async (req
           module: 'users',
           action: 'USER_PASSWORD_RESET',
           summary: `Admin ${actor.name} reset password for ${existing.name} (${existing.email}).`,
+          ipAddress: meta.ipAddress,
+          userAgent: meta.userAgent,
+          sessionId: req.authSession?.id,
         },
       });
 
@@ -245,6 +334,7 @@ usersRouter.delete('/:id/pin', async (req, res, next) => {
   try {
     const id = String(req.params.id);
     const actor = req.user!;
+    const meta = extractRequestMeta(req);
 
     const target = await prisma.$transaction(async (tx) => {
       const existing = await tx.staffUser.findUniqueOrThrow({ where: { id } });
@@ -266,12 +356,63 @@ usersRouter.delete('/:id/pin', async (req, res, next) => {
           summary: `Admin ${actor.name} cleared quick PIN for ${existing.name}.`,
           oldValue: existing.pinHash ? 'PIN_CONFIGURED' : 'NO_PIN',
           newValue: 'PIN_CLEARED_BY_ADMIN',
+          ipAddress: meta.ipAddress,
+          userAgent: meta.userAgent,
+          sessionId: req.authSession?.id,
         },
       });
       return existing;
     });
 
     res.json({ ok: true, message: `Cleared quick PIN for ${target.name}.` });
+  } catch (err) {
+    next(err);
+  }
+});
+
+usersRouter.delete('/:id/2fa', async (req, res, next) => {
+  try {
+    const id = String(req.params.id);
+    const actor = req.user!;
+    const meta = extractRequestMeta(req);
+
+    const target = await prisma.$transaction(async (tx) => {
+      const existing = await tx.staffUser.findUniqueOrThrow({ where: { id } });
+      await tx.staffUser.update({
+        where: { id },
+        data: {
+          totpSecretEnc: null,
+          totpEnabled: false,
+          totpEnrolledAt: null,
+          recoveryCodeHashes: [],
+        },
+      });
+      await tx.authSession.updateMany({
+        where: { userId: id, revokedAt: null },
+        data: { revokedAt: new Date(), revokedReason: 'ADMIN_2FA_RESET' },
+      });
+      await tx.auditLog.create({
+        data: {
+          actorId: actor.sub,
+          actorRole: actor.role,
+          actorName: actor.name,
+          module: 'auth',
+          action: 'AUTH_2FA_RESET',
+          summary: `Admin ${actor.name} reset 2-step authenticator for ${existing.name}. They will set up a new phone on next sign-in.`,
+          oldValue: existing.totpEnabled ? '2FA_ENABLED' : '2FA_NOT_SET',
+          newValue: '2FA_RESET_BY_ADMIN',
+          ipAddress: meta.ipAddress,
+          userAgent: meta.userAgent,
+          sessionId: req.authSession?.id,
+        },
+      });
+      return existing;
+    });
+
+    res.json({
+      ok: true,
+      message: `Reset 2-step login for ${target.name}. They will scan a fresh QR code next time they sign in.`,
+    });
   } catch (err) {
     next(err);
   }

@@ -15,8 +15,8 @@ export class AppError extends Error {
   }
 }
 
-export function notFoundHandler(req: Request, _res: Response, next: NextFunction): void {
-  next(new AppError(404, 'NOT_FOUND', `Route ${req.method} ${req.originalUrl} not found`));
+export function notFoundHandler(_req: Request, _res: Response, next: NextFunction): void {
+  next(new AppError(404, 'NOT_FOUND', 'Not found.'));
 }
 
 export function errorHandler(

@@ -53,6 +53,7 @@ approvalsRouter.get(
 
 approvalsRouter.post(
   '/:id/decision',
+  requireRoles(Role.ADMIN, Role.OPS, Role.FINANCE),
   validateBody(decisionSchema),
   async (req, res, next) => {
     try {
@@ -103,7 +104,8 @@ approvalsRouter.post(
 
         if (
           reqRow.requiredRole === Role.OPS &&
-          !hasCapability(actor.role, 'canEditStockAndOrders')
+          actor.role !== Role.OPS &&
+          actor.role !== Role.ADMIN
         ) {
           throw new AppError(403, 'FORBIDDEN', 'Only Operations Manager or Admin can decide this item.');
         }

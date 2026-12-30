@@ -797,7 +797,9 @@ describe('Victoria Butchery Backend — Auth, Revocable Sessions, CSRF, Lock, PI
 
     queryRawState.error = new Error('DB offline');
     const health = await request(app).get('/api/health');
-    expect(health.status).toBe(200);
-    expect(health.body.db).toBe('unreachable');
+    expect(health.status).toBe(503);
+    expect(health.body).toEqual({ status: 'degraded' });
+    expect(health.body.service).toBeUndefined();
+    expect(health.body.db).toBeUndefined();
   }, 15000);
 });

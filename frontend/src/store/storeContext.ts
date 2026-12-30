@@ -1,5 +1,10 @@
 import { createContext, useContext } from 'react';
-import type { AuthSessionInfo, DeviceTrustMeta, LiveAuthUser } from '../api/victoriaApi';
+import type {
+  AuthSessionInfo,
+  DeviceTrustMeta,
+  LiveAuthUser,
+  MfaChallengeResponse,
+} from '../api/victoriaApi';
 import type {
   AccountCashSummary,
   ApprovalRequest,
@@ -439,7 +444,12 @@ export interface VictoriaStoreContextValue {
   isLoginModalOpen: boolean;
   setLoginModalOpen: (open: boolean) => void;
   isSyncingApi: boolean;
-  loginToLiveServer: (email: string, password: string) => Promise<void>;
+  pendingMfaChallenge: MfaChallengeResponse | null;
+  freshRecoveryCodes: string[] | null;
+  clearFreshRecoveryCodes: () => void;
+  loginToLiveServer: (email: string, password: string) => Promise<{ mfaRequired: boolean }>;
+  submitMfaCode: (code: string) => Promise<void>;
+  cancelMfaChallenge: () => void;
   logoutToDemo: () => Promise<void>;
   lockScreen: (reason?: 'manual' | 'idle') => Promise<void>;
   unlockScreen: (method: 'password' | 'pin', credential: string) => Promise<void>;
@@ -447,6 +457,7 @@ export interface VictoriaStoreContextValue {
   updateOwnPin: (currentPassword: string, newPin: string | null) => Promise<void>;
   resetUserPassword: (userId: string, password: string) => Promise<void>;
   adminResetUserPin: (userId: string) => Promise<void>;
+  adminResetUser2fa: (userId: string) => Promise<void>;
   refreshLiveData: () => Promise<void>;
   role: RoleId;
   roleMeta: RoleDefinition;

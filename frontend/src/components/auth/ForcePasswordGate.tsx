@@ -15,8 +15,14 @@ export function ForcePasswordGate() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    if (newPassword.length < 8) {
-      setError('Personal password must be at least 8 characters.');
+    if (
+      newPassword.length < 10 ||
+      !/[A-Z]/.test(newPassword) ||
+      !/[a-z]/.test(newPassword) ||
+      !/[0-9]/.test(newPassword) ||
+      !/[^A-Za-z0-9]/.test(newPassword)
+    ) {
+      setError('Password must be at least 10 characters with an uppercase letter, lowercase letter, number, and symbol (like !@#).');
       return;
     }
     if (newPassword !== confirmPassword) {
@@ -110,12 +116,12 @@ export function ForcePasswordGate() {
 
           <div>
             <label className="block text-xs font-semibold mb-1.5">
-              New Personal Password (min 8 characters)
+              New Personal Password (min 10 chars, upper/lower/number/symbol)
             </label>
             <input
               type="password"
               required
-              minLength={8}
+              minLength={10}
               autoComplete="new-password"
               value={newPassword}
               onChange={(e) => setNewPassword(e.target.value)}
@@ -129,7 +135,7 @@ export function ForcePasswordGate() {
             <input
               type="password"
               required
-              minLength={8}
+              minLength={10}
               autoComplete="new-password"
               value={confirmPassword}
               onChange={(e) => setConfirmPassword(e.target.value)}

@@ -1,4 +1,4 @@
-import { KeyRound, Mail, Moon, Phone, Server, ShieldCheck, Sun } from 'lucide-react';
+import { ArrowLeft, KeyRound, Mail, Moon, Phone, Server, ShieldCheck, Smartphone, Sun } from 'lucide-react';
 import { useState } from 'react';
 import { useVictoriaStore } from '../../store/storeContext';
 import { VICTORIA_BRAND } from '../brand/brandConstants';
@@ -25,9 +25,16 @@ function StaffLoginForm({
   bannerBody: string;
   showCrestInBanner?: boolean;
 }) {
-  const { loginToLiveServer } = useVictoriaStore();
+  const {
+    loginToLiveServer,
+    pendingMfaChallenge,
+    submitMfaCode,
+    cancelMfaChallenge,
+  } = useVictoriaStore();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [mfaCode, setMfaCode] = useState('');
+  const [useRecovery, setUseRecovery] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -36,15 +43,171 @@ function StaffLoginForm({
     setError(null);
     setLoading(true);
     try {
-      await loginToLiveServer(email, password);
+      const outcome = await loginToLiveServer(email, password);
       setPassword('');
-      onSuccess?.();
+      if (!outcome.mfaRequired) {
+        onSuccess?.();
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to connect to live API.');
     } finally {
       setLoading(false);
     }
   };
+
+  const handleMfaSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setLoading(true);
+    try {
+      await submitMfaCode(mfaCode);
+      setMfaCode('');
+      setUseRecovery(false);
+      onSuccess?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to verify code.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  if (pendingMfaChallenge) {
+    const isEnroll = pendingMfaChallenge.mfaMode === 'ENROLL';
+    return (
+      <div className="space-y-4">
+        <div
+          className="flex items-start gap-3 p-3.5 rounded-2xl border"
+          style={{ backgroundColor: 'var(--vb-bg-elevated)', borderColor: 'var(--vb-line-gold)' }}
+        >
+          <Smartphone className="w-5 h-5 shrink-0 mt-0.5" style={{ color: 'var(--vb-accent-strong)' }} />
+          <div className="text-xs space-y-0.5">
+            <p className="font-bold" style={{ color: 'var(--vb-accent-strong)' }}>
+              {isEnroll ? 'Set Up 2-Step Login (One-Time Setup)' : 'Step 2: Enter Security Code'}
+            </p>
+            <p style={{ color: 'var(--vb-text-muted)' }}>
+              {isEnroll
+                ? `Welcome ${pendingMfaChallenge.userHint.name}. Protect your account with Google Authenticator or Microsoft Authenticator on your phone.`
+                : `Signing in as ${pendingMfaChallenge.userHint.name}. Open your Authenticator app to get your 6-digit code.`}
+            </p>
+          </div>
+        </div>
+
+        {error && (
+          <div
+            role="alert"
+            className="p-3 rounded-xl border text-xs font-medium"
+            style={{
+              backgroundColor: 'var(--vb-danger-soft)',
+              borderColor: 'rgba(196, 22, 36, 0.35)',
+              color: 'var(--vb-danger)',
+            }}
+          >
+            {error}
+          </div>
+        )}
+
+        {isEnroll && (
+          <div
+            className="rounded-2xl border p-3.5 space-y-3 text-xs"
+            style={{ backgroundColor: 'var(--vb-surface)', borderColor: 'var(--vb-line)' }}
+          >
+            <ol className="list-decimal pl-4 space-y-1" style={{ color: 'var(--vb-text-muted)' }}>
+              <li>Install <strong>Google Authenticator</strong> or <strong>Microsoft Authenticator</strong> on your phone.</li>
+              <li>Tap <strong>+</strong> and scan the square code below (or type the backup key).</li>
+              <li>Type the 6-digit code shown on your phone below to finish.</li>
+            </ol>
+
+            {pendingMfaChallenge.qrCodeDataUrl && (
+              <div className="flex justify-center py-1">
+                <img
+                  src={pendingMfaChallenge.qrCodeDataUrl}
+                  alt="Authenticator setup QR code"
+                  className="w-44 h-44 rounded-xl border bg-white p-2"
+                />
+              </div>
+            )}
+
+            {pendingMfaChallenge.manualKey && (
+              <div className="text-center">
+                <p className="text-[10.5px] font-semibold uppercase tracking-wider" style={{ color: 'var(--vb-text-soft)' }}>
+                  Manual Setup Key
+                </p>
+                <p className="font-mono text-xs font-bold tracking-wider mt-0.5 select-all">
+                  {pendingMfaChallenge.manualKey}
+                </p>
+              </div>
+            )}
+          </div>
+        )}
+
+        <form onSubmit={handleMfaSubmit} className="space-y-3.5">
+          <div>
+            <label className="block text-xs font-semibold mb-1.5">
+              {useRecovery ? 'Backup Recovery Code (e.g. ABCD-EFGH)' : '6-Digit Code From Your Phone'}
+            </label>
+            <input
+              type="text"
+              required
+              autoFocus
+              autoComplete="one-time-code"
+              inputMode={useRecovery ? 'text' : 'numeric'}
+              value={mfaCode}
+              onChange={(e) =>
+                setMfaCode(
+                  useRecovery
+                    ? e.target.value.toUpperCase().slice(0, 12)
+                    : e.target.value.replace(/\D/g, '').slice(0, 6)
+                )
+              }
+              placeholder={useRecovery ? 'XXXX-XXXX' : '123456'}
+              className="w-full px-3.5 py-2.5 text-center text-base font-mono tracking-[0.25em] vb-input"
+            />
+          </div>
+
+          {!isEnroll && (
+            <button
+              type="button"
+              onClick={() => {
+                setUseRecovery((prev) => !prev);
+                setMfaCode('');
+                setError(null);
+              }}
+              className="text-[11px] font-semibold underline cursor-pointer"
+              style={{ color: 'var(--vb-accent-strong)' }}
+            >
+              {useRecovery
+                ? 'Back to 6-digit Authenticator app code'
+                : 'Lost your phone? Use a single-use backup recovery code'}
+            </button>
+          )}
+
+          <div className="flex items-center justify-between gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => {
+                cancelMfaChallenge();
+                setMfaCode('');
+                setUseRecovery(false);
+                setError(null);
+              }}
+              className="px-3.5 py-2 text-xs vb-btn-secondary inline-flex items-center gap-1 cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              Back
+            </button>
+            <button
+              type="submit"
+              disabled={loading}
+              className="px-5 py-2 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              {loading ? 'Checking...' : isEnroll ? 'Save & Sign In' : 'Verify & Sign In'}
+            </button>
+          </div>
+        </form>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-4">

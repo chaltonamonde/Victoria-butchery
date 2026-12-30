@@ -30,6 +30,10 @@ const envSchema = z.object({
     .default(isTest ? 'vitest-only-ephemeral-secret-key-min-32-chars' : ''),
   JWT_EXPIRES_IN: z.string().default('12h'),
   COOKIE_NAME: z.string().default('vb_session'),
+  MFA_ENFORCE_PRIVILEGED_ROLES: z
+    .string()
+    .optional()
+    .transform((v) => (v === undefined ? !isTest : v === 'true')),
   APPROVAL_PO_THRESHOLD_KES: z.coerce.number().positive().default(250000),
   APPROVAL_WASTAGE_THRESHOLD_KG: z.coerce.number().positive().default(15),
   CREDIT_HARD_LOCK_OVERDUE_DAYS: z.coerce.number().int().positive().default(30),

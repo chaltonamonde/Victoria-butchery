@@ -173,6 +173,7 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
               role: true,
               branchId: true,
               active: true,
+              totpEnabled: true,
               lastLoginAt: true,
             },
           })

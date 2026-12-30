@@ -12,6 +12,7 @@ import { env } from '../config/env.js';
 import { writeAuditLog } from '../lib/audit.js';
 import { createRoleNotification, createRoleNotifications } from '../lib/notifications.js';
 import {
+  assertMpesaWebhookAuthorized,
   initiateDarajaStkPush,
   normalizeKenyanPhone,
   parseDarajaC2bConfirmation,
@@ -21,7 +22,6 @@ import {
 } from '../lib/daraja.js';
 import { prisma } from '../lib/prisma.js';
 import { nextReceiptNumber } from '../lib/sequences.js';
-import { timingSafeEqualStrings } from '../lib/sessions.js';
 import { requireAuth, requireCapability } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { validateBody } from '../middleware/validate.js';
@@ -306,7 +306,7 @@ mpesaRouter.post(
 
 mpesaRouter.post('/mpesa/callback', async (req, res, next) => {
   try {
-    assertWebhookAuthorized(req as { query: Record<string, unknown>; headers: Record<string, unknown> });
+    assertMpesaWebhookAuthorized(req);
 
     const parsed = parseDarajaCallback(req.body);
     await reconcileMpesaCallback(parsed);
@@ -411,28 +411,9 @@ mpesaRouter.post(
   }
 );
 
-function assertWebhookAuthorized(req: { query: Record<string, unknown>; headers: Record<string, unknown> }) {
-  const expected = env.MPESA_CALLBACK_TOKEN?.trim() ?? '';
-  if (!expected) {
-    if (env.NODE_ENV === 'production' || !env.MPESA_SIMULATOR_ENABLED) {
-      throw new AppError(403, 'FORBIDDEN_WEBHOOK', 'Webhook callback token is required.');
-    }
-    return;
-  }
-  const headerToken =
-    typeof req.headers['x-mpesa-callback-token'] === 'string'
-      ? req.headers['x-mpesa-callback-token'].trim()
-      : '';
-  const queryToken = typeof req.query.token === 'string' ? req.query.token.trim() : '';
-  const supplied = headerToken || queryToken;
-  if (!supplied || !timingSafeEqualStrings(supplied, expected)) {
-    throw new AppError(403, 'FORBIDDEN_WEBHOOK', 'Invalid M-Pesa webhook token.');
-  }
-}
-
 mpesaRouter.post('/mpesa/c2b-validation', async (req, res, next) => {
   try {
-    assertWebhookAuthorized(req as { query: Record<string, unknown>; headers: Record<string, unknown> });
+    assertMpesaWebhookAuthorized(req);
     const parsed = parseDarajaC2bConfirmation(req.body);
     void parsed;
     res.status(200).json({ ResultCode: 0, ResultDesc: 'Accepted' });
@@ -443,7 +424,7 @@ mpesaRouter.post('/mpesa/c2b-validation', async (req, res, next) => {
 
 mpesaRouter.post('/mpesa/c2b-confirmation', async (req, res, next) => {
   try {
-    assertWebhookAuthorized(req as { query: Record<string, unknown>; headers: Record<string, unknown> });
+    assertMpesaWebhookAuthorized(req);
     const parsed = parseDarajaC2bConfirmation(req.body);
 
     const outcome = await prisma.$transaction(async (tx) => {
@@ -558,7 +539,8 @@ mpesaRouter.post('/mpesa/c2b-confirmation', async (req, res, next) => {
       return { status: 'UNMATCHED' as const, transaction: queued };
     });
 
-    res.status(200).json({ ResultCode: 0, ResultDesc: 'Accepted', outcome });
+    void outcome;
+    res.status(200).json({ ResultCode: 0, ResultDesc: 'Accepted' });
   } catch (err) {
     next(err);
   }

@@ -11,6 +11,7 @@ import type { Request, Response } from 'express';
 import { env } from '../config/env.js';
 import { verifyPassword } from './password.js';
 import { ROLE_CAPABILITIES } from './rbac.js';
+import { roleRequiresMfa } from './totp.js';
 
 export const IDLE_LOCK_MS = 5 * 60 * 1000;
 export const ACTIVITY_TOUCH_THROTTLE_MS = 15 * 1000;
@@ -258,6 +259,8 @@ export function serializeAuthUser(
     },
     capabilities: ROLE_CAPABILITIES[user.role],
     hasPin: Boolean(user.pinHash),
+    totpEnabled: Boolean(user.totpEnabled),
+    requiresMfa: roleRequiresMfa(user.role),
     ...(opts?.usingDefaultPassword !== undefined
       ? { usingDefaultPassword: opts.usingDefaultPassword }
       : {}),

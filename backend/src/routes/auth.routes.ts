@@ -1,7 +1,7 @@
 import type { AuthSession, DeviceUserTrust, Role, StaffUser } from '@prisma/client';
 import { Router, type Request } from 'express';
 import { z } from 'zod';
-import { hashPassword, verifyPassword } from '../lib/password.js';
+import { hashPassword, strongPasswordSchema, verifyPassword } from '../lib/password.js';
 import { prisma } from '../lib/prisma.js';
 import {
   buildDeviceTrustMeta,
@@ -11,6 +11,7 @@ import {
   ensureDeviceCookie,
   ensurePreAuthCsrfCookie,
   extractRequestMeta,
+  generateOpaqueSecret,
   getDeviceHashFromRequest,
   isDefaultSeedPassword,
   isSameNairobiDay,
@@ -20,6 +21,20 @@ import {
   setAuthCookies,
   sha256Hex,
 } from '../lib/sessions.js';
+import {
+  buildOtpAuthUri,
+  consumeRecoveryCode,
+  decryptTotpSecret,
+  encryptTotpSecret,
+  formatManualTotpKey,
+  generateQrDataUrl,
+  generateRecoveryCodes,
+  generateTotpSecret,
+  MFA_CHALLENGE_TTL_MS,
+  MFA_MAX_CHALLENGE_ATTEMPTS,
+  shouldRequireMfaForUser,
+  verifyTotpCode,
+} from '../lib/totp.js';
 import { env } from '../config/env.js';
 import { requireAuth, requireAuthAllowLocked } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
@@ -33,15 +48,20 @@ authRouter.use((_req, res, next) => {
 });
 
 const MAX_LOGIN_ATTEMPTS = 8;
+const MAX_IP_LOGIN_ATTEMPTS = 40;
 const LOGIN_WINDOW_MS = 10 * 60 * 1000;
 const PIN_WINDOW_MS = 15 * 60 * 1000;
 const MAX_PIN_RATE_LIMIT = 5;
 
 const failedLoginBuckets = new Map<string, { count: number; resetAt: number }>();
+const failedAccountBuckets = new Map<string, { count: number; resetAt: number }>();
+const failedIpBuckets = new Map<string, { count: number; resetAt: number }>();
 const failedPinBuckets = new Map<string, { count: number; resetAt: number }>();
 
 export function resetLoginRateLimit() {
   failedLoginBuckets.clear();
+  failedAccountBuckets.clear();
+  failedIpBuckets.clear();
   failedPinBuckets.clear();
 }
 
@@ -270,7 +290,12 @@ const updatePinSchema = z.object({
 
 const changePasswordSchema = z.object({
   currentPassword: z.string().min(6, 'Enter your current password'),
-  newPassword: z.string().min(8, 'New password must be at least 8 characters'),
+  newPassword: strongPasswordSchema,
+});
+
+const mfaCodeSchema = z.object({
+  challengeToken: z.string().min(16, 'Sign-in verification expired. Please sign in again.'),
+  code: z.string().trim().min(6, 'Enter the 6-digit code or recovery code').max(32),
 });
 
 authRouter.get('/csrf', async (req, res, next) => {
@@ -311,18 +336,26 @@ authRouter.post('/login', validateBody(loginSchema), async (req, res, next) => {
     const { email, password } = req.body as z.infer<typeof loginSchema>;
     const normalizedEmail = email.trim().toLowerCase();
     const bucketKey = getBucketKey(req, normalizedEmail);
+    const accountKey = `acct:${normalizedEmail}`;
     const meta = extractRequestMeta(req);
+    const ipKey = `ip:${meta.ipAddress || 'unknown'}`;
 
-    if (await isBucketLimited(failedLoginBuckets, 'login', bucketKey, MAX_LOGIN_ATTEMPTS)) {
+    const [ipEmailLimited, accountLimited, ipLimited] = await Promise.all([
+      isBucketLimited(failedLoginBuckets, 'login', bucketKey, MAX_LOGIN_ATTEMPTS),
+      isBucketLimited(failedAccountBuckets, 'login-acct', accountKey, MAX_LOGIN_ATTEMPTS),
+      isBucketLimited(failedIpBuckets, 'login-ip', ipKey, MAX_IP_LOGIN_ATTEMPTS),
+    ]);
+
+    if (ipEmailLimited || accountLimited || ipLimited) {
       await prisma.auditLog.create({
         data: {
           actorId: null,
           actorRole: null,
           actorName: normalizedEmail,
           module: 'auth',
-          action: 'AUTH_LOGIN_FAILED',
-          summary: `Blocked login for ${normalizedEmail}: too many failed password attempts.`,
-          newValue: 'RATE_LIMITED',
+          action: 'AUTH_LOGIN_LOCKOUT',
+          summary: `Blocked login for ${normalizedEmail}: account or network temporarily locked after repeated failures.`,
+          newValue: ipLimited ? 'IP_RATE_LIMITED' : 'ACCOUNT_LOCKED_10M',
           ipAddress: meta.ipAddress,
           userAgent: meta.userAgent,
         },
@@ -330,7 +363,7 @@ authRouter.post('/login', validateBody(loginSchema), async (req, res, next) => {
       throw new AppError(
         429,
         'TOO_MANY_ATTEMPTS',
-        'Too many failed login attempts. Wait 10 minutes or contact an Administrator.'
+        'Too many wrong sign-in attempts. Wait 10 minutes or ask your Administrator for help.'
       );
     }
 
@@ -340,16 +373,21 @@ authRouter.post('/login', validateBody(loginSchema), async (req, res, next) => {
     });
 
     if (!user || !user.active) {
-      await recordBucketFailure(failedLoginBuckets, 'login', bucketKey, LOGIN_WINDOW_MS);
+      const [ipEmailCount, acctCount] = await Promise.all([
+        recordBucketFailure(failedLoginBuckets, 'login', bucketKey, LOGIN_WINDOW_MS),
+        recordBucketFailure(failedAccountBuckets, 'login-acct', accountKey, LOGIN_WINDOW_MS),
+        recordBucketFailure(failedIpBuckets, 'login-ip', ipKey, LOGIN_WINDOW_MS),
+      ]);
+      const lockedNow = ipEmailCount >= MAX_LOGIN_ATTEMPTS || acctCount >= MAX_LOGIN_ATTEMPTS;
       await prisma.auditLog.create({
         data: {
           actorId: user?.id ?? null,
           actorRole: user?.role ?? null,
           actorName: user?.name ?? normalizedEmail,
           module: 'auth',
-          action: 'AUTH_LOGIN_FAILED',
-          summary: `Failed sign-in for ${normalizedEmail} (${!user ? 'unknown email' : 'suspended account'}).`,
-          newValue: !user ? 'UNKNOWN_EMAIL' : 'INACTIVE_ACCOUNT',
+          action: lockedNow ? 'AUTH_LOGIN_LOCKOUT' : 'AUTH_LOGIN_FAILED',
+          summary: `Failed sign-in for ${normalizedEmail} (${!user ? 'unknown email' : 'suspended account'})${lockedNow ? ' — locked for 10 minutes' : ''}.`,
+          newValue: lockedNow ? 'ACCOUNT_LOCKED_10M' : !user ? 'UNKNOWN_EMAIL' : 'INACTIVE_ACCOUNT',
           ipAddress: meta.ipAddress,
           userAgent: meta.userAgent,
         },
@@ -359,16 +397,21 @@ authRouter.post('/login', validateBody(loginSchema), async (req, res, next) => {
 
     const matches = await verifyPassword(password, user.passwordHash);
     if (!matches) {
-      await recordBucketFailure(failedLoginBuckets, 'login', bucketKey, LOGIN_WINDOW_MS);
+      const [ipEmailCount, acctCount] = await Promise.all([
+        recordBucketFailure(failedLoginBuckets, 'login', bucketKey, LOGIN_WINDOW_MS),
+        recordBucketFailure(failedAccountBuckets, 'login-acct', accountKey, LOGIN_WINDOW_MS),
+        recordBucketFailure(failedIpBuckets, 'login-ip', ipKey, LOGIN_WINDOW_MS),
+      ]);
+      const lockedNow = ipEmailCount >= MAX_LOGIN_ATTEMPTS || acctCount >= MAX_LOGIN_ATTEMPTS;
       await prisma.auditLog.create({
         data: {
           actorId: user.id,
           actorRole: user.role,
           actorName: user.name,
           module: 'auth',
-          action: 'AUTH_LOGIN_FAILED',
-          summary: `Failed password attempt for ${user.name} (${normalizedEmail}).`,
-          newValue: 'WRONG_PASSWORD',
+          action: lockedNow ? 'AUTH_LOGIN_LOCKOUT' : 'AUTH_LOGIN_FAILED',
+          summary: `Failed password attempt for ${user.name} (${normalizedEmail})${lockedNow ? ' — account temporarily locked for 10 minutes' : ''}.`,
+          newValue: lockedNow ? 'ACCOUNT_LOCKED_10M' : 'WRONG_PASSWORD',
           ipAddress: meta.ipAddress,
           userAgent: meta.userAgent,
         },
@@ -377,7 +420,91 @@ authRouter.post('/login', validateBody(loginSchema), async (req, res, next) => {
     }
 
     await clearBucket(failedLoginBuckets, 'login', bucketKey);
+    await clearBucket(failedAccountBuckets, 'login-acct', accountKey);
     await clearBucket(failedPinBuckets, 'pin', getBucketKey(req, `pin:${user.id}`));
+
+    // Two-step login (2FA) for Finance, Manager (OPS), Director (ADMIN), or any opted-in user
+    if (
+      shouldRequireMfaForUser(user) &&
+      typeof prisma.authMfaChallenge?.create === 'function'
+    ) {
+      const challengeToken = generateOpaqueSecret(32);
+      const tokenHash = sha256Hex(challengeToken);
+      const expiresAt = new Date(Date.now() + MFA_CHALLENGE_TTL_MS);
+
+      if (user.totpEnabled && user.totpSecretEnc) {
+        await prisma.authMfaChallenge.create({
+          data: {
+            tokenHash,
+            userId: user.id,
+            mode: 'VERIFY',
+            expiresAt,
+            ipAddress: meta.ipAddress,
+            userAgent: meta.userAgent,
+          },
+        });
+        await prisma.auditLog.create({
+          data: {
+            actorId: user.id,
+            actorRole: user.role,
+            actorName: user.name,
+            module: 'auth',
+            action: 'AUTH_2FA_CHALLENGE',
+            summary: `${user.name} (${user.role}) passed password check; waiting for 2-step authenticator code.`,
+            newValue: 'VERIFY',
+            ipAddress: meta.ipAddress,
+            userAgent: meta.userAgent,
+          },
+        });
+        res.json({
+          mfaRequired: true,
+          mfaMode: 'VERIFY',
+          challengeToken,
+          userHint: { name: user.name, email: user.email, role: user.role },
+        });
+        return;
+      }
+
+      // First-time guided 2FA enrollment (zero lockout for existing privileged staff!)
+      const freshSecret = generateTotpSecret();
+      const pendingSecretEnc = encryptTotpSecret(freshSecret);
+      const otpAuthUri = buildOtpAuthUri(user.email, freshSecret);
+      const qrCodeDataUrl = await generateQrDataUrl(otpAuthUri);
+
+      await prisma.authMfaChallenge.create({
+        data: {
+          tokenHash,
+          userId: user.id,
+          mode: 'ENROLL',
+          pendingSecretEnc,
+          expiresAt,
+          ipAddress: meta.ipAddress,
+          userAgent: meta.userAgent,
+        },
+      });
+      await prisma.auditLog.create({
+        data: {
+          actorId: user.id,
+          actorRole: user.role,
+          actorName: user.name,
+          module: 'auth',
+          action: 'AUTH_2FA_CHALLENGE',
+          summary: `${user.name} (${user.role}) prompted to set up 2-step authenticator app on first sign-in.`,
+          newValue: 'ENROLL',
+          ipAddress: meta.ipAddress,
+          userAgent: meta.userAgent,
+        },
+      });
+      res.json({
+        mfaRequired: true,
+        mfaMode: 'ENROLL',
+        challengeToken,
+        manualKey: formatManualTotpKey(freshSecret),
+        qrCodeDataUrl,
+        userHint: { name: user.name, email: user.email, role: user.role },
+      });
+      return;
+    }
 
     const existingRawToken = req.cookies?.[env.COOKIE_NAME];
     const existingSession =
@@ -482,6 +609,297 @@ authRouter.post('/login', validateBody(loginSchema), async (req, res, next) => {
       session: serializeSessionSummary(session),
       trustMeta: buildDeviceTrustMeta(user, trust),
       csrfToken: rawCsrfToken,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+async function completeMfaLoginSession(params: {
+  req: Request;
+  res: import('express').Response;
+  user: StaffUser & { branch: import('@prisma/client').Branch };
+  challengeId: string;
+  auditAction: string;
+  auditSummary: string;
+  userUpdateData?: Record<string, unknown>;
+}) {
+  const { req, res, user, challengeId, auditAction, auditSummary, userUpdateData } = params;
+  const meta = extractRequestMeta(req);
+  const existingRawToken = req.cookies?.[env.COOKIE_NAME];
+  const existingSession =
+    typeof existingRawToken === 'string' &&
+    existingRawToken.length > 0 &&
+    typeof prisma.authSession?.findUnique === 'function'
+      ? await prisma.authSession.findUnique({
+          where: { tokenHash: sha256Hex(existingRawToken) },
+          include: { user: { select: { id: true, name: true, role: true } } },
+        })
+      : null;
+
+  const { deviceHash } = ensureDeviceCookie(req, res);
+  const now = new Date();
+
+  const { session, rawSessionToken, rawCsrfToken, trust, updatedUser } = await prisma.$transaction(
+    async (tx) => {
+      await tx.authMfaChallenge.update({
+        where: { id: challengeId },
+        data: { consumedAt: now },
+      });
+
+      if (existingSession && !existingSession.revokedAt) {
+        await tx.authSession.update({
+          where: { id: existingSession.id },
+          data: {
+            revokedAt: now,
+            revokedReason:
+              existingSession.userId !== user.id ? 'REPLACED_BY_NEW_LOGIN' : 'NEW_LOGIN',
+          },
+        });
+      }
+
+      const savedUser = await tx.staffUser.update({
+        where: { id: user.id },
+        data: {
+          lastLoginAt: now,
+          ...(userUpdateData ?? {}),
+        },
+        include: { branch: true },
+      });
+
+      const upsertedTrust =
+        typeof tx.deviceUserTrust?.upsert === 'function'
+          ? await tx.deviceUserTrust.upsert({
+              where: { deviceHash_userId: { deviceHash, userId: user.id } },
+              create: {
+                deviceHash,
+                userId: user.id,
+                lastPasswordAuthAt: now,
+                pinFailedAttempts: 0,
+                pinBlockedUntilPassword: false,
+              },
+              update: {
+                lastPasswordAuthAt: now,
+                pinFailedAttempts: 0,
+                pinBlockedUntilPassword: false,
+                lastPinFailedAt: null,
+              },
+            })
+          : null;
+
+      const created = await createServerSession(tx, {
+        userId: user.id,
+        deviceHash,
+        ipAddress: meta.ipAddress,
+        userAgent: meta.userAgent,
+      });
+
+      await tx.auditLog.create({
+        data: {
+          actorId: user.id,
+          actorRole: user.role,
+          actorName: user.name,
+          module: 'auth',
+          action: auditAction,
+          summary: auditSummary,
+          newValue: 'ACTIVE_SESSION_2FA',
+          ipAddress: meta.ipAddress,
+          userAgent: meta.userAgent,
+          sessionId: created.session.id,
+        },
+      });
+
+      return { ...created, trust: upsertedTrust, updatedUser: savedUser };
+    }
+  );
+
+  setAuthCookies(res, rawSessionToken, rawCsrfToken);
+  const usingDefaultPassword = await isDefaultSeedPassword(updatedUser.passwordHash);
+
+  return {
+    user: serializeAuthUser(updatedUser, { usingDefaultPassword }),
+    session: serializeSessionSummary(session),
+    trustMeta: buildDeviceTrustMeta(updatedUser, trust),
+    csrfToken: rawCsrfToken,
+  };
+}
+
+authRouter.post('/2fa/enroll', validateBody(mfaCodeSchema), async (req, res, next) => {
+  try {
+    const { challengeToken, code } = req.body as z.infer<typeof mfaCodeSchema>;
+    const meta = extractRequestMeta(req);
+    const challenge = await prisma.authMfaChallenge.findUnique({
+      where: { tokenHash: sha256Hex(challengeToken) },
+      include: { user: { include: { branch: true } } },
+    });
+
+    const now = new Date();
+    if (
+      !challenge ||
+      challenge.mode !== 'ENROLL' ||
+      challenge.consumedAt !== null ||
+      challenge.expiresAt <= now ||
+      !challenge.pendingSecretEnc ||
+      !challenge.user ||
+      !challenge.user.active
+    ) {
+      throw new AppError(
+        401,
+        'MFA_CHALLENGE_EXPIRED',
+        'Your setup session expired. Please sign in again with your email and password.'
+      );
+    }
+
+    if (challenge.attempts >= MFA_MAX_CHALLENGE_ATTEMPTS) {
+      throw new AppError(
+        429,
+        'MFA_TOO_MANY_ATTEMPTS',
+        'Too many wrong codes. Please sign in again to get a fresh setup code.'
+      );
+    }
+
+    const plainSecret = decryptTotpSecret(challenge.pendingSecretEnc);
+    if (!verifyTotpCode(plainSecret, code)) {
+      const nextAttempts = challenge.attempts + 1;
+      await prisma.authMfaChallenge.update({
+        where: { id: challenge.id },
+        data: { attempts: nextAttempts },
+      });
+      await prisma.auditLog.create({
+        data: {
+          actorId: challenge.user.id,
+          actorRole: challenge.user.role,
+          actorName: challenge.user.name,
+          module: 'auth',
+          action: 'AUTH_2FA_FAILED',
+          summary: `Wrong 6-digit setup code (${nextAttempts}/${MFA_MAX_CHALLENGE_ATTEMPTS}) for ${challenge.user.name}.`,
+          newValue: 'ENROLL_CODE_INVALID',
+          ipAddress: meta.ipAddress,
+          userAgent: meta.userAgent,
+        },
+      });
+      throw new AppError(
+        401,
+        'INVALID_MFA_CODE',
+        `That 6-digit code did not match. Check your phone time and try again (${Math.max(0, MFA_MAX_CHALLENGE_ATTEMPTS - nextAttempts)} tries left).`
+      );
+    }
+
+    const { plainCodes, hashedCodes } = await generateRecoveryCodes(8);
+    const payload = await completeMfaLoginSession({
+      req,
+      res,
+      user: challenge.user,
+      challengeId: challenge.id,
+      auditAction: 'AUTH_2FA_ENROLLED',
+      auditSummary: `${challenge.user.name} (${challenge.user.role}) set up 2-step authenticator app and signed in.`,
+      userUpdateData: {
+        totpSecretEnc: challenge.pendingSecretEnc,
+        totpEnabled: true,
+        totpEnrolledAt: now,
+        recoveryCodeHashes: hashedCodes,
+      },
+    });
+
+    res.json({
+      ...payload,
+      recoveryCodes: plainCodes,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+authRouter.post('/2fa/verify', validateBody(mfaCodeSchema), async (req, res, next) => {
+  try {
+    const { challengeToken, code } = req.body as z.infer<typeof mfaCodeSchema>;
+    const meta = extractRequestMeta(req);
+    const challenge = await prisma.authMfaChallenge.findUnique({
+      where: { tokenHash: sha256Hex(challengeToken) },
+      include: { user: { include: { branch: true } } },
+    });
+
+    const now = new Date();
+    if (
+      !challenge ||
+      challenge.mode !== 'VERIFY' ||
+      challenge.consumedAt !== null ||
+      challenge.expiresAt <= now ||
+      !challenge.user ||
+      !challenge.user.active ||
+      !challenge.user.totpSecretEnc
+    ) {
+      throw new AppError(
+        401,
+        'MFA_CHALLENGE_EXPIRED',
+        'Your verification step expired. Please sign in again with your email and password.'
+      );
+    }
+
+    if (challenge.attempts >= MFA_MAX_CHALLENGE_ATTEMPTS) {
+      throw new AppError(
+        429,
+        'MFA_TOO_MANY_ATTEMPTS',
+        'Too many wrong codes. Please sign in again with your password.'
+      );
+    }
+
+    const plainSecret = decryptTotpSecret(challenge.user.totpSecretEnc);
+    let verifiedByRecovery = false;
+    let remainingHashes = challenge.user.recoveryCodeHashes ?? [];
+    let verified = verifyTotpCode(plainSecret, code);
+
+    if (!verified) {
+      const recovery = await consumeRecoveryCode(code, remainingHashes);
+      if (recovery.matched) {
+        verified = true;
+        verifiedByRecovery = true;
+        remainingHashes = recovery.remainingHashes;
+      }
+    }
+
+    if (!verified) {
+      const nextAttempts = challenge.attempts + 1;
+      await prisma.authMfaChallenge.update({
+        where: { id: challenge.id },
+        data: { attempts: nextAttempts },
+      });
+      await prisma.auditLog.create({
+        data: {
+          actorId: challenge.user.id,
+          actorRole: challenge.user.role,
+          actorName: challenge.user.name,
+          module: 'auth',
+          action: 'AUTH_2FA_FAILED',
+          summary: `Failed 2-step login code (${nextAttempts}/${MFA_MAX_CHALLENGE_ATTEMPTS}) for ${challenge.user.name}.`,
+          newValue: 'VERIFY_CODE_INVALID',
+          ipAddress: meta.ipAddress,
+          userAgent: meta.userAgent,
+        },
+      });
+      throw new AppError(
+        401,
+        'INVALID_MFA_CODE',
+        `Wrong code. Try the current 6-digit code in your Authenticator app or one of your recovery codes (${Math.max(0, MFA_MAX_CHALLENGE_ATTEMPTS - nextAttempts)} tries left).`
+      );
+    }
+
+    const payload = await completeMfaLoginSession({
+      req,
+      res,
+      user: challenge.user,
+      challengeId: challenge.id,
+      auditAction: verifiedByRecovery ? 'AUTH_2FA_RECOVERY_USED' : 'AUTH_LOGIN',
+      auditSummary: verifiedByRecovery
+        ? `${challenge.user.name} (${challenge.user.role}) signed in using a single-use recovery code (${remainingHashes.length} left).`
+        : `${challenge.user.name} (${challenge.user.role}) signed in with password + 2-step authenticator code.`,
+      userUpdateData: verifiedByRecovery ? { recoveryCodeHashes: remainingHashes } : undefined,
+    });
+
+    res.json({
+      ...payload,
+      usedRecoveryCode: verifiedByRecovery,
+      remainingRecoveryCodes: remainingHashes.length,
     });
   } catch (err) {
     next(err);

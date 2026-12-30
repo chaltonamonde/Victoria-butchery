@@ -22,8 +22,14 @@ export function ChangePasswordModal({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    if (newPassword.length < 8) {
-      setError('New password must be at least 8 characters.');
+    if (
+      newPassword.length < 10 ||
+      !/[A-Z]/.test(newPassword) ||
+      !/[a-z]/.test(newPassword) ||
+      !/[0-9]/.test(newPassword) ||
+      !/[^A-Za-z0-9]/.test(newPassword)
+    ) {
+      setError('Password must be at least 10 characters with an uppercase letter, lowercase letter, number, and symbol (like !@#).');
       return;
     }
     if (newPassword !== confirmPassword) {
@@ -60,7 +66,7 @@ export function ChangePasswordModal({
         >
           <ShieldCheck className="w-4 h-4 shrink-0" style={{ color: 'var(--vb-accent-strong)' }} />
           <span style={{ color: 'var(--vb-text-muted)' }}>
-            Use at least 8 characters including letters, numbers, or symbols.
+            Use at least 10 characters with an uppercase letter, lowercase letter, number, and symbol (like !@#).
           </span>
         </div>
 
@@ -90,11 +96,11 @@ export function ChangePasswordModal({
         </div>
 
         <div>
-          <label className="block text-xs font-semibold mb-1.5">New Password (min 8 chars)</label>
+          <label className="block text-xs font-semibold mb-1.5">New Password (min 10 chars)</label>
           <input
             type="password"
             required
-            minLength={8}
+            minLength={10}
             value={newPassword}
             onChange={(e) => setNewPassword(e.target.value)}
             className="w-full px-3.5 py-2.5 text-sm vb-input"
@@ -106,7 +112,7 @@ export function ChangePasswordModal({
           <input
             type="password"
             required
-            minLength={8}
+            minLength={10}
             value={confirmPassword}
             onChange={(e) => setConfirmPassword(e.target.value)}
             className="w-full px-3.5 py-2.5 text-sm vb-input"

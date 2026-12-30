@@ -68,7 +68,11 @@ catalogRouter.get('/overview', async (req, res, next) => {
   try {
     const actorRole = req.user!.role;
     const canSeeCosts = hasCapability(actorRole, 'canViewCompanyProfit');
-    const canSeeCustomersAndSellingPrices = actorRole !== 'PROCUREMENT';
+    const canSeeCustomersAndSellingPrices =
+      actorRole === Role.ADMIN ||
+      actorRole === Role.OPS ||
+      actorRole === Role.FINANCE ||
+      actorRole === Role.CASHIER;
 
     const [branches, coldRooms, products, customers] = await Promise.all([
       prisma.branch.findMany({ orderBy: { isCentralPlant: 'desc' } }),

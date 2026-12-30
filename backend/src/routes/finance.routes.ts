@@ -27,6 +27,7 @@ import {
 } from '../lib/financialPeriods.js';
 import { createRoleNotification } from '../lib/notifications.js';
 import { prisma } from '../lib/prisma.js';
+import { hasCapability } from '../lib/rbac.js';
 import {
   nextButcherySaleCode,
   nextCashTxCode,
@@ -2041,8 +2042,9 @@ financeRouter.post(
 financeRouter.get(
   '/stock-control',
   requireRoles(Role.FINANCE, Role.ADMIN, Role.OPS),
-  async (_req, res, next) => {
+  async (req, res, next) => {
     try {
+      const canSeeCosts = hasCapability(req.user!.role, 'canViewCompanyProfit');
       const [
         products,
         batches,
@@ -2129,8 +2131,8 @@ financeRouter.get(
             coldRoomName: b.coldRoom.name,
             remainingKg: Number(rem.toFixed(2)),
             reservedKg: Number(resKg.toFixed(2)),
-            unitCostPerKg: cost,
-            stockValueKes: valKes,
+            unitCostPerKg: canSeeCosts ? cost : null,
+            stockValueKes: canSeeCosts ? valKes : null,
             expiryDate: b.expiryDate.toISOString(),
           };
         });
@@ -2256,12 +2258,13 @@ financeRouter.get(
         readOnly: true,
         summary: {
           totalStockKg: Number(totalStockKg.toFixed(2)),
-          totalStockValueKes: Math.round(totalStockValueKes),
+          totalStockValueKes: canSeeCosts ? Math.round(totalStockValueKes) : null,
           lowStockCount: lowStockItems.length,
           totalLossKg: Number(totalLossKg.toFixed(2)),
-          totalLossValueKes: Math.round(totalLossValueKes),
+          totalLossValueKes: canSeeCosts ? Math.round(totalLossValueKes) : null,
           byStage: Object.values(stageSummary).map((s) => ({
             ...s,
+            valueKes: canSeeCosts ? s.valueKes : null,
             totalKg: Number(s.totalKg.toFixed(2)),
             reservedKg: Number(s.reservedKg.toFixed(2)),
           })),
@@ -2279,9 +2282,11 @@ financeRouter.get(
           status: m.status,
           productName: productById.get(m.productId)?.name ?? m.productId,
           quantityKg: Number(m.quantityKg),
-          unitCostPerKg: m.unitCostPerKg != null ? Number(m.unitCostPerKg) : null,
+          unitCostPerKg: canSeeCosts && m.unitCostPerKg != null ? Number(m.unitCostPerKg) : null,
           valueKes:
-            m.unitCostPerKg != null ? Math.round(Number(m.quantityKg) * Number(m.unitCostPerKg)) : null,
+            canSeeCosts && m.unitCostPerKg != null
+              ? Math.round(Number(m.quantityKg) * Number(m.unitCostPerKg))
+              : null,
           fromColdRoomName: m.fromColdRoomId ? roomById.get(m.fromColdRoomId)?.name ?? null : null,
           toColdRoomName: m.toColdRoomId ? roomById.get(m.toColdRoomId)?.name ?? null : null,
           targetBranchName: m.targetBranchId ? branchById.get(m.targetBranchId)?.name ?? null : null,
@@ -2296,9 +2301,16 @@ financeRouter.get(
           notes: m.notes,
         })),
         lossesByReason: Array.from(lossByReasonMap.values())
-          .map((r) => ({ ...r, totalKg: Number(r.totalKg.toFixed(2)) }))
-          .sort((a, b) => b.totalValueKes - a.totalValueKes),
-        losses: lossEntries,
+          .map((r) => ({
+            ...r,
+            totalKg: Number(r.totalKg.toFixed(2)),
+            totalValueKes: canSeeCosts ? r.totalValueKes : null,
+          }))
+          .sort((a, b) => b.totalKg - a.totalKg),
+        losses: lossEntries.map((l) => ({
+          ...l,
+          valueKes: canSeeCosts ? l.valueKes : null,
+        })),
       });
     } catch (err) {
       next(err);
@@ -2311,8 +2323,9 @@ financeRouter.get(
 financeRouter.get(
   '/items-prices',
   requireRoles(Role.FINANCE, Role.ADMIN, Role.OPS),
-  async (_req, res, next) => {
+  async (req, res, next) => {
     try {
+      const canSeeCosts = hasCapability(req.user!.role, 'canViewCompanyProfit');
       const [products, priceHistory] = await Promise.all([
         prisma.product.findMany({
           where: { active: true },
@@ -2361,7 +2374,7 @@ financeRouter.get(
             unit: p.unit,
             unitWeightKg: Number(p.unitWeightKg),
             taxCategory: p.taxCategory,
-            standardCostPerKg: stdCost,
+            standardCostPerKg: canSeeCosts ? stdCost : null,
             reorderLevelKg: Number(p.reorderLevelKg),
             tierPrices: {
               INTERNAL_BRANCH: tierMap.INTERNAL_BRANCH ?? null,
@@ -2370,12 +2383,18 @@ financeRouter.get(
               SMALL_BUTCHERY: tierMap.SMALL_BUTCHERY ?? null,
             },
             retailPriceKes: retailPrice,
-            marginPct,
+            marginPct: canSeeCosts ? marginPct : null,
             lastChangedBy: latest?.changedByName ?? p.butcherySetting?.updatedByName ?? null,
             lastChangedAt: latest?.changedAt.toISOString() ?? p.updatedAt.toISOString(),
           };
         }),
-        history: priceHistory.map((h) => ({
+        history: priceHistory
+          .filter(
+            (h) =>
+              canSeeCosts ||
+              (h.priceType !== 'STANDARD_COST' && h.priceType !== 'MANUAL_RECIPE_COST')
+          )
+          .map((h) => ({
           id: h.id,
           productId: h.productId,
           productSku: h.product.sku,

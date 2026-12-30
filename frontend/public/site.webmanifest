@@ -1,7 +1,7 @@
 {
-  "name": "Victoria Butcheries Limited",
-  "short_name": "Victoria ERP",
-  "description": "Quality Meat, Freshness and Excellence You Can Trust — Cold-Chain, Inventory, POS & Finance Management System",
+  "name": "Staff Portal",
+  "short_name": "Staff Portal",
+  "description": "Private staff system",
   "icons": [
     {
       "src": "/icon-192.png",

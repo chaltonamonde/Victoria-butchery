@@ -324,29 +324,34 @@ model Branch {
 }
 
 model StaffUser {
-  id           String    @id @default(cuid())
-  name         String
-  email        String    @unique
-  phone        String
-  passwordHash String
-  pinHash      String?
-  pinUpdatedAt DateTime?
-  role         Role
-  active       Boolean   @default(true)
-  lastLoginAt  DateTime?
-  createdAt    DateTime  @default(now())
-  updatedAt    DateTime  @updatedAt
+  id                 String    @id @default(cuid())
+  name               String
+  email              String    @unique
+  phone              String
+  passwordHash       String
+  pinHash            String?
+  pinUpdatedAt       DateTime?
+  totpSecretEnc      String?
+  totpEnabled        Boolean   @default(false)
+  totpEnrolledAt     DateTime?
+  recoveryCodeHashes String[]  @default([])
+  role               Role
+  active             Boolean   @default(true)
+  lastLoginAt        DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
 
-  branchId       String
-  branch         Branch            @relation(fields: [branchId], references: [id])
+  branchId           String
+  branch             Branch            @relation(fields: [branchId], references: [id])
 
-  orders         Order[]
-  payments       PaymentRecord[]
-  auditLogs      AuditLog[]
-  sessions       AuthSession[]
-  trustedDevices DeviceUserTrust[]
-  requisitions   StockRequisition[]
-  butcherySales  ButcherySale[]
+  orders             Order[]
+  payments           PaymentRecord[]
+  auditLogs          AuditLog[]
+  sessions           AuthSession[]
+  mfaChallenges      AuthMfaChallenge[]
+  trustedDevices     DeviceUserTrust[]
+  requisitions       StockRequisition[]
+  butcherySales      ButcherySale[]
 }
 
 model ColdRoom {
@@ -900,6 +905,24 @@ model AuthSession {
 
   @@index([userId, revokedAt])
   @@index([expiresAt])
+}
+
+model AuthMfaChallenge {
+  id               String    @id @default(cuid())
+  tokenHash        String    @unique
+  userId           String
+  mode             String    // "VERIFY" | "ENROLL"
+  pendingSecretEnc String?
+  attempts         Int       @default(0)
+  expiresAt        DateTime
+  consumedAt       DateTime?
+  ipAddress        String?
+  userAgent        String?
+  createdAt        DateTime  @default(now())
+
+  user             StaffUser @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
 }
 
 model DeviceUserTrust {

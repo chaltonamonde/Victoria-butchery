@@ -701,11 +701,28 @@ reportsRouter.get(
 reportsRouter.get(
   '/audit',
   requireRoles(Role.ADMIN),
-  async (_req, res, next) => {
+  async (req, res, next) => {
     try {
+      const securityOnly =
+        req.query.securityOnly === '1' || req.query.securityOnly === 'true';
+      const moduleFilter =
+        typeof req.query.module === 'string' && req.query.module.trim()
+          ? req.query.module.trim()
+          : undefined;
+      const rawLimit = Number(req.query.limit);
+      const take =
+        Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(Math.floor(rawLimit), 500) : 150;
+
+      const where = securityOnly
+        ? { module: { in: ['auth', 'users'] } }
+        : moduleFilter
+          ? { module: moduleFilter }
+          : undefined;
+
       const entries = await prisma.auditLog.findMany({
+        ...(where ? { where } : {}),
         orderBy: { createdAt: 'desc' },
-        take: 150,
+        take,
       });
       res.json({ auditLog: entries });
     } catch (err) {
