@@ -801,6 +801,18 @@ async function main() {
       accountType: 'CASH',
       balanceKes: 250000,
     },
+    {
+      code: 'PETTY-CASH',
+      name: 'Nakuru HQ Petty Cash Float',
+      accountType: 'CASH',
+      balanceKes: 0,
+    },
+    {
+      code: 'LPO-BUDGET',
+      name: 'LPO Procurement Budget Account',
+      accountType: 'LPO_BUDGET',
+      balanceKes: 0,
+    },
   ];
   for (const acc of cashSeed) {
     await prisma.cashAccount.upsert({

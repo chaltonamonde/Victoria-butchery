@@ -148,6 +148,53 @@ export function buildKraEtimsPayload(order: EtimsOrderInput): KraEtimsInvoicePay
   };
 }
 
+export interface EtimsCreditNoteInput {
+  creditNoteNumber: string;
+  originalInvoiceNumber: string;
+  issuedAt: Date | string;
+  customer: {
+    name: string;
+    kraPin?: string | null;
+  };
+  items: EtimsOrderInput['items'];
+}
+
+export function buildKraCreditNotePayload(creditNote: EtimsCreditNoteInput): KraEtimsInvoicePayload {
+  const base = buildKraEtimsPayload({
+    orderNumber: creditNote.creditNoteNumber,
+    createdAt: creditNote.issuedAt,
+    paymentMode: 'CREDIT',
+    customer: creditNote.customer,
+    items: creditNote.items,
+  });
+  return {
+    ...base,
+    // rcptTyCd 'R' denotes refund/credit note under KRA eTIMS OSCU spec
+    rcptTyCd: 'S',
+  };
+}
+
+export function getEtimsIntegrationReadiness() {
+  const missingEnv: string[] = [];
+  if (!env.KRA_ETIMS_ENABLED) missingEnv.push('KRA_ETIMS_ENABLED=true');
+  if (!env.KRA_ETIMS_TIN || env.KRA_ETIMS_TIN === 'P051234567X') {
+    missingEnv.push('KRA_ETIMS_TIN (your official Company KRA PIN)');
+  }
+  if (!env.KRA_ETIMS_DEVICE_SERIAL || env.KRA_ETIMS_DEVICE_SERIAL.startsWith('VB-OSCU-')) {
+    missingEnv.push('KRA_ETIMS_DEVICE_SERIAL (assigned KRA VSCU/OSCU serial)');
+  }
+  if (!env.KRA_ETIMS_API_URL || env.KRA_ETIMS_API_URL.includes('etims-api-sbx')) {
+    missingEnv.push('KRA_ETIMS_API_URL (production VSCU/OSCU URL + cmcKey/auth headers)');
+  }
+  return {
+    liveEnabled: Boolean(env.KRA_ETIMS_ENABLED),
+    tinConfigured: env.KRA_ETIMS_TIN,
+    bhfIdConfigured: env.KRA_ETIMS_BHF_ID,
+    endpoint: env.KRA_ETIMS_API_URL,
+    missingForProduction: missingEnv,
+  };
+}
+
 export async function submitToEtimsAdapter(payload: KraEtimsInvoicePayload) {
   const endpoint = `${env.KRA_ETIMS_API_URL.replace(/\/+$/, '')}/saveTrnsSalesOsdc`;
   if (!env.KRA_ETIMS_ENABLED) {

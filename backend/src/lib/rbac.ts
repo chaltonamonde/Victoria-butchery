@@ -164,6 +164,24 @@ export const ROLE_CAPABILITIES: Record<Role, RoleCapabilities> = {
     canViewButcheryAnalytics: true,
     canManageButcherySetup: false,
   },
+  CLIENT: {
+    canViewCompanyProfit: false,
+    canEditFinance: false,
+    canEditStockAndOrders: false,
+    canEditPurchases: false,
+    canApprovePOOver250k: false,
+    canApproveLpoAndPayment: false,
+    canApproveCreditOverride: false,
+    canApproveWastageOver15kg: false,
+    canManageUsers: false,
+    canRecordPayments: false,
+    canManageStore: false,
+    canReceiveSupplierStock: false,
+    canManageProduction: false,
+    canOperateButcheryPos: false,
+    canViewButcheryAnalytics: false,
+    canManageButcherySetup: false,
+  },
 };
 
 export function hasCapability(role: Role, cap: keyof RoleCapabilities): boolean {

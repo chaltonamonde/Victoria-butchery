@@ -41,14 +41,18 @@ export function CustomersCreditModule() {
     role,
     roleMeta,
     customers,
+    customerSpecialPrices,
     clientDebts,
     cashAccounts,
     orderGuideItems,
     products,
     branches,
     getProduct,
+    getEffectiveProductPrice,
     getAvailableStockKg,
     addCustomer,
+    updateCustomerProfile,
+    setCustomerSpecialPrice,
     updateCustomerCreditLimit,
     saveCustomerOrderGuide,
     recordClientDebt,
@@ -60,6 +64,16 @@ export function CustomersCreditModule() {
   const [tierFilter, setTierFilter] = useState<'all' | CustomerTier>('all');
   const [search, setSearch] = useState('');
   const [showPriceMatrix, setShowPriceMatrix] = useState(false);
+
+  // Special Client Prices & Terms modal (Finance / Admin only)
+  const [termsTarget, setTermsTarget] = useState<Customer | null>(null);
+  const [editTermsDays, setEditTermsDays] = useState<number>(30);
+  const [editEmail, setEditEmail] = useState<string>('');
+  const [specialPriceProdId, setSpecialPriceProdId] = useState<string>('');
+  const [specialPriceInput, setSpecialPriceInput] = useState<string>('');
+  const [specialPriceReason, setSpecialPriceReason] = useState<string>('');
+  const [termsBusy, setTermsBusy] = useState(false);
+  const [termsError, setTermsError] = useState<string | null>(null);
 
   const [debtTarget, setDebtTarget] = useState<Customer | null>(null);
   const [debtRef, setDebtRef] = useState('');
@@ -103,14 +117,16 @@ export function CustomersCreditModule() {
   const [branchId, setBranchId] = useState('');
   const effectiveBranchId = resolveOptionId(branchId, branches);
   const [phone, setPhone] = useState('+254 7');
+  const [email, setEmail] = useState('');
   const [kraPin, setKraPin] = useState('');
+  const [paymentTermsDays, setPaymentTermsDays] = useState(30);
   const [creditLimit, setCreditLimit] = useState(150000);
   const [formError, setFormError] = useState<string | null>(null);
   const [addBusy, setAddBusy] = useState(false);
 
   const canEditLimits = roleMeta.canEditFinance;
   const canEditGuides = roleMeta.canEditStockAndOrders || roleMeta.canEditFinance;
-  const canOnboard = role !== 'cashier';
+  const canOnboard = role !== 'cashier' && role !== 'client';
   const sellableProducts = useMemo(() => products.filter((p) => !p.isRawInput), [products]);
 
   const openGuideModal = (cust: Customer) => {
@@ -183,7 +199,9 @@ export function CustomersCreditModule() {
         route,
         branchId: effectiveBranchId,
         phone,
+        email: email.trim() || undefined,
         kraPin,
+        paymentTermsDays,
         creditLimit,
       });
       if (!res.ok) {
@@ -192,7 +210,9 @@ export function CustomersCreditModule() {
       }
       setAddOpen(false);
       setName('');
+      setEmail('');
       setKraPin('');
+      setPaymentTermsDays(30);
     } finally {
       setAddBusy(false);
     }
@@ -452,6 +472,7 @@ export function CustomersCreditModule() {
                         {c.code} · KRA {c.kraPin}
                       </span>
                       <StatusPill label={TIER_LABELS[c.tier]} tone="gold" />
+                      <StatusPill label={`Net ${c.paymentTermsDays ?? 30}d`} tone="info" />
                     </div>
                     <h3 className="font-display text-lg font-semibold mt-1">{c.name}</h3>
                     <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
@@ -611,6 +632,24 @@ export function CustomersCreditModule() {
                         >
                           <Plus className="w-3 h-3" />
                           Record Debt
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTermsError(null);
+                            setEditTermsDays(c.paymentTermsDays ?? 30);
+                            setEditEmail(c.email ?? '');
+                            setSpecialPriceProdId(sellableProducts[0]?.id ?? '');
+                            setSpecialPriceInput('');
+                            setSpecialPriceReason('');
+                            setTermsTarget(c);
+                          }}
+                          className="px-2.5 py-1 rounded-lg border font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          style={{ borderColor: 'var(--vb-line-gold)', color: 'var(--vb-gold)' }}
+                        >
+                          <Tag className="w-3 h-3" />
+                          Special Prices &amp; Terms ({customerSpecialPrices.filter((s) => s.customerId === c.id && s.active).length})
                         </button>
 
                         <button
@@ -954,22 +993,40 @@ export function CustomersCreditModule() {
             </div>
 
             {canEditLimits && (
-              <div className="sm:col-span-2">
-                <label className="block text-xs font-semibold mb-1">Initial Credit Limit (KSh)</label>
-                <input
-                  type="number"
-                  min={0}
-                  step={10000}
-                  value={creditLimit}
-                  onChange={(e) => setCreditLimit(Number(e.target.value))}
-                  className="w-full px-3 py-2 rounded-xl border text-sm tabular-nums"
-                  style={{
-                    backgroundColor: 'var(--vb-bg-elevated)',
-                    borderColor: 'var(--vb-line)',
-                    color: 'var(--vb-text)',
-                  }}
-                />
-              </div>
+              <>
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Payment Terms (Days)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={365}
+                    value={paymentTermsDays}
+                    onChange={(e) => setPaymentTermsDays(Number(e.target.value))}
+                    className="w-full px-3 py-2 rounded-xl border text-sm tabular-nums"
+                    style={{
+                      backgroundColor: 'var(--vb-bg-elevated)',
+                      borderColor: 'var(--vb-line)',
+                      color: 'var(--vb-text)',
+                    }}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Initial Credit Limit (KSh)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    step={10000}
+                    value={creditLimit}
+                    onChange={(e) => setCreditLimit(Number(e.target.value))}
+                    className="w-full px-3 py-2 rounded-xl border text-sm tabular-nums"
+                    style={{
+                      backgroundColor: 'var(--vb-bg-elevated)',
+                      borderColor: 'var(--vb-line)',
+                      color: 'var(--vb-text)',
+                    }}
+                  />
+                </div>
+              </>
             )}
           </div>
 
@@ -1376,6 +1433,198 @@ export function CustomersCreditModule() {
             </button>
           </div>
         </form>
+      </ModalShell>
+
+      {/* Client Special Prices & Payment Terms Modal (Finance / Admin Only) */}
+      <ModalShell
+        open={Boolean(termsTarget)}
+        onClose={() => setTermsTarget(null)}
+        title={`Special Prices & Payment Terms — ${termsTarget?.name ?? ''}`}
+        subtitle="Special prices override standard tier prices for new orders only (existing orders & invoices never change)."
+      >
+        {termsTarget && (
+          <div className="space-y-4">
+            {termsError && (
+              <div className="p-3 rounded-xl border text-xs" style={{ backgroundColor: 'var(--vb-danger-soft)', borderColor: 'var(--vb-danger)', color: 'var(--vb-danger)' }}>
+                {termsError}
+              </div>
+            )}
+
+            {/* Payment Terms Section */}
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setTermsError(null);
+                setTermsBusy(true);
+                try {
+                  const res = await updateCustomerProfile({
+                    customerId: termsTarget.id,
+                    paymentTermsDays: editTermsDays,
+                    email: editEmail.trim() || null,
+                  });
+                  if (!res.ok) setTermsError(res.message);
+                } finally {
+                  setTermsBusy(false);
+                }
+              }}
+              className="p-3.5 rounded-xl border grid grid-cols-1 sm:grid-cols-3 gap-3 items-end"
+              style={{ backgroundColor: 'var(--vb-bg-elevated)', borderColor: 'var(--vb-line)' }}
+            >
+              <div>
+                <label className="block text-xs font-semibold mb-1">Invoice Terms (Days)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={365}
+                  value={editTermsDays}
+                  onChange={(e) => setEditTermsDays(Number(e.target.value))}
+                  className="w-full vb-input text-sm tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold mb-1">Billing Email (Optional)</label>
+                <input
+                  type="email"
+                  value={editEmail}
+                  onChange={(e) => setEditEmail(e.target.value)}
+                  placeholder="accounts@hotel.co.ke"
+                  className="w-full vb-input text-sm"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={termsBusy}
+                className="px-4 py-2 text-xs vb-btn-primary cursor-pointer"
+              >
+                Save Terms
+              </button>
+            </form>
+
+            {/* Set Special Price Per Item */}
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setTermsError(null);
+                const parsed = Number(specialPriceInput);
+                if (!specialPriceProdId || !Number.isFinite(parsed) || parsed <= 0) {
+                  setTermsError('Select a product and enter a positive special price.');
+                  return;
+                }
+                setTermsBusy(true);
+                try {
+                  const res = await setCustomerSpecialPrice({
+                    customerId: termsTarget.id,
+                    productId: specialPriceProdId,
+                    unitPriceKes: parsed,
+                    reason: specialPriceReason.trim() || undefined,
+                  });
+                  if (!res.ok) {
+                    setTermsError(res.message);
+                    return;
+                  }
+                  setSpecialPriceInput('');
+                  setSpecialPriceReason('');
+                } finally {
+                  setTermsBusy(false);
+                }
+              }}
+              className="p-3.5 rounded-xl border space-y-3"
+              style={{ backgroundColor: 'var(--vb-bg-elevated)', borderColor: 'var(--vb-line-gold)' }}
+            >
+              <p className="text-xs font-bold" style={{ color: 'var(--vb-gold)' }}>
+                Assign Special Client Price (KSh)
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <select
+                  value={specialPriceProdId || sellableProducts[0]?.id || ''}
+                  onChange={(e) => setSpecialPriceProdId(e.target.value)}
+                  className="w-full vb-input text-xs"
+                >
+                  {sellableProducts.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} (/{p.unit}) · Tier {formatKes(p.tierPrices[termsTarget.tier])}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="number"
+                  min={1}
+                  step="1"
+                  required
+                  value={specialPriceInput}
+                  onChange={(e) => setSpecialPriceInput(e.target.value)}
+                  placeholder="Special KSh price"
+                  className="w-full vb-input text-xs tabular-nums"
+                />
+                <input
+                  type="text"
+                  value={specialPriceReason}
+                  onChange={(e) => setSpecialPriceReason(e.target.value)}
+                  placeholder="Reason (e.g. 2026 hotel contract)"
+                  className="w-full vb-input text-xs"
+                />
+              </div>
+              <div className="flex justify-end">
+                <button type="submit" disabled={termsBusy} className="px-4 py-1.5 text-xs vb-btn-primary cursor-pointer">
+                  Save Special Client Price
+                </button>
+              </div>
+            </form>
+
+            {/* Current Special Prices for Client */}
+            <div className="space-y-2">
+              <p className="text-xs font-semibold">Active Special Prices for {termsTarget.name}</p>
+              {customerSpecialPrices.filter((s) => s.customerId === termsTarget.id && s.active).length === 0 ? (
+                <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+                  No overrides set yet — client uses {TIER_LABELS[termsTarget.tier]} tier rates (with special price fallback cleanly active).
+                </p>
+              ) : (
+                <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                  {customerSpecialPrices
+                    .filter((s) => s.customerId === termsTarget.id && s.active)
+                    .map((sp) => {
+                      const prod = getProduct(sp.productId);
+                      const effNow = getEffectiveProductPrice(termsTarget.id, sp.productId);
+                      return (
+                        <div
+                          key={sp.id}
+                          className="p-2.5 rounded-xl border flex items-center justify-between gap-2 text-xs"
+                          style={{ backgroundColor: 'var(--vb-bg-elevated)', borderColor: 'var(--vb-line)' }}
+                        >
+                          <div>
+                            <span className="font-semibold">{prod?.name ?? sp.productId}</span>{' '}
+                            <span style={{ color: 'var(--vb-text-muted)' }}>
+                              (Tier: {prod ? formatKes(prod.tierPrices[termsTarget.tier]) : '—'} -&gt;{' '}
+                              <strong style={{ color: 'var(--vb-gold)' }}>
+                                {formatKes(effNow ?? sp.unitPriceKes)}/{prod?.unit}
+                              </strong>
+                              )
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={termsBusy}
+                            onClick={() =>
+                              void setCustomerSpecialPrice({
+                                customerId: termsTarget.id,
+                                productId: sp.productId,
+                                unitPriceKes: null,
+                                reason: 'Reverted to standard contract tier price',
+                              })
+                            }
+                            className="px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer"
+                            style={{ borderColor: 'var(--vb-danger)', color: 'var(--vb-danger)' }}
+                          >
+                            Reset to Tier
+                          </button>
+                        </div>
+                      );
+                    })}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </ModalShell>
     </div>
   );

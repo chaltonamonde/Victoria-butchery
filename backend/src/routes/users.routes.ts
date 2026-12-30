@@ -20,6 +20,7 @@ const createUserSchema = z.object({
   password: strongPasswordSchema,
   role: z.nativeEnum(Role),
   branchId: z.string().min(1),
+  customerId: z.string().min(1).nullable().optional(),
 });
 
 const toggleStatusSchema = z.object({
@@ -28,6 +29,7 @@ const toggleStatusSchema = z.object({
 
 const updateRoleSchema = z.object({
   role: z.nativeEnum(Role),
+  customerId: z.string().min(1).nullable().optional(),
 });
 
 const resetPasswordSchema = z.object({
@@ -48,7 +50,9 @@ usersRouter.get('/', async (_req, res, next) => {
         totpEnabled: true,
         lastLoginAt: true,
         branchId: true,
+        customerId: true,
         branch: { select: { code: true, name: true, city: true } },
+        customer: { select: { id: true, code: true, name: true } },
       },
     });
     res.json({ users });
@@ -69,9 +73,23 @@ usersRouter.post('/', validateBody(createUserSchema), async (req, res, next) => 
         'Choose a unique personal password instead of the default onboarding password.'
       );
     }
+    const effectiveCustomerId = data.role === Role.CLIENT ? data.customerId ?? null : null;
+    if (data.role === Role.CLIENT && !effectiveCustomerId) {
+      throw new AppError(
+        400,
+        'CLIENT_CUSTOMER_REQUIRED',
+        'A CLIENT portal login must be linked to a specific wholesale Customer account.'
+      );
+    }
     const passwordHash = await hashPassword(data.password);
 
     const created = await prisma.$transaction(async (tx) => {
+      if (effectiveCustomerId && typeof tx.customer?.findUnique === 'function') {
+        const cust = await tx.customer.findUnique({ where: { id: effectiveCustomerId } });
+        if (!cust || !cust.active) {
+          throw new AppError(404, 'CUSTOMER_NOT_FOUND', 'Linked customer account does not exist or is inactive.');
+        }
+      }
       const user = await tx.staffUser.create({
         data: {
           name: data.name.trim(),
@@ -80,6 +98,7 @@ usersRouter.post('/', validateBody(createUserSchema), async (req, res, next) => 
           passwordHash,
           role: data.role,
           branchId: data.branchId,
+          customerId: effectiveCustomerId,
         },
         select: {
           id: true,
@@ -89,6 +108,7 @@ usersRouter.post('/', validateBody(createUserSchema), async (req, res, next) => 
           role: true,
           active: true,
           branchId: true,
+          customerId: true,
         },
       });
 
@@ -220,7 +240,7 @@ usersRouter.patch('/:id/status', validateBody(toggleStatusSchema), async (req, r
 usersRouter.patch('/:id/role', validateBody(updateRoleSchema), async (req, res, next) => {
   try {
     const id = String(req.params.id);
-    const { role } = req.body as z.infer<typeof updateRoleSchema>;
+    const { role, customerId } = req.body as z.infer<typeof updateRoleSchema>;
     const actor = req.user!;
     const meta = extractRequestMeta(req);
 
@@ -230,15 +250,30 @@ usersRouter.patch('/:id/role', validateBody(updateRoleSchema), async (req, res, 
 
     const updated = await prisma.$transaction(async (tx) => {
       const prev = await tx.staffUser.findUniqueOrThrow({ where: { id } });
+      const nextCustomerId = role === Role.CLIENT ? customerId ?? prev.customerId ?? null : null;
+      if (role === Role.CLIENT && !nextCustomerId) {
+        throw new AppError(
+          400,
+          'CLIENT_CUSTOMER_REQUIRED',
+          'Select the linked Customer account for a CLIENT portal user.'
+        );
+      }
+      if (nextCustomerId && typeof tx.customer?.findUnique === 'function') {
+        const cust = await tx.customer.findUnique({ where: { id: nextCustomerId } });
+        if (!cust || !cust.active) {
+          throw new AppError(404, 'CUSTOMER_NOT_FOUND', 'Linked customer account does not exist or is inactive.');
+        }
+      }
       const user = await tx.staffUser.update({
         where: { id },
-        data: { role },
+        data: { role, customerId: nextCustomerId },
         select: {
           id: true,
           name: true,
           email: true,
           role: true,
           active: true,
+          customerId: true,
         },
       });
 

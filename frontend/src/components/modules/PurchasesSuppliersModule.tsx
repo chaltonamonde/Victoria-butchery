@@ -97,13 +97,24 @@ export function PurchasesSuppliersModule() {
     uploadSupplierInvoice,
     submitSupplierInvoice,
     decideSupplierInvoice,
-    paySupplierInvoice,
     recordGoodsReceived,
     decideRequisition,
     addSupplier,
+    createMoneyRequest,
+    executeMoneyRequest,
+    moneyRequests,
     openDocument,
     pushToast,
   } = useVictoriaStore();
+
+  // Add funds to LPO budget modal (returning to the same LPO!)
+  const [lpoTopUpOpen, setLpoTopUpOpen] = useState(false);
+  const [lpoTopUpReturnPoId, setLpoTopUpReturnPoId] = useState<string | null>(null);
+  const [lpoTopUpSourceId, setLpoTopUpSourceId] = useState('');
+  const [lpoTopUpAmount, setLpoTopUpAmount] = useState<number>(0);
+  const [lpoTopUpReason, setLpoTopUpReason] = useState('');
+  const [lpoTopUpError, setLpoTopUpError] = useState<string | null>(null);
+  const [lpoTopUpBusy, setLpoTopUpBusy] = useState(false);
 
   const [poModalOpen, setPoModalOpen] = useState(false);
   const [editingPoId, setEditingPoId] = useState<string | null>(null);
@@ -976,19 +987,38 @@ export function PurchasesSuppliersModule() {
                 New LPOs submitted to Finance &amp; Accounts must remain within uncommitted account cash headroom.
               </p>
             </div>
-            <div className="text-right">
-              <span className="block text-[10px] uppercase tracking-wider font-semibold" style={{ color: 'var(--vb-text-soft)' }}>
-                Available for New LPOs
-              </span>
-              <span
-                className="font-display text-2xl font-bold tabular-nums"
-                style={{
-                  color:
-                    cashSummary.availableForLpoKes > 0 ? 'var(--vb-success)' : 'var(--vb-danger)',
-                }}
-              >
-                {formatKes(cashSummary.availableForLpoKes)}
-              </span>
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="text-right">
+                <span className="block text-[10px] uppercase tracking-wider font-semibold" style={{ color: 'var(--vb-text-soft)' }}>
+                  Available in LPO Budget
+                </span>
+                <span
+                  className="font-display text-2xl font-bold tabular-nums"
+                  style={{
+                    color:
+                      cashSummary.availableForLpoKes > 0 ? 'var(--vb-success)' : 'var(--vb-danger)',
+                  }}
+                >
+                  {formatKes(cashSummary.availableForLpoKes)}
+                </span>
+              </div>
+              {isFinance && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nonLpo = cashSummary.accounts.filter((a) => a.code !== 'LPO-BUDGET');
+                    setLpoTopUpError(null);
+                    setLpoTopUpReturnPoId(null);
+                    setLpoTopUpSourceId(nonLpo[0]?.id ?? '');
+                    setLpoTopUpAmount(100000);
+                    setLpoTopUpReason('Replenish LPO procurement budget');
+                    setLpoTopUpOpen(true);
+                  }}
+                  className="px-3.5 py-2 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" /> Add Funds to LPO Budget
+                </button>
+              )}
             </div>
           </div>
 
@@ -1541,14 +1571,32 @@ export function PurchasesSuppliersModule() {
                     </p>
                     <p style={{ color: 'var(--vb-text)' }}>
                       Available for this LPO: <strong>{formatKes(fundsCheck.availableForThisLpoKes)}</strong>{' '}
-                      (Total Cash {formatKes(fundsCheck.totalCashKes)} − Other Open LPOs{' '}
+                      (LPO Budget / Pool {formatKes(fundsCheck.totalCashKes)} − Other Open LPOs{' '}
                       {formatKes(fundsCheck.committedOtherPosKes)}) vs. LPO Total{' '}
                       <strong>{formatKes(fundsCheck.lpoTotalKes)}</strong>
                       {!fundsCheck.sufficient
-                        ? ' — Finance cannot approve until accounts are topped up or Procurement reduces quantities via "Send back".'
+                        ? ' — Shortfall blocks Step 4 approval until LPO Budget is topped up (Director-approved) or quantities are reduced.'
                         : ''}
                     </p>
                   </div>
+                  {!fundsCheck.sufficient && isFinance && cashSummary && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nonLpo = cashSummary.accounts.filter((a) => a.code !== 'LPO-BUDGET');
+                        setLpoTopUpError(null);
+                        setLpoTopUpReturnPoId(po.id);
+                        setLpoTopUpSourceId(nonLpo[0]?.id ?? '');
+                        setLpoTopUpAmount(Math.ceil(fundsCheck.shortfallKes));
+                        setLpoTopUpReason(`Cover shortfall for ${po.poNumber}`);
+                        setLpoTopUpOpen(true);
+                      }}
+                      className="px-3.5 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer bg-white border"
+                      style={{ borderColor: 'var(--vb-danger)', color: 'var(--vb-danger)' }}
+                    >
+                      <Plus className="w-3.5 h-3.5" /> Add Funds ({formatKes(fundsCheck.shortfallKes)} Short)
+                    </button>
+                  )}
                 </div>
               )}
 
@@ -2155,30 +2203,71 @@ export function PurchasesSuppliersModule() {
                         </>
                       )}
 
-                      {invWf === 'APPROVED_FOR_PAYMENT' && isFinance && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setPayInvError(null);
-                            const defaultAcc = cashSummary?.accounts?.[0]?.id ?? '';
-                            setPayInvAccId(defaultAcc);
-                            setPayInvMethod(
-                              cashSummary?.accounts?.[0]?.accountType === 'MPESA'
-                                ? 'MPESA'
-                                : cashSummary?.accounts?.[0]?.accountType === 'CASH'
-                                  ? 'CASH'
-                                  : 'BANK'
-                            );
-                            setPayInvRef('');
-                            setPayInvNote('');
-                            setPayInvTarget(inv);
-                          }}
-                          className="px-3 py-1.5 text-xs vb-btn-primary inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <Wallet className="w-3.5 h-3.5" />
-                          Pay from Account
-                        </button>
-                      )}
+                      {invWf === 'APPROVED_FOR_PAYMENT' && isFinance && (() => {
+                        const approvedMr = moneyRequests.find(
+                          (mr) => mr.supplierInvoiceId === inv.id && mr.status === 'APPROVED'
+                        );
+                        const pendingMr = moneyRequests.find(
+                          (mr) =>
+                            mr.supplierInvoiceId === inv.id &&
+                            mr.status === 'PENDING_DIRECTOR_APPROVAL'
+                        );
+                        if (approvedMr) {
+                          return (
+                            <button
+                              type="button"
+                              disabled={invActionBusyId === inv.id}
+                              onClick={async () => {
+                                setInvActionBusyId(inv.id);
+                                try {
+                                  await executeMoneyRequest(approvedMr.id);
+                                } finally {
+                                  setInvActionBusyId(null);
+                                }
+                              }}
+                              className="px-3 py-1.5 text-xs vb-btn-primary inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              Director Approved ({approvedMr.requestNumber}) — Execute Pay
+                            </button>
+                          );
+                        }
+                        if (pendingMr) {
+                          return (
+                            <StatusPill
+                              label={`Waiting Director Sign-Off (${pendingMr.requestNumber})`}
+                              tone="warning"
+                            />
+                          );
+                        }
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPayInvError(null);
+                              const preferredAcc =
+                                cashSummary?.accounts?.find((a) => a.code === 'LPO-BUDGET') ??
+                                cashSummary?.accounts?.[0];
+                              const defaultAcc = preferredAcc?.id ?? '';
+                              setPayInvAccId(defaultAcc);
+                              setPayInvMethod(
+                                preferredAcc?.accountType === 'MPESA'
+                                  ? 'MPESA'
+                                  : preferredAcc?.accountType === 'CASH'
+                                    ? 'CASH'
+                                    : 'BANK'
+                              );
+                              setPayInvRef('');
+                              setPayInvNote('');
+                              setPayInvTarget(inv);
+                            }}
+                            className="px-3 py-1.5 text-xs vb-btn-primary inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Wallet className="w-3.5 h-3.5" />
+                            Request Payment Approval
+                          </button>
+                        );
+                      })()}
                       {invWf === 'PAID' && (
                         <StatusPill
                           label={`Paid (${inv.paymentReference ?? 'Settled'})`}
@@ -3377,12 +3466,12 @@ export function PurchasesSuppliersModule() {
         </form>
       </ModalShell>
 
-      {/* Pay Approved Supplier Invoice from CashAccount Modal */}
+      {/* Request Director Approval for Approved Supplier Invoice Payment Modal */}
       <ModalShell
         open={Boolean(payInvTarget)}
         onClose={() => setPayInvTarget(null)}
-        title={`Pay Approved Invoice — ${payInvTarget?.voucherNumber ?? ''}`}
-        subtitle="Deducts from the selected Cash / Bank / M-Pesa account, reduces supplier payable, and posts to Company Cash Flow."
+        title={`Request Supplier Payment — ${payInvTarget?.voucherNumber ?? ''}`}
+        subtitle="Creates a Finance -> Director -> Finance payment request. Account balance only deducts after Director approves and Finance executes."
       >
         <form
           onSubmit={async (e) => {
@@ -3391,17 +3480,29 @@ export function PurchasesSuppliersModule() {
             setPayInvError(null);
             const accId = payInvAccId || cashSummary?.accounts?.[0]?.id || '';
             if (!accId || payInvRef.trim().length < 2) {
-              setPayInvError('Select an active cash account and enter payment reference code.');
+              setPayInvError('Select a payment account and enter reference / note.');
+              return;
+            }
+            const chosenAcc = cashSummary?.accounts?.find((a) => a.id === accId);
+            if (chosenAcc && payInvTarget.amountKes > chosenAcc.balanceKes + 0.01) {
+              setPayInvError(
+                `${chosenAcc.name} (${formatKes(chosenAcc.balanceKes)}) cannot cover ${formatKes(payInvTarget.amountKes)}.`
+              );
               return;
             }
             setPayInvBusy(true);
             try {
-              const res = await paySupplierInvoice({
-                invoiceId: payInvTarget.id,
-                cashAccountId: accId,
+              const sup = getSupplier(payInvTarget.supplierId);
+              const res = await createMoneyRequest({
+                requestType: 'SUPPLIER_PAYMENT',
+                sourceAccountId: accId,
+                amountKes: payInvTarget.amountKes,
+                supplierInvoiceId: payInvTarget.id,
+                purchaseOrderId: payInvTarget.poId,
+                payeeName: sup?.name ?? 'Supplier',
                 paymentMethod: payInvMethod,
                 paymentReference: payInvRef.trim(),
-                note: payInvNote.trim() || undefined,
+                reason: payInvNote.trim() || `Pay supplier bill ${payInvTarget.supplierInvoiceRef}`,
               });
               if (!res.ok) {
                 setPayInvError(res.message);
@@ -3507,7 +3608,135 @@ export function PurchasesSuppliersModule() {
               disabled={payInvBusy}
               className="px-5 py-2 text-xs vb-btn-primary cursor-pointer disabled:opacity-50"
             >
-              {payInvBusy ? 'Paying...' : 'Confirm Payment & Deduct Account'}
+              {payInvBusy ? 'Submitting Request...' : 'Submit for Director Approval'}
+            </button>
+          </div>
+        </form>
+      </ModalShell>
+
+      {/* Add Funds to LPO Budget Modal (returns seamlessly to the same LPO!) */}
+      <ModalShell
+        open={lpoTopUpOpen}
+        onClose={() => setLpoTopUpOpen(false)}
+        title="Add Funds to LPO Budget Account"
+        subtitle="Choose source account, amount, and reason. Requires Director approval + Finance execution before LPO Budget balance rises."
+        maxWidthClass="max-w-md"
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (lpoTopUpBusy) return;
+            setLpoTopUpError(null);
+            const nonLpo = (cashSummary?.accounts ?? []).filter((a) => a.code !== 'LPO-BUDGET');
+            const srcId = resolveOptionId(lpoTopUpSourceId, nonLpo);
+            const srcAcc = nonLpo.find((a) => a.id === srcId);
+            if (!srcAcc || lpoTopUpAmount <= 0 || lpoTopUpReason.trim().length < 3) {
+              setLpoTopUpError('Select source account, enter positive amount, and write reason.');
+              return;
+            }
+            if (lpoTopUpAmount > srcAcc.balanceKes + 0.01) {
+              setLpoTopUpError(
+                `Transfer amount (${formatKes(lpoTopUpAmount)}) cannot exceed ${srcAcc.name} balance (${formatKes(srcAcc.balanceKes)}).`
+              );
+              return;
+            }
+            setLpoTopUpBusy(true);
+            try {
+              const res = await createMoneyRequest({
+                requestType: 'LPO_TOPUP',
+                sourceAccountId: srcAcc.id,
+                amountKes: lpoTopUpAmount,
+                reason: lpoTopUpReason.trim(),
+                ...(lpoTopUpReturnPoId ? { purchaseOrderId: lpoTopUpReturnPoId } : {}),
+              });
+              if (!res.ok) {
+                setLpoTopUpError(res.message);
+                return;
+              }
+              setLpoTopUpOpen(false);
+              if (lpoTopUpReturnPoId) {
+                setHighlightedId(lpoTopUpReturnPoId);
+                window.setTimeout(() => {
+                  document
+                    .getElementById(`po-card-${lpoTopUpReturnPoId}`)
+                    ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                }, 60);
+              }
+            } finally {
+              setLpoTopUpBusy(false);
+            }
+          }}
+          className="space-y-4"
+        >
+          {lpoTopUpError && (
+            <div
+              className="p-3 rounded-xl border text-xs"
+              style={{
+                backgroundColor: 'var(--vb-danger-soft)',
+                borderColor: 'var(--vb-danger)',
+                color: 'var(--vb-danger)',
+              }}
+            >
+              {lpoTopUpError}
+            </div>
+          )}
+
+          <div>
+            <label className="block text-xs font-semibold mb-1">Source Account (Bank / M-Pesa / Cash)</label>
+            <select
+              value={lpoTopUpSourceId}
+              onChange={(e) => setLpoTopUpSourceId(e.target.value)}
+              className="w-full vb-input text-sm"
+            >
+              {(cashSummary?.accounts ?? [])
+                .filter((a) => a.code !== 'LPO-BUDGET')
+                .map((acc) => (
+                  <option key={acc.id} value={acc.id}>
+                    {acc.name} ({formatKes(acc.balanceKes)} available)
+                  </option>
+                ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold mb-1">Top-Up Amount (KSh)</label>
+            <input
+              type="number"
+              min={1}
+              step="1"
+              required
+              value={lpoTopUpAmount || ''}
+              onChange={(e) => setLpoTopUpAmount(Number(e.target.value))}
+              className="w-full vb-input text-sm tabular-nums"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold mb-1">Reason / Reference</label>
+            <input
+              type="text"
+              required
+              minLength={3}
+              value={lpoTopUpReason}
+              onChange={(e) => setLpoTopUpReason(e.target.value)}
+              className="w-full vb-input text-sm"
+            />
+          </div>
+
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setLpoTopUpOpen(false)}
+              className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer"
+            >
+              Back to LPO
+            </button>
+            <button
+              type="submit"
+              disabled={lpoTopUpBusy}
+              className="px-5 py-2 text-xs vb-btn-primary cursor-pointer disabled:opacity-50"
+            >
+              {lpoTopUpBusy ? 'Requesting...' : 'Request Top-Up & Return to LPO'}
             </button>
           </div>
         </form>

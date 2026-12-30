@@ -12,6 +12,7 @@ export function UsersRolesModule() {
         sessionMode,
         staffUsers,
         branches,
+        customers,
         getBranch,
         addStaffUser,
         toggleStaffActive,
@@ -28,7 +29,9 @@ export function UsersRolesModule() {
     const [password, setPassword] = useState('');
     const [userRole, setUserRole] = useState<RoleId>('cashier');
     const [branchId, setBranchId] = useState('');
+    const [customerId, setCustomerId] = useState('');
     const effectiveBranchId = resolveOptionId(branchId, branches);
+    const effectiveCustomerId = resolveOptionId(customerId, customers);
     const [formError, setFormError] = useState<string | null>(null);
     const [addBusy, setAddBusy] = useState(false);
 
@@ -70,7 +73,15 @@ export function UsersRolesModule() {
         setFormError(null);
         setAddBusy(true);
         try {
-            const res = await addStaffUser({ name, email, phone, password: password || undefined, role: userRole, branchId: effectiveBranchId });
+            const res = await addStaffUser({
+                name,
+                email,
+                phone,
+                password: password || undefined,
+                role: userRole,
+                branchId: effectiveBranchId,
+                ...(userRole === 'client' ? { customerId: effectiveCustomerId } : {}),
+            });
             if (!res.ok) {
                 setFormError(res.message);
                 return;
@@ -425,6 +436,30 @@ export function UsersRolesModule() {
                                     ))}
                             </select>
                         </div>
+                        {userRole === 'client' && (
+                            <div className="sm:col-span-2">
+                                <label className="block text-xs font-semibold mb-1">
+                                    Linked Wholesale Customer Account (Client Sees Only Their Own Orders &amp; Statement)
+                                </label>
+                                <select
+                                    required
+                                    value={effectiveCustomerId}
+                                    onChange={(e) => setCustomerId(e.target.value)}
+                                    className="w-full px-3 py-2 rounded-xl border text-sm"
+                                    style={{
+                                        backgroundColor: 'var(--vb-bg-elevated)',
+                                        borderColor: 'var(--vb-line)',
+                                        color: 'var(--vb-text)',
+                                    }}
+                                >
+                                    {customers.map((c) => (
+                                        <option key={c.id} value={c.id}>
+                                            {c.name} ({c.code})
+                                        </option>
+                                    ))}
+                                </select>
+                            </div>
+                        )}
                         {sessionMode === 'live' && (
                             <div className="sm:col-span-2">
                                 <label className="block text-xs font-semibold mb-1">

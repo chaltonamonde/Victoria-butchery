@@ -4,6 +4,8 @@ import {
   DocumentStatus,
   FinancialPeriodStatus,
   FinancialPeriodType,
+  MoneyRequestStatus,
+  MoneyRequestType,
   OrderStatus,
   PaymentMode,
   ProductCategory,
@@ -38,6 +40,7 @@ const { prismaMock, state, mockSessions, resetState } = vi.hoisted(() => {
     processingRuns: [] as any[],
     cashAccounts: [] as any[],
     cashTransactions: [] as any[],
+    moneyRequests: [] as any[],
     dailySales: [] as any[],
     retailSales: [] as any[],
     expenses: [] as any[],
@@ -150,6 +153,7 @@ const { prismaMock, state, mockSessions, resetState } = vi.hoisted(() => {
       { id: 'acc-petty', code: 'PETTY-CASH', name: 'Nakuru HQ Petty Cash Float', accountType: 'CASH', balanceKes: 0, active: true },
     ];
     s.cashTransactions = [];
+    s.moneyRequests = [];
     s.dailySales = [
       {
         id: 'ds-1',
@@ -487,13 +491,85 @@ const { prismaMock, state, mockSessions, resetState } = vi.hoisted(() => {
     },
     cashAccount: {
       findMany: vi.fn(async () => s.cashAccounts),
+      findFirst: vi.fn(async ({ where }: any = {}) => {
+        if (where?.code) return s.cashAccounts.find((a) => a.code === where.code) ?? null;
+        return s.cashAccounts[0] ?? null;
+      }),
       findUnique: vi.fn(async ({ where }: any) =>
         s.cashAccounts.find((a) => (where.id ? a.id === where.id : a.code === where.code)) ?? null
       ),
+      findUniqueOrThrow: vi.fn(async ({ where }: any) => {
+        const a = s.cashAccounts.find((x) => x.id === where.id);
+        if (!a) throw new Error('Account not found');
+        return a;
+      }),
       update: vi.fn(async ({ where, data }: any) => {
         const a = s.cashAccounts.find((x) => x.id === where.id)!;
         Object.assign(a, data);
         return a;
+      }),
+    },
+    moneyRequest: {
+      count: vi.fn(async () => s.moneyRequests.length),
+      findMany: vi.fn(async () =>
+        s.moneyRequests.map((r) => ({
+          ...r,
+          sourceAccount: s.cashAccounts.find((a) => a.id === r.sourceAccountId) ?? null,
+          targetAccount: s.cashAccounts.find((a) => a.id === r.targetAccountId) ?? null,
+        }))
+      ),
+      findFirst: vi.fn(async () => null),
+      findUnique: vi.fn(async ({ where }: any) => {
+        const r = s.moneyRequests.find((x) => x.id === where.id);
+        if (!r) return null;
+        return {
+          ...r,
+          sourceAccount: s.cashAccounts.find((a) => a.id === r.sourceAccountId) ?? null,
+          targetAccount: s.cashAccounts.find((a) => a.id === r.targetAccountId) ?? null,
+        };
+      }),
+      findUniqueOrThrow: vi.fn(async ({ where }: any) => {
+        const r = s.moneyRequests.find((x) => x.id === where.id);
+        if (!r) throw new Error('MoneyRequest not found');
+        return {
+          ...r,
+          sourceAccount: s.cashAccounts.find((a) => a.id === r.sourceAccountId) ?? null,
+          targetAccount: s.cashAccounts.find((a) => a.id === r.targetAccountId) ?? null,
+        };
+      }),
+      create: vi.fn(async ({ data }: any) => {
+        const created = {
+          id: `mreq-${s.moneyRequests.length + 1}`,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+          executedAt: null,
+          ...data,
+        };
+        s.moneyRequests.push(created);
+        return {
+          ...created,
+          sourceAccount: s.cashAccounts.find((a) => a.id === created.sourceAccountId) ?? null,
+          targetAccount: s.cashAccounts.find((a) => a.id === created.targetAccountId) ?? null,
+        };
+      }),
+      update: vi.fn(async ({ where, data }: any) => {
+        const r = s.moneyRequests.find((x) => x.id === where.id)!;
+        Object.assign(r, data, { updatedAt: new Date() });
+        return {
+          ...r,
+          sourceAccount: s.cashAccounts.find((a) => a.id === r.sourceAccountId) ?? null,
+          targetAccount: s.cashAccounts.find((a) => a.id === r.targetAccountId) ?? null,
+        };
+      }),
+      updateMany: vi.fn(async ({ where, data }: any) => {
+        const r = s.moneyRequests.find(
+          (x) =>
+            (!where.id || x.id === where.id) &&
+            (!where.status || x.status === where.status) &&
+            (where.executedAt === undefined || x.executedAt === where.executedAt)
+        );
+        if (r) Object.assign(r, data, { updatedAt: new Date() });
+        return { count: r ? 1 : 0 };
       }),
     },
     cashTransaction: {
@@ -881,12 +957,35 @@ describe('Phase 2 Strict End-to-End: Store Distribution (A1-A3), Production Requ
       .send({ productId: 'prd-beef', quantity: 5, sourceType: 'local_poultry_delivery', expiryDays: 3 });
     expect(finStockWriteBlocked.status).toBe(403);
 
-    // C1: Petty cash top-up -> Petty Cash OUT requires counterparty -> sheet returns running balance
-    const topUp = await request(app)
+    // C1: Petty cash top-up requires Director approval -> submit PETTY_CASH_TOPUP + EXPENSE_PAYOUT via MoneyRequests
+    const directTopUpBlocked = await request(app)
       .post('/api/finance/petty-cash/topup')
       .set(finAuth)
       .send({ fromAccountId: 'acc-cash', amountKes: 20000, transactionDate: '2026-12-25' });
-    expect(topUp.status).toBe(201);
+    expect(directTopUpBlocked.status).toBe(409);
+    expect(state.cashAccounts[1].balanceKes).toBe(0);
+
+    const topUpReq = await request(app)
+      .post('/api/finance/money-requests')
+      .set(finAuth)
+      .send({
+        requestType: MoneyRequestType.PETTY_CASH_TOPUP,
+        sourceAccountId: 'acc-cash',
+        targetAccountId: 'acc-petty',
+        amountKes: 20000,
+        reason: 'December HQ petty cash float replenishment',
+      });
+    expect(topUpReq.status).toBe(201);
+    const topUpReqId = topUpReq.body.moneyRequest.id as string;
+    await request(app)
+      .post(`/api/finance/money-requests/${topUpReqId}/decision`)
+      .set(adminAuth)
+      .send({ decision: 'APPROVED' });
+    const execTopUp = await request(app)
+      .post(`/api/finance/money-requests/${topUpReqId}/execute`)
+      .set(finAuth)
+      .send({});
+    expect(execTopUp.status).toBe(200);
     expect(state.cashAccounts[1].balanceKes).toBe(20000);
 
     const missingWho = await request(app)
@@ -899,11 +998,10 @@ describe('Phase 2 Strict End-to-End: Store Distribution (A1-A3), Production Requ
         amountKes: 2500,
         description: 'Cleaner supplies',
         transactionDate: '2026-12-25',
-        postImmediately: true,
       });
     expect(missingWho.status).toBe(400);
 
-    const pettyOut = await request(app)
+    const directPettyOutBlocked = await request(app)
       .post('/api/finance/cash-transactions')
       .set(finAuth)
       .send({
@@ -916,7 +1014,31 @@ describe('Phase 2 Strict End-to-End: Store Distribution (A1-A3), Production Requ
         transactionDate: '2026-12-25',
         postImmediately: true,
       });
-    expect(pettyOut.status).toBe(201);
+    expect(directPettyOutBlocked.status).toBe(409);
+
+    const pettyReq = await request(app)
+      .post('/api/finance/money-requests')
+      .set(finAuth)
+      .send({
+        requestType: MoneyRequestType.EXPENSE_PAYOUT,
+        sourceAccountId: 'acc-petty',
+        amountKes: 2500,
+        payeeName: 'Mary Cleaner',
+        expenseCategory: 'branch_ops',
+        reason: 'Detergents and aprons',
+      });
+    expect(pettyReq.status).toBe(201);
+    const pettyReqId = pettyReq.body.moneyRequest.id as string;
+    await request(app)
+      .post(`/api/finance/money-requests/${pettyReqId}/decision`)
+      .set(adminAuth)
+      .send({ decision: 'APPROVED' });
+    const execPetty = await request(app)
+      .post(`/api/finance/money-requests/${pettyReqId}/execute`)
+      .set(finAuth)
+      .send({});
+    expect(execPetty.status).toBe(200);
+    expect(state.cashAccounts[1].balanceKes).toBe(17500);
 
     const pettySheet = await request(app).get('/api/finance/petty-cash?mode=monthly&period=2026-12').set(finAuth);
     expect(pettySheet.status).toBe(200);
@@ -979,7 +1101,7 @@ describe('Phase 2 Strict End-to-End: Store Distribution (A1-A3), Production Requ
         counterparty: 'Gate Watchman',
         description: 'Batteries',
         transactionDate: '2026-12-25',
-        postImmediately: true,
+        submitNow: true,
       });
     expect(lockedTx.status).toBe(409);
     expect(lockedTx.body.error.code).toBe('FINANCIAL_PERIOD_CLOSED');
@@ -1009,7 +1131,7 @@ describe('Phase 2 Strict End-to-End: Store Distribution (A1-A3), Production Requ
         counterparty: 'Gate Watchman',
         description: 'Batteries',
         transactionDate: '2026-12-25',
-        postImmediately: true,
+        submitNow: true,
       });
     expect(unlockedTx.status).toBe(201);
   });

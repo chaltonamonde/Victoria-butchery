@@ -17,7 +17,7 @@ const INPUT_STYLE: CSSProperties = {
 };
 
 export function CatalogProductModal({ product, onClose }: CatalogProductModalProps) {
-  const { addProduct, updateProductPrices, roleMeta } = useVictoriaStore();
+  const { addProduct, updateProductItem, updateProductPrices, roleMeta } = useVictoriaStore();
   const isEdit = Boolean(product);
 
   const [sku, setSku] = useState(product?.sku ?? '');
@@ -27,7 +27,7 @@ export function CatalogProductModal({ product, onClose }: CatalogProductModalPro
   const [unit, setUnit] = useState<SellingUnit>(product?.unit ?? 'kg');
   const [unitWeightKg, setUnitWeightKg] = useState<number>(product?.unitWeightKg ?? 1);
   const [standardCostPerKg, setStandardCostPerKg] = useState<number>(
-    product ? product.standardCostPerKg : 480
+    product ? product.standardCostPerKg : 0
   );
   const [reorderLevelKg, setReorderLevelKg] = useState<number>(product?.reorderLevelKg ?? 120);
   const [taxCategory, setTaxCategory] = useState<'EXEMPT' | 'VAT_16'>(
@@ -36,16 +36,16 @@ export function CatalogProductModal({ product, onClose }: CatalogProductModalPro
   const [etimsItemCode, setEtimsItemCode] = useState(product?.etimsItemCode ?? 'KE1NTXU0099');
 
   const [internalBranchPrice, setInternalBranchPrice] = useState<number>(
-    product ? product.tierPrices.internal_branch : 540
+    product ? product.tierPrices.internal_branch : 0
   );
   const [keySupermarketPrice, setKeySupermarketPrice] = useState<number>(
-    product ? product.tierPrices.key_supermarket : 650
+    product ? product.tierPrices.key_supermarket : 0
   );
   const [corporateHotelPrice, setCorporateHotelPrice] = useState<number>(
-    product ? product.tierPrices.corporate_hotel : 690
+    product ? product.tierPrices.corporate_hotel : 0
   );
   const [smallButcheryPrice, setSmallButcheryPrice] = useState<number>(
-    product ? product.tierPrices.small_butchery : 720
+    product ? product.tierPrices.small_butchery : 0
   );
   const [formError, setFormError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -56,41 +56,55 @@ export function CatalogProductModal({ product, onClose }: CatalogProductModalPro
     setFormError(null);
 
     if (!roleMeta.canEditFinance) {
-      setFormError('Only CEO / Admin or Finance & Accounts can edit catalog cuts and pricing.');
-      return;
-    }
-
-    if (
-      standardCostPerKg <= 0 ||
-      reorderLevelKg < 0 ||
-      internalBranchPrice <= 0 ||
-      keySupermarketPrice <= 0 ||
-      corporateHotelPrice <= 0 ||
-      smallButcheryPrice <= 0
-    ) {
-      setFormError('Standard cost and all 4 contract tier prices must be positive numbers.');
+      setFormError('Only Director / Admin or Finance & Accounts can edit items and pricing.');
       return;
     }
 
     const tierPrices = {
-      internal_branch: internalBranchPrice,
-      key_supermarket: keySupermarketPrice,
-      corporate_hotel: corporateHotelPrice,
-      small_butchery: smallButcheryPrice,
+      ...(internalBranchPrice > 0 ? { internal_branch: internalBranchPrice } : {}),
+      ...(keySupermarketPrice > 0 ? { key_supermarket: keySupermarketPrice } : {}),
+      ...(corporateHotelPrice > 0 ? { corporate_hotel: corporateHotelPrice } : {}),
+      ...(smallButcheryPrice > 0 ? { small_butchery: smallButcheryPrice } : {}),
     };
 
     if (isEdit && product) {
+      if (name.trim().length < 2) {
+        setFormError('Item name must be at least 2 characters.');
+        return;
+      }
       setBusy(true);
       try {
-        const res = await updateProductPrices({
-          productId: product.id,
-          standardCostPerKg,
-          reorderLevelKg,
-          tierPrices,
-        });
-        if (!res.ok) {
-          setFormError(res.message);
-          return;
+        if (
+          name.trim() !== product.name ||
+          unit !== product.unit ||
+          unitWeightKg !== product.unitWeightKg ||
+          taxCategory !== product.taxCategory
+        ) {
+          const itemRes = await updateProductItem({
+            productId: product.id,
+            name: name.trim(),
+            unit,
+            unitWeightKg,
+            reorderLevelKg,
+            taxCategory,
+            etimsItemCode,
+          });
+          if (!itemRes.ok) {
+            setFormError(itemRes.message);
+            return;
+          }
+        }
+        if (standardCostPerKg > 0 || Object.keys(tierPrices).length > 0) {
+          const res = await updateProductPrices({
+            productId: product.id,
+            ...(standardCostPerKg > 0 ? { standardCostPerKg } : {}),
+            reorderLevelKg,
+            tierPrices,
+          });
+          if (!res.ok) {
+            setFormError(res.message);
+            return;
+          }
         }
         onClose();
       } finally {
@@ -100,7 +114,7 @@ export function CatalogProductModal({ product, onClose }: CatalogProductModalPro
     }
 
     if (sku.trim().length < 3 || name.trim().length < 2 || etimsItemCode.trim().length < 3) {
-      setFormError('Enter SKU (3+ chars), cut name (2+ chars), and eTIMS item code (3+ chars).');
+      setFormError('Enter SKU (3+ chars), item name (2+ chars), and eTIMS item code (3+ chars).');
       return;
     }
     if (unitWeightKg <= 0) {
@@ -117,11 +131,16 @@ export function CatalogProductModal({ product, onClose }: CatalogProductModalPro
         isRawInput,
         unit,
         unitWeightKg,
-        standardCostPerKg,
+        standardCostPerKg: standardCostPerKg > 0 ? standardCostPerKg : 0,
         reorderLevelKg,
         taxCategory,
         etimsItemCode,
-        tierPrices,
+        tierPrices: {
+          internal_branch: internalBranchPrice,
+          key_supermarket: keySupermarketPrice,
+          corporate_hotel: corporateHotelPrice,
+          small_butchery: smallButcheryPrice,
+        },
       });
       if (!res.ok) {
         setFormError(res.message);
@@ -213,8 +232,11 @@ export function CatalogProductModal({ product, onClose }: CatalogProductModalPro
                 style={INPUT_STYLE}
               >
                 <option value="kg">Kilograms (kg)</option>
-                <option value="tray">Tray</option>
-                <option value="carton">Carton</option>
+                <option value="piece">Piece (piece)</option>
+                <option value="pack">Pack (pack)</option>
+                <option value="tray">Tray (tray)</option>
+                <option value="carton">Carton (carton)</option>
+                <option value="cup">Cup (cup)</option>
               </select>
             </div>
 
@@ -270,16 +292,49 @@ export function CatalogProductModal({ product, onClose }: CatalogProductModalPro
           </div>
         )}
 
+        {isEdit && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pb-1">
+            <div>
+              <label className="block text-xs font-semibold mb-1">Item Name</label>
+              <input
+                type="text"
+                required
+                minLength={2}
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border text-sm"
+                style={INPUT_STYLE}
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1">Selling Unit</label>
+              <select
+                value={unit}
+                onChange={(e) => setUnit(e.target.value as SellingUnit)}
+                className="w-full px-3 py-2 rounded-xl border text-sm"
+                style={INPUT_STYLE}
+              >
+                <option value="kg">Kilograms (kg)</option>
+                <option value="piece">Piece (piece)</option>
+                <option value="pack">Pack (pack)</option>
+                <option value="tray">Tray (tray)</option>
+                <option value="carton">Carton (carton)</option>
+                <option value="cup">Cup (cup)</option>
+              </select>
+            </div>
+          </div>
+        )}
+
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
           <div>
             <label className="block text-xs font-semibold mb-1">Standard Cost (KSh / kg)</label>
             <input
               type="number"
-              min={1}
+              min={0}
               step={1}
-              required
-              value={standardCostPerKg}
-              onChange={(e) => setStandardCostPerKg(Number(e.target.value))}
+              value={standardCostPerKg || ''}
+              onChange={(e) => setStandardCostPerKg(Number(e.target.value || 0))}
+              placeholder="Leave blank if unset"
               className="w-full px-3 py-2 rounded-xl border text-sm tabular-nums"
               style={INPUT_STYLE}
             />
@@ -319,11 +374,11 @@ export function CatalogProductModal({ product, onClose }: CatalogProductModalPro
               <label className="block text-[11px] font-semibold mb-1">Internal Branch</label>
               <input
                 type="number"
-                min={1}
+                min={0}
                 step={5}
-                required
-                value={internalBranchPrice}
-                onChange={(e) => setInternalBranchPrice(Number(e.target.value))}
+                value={internalBranchPrice || ''}
+                onChange={(e) => setInternalBranchPrice(Number(e.target.value || 0))}
+                placeholder="Blank = unpriced"
                 className="w-full px-3 py-1.5 rounded-lg border text-sm tabular-nums"
                 style={INPUT_STYLE}
               />
@@ -332,11 +387,11 @@ export function CatalogProductModal({ product, onClose }: CatalogProductModalPro
               <label className="block text-[11px] font-semibold mb-1">Key Supermarket</label>
               <input
                 type="number"
-                min={1}
+                min={0}
                 step={5}
-                required
-                value={keySupermarketPrice}
-                onChange={(e) => setKeySupermarketPrice(Number(e.target.value))}
+                value={keySupermarketPrice || ''}
+                onChange={(e) => setKeySupermarketPrice(Number(e.target.value || 0))}
+                placeholder="Blank = unpriced"
                 className="w-full px-3 py-1.5 rounded-lg border text-sm tabular-nums"
                 style={INPUT_STYLE}
               />
@@ -345,11 +400,11 @@ export function CatalogProductModal({ product, onClose }: CatalogProductModalPro
               <label className="block text-[11px] font-semibold mb-1">Corporate / Hotel</label>
               <input
                 type="number"
-                min={1}
+                min={0}
                 step={5}
-                required
-                value={corporateHotelPrice}
-                onChange={(e) => setCorporateHotelPrice(Number(e.target.value))}
+                value={corporateHotelPrice || ''}
+                onChange={(e) => setCorporateHotelPrice(Number(e.target.value || 0))}
+                placeholder="Blank = unpriced"
                 className="w-full px-3 py-1.5 rounded-lg border text-sm tabular-nums"
                 style={INPUT_STYLE}
               />
@@ -358,11 +413,11 @@ export function CatalogProductModal({ product, onClose }: CatalogProductModalPro
               <label className="block text-[11px] font-semibold mb-1">Small Butchery</label>
               <input
                 type="number"
-                min={1}
+                min={0}
                 step={5}
-                required
-                value={smallButcheryPrice}
-                onChange={(e) => setSmallButcheryPrice(Number(e.target.value))}
+                value={smallButcheryPrice || ''}
+                onChange={(e) => setSmallButcheryPrice(Number(e.target.value || 0))}
+                placeholder="Blank = unpriced"
                 className="w-full px-3 py-1.5 rounded-lg border text-sm tabular-nums"
                 style={INPUT_STYLE}
               />

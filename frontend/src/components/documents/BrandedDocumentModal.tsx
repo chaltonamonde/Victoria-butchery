@@ -35,6 +35,8 @@ function BrandedDocumentSheet() {
     branches,
     products,
     orders,
+    invoices,
+    creditNotes,
     deliveries,
     purchaseOrders,
     payments,
@@ -247,14 +249,66 @@ function BrandedDocumentSheet() {
               </div>
             </header>
 
-            {/* 1. TAX INVOICE */}
+            {/* 1. TAX INVOICE (Formal Immutable SalesInvoice or Pre-Invoice Order Preview) */}
             {activeDocument.kind === 'invoice' && (() => {
-              const ord = getOrder(activeDocument.orderId);
-              if (!ord) return <p>Order record not found.</p>;
-              const cust = getCustomer(ord.customerId);
-              const branch = getBranch(ord.branchId);
+              const formalInvoice = activeDocument.invoiceId
+                ? invoices.find((i) => i.id === activeDocument.invoiceId)
+                : invoices.find((i) => i.orderId === activeDocument.orderId && i.status !== 'CANCELLED');
+              const ord = activeDocument.orderId
+                ? getOrder(activeDocument.orderId)
+                : formalInvoice
+                  ? getOrder(formalInvoice.orderId)
+                  : undefined;
+              if (!formalInvoice && !ord) return <p>Invoice / Order record not found.</p>;
+              const cust = getCustomer(formalInvoice?.customerId ?? ord!.customerId);
+              const branch = getBranch(formalInvoice?.branchId ?? ord!.branchId);
+              const docNumber = formalInvoice ? formalInvoice.invoiceNumber : ord!.orderNumber;
+              const docSubtotal = formalInvoice ? formalInvoice.subtotalKes : ord!.subtotalKes;
+              const docVat = formalInvoice ? formalInvoice.vatKes : ord!.vatKes;
+              const docTotal = formalInvoice ? formalInvoice.totalKes : ord!.totalKes;
+              const displayLines = formalInvoice
+                ? formalInvoice.lines.map((l) => ({
+                    key: l.id,
+                    name: l.productName,
+                    sku: l.sku,
+                    etimsCode: getProduct(l.productId)?.etimsItemCode ?? 'KE1NTXU0099',
+                    qty: l.quantity,
+                    unit: l.unit,
+                    weightKg: l.weightKg,
+                    unitPriceKes: l.unitPriceKes,
+                    taxCategory: l.taxCategory,
+                    vatKes: l.vatKes,
+                    lineTotalKes: l.lineTotalKes,
+                  }))
+                : ord!.items.map((item, idx) => {
+                    const prod = getProduct(item.productId);
+                    return {
+                      key: item.id ?? `${item.productId}-${idx}`,
+                      name: prod?.name ?? item.productId,
+                      sku: prod?.sku ?? '',
+                      etimsCode: prod?.etimsItemCode ?? 'KE1NTXU0099',
+                      qty: item.quantityUnits,
+                      unit: item.unit ?? prod?.unit ?? 'kg',
+                      weightKg: item.weightKg,
+                      unitPriceKes: item.unitPriceKes,
+                      taxCategory: item.taxCategory,
+                      vatKes: item.vatKes,
+                      lineTotalKes: item.lineTotalKes,
+                    };
+                  });
+
               return (
                 <>
+                  {formalInvoice?.isSupplementary && (
+                    <div className="p-2.5 rounded-xl border border-[#b30d15] bg-[#fdf7f7] text-xs font-bold text-[#b30d15]">
+                      SUPPLEMENTARY INVOICE — Covers additional items ordered against {ord?.orderNumber}. Prior issued invoice due dates remain unchanged.
+                    </div>
+                  )}
+                  {formalInvoice?.status === 'CANCELLED' && (
+                    <div className="p-2.5 rounded-xl border border-[#b30d15] bg-[#ffe8e9] text-xs font-bold text-[#b30d15]">
+                      CANCELLED INVOICE — Reason: {formalInvoice.cancellationReason}
+                    </div>
+                  )}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-4 rounded-xl border border-[#e6d6d7] bg-white">
                     <div>
                       <p className="text-[10px] uppercase tracking-wider text-[#b30d15] font-bold">
@@ -270,13 +324,25 @@ function BrandedDocumentSheet() {
                     </div>
                     <div className="sm:text-right">
                       <p className="text-[10px] uppercase tracking-wider text-[#b30d15] font-bold">
-                        Invoice Reference
+                        {formalInvoice ? 'Official Tax Invoice' : 'Proforma Order Invoice Preview'}
                       </p>
-                      <p className="text-sm font-bold font-mono mt-0.5">{ord.orderNumber}</p>
-                      <p className="text-[#5c4d4f]">Dispatch Hub: {branch?.name}</p>
-                      <p className="text-[#5c4d4f]">
-                        Terms: {ord.paymentMode.toUpperCase()} · Delivery: {ord.deliveryDate}
-                      </p>
+                      <p className="text-sm font-bold font-mono mt-0.5">{docNumber}</p>
+                      <p className="text-[#5c4d4f]">Hub: {branch?.name} {ord ? `· Order ${ord.orderNumber}` : ''}</p>
+                      {formalInvoice ? (
+                        <>
+                          <p className="text-[#5c4d4f]">
+                            Issue Date: <strong>{String(formalInvoice.issueDate).slice(0, 10)}</strong> · Due Date:{' '}
+                            <strong className="text-[#b30d15]">{String(formalInvoice.dueDate).slice(0, 10)}</strong>
+                          </p>
+                          <p className="text-[#5c4d4f]">
+                            Payment Terms: <strong>Net {formalInvoice.paymentTermsDays} Days</strong> · Status: <strong>{formalInvoice.status}</strong>
+                          </p>
+                        </>
+                      ) : (
+                        <p className="text-[#5c4d4f]">
+                          Terms: {ord?.paymentMode.toUpperCase()} · Delivery: {ord?.deliveryDate}
+                        </p>
+                      )}
                     </div>
                   </div>
 
@@ -291,39 +357,28 @@ function BrandedDocumentSheet() {
                       </tr>
                     </thead>
                     <tbody>
-                      {ord.items.map((item) => {
-                        const prod = getProduct(item.productId);
-                        return (
-                          <tr key={item.productId} className="border-b border-[#f1e4e5]">
-                            <td className="py-2.5 px-3">
-                              <p className="font-semibold">{prod?.name}</p>
-                              <p className="text-[10px] font-mono text-[#6d5c5e]">
-                                {prod?.sku} · eTIMS {prod?.etimsItemCode}
-                              </p>
-                            </td>
-                            <td className="py-2.5 px-3 text-right tabular-nums">
-                              {item.quantityUnits} {prod?.unit} ({formatKg(item.weightKg)})
-                              {item.orderedWeightKg !== undefined &&
-                                Math.abs(item.weightKg - item.orderedWeightKg) > 0.05 && (
-                                  <span className="block text-[9px] text-[#6d5c5e]">
-                                    Ord {formatKg(item.orderedWeightKg)} → Scale{' '}
-                                    {item.weightKg - item.orderedWeightKg > 0 ? '+' : ''}
-                                    {(item.weightKg - item.orderedWeightKg).toFixed(1)} kg
-                                  </span>
-                                )}
-                            </td>
-                            <td className="py-2.5 px-3 text-right tabular-nums">
-                              {formatKes(item.unitPriceKes)}
-                            </td>
-                            <td className="py-2.5 px-3 text-center">
-                              {item.taxCategory === 'VAT_16' ? '16% VAT' : 'EXEMPT'}
-                            </td>
-                            <td className="py-2.5 px-3 text-right font-semibold tabular-nums">
-                              {formatKes(item.lineTotalKes)}
-                            </td>
-                          </tr>
-                        );
-                      })}
+                      {displayLines.map((line) => (
+                        <tr key={line.key} className="border-b border-[#f1e4e5]">
+                          <td className="py-2.5 px-3">
+                            <p className="font-semibold">{line.name}</p>
+                            <p className="text-[10px] font-mono text-[#6d5c5e]">
+                              {line.sku} · eTIMS {line.etimsCode}
+                            </p>
+                          </td>
+                          <td className="py-2.5 px-3 text-right tabular-nums">
+                            {line.qty} {line.unit} ({formatKg(line.weightKg)})
+                          </td>
+                          <td className="py-2.5 px-3 text-right tabular-nums">
+                            {formatKes(line.unitPriceKes)}
+                          </td>
+                          <td className="py-2.5 px-3 text-center">
+                            {line.taxCategory === 'VAT_16' ? '16% VAT' : 'EXEMPT'}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-semibold tabular-nums">
+                            {formatKes(line.lineTotalKes)}
+                          </td>
+                        </tr>
+                      ))}
                     </tbody>
                   </table>
 
@@ -337,7 +392,7 @@ function BrandedDocumentSheet() {
                         <div className="flex-1 min-w-0">
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <p className="font-bold text-[#b30d15] uppercase text-[10px] tracking-wider">
-                              KRA eTIMS OSCU/VSCU Ready
+                              KRA eTIMS OSCU/VSCU Ready ({formalInvoice?.etimsStatus ?? 'PENDING'})
                             </p>
                             <button
                               type="button"
@@ -348,13 +403,13 @@ function BrandedDocumentSheet() {
                             </button>
                           </div>
                           <p className="font-mono text-[11px] font-semibold mt-0.5">
-                            Control Ref: {ord.etimsControlCode ?? 'ETIMS-PENDING'}
+                            Control Ref: {formalInvoice?.etimsReceiptNo ?? ord?.etimsControlCode ?? 'ETIMS-PENDING'}
                           </p>
                           <p className="text-[10px] text-[#5c4d4f]">
                             Tax Type D (Exempt Raw Meat):{' '}
                             <strong>
                               {formatKes(
-                                ord.items
+                                displayLines
                                   .filter((i) => i.taxCategory === 'EXEMPT')
                                   .reduce((s, i) => s + i.lineTotalKes, 0)
                               )}
@@ -362,7 +417,7 @@ function BrandedDocumentSheet() {
                             · Tax Type B (16% VAT):{' '}
                             <strong>
                               {formatKes(
-                                ord.items
+                                displayLines
                                   .filter((i) => i.taxCategory === 'VAT_16')
                                   .reduce((s, i) => s + i.lineTotalKes, 0)
                               )}
@@ -377,16 +432,16 @@ function BrandedDocumentSheet() {
                             {
                               tin: 'P051880214Q',
                               bhfId: '00',
-                              invcNo: ord.orderNumber,
+                              invcNo: docNumber,
                               custTin: cust?.kraPin ?? 'PENDING',
-                              taxblAmtD: ord.items
+                              taxblAmtD: displayLines
                                 .filter((i) => i.taxCategory === 'EXEMPT')
                                 .reduce((s, i) => s + i.lineTotalKes, 0),
-                              taxblAmtB: ord.items
+                              taxblAmtB: displayLines
                                 .filter((i) => i.taxCategory === 'VAT_16')
                                 .reduce((s, i) => s + i.lineTotalKes, 0),
-                              totTaxAmt: ord.vatKes,
-                              totAmt: ord.totalKes,
+                              totTaxAmt: docVat,
+                              totAmt: docTotal,
                             },
                             null,
                             2
@@ -399,20 +454,59 @@ function BrandedDocumentSheet() {
                     <div className="w-full sm:w-64 p-4 rounded-xl border border-[#e6d6d7] bg-white space-y-1.5">
                       <div className="flex justify-between">
                         <span className="text-[#5c4d4f]">Subtotal (Excl. VAT)</span>
-                        <span className="tabular-nums font-medium">{formatKes(ord.subtotalKes)}</span>
+                        <span className="tabular-nums font-medium">{formatKes(docSubtotal)}</span>
                       </div>
                       <div className="flex justify-between">
                         <span className="text-[#5c4d4f]">VAT (16% Processed)</span>
-                        <span className="tabular-nums font-medium">{formatKes(ord.vatKes)}</span>
+                        <span className="tabular-nums font-medium">{formatKes(docVat)}</span>
                       </div>
                       <div className="pt-2 border-t border-[#e6d6d7] flex justify-between items-baseline">
                         <span className="font-bold text-sm">Grand Total</span>
                         <span className="font-display text-xl font-bold text-[#b30d15] tabular-nums">
-                          {formatKes(ord.totalKes)}
+                          {formatKes(docTotal)}
                         </span>
                       </div>
+                      {formalInvoice && (
+                        <>
+                          <div className="flex justify-between text-[#147a50] text-xs">
+                            <span>Paid + Credited</span>
+                            <span className="tabular-nums font-medium">
+                              -{formatKes(formalInvoice.paidKes + formalInvoice.creditedKes)}
+                            </span>
+                          </div>
+                          <div className="pt-1 border-t border-[#e6d6d7] flex justify-between text-xs font-bold">
+                            <span>Balance Due</span>
+                            <span className="tabular-nums">
+                              {formatKes(formalInvoice.remainingBalanceKes)}
+                            </span>
+                          </div>
+                        </>
+                      )}
                     </div>
                   </div>
+                  {(() => {
+                    const linkedCns = formalInvoice
+                      ? creditNotes.filter((cn) => cn.invoiceId === formalInvoice.id)
+                      : [];
+                    if (linkedCns.length === 0) return null;
+                    return (
+                      <div className="p-3 rounded-xl border border-[#e6d6d7] bg-[#fdf7f7] text-xs space-y-1">
+                        <p className="text-[10px] uppercase tracking-wider font-bold text-[#b30d15]">
+                          Issued Credit Notes Against This Invoice
+                        </p>
+                        {linkedCns.map((cn) => (
+                          <div key={cn.id} className="flex justify-between gap-2">
+                            <span>
+                              <strong className="font-mono">{cn.creditNoteNumber}</strong> — {cn.reason}
+                            </span>
+                            <span className="font-bold text-[#147a50] tabular-nums">
+                              -{formatKes(cn.totalKes)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    );
+                  })()}
                 </>
               );
             })()}
@@ -1010,7 +1104,7 @@ function BrandedDocumentSheet() {
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
                     <div className="p-3 rounded-xl border border-[#e6d6d7] bg-white">
                       <p className="text-[10px] uppercase tracking-wider text-[#5c4d4f]">Total Billed</p>
                       <p className="font-display text-base font-bold tabular-nums mt-0.5">
@@ -1018,24 +1112,72 @@ function BrandedDocumentSheet() {
                       </p>
                     </div>
                     <div className="p-3 rounded-xl border border-[#e6d6d7] bg-white">
-                      <p className="text-[10px] uppercase tracking-wider text-[#5c4d4f]">Total Paid</p>
+                      <p className="text-[10px] uppercase tracking-wider text-[#5c4d4f]">Paid &amp; Credited</p>
                       <p className="font-display text-base font-bold text-[#147a50] tabular-nums mt-0.5">
                         {formatKes(st?.totalCreditsKes ?? 0)}
                       </p>
                     </div>
                     <div className="p-3 rounded-xl border border-[#e6d6d7] bg-white">
-                      <p className="text-[10px] uppercase tracking-wider text-[#5c4d4f]">1–30d Bucket</p>
-                      <p className="font-display text-base font-bold tabular-nums mt-0.5">
-                        {formatKes(st?.aging.days1to30Kes ?? 0)}
+                      <p className="text-[10px] uppercase tracking-wider text-[#5c4d4f]">Due Soon (&lt;=7d)</p>
+                      <p className="font-display text-base font-bold text-[#b56a00] tabular-nums mt-0.5">
+                        {formatKes(st?.dueSoonKes ?? st?.aging.dueSoonKes ?? 0)}
                       </p>
                     </div>
                     <div className="p-3 rounded-xl border border-[#e6d6d7] bg-white">
-                      <p className="text-[10px] uppercase tracking-wider text-[#5c4d4f]">&gt;30d Overdue</p>
+                      <p className="text-[10px] uppercase tracking-wider text-[#5c4d4f]">Overdue</p>
                       <p className="font-display text-base font-bold text-[#b30d15] tabular-nums mt-0.5">
-                        {formatKes((st?.aging.days31to60Kes ?? 0) + (st?.aging.over60Kes ?? 0))}
+                        {formatKes(
+                          st?.overdueKes ??
+                            st?.aging.overdueKes ??
+                            ((st?.aging.days1to30Kes ?? 0) +
+                              (st?.aging.days31to60Kes ?? 0) +
+                              (st?.aging.over60Kes ?? 0))
+                        )}
+                      </p>
+                    </div>
+                    <div className="p-3 rounded-xl border border-[#e6d6d7] bg-white">
+                      <p className="text-[10px] uppercase tracking-wider text-[#5c4d4f]">Closing Balance</p>
+                      <p className="font-display text-base font-bold text-[#b30d15] tabular-nums mt-0.5">
+                        {formatKes(st?.closingBalanceKes ?? cust.currentBalance)}
                       </p>
                     </div>
                   </div>
+
+                  {(st?.invoices?.length ?? 0) > 0 && (
+                    <div className="space-y-1.5">
+                      <p className="text-[10px] font-bold uppercase tracking-wider text-[#b30d15]">
+                        Invoices &amp; Due Dates Schedule
+                      </p>
+                      <table className="w-full border-collapse border border-[#e6d6d7] bg-white text-xs">
+                        <thead>
+                          <tr className="bg-[#f9efef] text-[#141214] text-[10px] uppercase tracking-wider">
+                            <th className="py-1.5 px-2.5 text-left border-b border-[#e6d6d7]">Invoice #</th>
+                            <th className="py-1.5 px-2.5 text-left border-b border-[#e6d6d7]">Issue Date</th>
+                            <th className="py-1.5 px-2.5 text-left border-b border-[#e6d6d7]">Due Date</th>
+                            <th className="py-1.5 px-2.5 text-right border-b border-[#e6d6d7]">Total</th>
+                            <th className="py-1.5 px-2.5 text-right border-b border-[#e6d6d7]">Open Bal</th>
+                            <th className="py-1.5 px-2.5 text-center border-b border-[#e6d6d7]">Status</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {st!.invoices!.map((inv) => (
+                            <tr key={inv.id} className="border-b border-[#f0e4e5]">
+                              <td className="py-1.5 px-2.5 font-mono font-bold">
+                                {inv.invoiceNumber}{inv.isSupplementary ? ' (Supp.)' : ''}
+                              </td>
+                              <td className="py-1.5 px-2.5 font-mono">{String(inv.issueDate).slice(0, 10)}</td>
+                              <td className="py-1.5 px-2.5 font-mono font-semibold">{String(inv.dueDate).slice(0, 10)}</td>
+                              <td className="py-1.5 px-2.5 text-right tabular-nums">{formatKes(inv.totalKes)}</td>
+                              <td className="py-1.5 px-2.5 text-right tabular-nums font-bold">{formatKes(inv.remainingBalanceKes)}</td>
+                              <td className="py-1.5 px-2.5 text-center font-semibold">
+                                {inv.isOverdue ? `OVERDUE (${inv.daysOverdue}d)` : inv.isDueSoon ? 'DUE SOON' : inv.status}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
 
                   <table className="w-full border-collapse border border-[#e6d6d7] bg-white">
                     <thead>

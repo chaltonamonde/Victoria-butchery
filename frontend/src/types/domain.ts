@@ -6,10 +6,12 @@ export type RoleId =
   | 'cashier'
   | 'store'
   | 'production'
-  | 'butchery_salesperson';
+  | 'butchery_salesperson'
+  | 'client';
 
 export type ModuleId =
   | 'dashboard'
+  | 'approvals'
   | 'orders'
   | 'stock'
   | 'processing'
@@ -27,7 +29,7 @@ export type ThemeMode = 'dark' | 'light';
 
 export type ProductCategory = 'beef' | 'goat_lamb' | 'value_added' | 'chicken' | 'fish' | 'soup' | 'other';
 
-export type SellingUnit = 'kg' | 'tray' | 'carton' | 'piece' | 'cup';
+export type SellingUnit = 'kg' | 'tray' | 'carton' | 'piece' | 'cup' | 'pack';
 
 export type CustomerTier =
   | 'internal_branch'
@@ -134,15 +136,28 @@ export interface Customer {
   route: string;
   branchId: string;
   phone: string;
+  email?: string | null;
   kraPin: string;
+  paymentTermsDays?: number;
   creditLimit: number;
   currentBalance: number;
   overdueDays: number;
 }
 
+export interface CustomerSpecialPrice {
+  id: string;
+  customerId: string;
+  productId: string;
+  unitPriceKes: number;
+  active: boolean;
+  updatedByName?: string | null;
+  updatedAt: string;
+}
+
 export interface OrderItem {
   id?: string;
   productId: string;
+  unit?: SellingUnit;
   quantityUnits: number;
   weightKg: number;
   orderedWeightKg?: number;
@@ -151,6 +166,24 @@ export interface OrderItem {
   lineTotalKes: number;
   taxCategory: 'EXEMPT' | 'VAT_16';
   vatKes: number;
+  isAddition?: boolean;
+  addedAt?: string;
+  addedById?: string | null;
+  addedByName?: string | null;
+  addedByRole?: RoleId | null;
+  invoiceLine?: { id: string; invoiceId: string } | null;
+}
+
+export interface OrderInvoiceSummary {
+  id: string;
+  invoiceNumber: string;
+  isSupplementary: boolean;
+  status: SalesInvoiceStatus;
+  issueDate: string;
+  dueDate: string;
+  totalKes: number;
+  paidKes: number;
+  creditedKes: number;
 }
 
 export interface Order {
@@ -165,6 +198,7 @@ export interface Order {
   status: OrderStatus;
   paymentMode: PaymentMode;
   items: OrderItem[];
+  invoices?: OrderInvoiceSummary[];
   subtotalKes: number;
   vatKes: number;
   totalKes: number;
@@ -321,10 +355,161 @@ export interface CashAccount {
 
 export interface AccountCashSummary {
   hasCashAccountsConfigured: boolean;
+  hasLpoBudgetAccount?: boolean;
+  lpoBudgetAccountId?: string | null;
+  lpoBudgetBalanceKes?: number;
   accounts: CashAccount[];
   totalCashKes: number;
   committedPendingKes: number;
   availableForLpoKes: number;
+}
+
+export type SalesInvoiceStatus = 'ISSUED' | 'PARTIALLY_PAID' | 'PAID' | 'CANCELLED';
+
+export interface SalesInvoiceLine {
+  id: string;
+  invoiceId: string;
+  orderItemId?: string | null;
+  productId: string;
+  productName: string;
+  sku: string;
+  unit: SellingUnit;
+  quantity: number;
+  weightKg: number;
+  unitPriceKes: number;
+  taxCategory: 'EXEMPT' | 'VAT_16';
+  vatKes: number;
+  lineTotalKes: number;
+}
+
+export interface CreditNoteItem {
+  id: string;
+  creditNoteNumber: string;
+  invoiceId: string;
+  customerId: string;
+  branchId: string;
+  amountKes: number;
+  vatKes: number;
+  totalKes: number;
+  reason: string;
+  issuedByName: string;
+  issuedAt: string;
+  invoice?: { invoiceNumber: string };
+}
+
+export interface PaymentAllocationItem {
+  id: string;
+  paymentId: string;
+  invoiceId: string;
+  amountKes: number;
+  allocatedByName: string;
+  allocatedAt: string;
+  payment?: {
+    id: string;
+    receiptNumber: string;
+    method: string;
+    referenceCode: string;
+    recordedAt: string;
+  };
+  invoice?: {
+    id: string;
+    invoiceNumber: string;
+    totalKes: number;
+    dueDate: string;
+  };
+}
+
+export interface SalesInvoice {
+  id: string;
+  invoiceNumber: string;
+  orderId: string;
+  customerId: string;
+  branchId: string;
+  isSupplementary: boolean;
+  parentInvoiceId?: string | null;
+  status: SalesInvoiceStatus;
+  issueDate: string;
+  dueDate: string;
+  paymentTermsDays: number;
+  subtotalKes: number;
+  vatKes: number;
+  totalKes: number;
+  paidKes: number;
+  creditedKes: number;
+  remainingBalanceKes: number;
+  isOverdue?: boolean;
+  daysOverdue?: number;
+  isDueSoon?: boolean;
+  daysUntilDue?: number;
+  issuedByName: string;
+  cancelledAt?: string | null;
+  cancelledByName?: string | null;
+  cancellationReason?: string | null;
+  etimsStatus?: string;
+  etimsReceiptNo?: string | null;
+  etimsQrUrl?: string | null;
+  etimsSubmittedAt?: string | null;
+  notes?: string | null;
+  createdAt: string;
+  lines: SalesInvoiceLine[];
+  creditNotes: CreditNoteItem[];
+  allocations: PaymentAllocationItem[];
+  order?: { id: string; orderNumber: string; paymentMode: string; deliveryDate: string; status: string };
+  customer?: { id: string; code: string; name: string; city: string; phone: string; kraPin?: string | null; paymentTermsDays?: number };
+  branch?: { id: string; code: string; name: string; city: string; address?: string; phone?: string };
+}
+
+export type MoneyRequestType =
+  | 'SUPPLIER_PAYMENT'
+  | 'DEBT_PAYOUT'
+  | 'WAGES'
+  | 'ACCOUNT_TRANSFER'
+  | 'LPO_TOPUP'
+  | 'PETTY_CASH_TOPUP'
+  | 'EXPENSE_PAYOUT'
+  | 'REVERSAL';
+
+export type MoneyRequestStatus =
+  | 'PENDING_DIRECTOR_APPROVAL'
+  | 'APPROVED'
+  | 'REJECTED'
+  | 'EXECUTED';
+
+export interface MoneyRequestItem {
+  id: string;
+  requestNumber: string;
+  requestType: MoneyRequestType;
+  status: MoneyRequestStatus;
+  amountKes: number;
+  reason: string;
+  payeeName?: string | null;
+  paymentMethod?: string | null;
+  paymentReference?: string | null;
+  supplierInvoiceId?: string | null;
+  purchaseOrderId?: string | null;
+  clientDebtId?: string | null;
+  expenseCategory?: string | null;
+  reversalOfRequestId?: string | null;
+  reversalOfLedgerId?: string | null;
+  reversalOfCashTxId?: string | null;
+  resultingCashTxId?: string | null;
+  resultingLedgerId?: string | null;
+  branchId?: string | null;
+  sourceAccountId?: string | null;
+  targetAccountId?: string | null;
+  sourceAccount?: { id: string; code: string; name: string; accountType: string; balanceKes?: number } | null;
+  targetAccount?: { id: string; code: string; name: string; accountType: string; balanceKes?: number } | null;
+  requestedById: string;
+  requestedByName: string;
+  requestedAt: string;
+  directorDecisionById?: string | null;
+  directorDecisionByName?: string | null;
+  directorDecisionAt?: string | null;
+  rejectionReason?: string | null;
+  executedById?: string | null;
+  executedByName?: string | null;
+  executedAt?: string | null;
+  createdAt: string;
 }
 
 export interface SupplierInvoice {
@@ -527,13 +712,15 @@ export interface StaffUser {
   phone: string;
   role: RoleId;
   branchId: string;
+  customerId?: string | null;
   active: boolean;
   totpEnabled?: boolean;
   lastActiveAt: string | null;
 }
 
 export type PrintableDocument =
-  | { kind: 'invoice'; orderId: string }
+  | { kind: 'invoice'; orderId?: string; invoiceId?: string }
+  | { kind: 'credit_note'; creditNoteId: string }
   | { kind: 'delivery_note'; dispatchId: string }
   | { kind: 'purchase_order'; poId: string }
   | { kind: 'receipt'; paymentId: string }
@@ -845,7 +1032,8 @@ export interface ButcheryDailySale {
 export interface CustomerStatementLine {
   id: string;
   date: string;
-  type: 'INVOICE' | 'DEBT' | 'PAYMENT';
+  dueDate?: string | null;
+  type: 'INVOICE' | 'ORDER' | 'CREDIT_NOTE' | 'DEBT' | 'PAYMENT';
   reference: string;
   description: string;
   debitKes: number;
@@ -856,12 +1044,49 @@ export interface CustomerStatementLine {
 
 export interface CustomerStatementReport {
   customerId: string;
+  customer?: {
+    id: string;
+    code: string;
+    name: string;
+    city: string;
+    phone: string;
+    kraPin?: string | null;
+    paymentTermsDays?: number;
+    creditLimitKes?: number;
+    currentBalanceKes?: number;
+  };
+  orders?: Array<{
+    id: string;
+    orderNumber: string;
+    createdAt: string;
+    deliveryDate: string;
+    status: string;
+    paymentMode: string;
+    totalKes: number;
+    invoicedKes: number;
+    uninvoicedKes: number;
+  }>;
+  invoices?: SalesInvoice[];
+  creditNotes?: CreditNoteItem[];
+  payments?: Array<{
+    id: string;
+    receiptNumber: string;
+    amountKes: number;
+    method: string;
+    referenceCode: string;
+    recordedAt: string;
+    note?: string | null;
+  }>;
   statementLines: CustomerStatementLine[];
   totalDebitsKes: number;
   totalCreditsKes: number;
   closingBalanceKes: number;
+  dueSoonKes?: number;
+  overdueKes?: number;
   aging: {
     currentKes: number;
+    dueSoonKes?: number;
+    overdueKes?: number;
     days1to30Kes: number;
     days31to60Kes: number;
     over60Kes: number;

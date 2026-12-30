@@ -38,10 +38,12 @@ import {
 import { requireAuth, requireRoles } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { validateBody } from '../middleware/validate.js';
+import { executeApprovedMoneyRequestTx, moneyRequestsRouter } from './moneyRequests.routes.js';
 
 export const financeRouter = Router();
 
 financeRouter.use(requireAuth);
+financeRouter.use('/money-requests', moneyRequestsRouter);
 
 const createCashTxSchema = z.object({
   direction: z.enum(['IN', 'OUT']),
@@ -223,8 +225,16 @@ financeRouter.post(
     try {
       const actor = req.user!;
       const input = req.body as z.infer<typeof createCashTxSchema>;
+      if (input.direction === 'OUT' && input.postImmediately) {
+        throw new AppError(
+          409,
+          'DIRECTOR_APPROVAL_REQUIRED',
+          'Outgoing cash movements cannot post immediately without Director approval. Create a Money Request instead.'
+        );
+      }
       const canPostDirect = actor.role === Role.FINANCE || actor.role === Role.ADMIN;
-      const postImmediately = canPostDirect && Boolean(input.postImmediately);
+      const postImmediately =
+        input.direction === 'IN' && canPostDirect && Boolean(input.postImmediately);
 
       const saved = await prisma.$transaction(async (tx) => {
         const txDate = input.transactionDate
@@ -451,6 +461,37 @@ financeRouter.post(
             'SELF_APPROVAL_FORBIDDEN',
             'You cannot approve your own money in/out transaction; another approver must review it.'
           );
+        }
+        if (existing.direction === CashDirection.OUT && decision === 'APPROVED') {
+          if (actor.role !== Role.ADMIN) {
+            throw new AppError(
+              403,
+              'DIRECTOR_APPROVAL_REQUIRED',
+              'Only the Director (ADMIN) may approve outgoing cash movements, after which Finance executes payout via Money Requests.'
+            );
+          }
+          // Outgoing cash movements approved here still do NOT deduct balances directly; enforce 3-stage Money Request flow.
+          const nextStatus = DocumentStatus.APPROVED;
+          const savedOut = await tx.cashTransaction.update({
+            where: { id },
+            data: {
+              status: nextStatus,
+              reviewedByName: actor.name,
+              reviewedAt: new Date(),
+              rejectionReason: null,
+            },
+          });
+          await writeAuditLog(tx, {
+            actorId: actor.sub,
+            actorRole: actor.role,
+            actorName: actor.name,
+            module: 'reports',
+            action: 'CASH_TX_DIRECTOR_APPROVED',
+            summary: `Director ${actor.name} approved outgoing cash entry ${savedOut.txCode} (KSh ${Number(savedOut.amountKes).toLocaleString()}). Balance unchanged until Finance executes.`,
+            oldValue: DocumentStatus.PENDING,
+            newValue: DocumentStatus.APPROVED,
+          });
+          return savedOut;
         }
 
         const nextStatus =
@@ -753,10 +794,14 @@ financeRouter.post(
 
 financeRouter.get(
   '/customers/:id/statement',
-  requireRoles(Role.FINANCE, Role.ADMIN, Role.CASHIER),
+  requireRoles(Role.FINANCE, Role.ADMIN, Role.CASHIER, Role.CLIENT),
   async (req, res, next) => {
     try {
+      const actor = req.user!;
       const customerId = String(req.params.id);
+      if (actor.role === Role.CLIENT && actor.customerId !== customerId) {
+        throw new AppError(403, 'FORBIDDEN', 'Clients can only view their own account statement.');
+      }
       const fromStr = typeof req.query.from === 'string' ? req.query.from : undefined;
       const toStr = typeof req.query.to === 'string' ? req.query.to : undefined;
       const fromDate = fromStr ? parseNairobiDateBoundary(fromStr, 'start') : null;
@@ -767,25 +812,95 @@ financeRouter.get(
         include: { branch: { select: { name: true } } },
       });
 
-      const [orders, clientDebts, payments] = await Promise.all([
+      const [orders, invoices, creditNotes, clientDebts, payments] = await Promise.all([
         prisma.order.findMany({
           where: { customerId, status: { not: OrderStatus.CANCELLED } },
+          include: {
+            items: { include: { product: { select: { sku: true, name: true, unit: true } } } },
+          },
           orderBy: { createdAt: 'asc' },
         }),
+        typeof prisma.invoice?.findMany === 'function'
+          ? prisma.invoice.findMany({
+              where: { customerId },
+              include: { lines: true, creditNotes: true, allocations: true },
+              orderBy: { issueDate: 'asc' },
+            })
+          : Promise.resolve([]),
+        typeof prisma.creditNote?.findMany === 'function'
+          ? prisma.creditNote.findMany({
+              where: { customerId },
+              include: { invoice: { select: { invoiceNumber: true } } },
+              orderBy: { issuedAt: 'asc' },
+            })
+          : Promise.resolve([]),
         prisma.clientDebt.findMany({
           where: { customerId },
           orderBy: { createdAt: 'asc' },
         }),
         prisma.paymentRecord.findMany({
           where: { customerId },
+          include:
+            typeof prisma.paymentAllocation?.findMany === 'function'
+              ? {
+                  allocations: {
+                    include: { invoice: { select: { invoiceNumber: true } } },
+                  },
+                }
+              : undefined,
           orderBy: { recordedAt: 'asc' },
         }),
       ]);
 
+      const now = new Date();
+      const todayKey = getNairobiDateKey(now);
+      const todayMidnightMs = new Date(`${todayKey}T00:00:00.000+03:00`).getTime();
+
+      const activeInvoiceByOrder = new Map<string, number>();
+      for (const inv of invoices) {
+        if (inv.status !== 'CANCELLED') {
+          activeInvoiceByOrder.set(
+            inv.orderId,
+            Number(((activeInvoiceByOrder.get(inv.orderId) ?? 0) + Number(inv.totalKes)).toFixed(2))
+          );
+        }
+      }
+
+      const formattedInvoices = invoices.map((inv) => {
+        const total = Number(inv.totalKes);
+        const paid = Number(inv.paidKes);
+        const credited = Number(inv.creditedKes);
+        const remaining =
+          inv.status === 'CANCELLED'
+            ? 0
+            : Math.max(0, Number((total - paid - credited).toFixed(2)));
+        const dueDaysDiff = Math.ceil((new Date(inv.dueDate).getTime() - todayMidnightMs) / 86_400_000);
+        const isSettled = remaining <= 0.009 || inv.status === 'CANCELLED';
+        const isOverdue = !isSettled && dueDaysDiff < 0;
+        const isDueSoon = !isSettled && !isOverdue && dueDaysDiff <= 7;
+        return {
+          ...inv,
+          totalKes: total,
+          paidKes: paid,
+          creditedKes: credited,
+          remainingBalanceKes: remaining,
+          isOverdue,
+          daysOverdue: isOverdue ? Math.abs(dueDaysDiff) : 0,
+          isDueSoon,
+          daysUntilDue: !isSettled && dueDaysDiff >= 0 ? dueDaysDiff : 0,
+        };
+      });
+
+      const uninvoicedOrders = orders.filter((o) => {
+        const billed = activeInvoiceByOrder.get(o.id) ?? 0;
+        return billed <= 0.009;
+      });
+
       type RawLine = {
         id: string;
         date: string;
-        type: 'INVOICE' | 'DEBT' | 'PAYMENT';
+        dueDate?: string | null;
+        type: 'INVOICE' | 'ORDER' | 'CREDIT_NOTE' | 'DEBT' | 'PAYMENT';
         reference: string;
         description: string;
         debitKes: number;
@@ -795,20 +910,48 @@ financeRouter.get(
       };
 
       const allLines: RawLine[] = [
-        ...orders.map((o) => ({
+        ...formattedInvoices
+          .filter((inv) => inv.status !== 'CANCELLED')
+          .map((inv) => ({
+            id: `inv-${inv.id}`,
+            date: inv.issueDate.toISOString(),
+            dueDate: inv.dueDate.toISOString(),
+            type: 'INVOICE' as const,
+            reference: inv.invoiceNumber,
+            description: `${inv.isSupplementary ? 'Supplementary Invoice' : 'Invoice'} (${inv.paymentTermsDays}d terms) · Due ${getNairobiDateKey(inv.dueDate)} · Open KSh ${inv.remainingBalanceKes.toLocaleString()}`,
+            debitKes: inv.totalKes,
+            creditKes: 0,
+            status: inv.isOverdue ? 'OVERDUE' : inv.isDueSoon ? 'DUE_SOON' : inv.status,
+            sortMs: inv.issueDate.getTime(),
+          })),
+        ...uninvoicedOrders.map((o) => ({
           id: `ord-${o.id}`,
           date: o.createdAt.toISOString(),
-          type: 'INVOICE' as const,
+          dueDate: o.deliveryDate.toISOString(),
+          type: (invoices.length > 0 ? 'ORDER' : 'INVOICE') as 'ORDER' | 'INVOICE',
           reference: o.orderNumber,
-          description: `Meat order (${o.paymentMode}) · Delivery ${getNairobiDateKey(o.deliveryDate)}`,
+          description: `Meat order (${o.paymentMode}) · Delivery ${getNairobiDateKey(o.deliveryDate)}${invoices.length > 0 ? ' (Awaiting Invoice)' : ''}`,
           debitKes: Number(o.totalKes),
           creditKes: 0,
           status: o.status,
           sortMs: o.createdAt.getTime(),
         })),
+        ...creditNotes.map((cn) => ({
+          id: `cn-${cn.id}`,
+          date: cn.issuedAt.toISOString(),
+          dueDate: null,
+          type: 'CREDIT_NOTE' as const,
+          reference: cn.creditNoteNumber,
+          description: `Credit Note on ${cn.invoice.invoiceNumber}: ${cn.reason}`,
+          debitKes: 0,
+          creditKes: Number(cn.totalKes),
+          status: 'COMPLETED',
+          sortMs: cn.issuedAt.getTime(),
+        })),
         ...clientDebts.map((d) => ({
           id: `dbt-${d.id}`,
           date: d.createdAt.toISOString(),
+          dueDate: d.dueDate.toISOString(),
           type: 'DEBT' as const,
           reference: d.debtCode,
           description: `${d.description} (Ref ${d.referenceCode} · Due ${getNairobiDateKey(d.dueDate)})`,
@@ -817,17 +960,31 @@ financeRouter.get(
           status: d.status,
           sortMs: d.createdAt.getTime(),
         })),
-        ...payments.map((p) => ({
-          id: `pay-${p.id}`,
-          date: p.recordedAt.toISOString(),
-          type: 'PAYMENT' as const,
-          reference: p.receiptNumber,
-          description: `${p.method} (${p.referenceCode})${p.note ? ` · ${p.note}` : ''}`,
-          debitKes: 0,
-          creditKes: Number(p.amountKes),
-          status: 'COMPLETED',
-          sortMs: p.recordedAt.getTime(),
-        })),
+        ...payments.map((p) => {
+          const pAllocs = (
+            p as unknown as {
+              allocations?: Array<{ invoice: { invoiceNumber: string }; amountKes: unknown }>;
+            }
+          ).allocations;
+          const allocText =
+            Array.isArray(pAllocs) && pAllocs.length > 0
+              ? ` -> ${pAllocs
+                  .map((a) => `${a.invoice.invoiceNumber} (KSh ${Number(a.amountKes).toLocaleString()})`)
+                  .join(', ')}`
+              : '';
+          return {
+            id: `pay-${p.id}`,
+            date: p.recordedAt.toISOString(),
+            dueDate: null,
+            type: 'PAYMENT' as const,
+            reference: p.receiptNumber,
+            description: `${p.method} (${p.referenceCode})${allocText}${p.note ? ` · ${p.note}` : ''}`,
+            debitKes: 0,
+            creditKes: Number(p.amountKes),
+            status: 'COMPLETED',
+            sortMs: p.recordedAt.getTime(),
+          };
+        }),
       ].sort((a, b) => a.sortMs - b.sortMs);
 
       let running = 0;
@@ -849,14 +1006,58 @@ financeRouter.get(
         });
 
       const currentBal = Number(customer.currentBalanceKes);
-      const aging = {
-        currentKes: customer.overdueDays <= 0 ? Math.max(0, currentBal) : 0,
-        days1to30Kes:
-          customer.overdueDays >= 1 && customer.overdueDays <= 30 ? Math.max(0, currentBal) : 0,
-        days31to60Kes:
-          customer.overdueDays >= 31 && customer.overdueDays <= 60 ? Math.max(0, currentBal) : 0,
-        over60Kes: customer.overdueDays > 60 ? Math.max(0, currentBal) : 0,
-      };
+      const dueSoonInvoicesKes = Number(
+        formattedInvoices
+          .filter((i) => i.isDueSoon)
+          .reduce((s, i) => s + i.remainingBalanceKes, 0)
+          .toFixed(2)
+      );
+      const overdueInvoicesKes = Number(
+        formattedInvoices
+          .filter((i) => i.isOverdue)
+          .reduce((s, i) => s + i.remainingBalanceKes, 0)
+          .toFixed(2)
+      );
+      const notDueYetKes = Number(
+        formattedInvoices
+          .filter((i) => !i.isOverdue && !i.isDueSoon && i.remainingBalanceKes > 0)
+          .reduce((s, i) => s + i.remainingBalanceKes, 0)
+          .toFixed(2)
+      );
+      const aging = formattedInvoices.length > 0
+        ? {
+            currentKes: notDueYetKes + dueSoonInvoicesKes,
+            dueSoonKes: dueSoonInvoicesKes,
+            overdueKes: overdueInvoicesKes,
+            days1to30Kes: Number(
+              formattedInvoices
+                .filter((i) => i.isOverdue && i.daysOverdue >= 1 && i.daysOverdue <= 30)
+                .reduce((s, i) => s + i.remainingBalanceKes, 0)
+                .toFixed(2)
+            ),
+            days31to60Kes: Number(
+              formattedInvoices
+                .filter((i) => i.isOverdue && i.daysOverdue >= 31 && i.daysOverdue <= 60)
+                .reduce((s, i) => s + i.remainingBalanceKes, 0)
+                .toFixed(2)
+            ),
+            over60Kes: Number(
+              formattedInvoices
+                .filter((i) => i.isOverdue && i.daysOverdue > 60)
+                .reduce((s, i) => s + i.remainingBalanceKes, 0)
+                .toFixed(2)
+            ),
+          }
+        : {
+            currentKes: customer.overdueDays <= 0 ? Math.max(0, currentBal) : 0,
+            dueSoonKes: 0,
+            overdueKes: customer.overdueDays > 0 ? Math.max(0, currentBal) : 0,
+            days1to30Kes:
+              customer.overdueDays >= 1 && customer.overdueDays <= 30 ? Math.max(0, currentBal) : 0,
+            days31to60Kes:
+              customer.overdueDays >= 31 && customer.overdueDays <= 60 ? Math.max(0, currentBal) : 0,
+            over60Kes: customer.overdueDays > 60 ? Math.max(0, currentBal) : 0,
+          };
 
       res.json({
         customerId: customer.id,
@@ -865,10 +1066,21 @@ financeRouter.get(
           creditLimitKes: Number(customer.creditLimitKes),
           currentBalanceKes: currentBal,
         },
+        orders: orders.map((o) => ({
+          ...o,
+          totalKes: Number(o.totalKes),
+          invoicedKes: activeInvoiceByOrder.get(o.id) ?? 0,
+          uninvoicedKes: Math.max(0, Number((Number(o.totalKes) - (activeInvoiceByOrder.get(o.id) ?? 0)).toFixed(2))),
+        })),
+        invoices: formattedInvoices,
+        creditNotes,
+        payments,
         statementLines: lines,
         totalDebitsKes: Number(lines.reduce((s, l) => s + l.debitKes, 0).toFixed(2)),
         totalCreditsKes: Number(lines.reduce((s, l) => s + l.creditKes, 0).toFixed(2)),
         closingBalanceKes: currentBal,
+        dueSoonKes: dueSoonInvoicesKes,
+        overdueKes: overdueInvoicesKes,
         aging,
         openDebts: clientDebts.filter((d) => d.status !== DocumentStatus.COMPLETED),
       });
@@ -1580,99 +1792,39 @@ financeRouter.post(
   async (req, res, next) => {
     try {
       const actor = req.user!;
-      const input = req.body as z.infer<typeof pettyCashTopUpSchema>;
-      const txDate = input.transactionDate
-        ? parseNairobiDateBoundary(input.transactionDate, 'noon')
-        : new Date();
-
-      const result = await prisma.$transaction(async (tx) => {
-        await assertPeriodOpen(tx, txDate, 'top up the petty cash float');
-        await lockRowForUpdate(tx, 'CashAccount', input.fromAccountId);
-        const fromAcc = await tx.cashAccount.findUnique({ where: { id: input.fromAccountId } });
-        if (!fromAcc || !fromAcc.active) {
-          throw new AppError(404, 'CASH_ACCOUNT_NOT_FOUND', 'Source cash account not found.');
-        }
-        const pettyAcc = await tx.cashAccount.findUnique({ where: { code: 'PETTY-CASH' } });
-        if (!pettyAcc || !pettyAcc.active) {
-          throw new AppError(404, 'PETTY_CASH_ACCOUNT_MISSING', 'Petty Cash Float account is missing.');
-        }
-        await lockRowForUpdate(tx, 'CashAccount', pettyAcc.id);
-        if (fromAcc.id === pettyAcc.id) {
-          throw new AppError(400, 'SAME_ACCOUNT', 'Pick a different account (such as Cash Safe or KCB Bank) to fund Petty Cash.');
-        }
-        if (Number(fromAcc.balanceKes) < input.amountKes - 0.01) {
-          throw new AppError(
-            409,
-            'INSUFFICIENT_ACCOUNT_CASH',
-            `${fromAcc.name} balance (KSh ${Number(fromAcc.balanceKes).toLocaleString()}) cannot cover KSh ${input.amountKes.toLocaleString()}.`
-          );
-        }
-
-        const nextFromBal = Number((Number(fromAcc.balanceKes) - input.amountKes).toFixed(2));
-        const nextPettyBal = Number((Number(pettyAcc.balanceKes) + input.amountKes).toFixed(2));
-
-        await tx.cashAccount.update({ where: { id: fromAcc.id }, data: { balanceKes: nextFromBal } });
-        await tx.cashAccount.update({ where: { id: pettyAcc.id }, data: { balanceKes: nextPettyBal } });
-
-        const txCode = await nextCashTxCode(tx);
-        const now = new Date();
-        const noteText = input.notes?.trim() || `Petty cash float replenishment from ${fromAcc.name}`;
-        const voucher = await tx.cashTransaction.create({
-          data: {
-            txCode,
-            direction: CashDirection.IN,
-            category: 'PETTY_CASH_TOPUP',
-            status: DocumentStatus.COMPLETED,
-            amountKes: input.amountKes,
-            cashAccountId: pettyAcc.id,
-            branchId: actor.branchId,
-            counterparty: fromAcc.name,
-            referenceCode: fromAcc.code,
-            description: noteText,
-            transactionDate: txDate,
-            submittedById: actor.sub,
-            submittedByName: actor.name,
-            submittedByRole: actor.role,
-            submittedAt: now,
-            reviewedByName: actor.name,
-            reviewedAt: now,
-          },
-        });
-
-        await writeAuditLog(tx, {
-          actorId: actor.sub,
-          actorRole: actor.role,
-          actorName: actor.name,
-          module: 'reports',
-          action: 'PETTY_CASH_TOPUP',
-          summary: `${txCode}: funded Petty Cash Float with KSh ${input.amountKes.toLocaleString()} from ${fromAcc.name}.`,
-          oldValue: `Petty Cash KSh ${Number(pettyAcc.balanceKes).toLocaleString()}`,
-          newValue: `Petty Cash KSh ${nextPettyBal.toLocaleString()}`,
-        });
-
-        await createRoleNotification(tx, {
-          targetRole: Role.ADMIN,
-          severity: NotificationSeverity.INFO,
-          category: NotificationCategory.FINANCE,
-          actorId: actor.sub,
-          actorName: actor.name,
-          actionLabel: 'View Petty Cash',
-          title: `Petty Cash Topped Up: KSh ${input.amountKes.toLocaleString()}`,
-          message: `${actor.name} transferred KSh ${input.amountKes.toLocaleString()} from ${fromAcc.name} to Petty Cash Float (New float: KSh ${nextPettyBal.toLocaleString()}).`,
-          module: 'reports',
-          referenceType: 'petty_cash',
-          referenceId: voucher.id,
-        });
-
-        return { voucher, nextPettyBal };
+      const bodyWithReq = req.body as z.infer<typeof pettyCashTopUpSchema> & { moneyRequestId?: string };
+      if (!bodyWithReq.moneyRequestId) {
+        throw new AppError(
+          409,
+          'DIRECTOR_APPROVAL_REQUIRED',
+          'Direct Petty Cash top-up blocked on server: submit a PETTY_CASH_TOPUP Money Request for Director approval, then execute after approval.'
+        );
+      }
+      if (actor.role !== Role.FINANCE) {
+        throw new AppError(403, 'FINANCE_EXECUTION_ONLY', 'Only Finance executes approved transfers.');
+      }
+      const executed = await prisma.$transaction(async (tx) =>
+        executeApprovedMoneyRequestTx(tx, bodyWithReq.moneyRequestId!, actor)
+      );
+      res.status(201).json({
+        voucher: executed,
+        nextPettyBal: Number(executed.targetAccount?.balanceKes ?? 0),
       });
-
-      res.status(201).json(result);
     } catch (err) {
       next(err);
     }
   }
 );
+
+financeRouter.delete('/cash-transactions/:id', async (_req, _res, next) => {
+  next(
+    new AppError(
+      409,
+      'DELETION_FORBIDDEN',
+      'Cash transactions and ledger records cannot be deleted. Submit a REVERSAL request for Director approval instead.'
+    )
+  );
+});
 
 // ==================== C3: READ-ONLY EMPLOYEES' ACCOUNTS FOR FINANCE ====================
 
@@ -2366,7 +2518,7 @@ financeRouter.get(
   async (req, res, next) => {
     try {
       const canSeeCosts = hasCapability(req.user!.role, 'canViewCompanyProfit');
-      const [products, priceHistory] = await Promise.all([
+      const [products, priceHistory, customerSpecialPrices] = await Promise.all([
         prisma.product.findMany({
           where: { active: true },
           include: {
@@ -2381,6 +2533,16 @@ financeRouter.get(
             orderBy: { changedAt: 'desc' },
             take: 150,
           })
+          : Promise.resolve([]),
+        typeof prisma.customerProductPrice?.findMany === 'function'
+          ? prisma.customerProductPrice.findMany({
+              where: { active: true },
+              include: {
+                customer: { select: { id: true, code: true, name: true, tier: true } },
+                product: { select: { id: true, sku: true, name: true, unit: true } },
+              },
+              orderBy: [{ customerId: 'asc' }, { updatedAt: 'desc' }],
+            })
           : Promise.resolve([]),
       ]);
 
@@ -2431,6 +2593,20 @@ financeRouter.get(
             lastChangedAt: latest?.changedAt.toISOString() ?? p.updatedAt.toISOString(),
           };
         }),
+        customerSpecialPrices: customerSpecialPrices.map((sp) => ({
+          id: sp.id,
+          customerId: sp.customerId,
+          customerCode: sp.customer.code,
+          customerName: sp.customer.name,
+          customerTier: sp.customer.tier,
+          productId: sp.productId,
+          productSku: sp.product.sku,
+          productName: sp.product.name,
+          unit: sp.product.unit,
+          unitPriceKes: Number(sp.unitPriceKes),
+          updatedByName: sp.updatedByName ?? null,
+          updatedAt: sp.updatedAt.toISOString(),
+        })),
         history: priceHistory
           .filter(
             (h) =>
@@ -2446,6 +2622,8 @@ financeRouter.get(
           priceType: h.priceType,
           oldPriceKes: h.oldPriceKes != null ? Number(h.oldPriceKes) : null,
           newPriceKes: Number(h.newPriceKes),
+          customerId: h.customerId ?? null,
+          customerName: h.customerName ?? null,
           reason: h.reason,
           changedByName: h.changedByName,
           changedByRole: h.changedByRole,

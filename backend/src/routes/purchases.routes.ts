@@ -14,6 +14,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { writeAuditLog } from '../lib/audit.js';
 import { checkLpoFundsAvailability, getAccountCashSummary } from '../lib/cashAccounts.js';
+import { executeApprovedMoneyRequestTx } from './moneyRequests.routes.js';
 import { strictIsoDateSchema } from '../lib/domainRules.js';
 import { assertPeriodOpen } from '../lib/financialPeriods.js';
 import { createRoleNotification } from '../lib/notifications.js';
@@ -160,6 +161,7 @@ const payInvoiceSchema = z.object({
   paymentMethod: z.enum(['MPESA', 'CASH', 'BANK']),
   paymentReference: z.string().min(2).max(80),
   note: z.string().max(400).optional(),
+  moneyRequestId: z.string().min(1).optional(),
 });
 
 const INVOICE_SAFE_SELECT = {
@@ -626,7 +628,8 @@ purchasesRouter.post(
               throw new AppError(
                 409,
                 'INSUFFICIENT_ACCOUNT_CASH',
-                `Not enough money in accounts to approve LPO ${existing.poNumber}. Available money: KSh ${funds.availableForThisLpoKes.toLocaleString()} (Total cash KSh ${funds.totalCashKes.toLocaleString()} minus KSh ${funds.committedOtherPosKes.toLocaleString()} already committed to other open LPOs). This LPO needs KSh ${funds.lpoTotalKes.toLocaleString()} (short by KSh ${funds.shortfallKes.toLocaleString()}). Top up cash accounts or click "Send back" to reduce quantities.`
+                `Not enough money in LPO funds to approve LPO ${existing.poNumber}. Available money: KSh ${funds.availableForThisLpoKes.toLocaleString()} (LPO Budget/Cash KSh ${funds.lpoBudgetBalanceKes.toLocaleString()} minus KSh ${funds.committedOtherPosKes.toLocaleString()} already committed to other open LPOs). This LPO needs KSh ${funds.lpoTotalKes.toLocaleString()} (short by KSh ${funds.shortfallKes.toLocaleString()}). Click Add Funds to top up LPO budget or Send Back to reduce quantities.`,
+                funds
               );
             }
             fundsAvailableSnapshot = funds.availableForThisLpoKes;
@@ -1396,8 +1399,27 @@ purchasesRouter.post(
   }
 );
 
+purchasesRouter.get(
+  '/lpo-funds-check',
+  requireRoles(Role.ADMIN, Role.OPS, Role.FINANCE, Role.PROCUREMENT),
+  async (req, res, next) => {
+    try {
+      const poId = typeof req.query.poId === 'string' ? req.query.poId : '__preview__';
+      const totalKes = Number(req.query.totalKes ?? 0);
+      const funds = await checkLpoFundsAvailability(
+        prisma,
+        poId,
+        Number.isFinite(totalKes) && totalKes > 0 ? totalKes : 0
+      );
+      res.json({ funds });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
 /**
- * STEP 8e: Finance pays an APPROVED Supplier Bill from a verified CashAccount.
+ * STEP 8e: Finance pays an APPROVED Supplier Bill ONLY via a Director-approved MoneyRequest.
  */
 purchasesRouter.post(
   '/invoices/:id/pay',
@@ -1409,172 +1431,43 @@ purchasesRouter.post(
       const actor = req.user!;
       const input = req.body as z.infer<typeof payInvoiceSchema>;
 
-      const updated = await prisma.$transaction(async (tx) => {
-        const now = new Date();
-        await assertPeriodOpen(tx, now, 'pay a supplier bill');
-        await lockRowForUpdate(tx, 'SupplierInvoice', id);
-        await lockRowForUpdate(tx, 'CashAccount', input.cashAccountId);
-
-        const existing = await tx.supplierInvoice.findUniqueOrThrow({
+      if (!input.moneyRequestId) {
+        const precheck = await prisma.supplierInvoice.findUniqueOrThrow({
           where: { id },
-          include: { po: true, supplier: true },
+          select: { voucherNumber: true, workflowStatus: true, paidAt: true },
         });
-        const currentWf = resolveInvoiceWorkflowStatus(existing);
-        if (existing.paidAt || currentWf === InvoiceWorkflowStatus.PAID) {
+        if (precheck.paidAt || resolveInvoiceWorkflowStatus(precheck) === InvoiceWorkflowStatus.PAID) {
+          throw new AppError(409, 'INVOICE_ALREADY_PAID', `Supplier bill ${precheck.voucherNumber} is already paid.`);
+        }
+        if (resolveInvoiceWorkflowStatus(precheck) !== InvoiceWorkflowStatus.APPROVED_FOR_PAYMENT) {
+          throw new AppError(409, 'INVOICE_NOT_APPROVED', `Supplier bill ${precheck.voucherNumber} must be approved by Finance first.`);
+        }
+        throw new AppError(
+          409,
+          'DIRECTOR_APPROVAL_REQUIRED',
+          `Direct payout blocked on server: submit a Supplier Payment Money Request for ${precheck.voucherNumber}, obtain Director approval, then execute.`
+        );
+      }
+
+      const executed = await prisma.$transaction(async (tx) => {
+        const mr = await tx.moneyRequest.findUniqueOrThrow({
+          where: { id: input.moneyRequestId },
+        });
+        if (mr.supplierInvoiceId !== id) {
           throw new AppError(
-            409,
-            'INVOICE_ALREADY_PAID',
-            `Supplier bill ${existing.voucherNumber} is already paid and closed.`
+            400,
+            'MONEY_REQUEST_INVOICE_MISMATCH',
+            'Provided Money Request does not match this supplier bill.'
           );
         }
-        if (currentWf !== InvoiceWorkflowStatus.APPROVED_FOR_PAYMENT) {
-          throw new AppError(
-            409,
-            'INVOICE_NOT_APPROVED',
-            `Supplier bill ${existing.voucherNumber} must be approved by Finance first (current step: ${INV_STATUS_PLAIN_LABELS[currentWf]}).`
-          );
-        }
-
-        const account = await tx.cashAccount.findUnique({
-          where: { id: input.cashAccountId },
-        });
-        if (!account || !account.active) {
-          throw new AppError(404, 'CASH_ACCOUNT_NOT_FOUND', 'Select an active payment account.');
-        }
-
-        const amount = Number(existing.amountKes);
-        const currentCashBal = Number(account.balanceKes);
-        if (amount > currentCashBal + 0.01) {
-          throw new AppError(
-            409,
-            'INSUFFICIENT_ACCOUNT_CASH',
-            `${account.name} balance (KSh ${currentCashBal.toLocaleString()}) is below invoice amount (KSh ${amount.toLocaleString()}).`
-          );
-        }
-
-        const refCode = input.paymentReference.trim().toUpperCase();
-
-        await tx.cashAccount.update({
-          where: { id: account.id },
-          data: { balanceKes: Number((currentCashBal - amount).toFixed(2)) },
-        });
-
-        const oldSupBal = Number(existing.supplier.payableBalanceKes);
-        if (oldSupBal > 0) {
-          await tx.supplier.update({
-            where: { id: existing.supplierId },
-            data: { payableBalanceKes: Math.max(0, Number((oldSupBal - amount).toFixed(2))) },
-          });
-        }
-
-        const nextInvWf = InvoiceWorkflowStatus.PAID;
-        const saved = await tx.supplierInvoice.update({
+        await executeApprovedMoneyRequestTx(tx, mr.id, actor, input.paymentReference);
+        return tx.supplierInvoice.findUniqueOrThrow({
           where: { id },
-          data: {
-            workflowStatus: nextInvWf,
-            status: toLegacyInvoiceStatus(nextInvWf),
-            paidFromAccountId: account.id,
-            paidByName: actor.name,
-            paidAt: now,
-            paymentMethod: input.paymentMethod,
-            paymentReference: refCode,
-          },
           select: INVOICE_SAFE_SELECT,
         });
-
-        // Mark fully received PO as CLOSED_PAID only once paid bills cover PO total
-        const poWf = resolveLpoWorkflowStatus(existing.po);
-        if (poWf === LpoWorkflowStatus.GOODS_RECEIVED) {
-          const poTotalKes = Number(existing.po.totalKes ?? 0);
-          let totalPaidOnPo = amount;
-          if (typeof tx.supplierInvoice?.findMany === 'function') {
-            const paidInvoicesForPo = await tx.supplierInvoice.findMany({
-              where: {
-                poId: existing.poId,
-                OR: [{ status: DocumentStatus.COMPLETED }, { workflowStatus: InvoiceWorkflowStatus.PAID }],
-              },
-              select: { id: true, amountKes: true },
-            });
-            const paidSum = paidInvoicesForPo.reduce((s, inv) => s + Number(inv.amountKes), 0);
-            totalPaidOnPo = paidInvoicesForPo.some((inv) => inv.id === saved.id)
-              ? paidSum
-              : paidSum + amount;
-          }
-          if (poTotalKes <= 0 || totalPaidOnPo + 0.01 >= poTotalKes) {
-            await tx.purchaseOrder.update({
-              where: { id: existing.poId },
-              data: {
-                workflowStatus: LpoWorkflowStatus.CLOSED_PAID,
-                status: toLegacyPoStatus(LpoWorkflowStatus.CLOSED_PAID),
-                docStatus: toLegacyPoDocStatus(LpoWorkflowStatus.CLOSED_PAID),
-              },
-            });
-          }
-        }
-
-        if (typeof tx.cashTransaction?.create === 'function') {
-          const txCode = await nextCashTxCode(tx);
-          await tx.cashTransaction.create({
-            data: {
-              txCode,
-              direction: CashDirection.OUT,
-              category: 'SUPPLIER_PAYMENT',
-              status: DocumentStatus.COMPLETED,
-              amountKes: amount,
-              cashAccountId: account.id,
-              branchId: actor.branchId,
-              counterparty: existing.supplier.name,
-              referenceCode: refCode,
-              description: `Paid ${existing.supplier.name} (${saved.voucherNumber} / ${existing.po.poNumber})`,
-              submittedById: actor.sub,
-              submittedByName: actor.name,
-              submittedByRole: actor.role,
-              submittedAt: now,
-              reviewedByName: actor.name,
-              reviewedAt: now,
-            },
-          });
-        }
-
-        await tx.financialLedgerEntry.create({
-          data: {
-            entryType: LedgerEntryType.SUPPLIER_PAYMENT,
-            referenceCode: refCode,
-            amountKes: amount,
-            supplierId: existing.supplierId,
-            branchId: actor.branchId,
-            note:
-              input.note?.trim() ||
-              `Paid invoice ${saved.voucherNumber} (${existing.supplierInvoiceRef}) from ${account.code}`,
-          },
-        });
-
-        if (typeof tx.roleNotification?.create === 'function') {
-          await createRoleNotification(tx, {
-            targetRole: Role.PROCUREMENT,
-            title: `Supplier Paid & Closed: ${saved.voucherNumber}`,
-            message: `Finance (${actor.name}) paid ${existing.supplier.name} KSh ${amount.toLocaleString()} from ${account.name} (Ref: ${refCode}).`,
-            module: 'purchases',
-            referenceType: 'supplier_invoice',
-            referenceId: saved.id,
-          });
-        }
-
-        await writeAuditLog(tx, {
-          actorId: actor.sub,
-          actorRole: actor.role,
-          actorName: actor.name,
-          module: 'purchases',
-          action: 'SUPPLIER_INVOICE_PAID',
-          summary: `Finance (${actor.name}) paid KSh ${amount.toLocaleString()} for ${saved.voucherNumber} (${existing.supplier.name}) from ${account.code} (${refCode}).`,
-          oldValue: currentWf,
-          newValue: `${nextInvWf} (${account.code}: KSh ${(currentCashBal - amount).toLocaleString()})`,
-        });
-
-        return saved;
       });
 
-      res.status(201).json({ invoice: updated });
+      res.status(201).json({ invoice: executed });
     } catch (err) {
       next(err);
     }

@@ -27,6 +27,7 @@ export interface AuthenticatedUserContext {
   name: string;
   role: Role;
   branchId: string;
+  customerId?: string | null;
   sessionId: string;
 }
 
@@ -248,6 +249,7 @@ export function serializeAuthUser(
     email: user.email,
     phone: user.phone,
     role: user.role,
+    customerId: user.customerId ?? null,
     branch: {
       id: user.branch.id,
       code: user.branch.code,

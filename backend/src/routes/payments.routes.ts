@@ -1,4 +1,5 @@
 import {
+  InvoiceStatus,
   LedgerEntryType,
   NotificationCategory,
   NotificationSeverity,
@@ -6,6 +7,7 @@ import {
   PaymentMode,
   RetailButcheryStatus,
   Role,
+  SellingUnit,
   TaxCategory,
 } from '@prisma/client';
 import { Router } from 'express';
@@ -20,7 +22,7 @@ import {
   nextOrderNumber,
   nextReceiptNumber,
 } from '../lib/sequences.js';
-import { requireAuth, requireCapability } from '../middleware/auth.js';
+import { requireAuth, requireCapability, requireRoles } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { validateBody } from '../middleware/validate.js';
 
@@ -37,6 +39,14 @@ const recordPaymentSchema = z.object({
   method: paidMethods,
   referenceCode: z.string().min(2).max(80),
   note: z.string().max(400).optional(),
+  allocations: z
+    .array(
+      z.object({
+        invoiceId: z.string().min(1),
+        amountKes: z.number().positive(),
+      })
+    )
+    .optional(),
 });
 
 const quickSaleSchema = z.object({
@@ -54,13 +64,30 @@ const quickSaleSchema = z.object({
     .min(1),
 });
 
-paymentsRouter.get('/', requireCapability('canRecordPayments'), async (_req, res, next) => {
+paymentsRouter.get(
+  '/',
+  requireRoles(Role.ADMIN, Role.FINANCE, Role.CASHIER, Role.CLIENT),
+  async (req, res, next) => {
   try {
+    const actor = req.user!;
+    if (actor.role === Role.CLIENT && !actor.customerId) {
+      throw new AppError(403, 'CLIENT_NOT_LINKED', 'Your portal login is not linked to a customer.');
+    }
     const payments = await prisma.paymentRecord.findMany({
+      ...(actor.role === Role.CLIENT ? { where: { customerId: actor.customerId! } } : {}),
       orderBy: { recordedAt: 'desc' },
       include: {
         customer: { select: { id: true, name: true, code: true, currentBalanceKes: true } },
         recordedBy: { select: { id: true, name: true, role: true } },
+        ...(typeof prisma.paymentAllocation?.findMany === 'function'
+          ? {
+              allocations: {
+                include: {
+                  invoice: { select: { id: true, invoiceNumber: true, totalKes: true, dueDate: true } },
+                },
+              },
+            }
+          : {}),
       },
     });
     res.json({ payments });
@@ -132,11 +159,156 @@ paymentsRouter.post(
           },
         });
 
+        // Partial & full invoice allocations: Finance manual choice or oldest unpaid invoice first
+        const appliedAllocations: Array<{
+          invoiceId: string;
+          invoiceNumber: string;
+          amountKes: number;
+          status: InvoiceStatus;
+        }> = [];
+        let hasStillOverdueInvoice = false;
+
+        if (
+          typeof tx.invoice?.findMany === 'function' &&
+          typeof tx.paymentAllocation?.create === 'function'
+        ) {
+          if (input.allocations && input.allocations.length > 0) {
+            const totalRequestedAlloc = input.allocations.reduce(
+              (s, a) => s + Number(a.amountKes),
+              0
+            );
+            if (totalRequestedAlloc > input.amountKes + 0.01) {
+              throw new AppError(
+                400,
+                'ALLOCATION_EXCEEDS_PAYMENT',
+                `Selected invoice allocations (KSh ${totalRequestedAlloc.toLocaleString()}) exceed payment amount (KSh ${input.amountKes.toLocaleString()}).`
+              );
+            }
+
+            for (const alloc of input.allocations) {
+              await lockRowForUpdate(tx, 'Invoice', alloc.invoiceId);
+              const inv = await tx.invoice.findUniqueOrThrow({ where: { id: alloc.invoiceId } });
+              if (inv.customerId !== customer.id) {
+                throw new AppError(
+                  400,
+                  'INVOICE_CUSTOMER_MISMATCH',
+                  `Invoice ${inv.invoiceNumber} does not belong to ${customer.name}.`
+                );
+              }
+              if (inv.status === InvoiceStatus.CANCELLED) {
+                throw new AppError(
+                  409,
+                  'INVOICE_CANCELLED',
+                  `Cancelled invoice ${inv.invoiceNumber} cannot receive payment.`
+                );
+              }
+              const openOnInv = Math.max(
+                0,
+                Number((Number(inv.totalKes) - Number(inv.paidKes) - Number(inv.creditedKes)).toFixed(2))
+              );
+              if (alloc.amountKes > openOnInv + 0.01) {
+                throw new AppError(
+                  409,
+                  'ALLOCATION_EXCEEDS_INVOICE',
+                  `Allocation KSh ${alloc.amountKes.toLocaleString()} exceeds open balance KSh ${openOnInv.toLocaleString()} on ${inv.invoiceNumber}.`
+                );
+              }
+              const nextPaid = Number((Number(inv.paidKes) + alloc.amountKes).toFixed(2));
+              const nextStatus =
+                nextPaid + Number(inv.creditedKes) >= Number(inv.totalKes) - 0.01
+                  ? InvoiceStatus.PAID
+                  : InvoiceStatus.PARTIALLY_PAID;
+              await tx.invoice.update({
+                where: { id: inv.id },
+                data: { paidKes: nextPaid, status: nextStatus },
+              });
+              await tx.paymentAllocation.create({
+                data: {
+                  paymentId: payment.id,
+                  invoiceId: inv.id,
+                  amountKes: alloc.amountKes,
+                  allocatedById: actor.sub,
+                  allocatedByName: actor.name,
+                },
+              });
+              appliedAllocations.push({
+                invoiceId: inv.id,
+                invoiceNumber: inv.invoiceNumber,
+                amountKes: alloc.amountKes,
+                status: nextStatus,
+              });
+            }
+          } else {
+            const openInvoices = await tx.invoice.findMany({
+              where: {
+                customerId: customer.id,
+                status: { in: [InvoiceStatus.ISSUED, InvoiceStatus.PARTIALLY_PAID] },
+              },
+              orderBy: [{ dueDate: 'asc' }, { issueDate: 'asc' }, { createdAt: 'asc' }],
+            });
+            let remainingToApply = input.amountKes;
+            for (const inv of openInvoices) {
+              if (remainingToApply <= 0.009) break;
+              await lockRowForUpdate(tx, 'Invoice', inv.id);
+              const freshInv = await tx.invoice.findUniqueOrThrow({ where: { id: inv.id } });
+              const openOnInv = Math.max(
+                0,
+                Number(
+                  (
+                    Number(freshInv.totalKes) -
+                    Number(freshInv.paidKes) -
+                    Number(freshInv.creditedKes)
+                  ).toFixed(2)
+                )
+              );
+              if (openOnInv <= 0.009) continue;
+              const applyKes = Number(Math.min(remainingToApply, openOnInv).toFixed(2));
+              const nextPaid = Number((Number(freshInv.paidKes) + applyKes).toFixed(2));
+              const nextStatus =
+                nextPaid + Number(freshInv.creditedKes) >= Number(freshInv.totalKes) - 0.01
+                  ? InvoiceStatus.PAID
+                  : InvoiceStatus.PARTIALLY_PAID;
+              await tx.invoice.update({
+                where: { id: freshInv.id },
+                data: { paidKes: nextPaid, status: nextStatus },
+              });
+              await tx.paymentAllocation.create({
+                data: {
+                  paymentId: payment.id,
+                  invoiceId: freshInv.id,
+                  amountKes: applyKes,
+                  allocatedById: actor.sub,
+                  allocatedByName: actor.name,
+                },
+              });
+              appliedAllocations.push({
+                invoiceId: freshInv.id,
+                invoiceNumber: freshInv.invoiceNumber,
+                amountKes: applyKes,
+                status: nextStatus,
+              });
+              remainingToApply = Number((remainingToApply - applyKes).toFixed(2));
+            }
+          }
+
+          const remainingOverdueInvoices = await tx.invoice.count({
+            where: {
+              customerId: customer.id,
+              status: { in: [InvoiceStatus.ISSUED, InvoiceStatus.PARTIALLY_PAID] },
+              dueDate: { lt: new Date() },
+            },
+          });
+          hasStillOverdueInvoice = remainingOverdueInvoices > 0;
+        }
+
         await tx.customer.update({
           where: { id: customer.id },
           data: {
             currentBalanceKes: newBal,
-            overdueDays: clearedArrears ? 0 : customer.overdueDays,
+            overdueDays:
+              clearedArrears || (appliedAllocations.length > 0 && !hasStillOverdueInvoice)
+                ? 0
+                : customer.overdueDays,
           },
         });
 
@@ -176,7 +348,7 @@ paymentsRouter.post(
           referenceId: payment.id,
         });
 
-        return { payment, newBalanceKes: newBal };
+        return { payment, newBalanceKes: newBal, allocations: appliedAllocations };
       });
 
       res.status(201).json(result);
@@ -242,6 +414,7 @@ paymentsRouter.post(
 
         const orderItemsData: {
           productId: string;
+          unit: SellingUnit;
           quantity: number;
           weightKg: number;
           unitPriceKes: number;
@@ -258,8 +431,16 @@ paymentsRouter.post(
             where: { id: line.productId },
             include: { tierPrices: true },
           });
-          const tierPrice = product.tierPrices.find((tp) => tp.tier === customer.tier);
-          if (!tierPrice || !(Number(tierPrice.priceKes) > 0)) {
+          let resolvedPrice = product.tierPrices.find((tp) => tp.tier === customer.tier)?.priceKes;
+          if (typeof tx.customerProductPrice?.findUnique === 'function') {
+            const special = await tx.customerProductPrice.findUnique({
+              where: { customerId_productId: { customerId: customer.id, productId: product.id } },
+            });
+            if (special && special.active && Number(special.unitPriceKes) > 0) {
+              resolvedPrice = special.unitPriceKes;
+            }
+          }
+          if (!resolvedPrice || !(Number(resolvedPrice) > 0)) {
             throw new AppError(
               400,
               'PRICE_MISSING',
@@ -299,13 +480,14 @@ paymentsRouter.post(
             toDeduct = Number((toDeduct - take).toFixed(3));
           }
 
-          const unitPrice = Number(tierPrice.priceKes);
+          const unitPrice = Number(resolvedPrice);
           const lineTotal = Number((line.quantityUnits * unitPrice).toFixed(2));
           const vatKes =
             product.taxCategory === TaxCategory.VAT_16 ? Math.round(lineTotal * 0.16) : 0;
 
           orderItemsData.push({
             productId: product.id,
+            unit: product.unit,
             quantity: line.quantityUnits,
             weightKg: neededKg,
             unitPriceKes: unitPrice,
