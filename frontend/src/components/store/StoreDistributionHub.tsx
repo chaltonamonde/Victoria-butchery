@@ -70,7 +70,7 @@ export function StoreDistributionHub() {
   );
 
   const retailBranches = useMemo(
-    () => branches.filter((b) => !b.isCentralPlant),
+    () => branches.filter((b) => !b.isCentralPlant && b.retailStatus === 'ACTIVE'),
     [branches]
   );
   const activeOrdersForStore = useMemo(

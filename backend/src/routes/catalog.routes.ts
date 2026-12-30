@@ -27,6 +27,7 @@ const CATEGORY_DEFAULT_IMAGE: Record<ProductCategory, string> = {
   GOAT_LAMB: '/images/goat-lamb.jpg',
   VALUE_ADDED: '/images/value-added.jpg',
   CHICKEN: '/images/value-added.jpg',
+  FISH: '/images/value-added.jpg',
   SOUP: '/images/value-added.jpg',
   OTHER: '/images/beef-primal.jpg',
 };
@@ -75,7 +76,10 @@ catalogRouter.get('/overview', async (req, res, next) => {
       actorRole === Role.CASHIER;
 
     const [branches, coldRooms, products, customers] = await Promise.all([
-      prisma.branch.findMany({ orderBy: { isCentralPlant: 'desc' } }),
+      prisma.branch.findMany({
+        include: { butcheryConfig: { select: { retailStatus: true, isMainButchery: true } } },
+        orderBy: { isCentralPlant: 'desc' },
+      }),
       prisma.coldRoom.findMany({ orderBy: { name: 'asc' } }),
       prisma.product.findMany({
         where: { active: true },
@@ -87,6 +91,13 @@ catalogRouter.get('/overview', async (req, res, next) => {
         : Promise.resolve([]),
     ]);
 
+    const formattedBranches = branches.map((b) => ({
+      ...b,
+      retailStatus:
+        b.butcheryConfig?.retailStatus ?? (b.isCentralPlant ? 'PLANT_ONLY' : 'PAUSED'),
+      isMainButchery: Boolean(b.butcheryConfig?.isMainButchery),
+    }));
+
     const sanitizedProducts = products.map((p) => ({
       ...p,
       standardCostPerKg: canSeeCosts ? p.standardCostPerKg : undefined,
@@ -94,7 +105,7 @@ catalogRouter.get('/overview', async (req, res, next) => {
     }));
 
     res.json({
-      branches,
+      branches: formattedBranches,
       coldRooms,
       products: sanitizedProducts,
       customers,

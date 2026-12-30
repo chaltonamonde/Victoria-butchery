@@ -5,6 +5,7 @@ import {
   CustomerTier,
   DocumentStatus,
   PaymentMode,
+  RetailButcheryStatus,
   Role,
 } from '@prisma/client';
 import { Router } from 'express';
@@ -327,6 +328,13 @@ butcheryOrdersDebtsRouter.post(
       const actor = req.user!;
       const canSetCustomPrice = hasCapability(actor.role, 'canManageButcherySetup');
       const branch = await resolveBranchForActor(actor, data.branchId);
+      if (branch.butcheryConfig?.retailStatus !== RetailButcheryStatus.ACTIVE) {
+        throw new AppError(
+          400,
+          'BRANCH_NOT_ACTIVE',
+          `${branch.name} is inactive. Carcass orders can only be placed through an active butchery.`
+        );
+      }
 
       const carcass = await prisma.product.findUnique({
         where: { id: data.carcassProductId },
@@ -387,6 +395,13 @@ butcheryOrdersDebtsRouter.post(
 
       const pricePerKgKes =
         canSetCustomPrice && data.customPricePerKgKes ? round2(data.customPricePerKgKes) : defaultRate;
+      if (!(pricePerKgKes > 0)) {
+        throw new AppError(
+          400,
+          'PRICE_MISSING',
+          `${carcass.name} has no price set yet. Finance must set a price before placing this order.`
+        );
+      }
       const estimatedWeightKg = round3(data.estimatedWeightKg);
       const estimatedTotalKes = round2(estimatedWeightKg * pricePerKgKes);
 

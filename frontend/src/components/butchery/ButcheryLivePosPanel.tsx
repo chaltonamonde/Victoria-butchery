@@ -67,6 +67,7 @@ const CATEGORY_LABELS: Record<'ALL' | ButcheryLiveProduct['category'], string> =
   BEEF: 'Beef',
   GOAT_LAMB: 'Goat & Lamb',
   CHICKEN: 'Chicken',
+  FISH: 'Fish',
   SOUP: 'Bone Soup',
   VALUE_ADDED: 'Value-Added',
   OTHER: 'Other',
@@ -233,7 +234,7 @@ export function ButcheryLivePosPanel({
   const cartTotalKes = useMemo(
     () =>
       Math.round(
-        cart.reduce((sum, line) => sum + line.quantity * line.product.retailPriceKes, 0) * 100
+        cart.reduce((sum, line) => sum + line.quantity * (line.product.retailPriceKes ?? 0), 0) * 100
       ) / 100,
     [cart]
   );
@@ -254,12 +255,23 @@ export function ButcheryLivePosPanel({
   );
 
   const weightProducts = useMemo(
-    () => products.filter((p) => p.availableInButchery && p.unit === 'KG'),
+    () =>
+      products.filter(
+        (p) => p.availableInButchery && p.unit === 'KG' && p.retailPriceKes != null && p.retailPriceKes > 0
+      ),
     [products]
   );
 
   const addToCart = (product: ButcheryLiveProduct, addQty: number, scaleMeasured = false) => {
     if (!(addQty > 0)) return;
+    if (!(product.retailPriceKes != null && product.retailPriceKes > 0)) {
+      pushToast({
+        tone: 'warning',
+        title: 'Price not set yet',
+        description: `${product.name} cannot be sold until Finance sets its price.`,
+      });
+      return;
+    }
     setPendingClientReceiptId(generateClientReceiptId());
     setCart((prev) => {
       const idx = prev.findIndex((c) => c.product.id === product.id);
@@ -545,8 +557,8 @@ export function ButcheryLivePosPanel({
             line.product.unit === 'KG'
               ? line.quantity
               : Math.round(line.quantity * line.product.unitWeightKg * 1000) / 1000,
-          unitPriceKes: line.product.retailPriceKes,
-          lineTotalKes: Math.round(line.quantity * line.product.retailPriceKes * 100) / 100,
+          unitPriceKes: line.product.retailPriceKes ?? 0,
+          lineTotalKes: Math.round(line.quantity * (line.product.retailPriceKes ?? 0) * 100) / 100,
           scaleMeasured: line.scaleMeasured,
         })),
       });
@@ -758,7 +770,7 @@ export function ButcheryLivePosPanel({
         <div className="xl:col-span-7 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap gap-1.5">
-              {(['ALL', 'BEEF', 'GOAT_LAMB', 'CHICKEN', 'SOUP', 'VALUE_ADDED', 'OTHER'] as const).map(
+              {(['ALL', 'BEEF', 'GOAT_LAMB', 'CHICKEN', 'FISH', 'SOUP', 'VALUE_ADDED', 'OTHER'] as const).map(
                 (cat) => (
                   <button
                     key={cat}
@@ -792,6 +804,8 @@ export function ButcheryLivePosPanel({
               const availQty = stock?.availableQty ?? 0;
               const availKg = stock?.remainingKg ?? 0;
               const outOfStock = availKg <= 0.001;
+              const priceUnset = !(p.retailPriceKes != null && p.retailPriceKes > 0);
+              const cannotSell = outOfStock || priceUnset;
               const customVal = customQtyByProd[p.id] ?? '';
               const quickPresets =
                 p.unit === 'KG' ? [0.5, 1, 2] : [1, 2, 5];
@@ -800,7 +814,7 @@ export function ButcheryLivePosPanel({
                 <div
                   key={p.id}
                   className={`vb-card rounded-2xl p-3.5 border flex flex-col justify-between gap-3 ${
-                    outOfStock ? 'opacity-65' : ''
+                    cannotSell ? 'opacity-65' : ''
                   }`}
                   style={{ borderColor: stock?.isLowStock ? 'rgba(245, 158, 11, 0.5)' : 'var(--vb-line-strong)' }}
                 >
@@ -811,25 +825,35 @@ export function ButcheryLivePosPanel({
                       </h3>
                       <span
                         className={`shrink-0 text-[10px] font-bold px-2 py-0.5 rounded-full border ${
-                          outOfStock
-                            ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
-                            : stock?.isLowStock
-                              ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
-                              : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+                          priceUnset
+                            ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                            : outOfStock
+                              ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                              : stock?.isLowStock
+                                ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                                : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
                         }`}
                       >
-                        {outOfStock
-                          ? 'Out of stock'
-                          : `${availQty.toFixed(p.unit === 'KG' ? 1 : 0)} ${UNIT_LABEL[p.unit]} left`}
+                        {priceUnset
+                          ? 'Price not set'
+                          : outOfStock
+                            ? 'Out of stock'
+                            : `${availQty.toFixed(p.unit === 'KG' ? 1 : 0)} ${UNIT_LABEL[p.unit]} left`}
                       </span>
                     </div>
                     <div className="flex items-baseline justify-between">
-                      <span className="text-base font-extrabold text-emerald-400">
-                        {formatKes(p.retailPriceKes)}
-                        <span className="text-[11px] font-normal ml-1" style={{ color: 'var(--vb-text-muted)' }}>
-                          / {UNIT_LABEL[p.unit]}
+                      {priceUnset ? (
+                        <span className="text-xs font-bold text-amber-300">
+                          Awaiting Finance price
                         </span>
-                      </span>
+                      ) : (
+                        <span className="text-base font-extrabold text-emerald-400">
+                          {formatKes(p.retailPriceKes!)}
+                          <span className="text-[11px] font-normal ml-1" style={{ color: 'var(--vb-text-muted)' }}>
+                            / {UNIT_LABEL[p.unit]}
+                          </span>
+                        </span>
+                      )}
                       <span className="text-[10px] font-mono" style={{ color: 'var(--vb-text-soft)' }}>
                         {p.sku}
                       </span>
@@ -843,7 +867,7 @@ export function ButcheryLivePosPanel({
                         <button
                           key={preset}
                           type="button"
-                          disabled={outOfStock}
+                          disabled={cannotSell}
                           onClick={() => addToCart(p, preset)}
                           className="flex-1 py-1.5 rounded-xl text-xs font-bold border cursor-pointer transition hover:bg-rose-600 hover:text-white hover:border-rose-500 disabled:opacity-40 disabled:cursor-not-allowed"
                           style={{
@@ -862,20 +886,24 @@ export function ButcheryLivePosPanel({
                         type="number"
                         step={p.unit === 'KG' ? '0.05' : '1'}
                         min={p.unit === 'KG' ? '0.05' : '1'}
-                        disabled={outOfStock}
+                        disabled={cannotSell}
                         value={customVal}
                         onChange={(e) =>
                           setCustomQtyByProd((prev) => ({ ...prev, [p.id]: e.target.value }))
                         }
                         placeholder={
-                          p.unit === 'KG' ? 'Exact kg (e.g. 1.35)' : `Qty (${UNIT_LABEL[p.unit]})`
+                          priceUnset
+                            ? 'Price not set'
+                            : p.unit === 'KG'
+                              ? 'Exact kg (e.g. 1.35)'
+                              : `Qty (${UNIT_LABEL[p.unit]})`
                         }
                         className="flex-1 px-2.5 py-1.5 rounded-xl border text-xs bg-transparent"
                         style={{ borderColor: 'var(--vb-line-strong)', color: 'var(--vb-text)' }}
                       />
                       <button
                         type="button"
-                        disabled={outOfStock || !(Number(customVal) > 0)}
+                        disabled={cannotSell || !(Number(customVal) > 0)}
                         onClick={() => {
                           addToCart(p, Number(customVal));
                           setCustomQtyByProd((prev) => ({ ...prev, [p.id]: '' }));
@@ -939,7 +967,7 @@ export function ButcheryLivePosPanel({
                     </div>
                     <div className="text-[11px]" style={{ color: 'var(--vb-text-muted)' }}>
                       {line.quantity} {UNIT_LABEL[line.product.unit]} ×{' '}
-                      {formatKes(line.product.retailPriceKes)}
+                      {formatKes(line.product.retailPriceKes ?? 0)}
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
@@ -957,7 +985,7 @@ export function ButcheryLivePosPanel({
                       <Minus className="w-3 h-3" />
                     </button>
                     <span className="text-xs font-bold w-16 text-right text-emerald-400">
-                      {formatKes(line.quantity * line.product.retailPriceKes)}
+                      {formatKes(line.quantity * (line.product.retailPriceKes ?? 0))}
                     </span>
                     <button
                       type="button"

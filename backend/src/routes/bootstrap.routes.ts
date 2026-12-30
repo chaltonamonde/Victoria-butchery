@@ -75,7 +75,10 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
           : { type: { not: ApprovalType.PO_OVER_250K } };
 
     const [branches, coldRooms, products] = await Promise.all([
-      prisma.branch.findMany({ orderBy: { isCentralPlant: 'desc' } }),
+      prisma.branch.findMany({
+        include: { butcheryConfig: { select: { retailStatus: true, isMainButchery: true } } },
+        orderBy: { isCentralPlant: 'desc' },
+      }),
       canSeeStoreMovements
         ? prisma.coldRoom.findMany({ orderBy: { name: 'asc' } })
         : Promise.resolve([]),
@@ -436,8 +439,17 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
       .map(parseHandoverRow)
       .filter((h): h is NonNullable<typeof h> => Boolean(h));
 
+    const formattedBranches = branches.map((b) => {
+      const cfg = (b as { butcheryConfig?: { retailStatus: string; isMainButchery: boolean } | null }).butcheryConfig;
+      return {
+        ...b,
+        retailStatus: cfg?.retailStatus ?? (b.isCentralPlant ? 'PLANT_ONLY' : 'PAUSED'),
+        isMainButchery: Boolean(cfg?.isMainButchery),
+      };
+    });
+
     res.json({
-      branches,
+      branches: formattedBranches,
       coldRooms,
       products: sanitizedProducts,
       stockBatches: sanitizedBatches,

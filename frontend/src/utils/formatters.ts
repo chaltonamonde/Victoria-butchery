@@ -57,9 +57,24 @@ export const CATEGORY_LABELS: Record<ProductCategory, string> = {
   goat_lamb: 'Goat & Lamb',
   value_added: 'Value-Added',
   chicken: 'Chicken',
+  fish: 'Fish',
   soup: 'Bone Soup',
   other: 'Other Cuts',
 };
+
+export function isActiveRetailButchery(b: {
+  isCentralPlant: boolean;
+  retailStatus?: 'ACTIVE' | 'COMING_SOON' | 'PAUSED' | 'PLANT_ONLY';
+}): boolean {
+  return !b.isCentralPlant && b.retailStatus === 'ACTIVE';
+}
+
+export function isOperationalBranch(b: {
+  isCentralPlant: boolean;
+  retailStatus?: 'ACTIVE' | 'COMING_SOON' | 'PAUSED' | 'PLANT_ONLY';
+}): boolean {
+  return b.isCentralPlant || !b.retailStatus || b.retailStatus === 'ACTIVE';
+}
 
 export const ORDER_STATUS_META: Record<
   OrderStatus,

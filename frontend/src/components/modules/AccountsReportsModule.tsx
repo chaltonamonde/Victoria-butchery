@@ -98,11 +98,20 @@ export function AccountsReportsModule() {
   const [tab, setTab] = useState<BreakdownTab>('product');
   const [salesPeriodTab, setSalesPeriodTab] = useState<SalesPeriodTab>('daily');
 
+  const operationalBranches = useMemo(
+    () => branches.filter((b) => b.isCentralPlant || !b.retailStatus || b.retailStatus === 'ACTIVE'),
+    [branches]
+  );
+  const activeButcheries = useMemo(
+    () => branches.filter((b) => !b.isCentralPlant && b.retailStatus === 'ACTIVE'),
+    [branches]
+  );
+
   // Expense modal state
   const [expOpen, setExpOpen] = useState(false);
   const [expCategory, setExpCategory] = useState<ExpenseCategory>('cold_room_power');
   const [expBranchId, setExpBranchId] = useState('');
-  const effectiveExpBranchId = resolveOptionId(expBranchId, branches);
+  const effectiveExpBranchId = resolveOptionId(expBranchId, operationalBranches);
   const [expDesc, setExpDesc] = useState('');
   const [expAmount, setExpAmount] = useState(18500);
   const [expBusy, setExpBusy] = useState(false);
@@ -634,7 +643,7 @@ export function AccountsReportsModule() {
         direction: cashDir,
         category: cashCategory,
         cashAccountId: accId,
-        branchId: cashBranchId || branches[0]?.id || undefined,
+        branchId: cashBranchId || operationalBranches[0]?.id || undefined,
         amountKes: cashAmountKes,
         counterparty: cashCounterparty.trim() || undefined,
         referenceCode: cashRefCode.trim() || undefined,
@@ -859,7 +868,7 @@ export function AccountsReportsModule() {
                   type="button"
                   onClick={() => {
                     setSaleErr(null);
-                    setSaleBranchId(branches[0]?.id ?? '');
+                    setSaleBranchId(activeButcheries[0]?.id ?? '');
                     setSaleCashAccId(cashAccounts[0]?.id ?? '');
                     setSaleCashKes(0);
                     setSaleMpesaKes(0);
@@ -1435,7 +1444,7 @@ export function AccountsReportsModule() {
                   setCashDir('IN');
                   setCashCategory('BUTCHERY_SALE_REMITTANCE');
                   setCashAccId(cashAccounts[0]?.id ?? '');
-                  setCashBranchId(branches[0]?.id ?? '');
+                  setCashBranchId(operationalBranches[0]?.id ?? '');
                   setCashAmountKes(0);
                   setCashCounterparty('');
                   setCashRefCode('');
@@ -1665,7 +1674,7 @@ export function AccountsReportsModule() {
                 onChange={(e) => setExpBranchId(e.target.value)}
                 className="w-full vb-input text-sm"
               >
-                {branches.map((b) => (
+                {operationalBranches.map((b) => (
                   <option key={b.id} value={b.id}>
                     {b.name}
                   </option>
@@ -1784,11 +1793,11 @@ export function AccountsReportsModule() {
             <div>
               <label className="block text-xs font-semibold mb-1">Branch</label>
               <select
-                value={cashBranchId || branches[0]?.id || ''}
+                value={cashBranchId || operationalBranches[0]?.id || ''}
                 onChange={(e) => setCashBranchId(e.target.value)}
                 className="w-full vb-input text-sm"
               >
-                {branches.map((b) => (
+                {operationalBranches.map((b) => (
                   <option key={b.id} value={b.id}>
                     {b.name}
                   </option>
@@ -1956,7 +1965,7 @@ export function AccountsReportsModule() {
             setSaleBusy(true);
             try {
               const res = await recordButcheryDailySale({
-                branchId: saleBranchId || branches[0]?.id || '',
+                branchId: saleBranchId || activeButcheries[0]?.id || '',
                 saleDate,
                 cashKes: saleCashKes,
                 mpesaKes: saleMpesaKes,
@@ -1989,11 +1998,11 @@ export function AccountsReportsModule() {
             <div>
               <label className="block text-xs font-semibold mb-1">Butchery Branch</label>
               <select
-                value={saleBranchId || branches[0]?.id || ''}
+                value={saleBranchId || activeButcheries[0]?.id || ''}
                 onChange={(e) => setSaleBranchId(e.target.value)}
                 className="w-full vb-input text-sm"
               >
-                {branches.map((b) => (
+                {activeButcheries.map((b) => (
                   <option key={b.id} value={b.id}>{b.name}</option>
                 ))}
               </select>

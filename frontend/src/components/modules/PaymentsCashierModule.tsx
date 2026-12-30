@@ -182,10 +182,19 @@ export function PaymentsCashierModule() {
   const canApproveFinance = role === 'finance' || role === 'admin' || role === 'ops';
   const sellableProducts = useMemo(() => products.filter((p) => !p.isRawInput), [products]);
 
+  const operationalBranches = useMemo(
+    () => branches.filter((b) => b.isCentralPlant || !b.retailStatus || b.retailStatus === 'ACTIVE'),
+    [branches]
+  );
+  const activeButcheries = useMemo(
+    () => branches.filter((b) => !b.isCentralPlant && b.retailStatus === 'ACTIVE'),
+    [branches]
+  );
+
   const effectiveBalanceCheckCustomerId = resolveOptionId(balanceCheckCustomerId, customers);
   const effectivePayCustomerId = resolveOptionId(payCustomerId, customers);
   const effectivePosCustomerId = resolveOptionId(posCustomerId, customers);
-  const effectivePosBranchId = resolveOptionId(posBranchId, branches);
+  const effectivePosBranchId = resolveOptionId(posBranchId, operationalBranches);
   const effectiveStkCustomerId = resolveOptionId(stkCustomerId, customers);
   const effectiveMatchCustomerId = resolveOptionId(matchCustomerId, customers);
 
@@ -1172,7 +1181,7 @@ export function PaymentsCashierModule() {
                   color: 'var(--vb-text)',
                 }}
               >
-                {branches.map((b) => (
+                {operationalBranches.map((b) => (
                   <option key={b.id} value={b.id}>
                     {b.name}
                   </option>
@@ -1570,7 +1579,7 @@ export function PaymentsCashierModule() {
               onClick={() => {
                 setDsError(null);
                 setEditingSale(null);
-                setDsBranchId(branches[0]?.id ?? '');
+                setDsBranchId(activeButcheries[0]?.id ?? '');
                 setDsDate(new Date().toISOString().slice(0, 10));
                 setDsCashKes(0);
                 setDsMpesaKes(0);
@@ -2002,7 +2011,7 @@ export function PaymentsCashierModule() {
                     notes: dsNotes.trim() || undefined,
                   })
                 : await recordButcheryDailySale({
-                    branchId: dsBranchId || branches[0]?.id || '',
+                    branchId: dsBranchId || activeButcheries[0]?.id || '',
                     saleDate: dsDate,
                     cashKes: dsCashKes,
                     mpesaKes: dsMpesaKes,
@@ -2038,11 +2047,11 @@ export function PaymentsCashierModule() {
               <label className="block text-xs font-semibold mb-1">Butchery Branch</label>
               <select
                 disabled={Boolean(editingSale)}
-                value={dsBranchId || branches[0]?.id || ''}
+                value={dsBranchId || activeButcheries[0]?.id || ''}
                 onChange={(e) => setDsBranchId(e.target.value)}
                 className="w-full vb-input text-sm disabled:opacity-60"
               >
-                {branches.map((b) => (
+                {activeButcheries.map((b) => (
                   <option key={b.id} value={b.id}>
                     {b.name}
                   </option>
@@ -2135,7 +2144,7 @@ export function PaymentsCashierModule() {
                     setDsBusy(true);
                     try {
                       const res = await recordButcheryDailySale({
-                        branchId: dsBranchId || branches[0]?.id || '',
+                        branchId: dsBranchId || activeButcheries[0]?.id || '',
                         saleDate: dsDate,
                         cashKes: dsCashKes,
                         mpesaKes: dsMpesaKes,

@@ -2458,11 +2458,13 @@ export function StockColdRoomsModule() {
                 disabled={Boolean(editingReq)}
                 className="w-full vb-input text-sm disabled:opacity-60"
               >
-                {branches.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.name}
-                  </option>
-                ))}
+                {branches
+                  .filter((b) => b.isCentralPlant || !b.retailStatus || b.retailStatus === 'ACTIVE')
+                  .map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}
+                    </option>
+                  ))}
               </select>
             </div>
           </div>

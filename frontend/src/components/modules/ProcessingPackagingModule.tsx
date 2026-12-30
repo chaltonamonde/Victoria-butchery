@@ -124,7 +124,7 @@ export function ProcessingPackagingModule() {
     [orders]
   );
   const butcheryBranches = useMemo(
-    () => branches.filter((b) => !b.isCentralPlant),
+    () => branches.filter((b) => !b.isCentralPlant && b.retailStatus === 'ACTIVE'),
     [branches]
   );
   const effectiveSendColdRoomId = resolveOptionId(sendColdRoomId, coldRooms);

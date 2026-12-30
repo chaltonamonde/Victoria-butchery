@@ -42,6 +42,7 @@ const CATEGORY_DEFAULT_IMAGE: Record<ProductCategory, string> = {
   GOAT_LAMB: '/images/goat-lamb.jpg',
   VALUE_ADDED: '/images/value-added.jpg',
   CHICKEN: '/images/value-added.jpg',
+  FISH: '/images/value-added.jpg',
   SOUP: '/images/value-added.jpg',
   OTHER: '/images/beef-primal.jpg',
 };
@@ -97,6 +98,24 @@ const updateBranchConfigSchema = z.object({
   mpesaStoreNumber: z.string().trim().max(30).nullable().optional(),
   scaleProtocol: z.enum(SCALE_PROTOCOLS).optional(),
   allowOfflineSales: z.boolean().optional(),
+  notes: z.string().trim().max(400).nullable().optional(),
+});
+
+const createButcheryBranchSchema = z.object({
+  code: z
+    .string()
+    .trim()
+    .min(3)
+    .max(24)
+    .regex(/^[A-Za-z0-9_-]+$/, 'Branch code may only contain letters, numbers, dashes, and underscores'),
+  name: z.string().trim().min(2).max(120),
+  city: z.string().trim().min(2).max(80),
+  address: z.string().trim().min(2).max(200),
+  managerName: z.string().trim().min(2).max(120),
+  phone: z.string().trim().min(9).max(30),
+  retailStatus: z
+    .enum([RetailButcheryStatus.ACTIVE, RetailButcheryStatus.COMING_SOON, RetailButcheryStatus.PAUSED])
+    .default(RetailButcheryStatus.ACTIVE),
   notes: z.string().trim().max(400).nullable().optional(),
 });
 
@@ -225,11 +244,13 @@ butcheryRouter.get(
           const fallbackTier =
             p.tierPrices.find((tp) => tp.tier === CustomerTier.SMALL_BUTCHERY) ?? p.tierPrices[0];
           const setting = p.butcherySetting;
-          const retailPriceKes = setting
-            ? Number(setting.retailPriceKes)
-            : fallbackTier
-              ? Number(fallbackTier.priceKes)
-              : 0;
+          const rawRetailPrice =
+            setting && setting.retailPriceKes != null
+              ? Number(setting.retailPriceKes)
+              : fallbackTier && Number(fallbackTier.priceKes) > 0
+                ? Number(fallbackTier.priceKes)
+                : null;
+          const retailPriceKes = rawRetailPrice != null && rawRetailPrice > 0 ? rawRetailPrice : null;
           return {
             id: p.id,
             sku: p.sku,
@@ -429,13 +450,14 @@ butcheryRouter.patch(
         }
       }
 
-      const currentRetailPrice = existing.butcherySetting
-        ? Number(existing.butcherySetting.retailPriceKes)
-        : Number(
-            existing.tierPrices.find((t) => t.tier === CustomerTier.SMALL_BUTCHERY)?.priceKes ?? 0
-          );
+      const currentRetailPrice: number | null =
+        existing.butcherySetting && existing.butcherySetting.retailPriceKes != null
+          ? Number(existing.butcherySetting.retailPriceKes)
+          : existing.tierPrices.find((t) => t.tier === CustomerTier.SMALL_BUTCHERY)?.priceKes != null
+            ? Number(existing.tierPrices.find((t) => t.tier === CustomerTier.SMALL_BUTCHERY)!.priceKes)
+            : null;
 
-      const nextRetailPrice = data.retailPriceKes ?? currentRetailPrice;
+      const nextRetailPrice: number | null = data.retailPriceKes ?? currentRetailPrice;
 
       const updated = await prisma.$transaction(async (tx) => {
         if (data.name !== undefined || data.standardCostPerKg !== undefined) {
@@ -520,7 +542,9 @@ butcheryRouter.patch(
             changedByName: actor.name,
             changedByRole: actor.role,
           });
-          auditDeltas.push(`Retail: KSh ${currentRetailPrice} -> KSh ${data.retailPriceKes}`);
+          auditDeltas.push(
+            `Retail: ${currentRetailPrice != null ? `KSh ${currentRetailPrice}` : 'Unpriced'} -> KSh ${data.retailPriceKes}`
+          );
         }
         const prevStdCost = Number(existing.standardCostPerKg);
         if (data.standardCostPerKg !== undefined && Number(data.standardCostPerKg) !== prevStdCost) {
@@ -612,7 +636,7 @@ butcheryRouter.patch(
 
       res.json({
         productId,
-        retailPriceKes: Number(updated.retailPriceKes),
+        retailPriceKes: updated.retailPriceKes != null ? Number(updated.retailPriceKes) : null,
         availableInButchery: updated.availableInButchery,
         costingMethod: updated.costingMethod,
         manualRecipeCostKes:
@@ -622,6 +646,78 @@ butcheryRouter.patch(
         displayOrder: updated.displayOrder,
         updatedByName: updated.updatedByName,
       });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+butcheryRouter.post(
+  '/branches',
+  requireCapability('canManageButcherySetup'),
+  validateBody(createButcheryBranchSchema),
+  async (req, res, next) => {
+    try {
+      const data = req.body as z.infer<typeof createButcheryBranchSchema>;
+      const actor = req.user!;
+      const normalizedCode = data.code.toUpperCase();
+
+      const existing = await prisma.branch.findUnique({ where: { code: normalizedCode } });
+      if (existing) {
+        throw new AppError(409, 'DUPLICATE_BRANCH_CODE', `Branch code ${normalizedCode} already exists.`);
+      }
+
+      const created = await prisma.$transaction(async (tx) => {
+        const branch = await tx.branch.create({
+          data: {
+            code: normalizedCode,
+            name: data.name,
+            city: data.city,
+            isCentralPlant: false,
+            address: data.address,
+            managerName: data.managerName,
+            phone: data.phone,
+            butcheryConfig: {
+              create: {
+                retailStatus: data.retailStatus,
+                isMainButchery: false,
+                mpesaMode: 'SANDBOX',
+                mpesaTransactionType: 'CustomerBuyGoodsOnline',
+                scaleProtocol: 'MANUAL_ONLY',
+                allowOfflineSales: true,
+                notes: data.notes ?? null,
+              },
+            },
+            coldRooms: {
+              create: {
+                name: `${data.name} Cold Counter`,
+                zoneType: 'DISPATCH_CHILLER',
+                targetTempC: 2.0,
+                currentTempC: 2.0,
+                humidityPct: 82,
+                capacityKg: 3000,
+                status: 'optimal',
+              },
+            },
+          },
+          include: { butcheryConfig: true },
+        });
+
+        await writeAuditLog(tx, {
+          actorId: actor.sub,
+          actorRole: actor.role,
+          actorName: actor.name,
+          module: 'butchery',
+          action: 'BUTCHERY_BRANCH_CREATED',
+          summary: `Added retail butchery ${branch.name} (${branch.code}, ${branch.city}) with status ${data.retailStatus}.`,
+          oldValue: 'New Butchery',
+          newValue: `${branch.code} · ${data.retailStatus}`,
+        });
+
+        return branch;
+      });
+
+      res.status(201).json({ branch: created });
     } catch (err) {
       next(err);
     }

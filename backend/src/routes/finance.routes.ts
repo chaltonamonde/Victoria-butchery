@@ -1090,7 +1090,20 @@ financeRouter.post(
           : DocumentStatus.PENDING;
 
       const created = await prisma.$transaction(async (tx) => {
-        const branch = await tx.branch.findUniqueOrThrow({ where: { id: input.branchId } });
+        const branch = await tx.branch.findUniqueOrThrow({
+          where: { id: input.branchId },
+          include: { butcheryConfig: { select: { retailStatus: true } } },
+        });
+        if (
+          branch.isCentralPlant ||
+          (branch.butcheryConfig && branch.butcheryConfig.retailStatus !== 'ACTIVE')
+        ) {
+          throw new AppError(
+            400,
+            'BRANCH_NOT_ACTIVE',
+            `${branch.name} is not an active retail butchery. Record butchery sales under Gilgil Main Butchery.`
+          );
+        }
         const saleCode = await nextButcherySaleCode(tx);
         const now = new Date();
 
@@ -2359,11 +2372,14 @@ financeRouter.get(
           }
           const latest = latestChangeByProduct.get(p.id);
           const stdCost = Number(p.standardCostPerKg);
-          const retailPrice = p.butcherySetting ? Number(p.butcherySetting.retailPriceKes) : null;
+          const retailPrice =
+            p.butcherySetting?.retailPriceKes != null ? Number(p.butcherySetting.retailPriceKes) : null;
           const supermarketPrice = tierMap.KEY_SUPERMARKET ?? null;
           const refSell = retailPrice ?? supermarketPrice;
           const marginPct =
-            refSell && refSell > 0 ? Number((((refSell - stdCost) / refSell) * 100).toFixed(1)) : null;
+            refSell && refSell > 0 && stdCost > 0
+              ? Number((((refSell - stdCost) / refSell) * 100).toFixed(1))
+              : null;
 
           return {
             id: p.id,
@@ -2374,7 +2390,7 @@ financeRouter.get(
             unit: p.unit,
             unitWeightKg: Number(p.unitWeightKg),
             taxCategory: p.taxCategory,
-            standardCostPerKg: canSeeCosts ? stdCost : null,
+            standardCostPerKg: canSeeCosts ? (stdCost > 0 ? stdCost : null) : null,
             reorderLevelKg: Number(p.reorderLevelKg),
             tierPrices: {
               INTERNAL_BRANCH: tierMap.INTERNAL_BRANCH ?? null,

@@ -1163,7 +1163,7 @@ export function FinanceItemsPricesPanel() {
                         </div>
                       </td>
                       <td className="px-3.5 py-2.5 text-right font-semibold text-[var(--vb-text-muted)]">
-                        {formatKes(it.standardCostPerKg)}
+                        {it.standardCostPerKg != null ? formatKes(it.standardCostPerKg) : '—'}
                       </td>
                       <td className="px-3.5 py-2.5 text-right font-bold">
                         {it.tierPrices.KEY_SUPERMARKET != null ? formatKes(it.tierPrices.KEY_SUPERMARKET) : '—'}

@@ -62,6 +62,7 @@ const CATEGORY_META: Record<
   BEEF: { label: 'Beef', tone: 'bg-rose-500/15 text-rose-300 border-rose-500/30' },
   GOAT_LAMB: { label: 'Goat & Lamb', tone: 'bg-amber-500/15 text-amber-300 border-amber-500/30' },
   CHICKEN: { label: 'Chicken', tone: 'bg-yellow-500/15 text-yellow-200 border-yellow-500/30' },
+  FISH: { label: 'Fish', tone: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30' },
   SOUP: { label: 'Bone Soup', tone: 'bg-orange-500/15 text-orange-200 border-orange-500/30' },
   VALUE_ADDED: { label: 'Value-Added', tone: 'bg-sky-500/15 text-sky-300 border-sky-500/30' },
   OTHER: { label: 'Other Cuts', tone: 'bg-slate-500/20 text-slate-200 border-slate-400/30' },
@@ -160,6 +161,16 @@ export function ButcheryHubModule() {
   // Reset Password modal state
   const [resetTarget, setResetTarget] = useState<ButcherySalespersonSummary | null>(null);
   const [resetPasswordVal, setResetPasswordVal] = useState('');
+
+  // Inactive branches toggle & Add Butchery modal state
+  const [showInactiveBranches, setShowInactiveBranches] = useState(false);
+  const [showAddBranch, setShowAddBranch] = useState(false);
+  const [brCode, setBrCode] = useState('');
+  const [brName, setBrName] = useState('');
+  const [brCity, setBrCity] = useState('');
+  const [brAddress, setBrAddress] = useState('');
+  const [brManager, setBrManager] = useState('');
+  const [brPhone, setBrPhone] = useState('+254 7');
 
   useEffect(() => {
     const onOnline = () => setBrowserOffline(false);
@@ -352,16 +363,61 @@ export function ButcheryHubModule() {
 
   const openEditProduct = (product: ButcheryLiveProduct) => {
     setEditingProduct(product);
-    setEditPrice(String(product.retailPriceKes));
+    setEditPrice(product.retailPriceKes != null && product.retailPriceKes > 0 ? String(product.retailPriceKes) : '');
     setEditRecipeCost(
       product.manualRecipeCostKes != null
         ? String(product.manualRecipeCostKes)
-        : product.standardCostPerKg != null
+        : product.standardCostPerKg != null && product.standardCostPerKg > 0
           ? String(product.standardCostPerKg)
           : ''
     );
     setEditCostingMethod(product.costingMethod);
     setEditAvailable(product.availableInButchery);
+  };
+
+  const handleCreateBranch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!brCode.trim() || !brName.trim() || !brCity.trim() || !brAddress.trim() || !brManager.trim() || !brPhone.trim()) {
+      pushToast({
+        tone: 'warning',
+        title: 'Incomplete butchery details',
+        description: 'Fill in code, name, town/city, address, manager name, and phone.',
+      });
+      return;
+    }
+    setSubmitting(true);
+    try {
+      await victoriaApi.createButcheryBranch({
+        code: brCode.trim().toUpperCase(),
+        name: brName.trim(),
+        city: brCity.trim(),
+        address: brAddress.trim(),
+        managerName: brManager.trim(),
+        phone: brPhone.trim(),
+        retailStatus: 'ACTIVE',
+      });
+      pushToast({
+        tone: 'success',
+        title: 'Butchery added',
+        description: `${brName.trim()} (${brCode.trim().toUpperCase()}) is now active.`,
+      });
+      setShowAddBranch(false);
+      setBrCode('');
+      setBrName('');
+      setBrCity('');
+      setBrAddress('');
+      setBrManager('');
+      setBrPhone('+254 7');
+      await loadOverview();
+    } catch (err) {
+      pushToast({
+        tone: 'danger',
+        title: 'Could not add butchery',
+        description: err instanceof Error ? err.message : 'Request failed.',
+      });
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const handleCreateProduct = async (e: React.FormEvent) => {
@@ -800,7 +856,7 @@ export function ButcheryHubModule() {
               style={tab === 'branches' ? undefined : { color: 'var(--vb-text)' }}
             >
               <MapPin className="w-4 h-4" />
-              Retail Branches ({data.branches.filter((b) => !b.isCentralPlant).length})
+              Retail Branches ({data.branches.filter((b) => !b.isCentralPlant && b.retailStatus === 'ACTIVE').length})
             </button>
           )}
           {!data.actorScope.isSalespersonLocked &&
@@ -867,7 +923,7 @@ export function ButcheryHubModule() {
       {data && tab === 'catalog' && (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center gap-2">
-            {(['ALL', 'BEEF', 'GOAT_LAMB', 'CHICKEN', 'SOUP', 'VALUE_ADDED', 'OTHER'] as const).map(
+            {(['ALL', 'BEEF', 'GOAT_LAMB', 'CHICKEN', 'FISH', 'SOUP', 'VALUE_ADDED', 'OTHER'] as const).map(
               (cat) => (
                 <button
                   key={cat}
@@ -918,12 +974,20 @@ export function ButcheryHubModule() {
                     </h3>
                     <div className="flex items-baseline justify-between gap-2 pt-1">
                       <div>
-                        <span className="text-lg font-extrabold text-emerald-400">
-                          {formatKes(p.retailPriceKes)}
-                        </span>
-                        <span className="text-xs ml-1" style={{ color: 'var(--vb-text-muted)' }}>
-                          / {UNIT_LABEL[p.unit]}
-                        </span>
+                        {p.retailPriceKes != null && p.retailPriceKes > 0 ? (
+                          <>
+                            <span className="text-lg font-extrabold text-emerald-400">
+                              {formatKes(p.retailPriceKes)}
+                            </span>
+                            <span className="text-xs ml-1" style={{ color: 'var(--vb-text-muted)' }}>
+                              / {UNIT_LABEL[p.unit]}
+                            </span>
+                          </>
+                        ) : (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-lg text-xs font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40">
+                            Price not set (Finance)
+                          </span>
+                        )}
                       </div>
                       <span className="text-[11px]" style={{ color: 'var(--vb-text-soft)' }}>
                         {p.unit === 'KG'
@@ -1018,10 +1082,54 @@ export function ButcheryHubModule() {
         </div>
       )}
 
-      {/* TAB 2: RETAIL BRANCHES (Gilgil Main ACTIVE + Others Coming Soon) */}
-      {data && !data.actorScope.isSalespersonLocked && tab === 'branches' && (
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-          {data.branches.map((branch) => {
+      {/* TAB 2: RETAIL BRANCHES (Active Butcheries + Optional Reactivate / Add New) */}
+      {data && !data.actorScope.isSalespersonLocked && tab === 'branches' && (() => {
+        const activeBranches = data.branches.filter(
+          (b) => !b.isCentralPlant && b.retailStatus === 'ACTIVE'
+        );
+        const inactiveBranches = data.branches.filter(
+          (b) => !b.isCentralPlant && b.retailStatus !== 'ACTIVE'
+        );
+        const visibleBranches = showInactiveBranches
+          ? [...activeBranches, ...inactiveBranches]
+          : activeBranches;
+        return (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+              Showing <strong>{activeBranches.length}</strong> active retail{' '}
+              {activeBranches.length === 1 ? 'butchery' : 'butcheries'}
+              {inactiveBranches.length > 0 && !showInactiveBranches
+                ? ` (${inactiveBranches.length} deactivated and hidden — history preserved)`
+                : ''}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {data.actorScope.canManageSetup && inactiveBranches.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowInactiveBranches((v) => !v)}
+                  className="px-3 py-1.5 rounded-xl text-xs font-semibold border cursor-pointer hover:bg-[var(--vb-panel-hover)]"
+                  style={{ borderColor: 'var(--vb-line-strong)', color: 'var(--vb-text)' }}
+                >
+                  {showInactiveBranches
+                    ? 'Hide Inactive Butcheries'
+                    : `Show Inactive Butcheries (${inactiveBranches.length})`}
+                </button>
+              )}
+              {data.actorScope.canManageSetup && (
+                <button
+                  type="button"
+                  onClick={() => setShowAddBranch(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-600 text-white hover:bg-emerald-500 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Add Butchery
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+          {visibleBranches.map((branch) => {
             const badge = STATUS_BADGE[branch.retailStatus];
             return (
               <div
@@ -1178,10 +1286,10 @@ export function ButcheryHubModule() {
                         <button
                           type="button"
                           disabled={submitting}
-                          onClick={() => void handleToggleBranchStatus(branch, 'COMING_SOON')}
+                          onClick={() => void handleToggleBranchStatus(branch, 'PAUSED')}
                           className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-600/80 text-white hover:bg-amber-500 cursor-pointer"
                         >
-                          Set Coming Soon
+                          Deactivate
                         </button>
                       ) : (
                         <span className="text-[11px] font-semibold text-emerald-400">
@@ -1194,8 +1302,10 @@ export function ButcheryHubModule() {
               </div>
             );
           })}
+          </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* TAB 3: BUTCHERY SALESPERSONS (Main Office Admin) */}
       {data && !data.actorScope.isSalespersonLocked && tab === 'salespersons' && (
@@ -1308,6 +1418,116 @@ export function ButcheryHubModule() {
         </div>
       )}
 
+      {/* MODAL: ADD NEW BUTCHERY BRANCH */}
+      {showAddBranch && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <form
+            onSubmit={handleCreateBranch}
+            className="vb-card rounded-3xl p-6 border w-full max-w-lg space-y-4"
+            style={{ borderColor: 'var(--vb-line-strong)' }}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold" style={{ color: 'var(--vb-text)' }}>
+                Add Retail Butchery
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowAddBranch(false)}
+                className="p-1.5 rounded-full cursor-pointer"
+                style={{ color: 'var(--vb-text-muted)' }}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <label className="space-y-1">
+                <span style={{ color: 'var(--vb-text-muted)' }}>Branch Code</span>
+                <input
+                  value={brCode}
+                  onChange={(e) => setBrCode(e.target.value.toUpperCase())}
+                  placeholder="e.g. NVS-MAIN"
+                  required
+                  className="w-full px-3 py-2 rounded-xl border bg-transparent font-mono"
+                  style={{ borderColor: 'var(--vb-line-strong)', color: 'var(--vb-text)' }}
+                />
+              </label>
+              <label className="space-y-1">
+                <span style={{ color: 'var(--vb-text-muted)' }}>Town / City</span>
+                <input
+                  value={brCity}
+                  onChange={(e) => setBrCity(e.target.value)}
+                  placeholder="e.g. Naivasha"
+                  required
+                  className="w-full px-3 py-2 rounded-xl border bg-transparent"
+                  style={{ borderColor: 'var(--vb-line-strong)', color: 'var(--vb-text)' }}
+                />
+              </label>
+              <label className="space-y-1 sm:col-span-2">
+                <span style={{ color: 'var(--vb-text-muted)' }}>Butchery Name</span>
+                <input
+                  value={brName}
+                  onChange={(e) => setBrName(e.target.value)}
+                  placeholder="e.g. Naivasha Main Butchery"
+                  required
+                  className="w-full px-3 py-2 rounded-xl border bg-transparent"
+                  style={{ borderColor: 'var(--vb-line-strong)', color: 'var(--vb-text)' }}
+                />
+              </label>
+              <label className="space-y-1 sm:col-span-2">
+                <span style={{ color: 'var(--vb-text-muted)' }}>Physical Address</span>
+                <input
+                  value={brAddress}
+                  onChange={(e) => setBrAddress(e.target.value)}
+                  placeholder="e.g. Moi Avenue, Town Center"
+                  required
+                  className="w-full px-3 py-2 rounded-xl border bg-transparent"
+                  style={{ borderColor: 'var(--vb-line-strong)', color: 'var(--vb-text)' }}
+                />
+              </label>
+              <label className="space-y-1">
+                <span style={{ color: 'var(--vb-text-muted)' }}>Branch Manager</span>
+                <input
+                  value={brManager}
+                  onChange={(e) => setBrManager(e.target.value)}
+                  placeholder="Full name"
+                  required
+                  className="w-full px-3 py-2 rounded-xl border bg-transparent"
+                  style={{ borderColor: 'var(--vb-line-strong)', color: 'var(--vb-text)' }}
+                />
+              </label>
+              <label className="space-y-1">
+                <span style={{ color: 'var(--vb-text-muted)' }}>Phone</span>
+                <input
+                  value={brPhone}
+                  onChange={(e) => setBrPhone(e.target.value)}
+                  placeholder="+254 7..."
+                  required
+                  className="w-full px-3 py-2 rounded-xl border bg-transparent"
+                  style={{ borderColor: 'var(--vb-line-strong)', color: 'var(--vb-text)' }}
+                />
+              </label>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowAddBranch(false)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold border cursor-pointer"
+                style={{ borderColor: 'var(--vb-line-strong)', color: 'var(--vb-text)' }}
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={submitting}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-emerald-600 text-white hover:bg-emerald-500 disabled:opacity-50 cursor-pointer"
+              >
+                {submitting ? 'Saving...' : 'Save & Activate Butchery'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {/* MODAL: ADD RETAIL PRODUCT */}
       {showAddProduct && (
         <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
@@ -1353,6 +1573,7 @@ export function ButcheryHubModule() {
                   <option value="BEEF">Beef</option>
                   <option value="GOAT_LAMB">Goat & Lamb</option>
                   <option value="CHICKEN">Chicken</option>
+                  <option value="FISH">Fish</option>
                   <option value="SOUP">Bone Soup</option>
                   <option value="VALUE_ADDED">Value-Added</option>
                   <option value="OTHER">Other Cuts</option>

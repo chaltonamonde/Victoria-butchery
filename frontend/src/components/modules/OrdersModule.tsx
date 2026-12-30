@@ -20,6 +20,7 @@ import {
   formatKes,
   formatKg,
   formatNairobiTime,
+  isOperationalBranch,
   ORDER_STATUS_META,
   resolveOptionId,
   TIER_LABELS,
@@ -77,8 +78,12 @@ export function OrdersModule() {
 
   const canCreate = roleMeta.canEditStockAndOrders || role === 'cashier';
   const sellableProducts = useMemo(() => products.filter((p) => !p.isRawInput), [products]);
+  const operationalBranches = useMemo(
+    () => branches.filter(isOperationalBranch),
+    [branches]
+  );
   const effectiveCustomerId = resolveOptionId(customerId, customers);
-  const effectiveBranchId = resolveOptionId(branchId, branches);
+  const effectiveBranchId = resolveOptionId(branchId, operationalBranches);
   const resolvedLines = useMemo(
     () =>
       lines.map((l) => ({
@@ -310,6 +315,19 @@ export function OrdersModule() {
     e.preventDefault();
     if (orderBusy) return;
     setFormError(null);
+    if (selectedCustomer) {
+      const unpricedLine = resolvedLines.find((line) => {
+        const prod = getProduct(line.productId);
+        return !prod || !(prod.tierPrices[selectedCustomer.tier] > 0);
+      });
+      if (unpricedLine) {
+        const prod = getProduct(unpricedLine.productId);
+        setFormError(
+          `${prod?.name ?? 'Selected product'} has no price set yet. Finance must set a price before creating an order.`
+        );
+        return;
+      }
+    }
     setOrderBusy(true);
     try {
       const res = await createOrder({
@@ -730,7 +748,7 @@ export function OrdersModule() {
                   color: 'var(--vb-text)',
                 }}
               >
-                {branches.map((b) => (
+                {operationalBranches.map((b) => (
                   <option key={b.id} value={b.id}>
                     {b.name}
                   </option>
@@ -916,8 +934,13 @@ export function OrdersModule() {
                         </option>
                       ))}
                     </select>
-                    <p className="text-[10px] mt-1" style={{ color: 'var(--vb-text-muted)' }}>
-                      Tier Price: {formatKes(price)}/{prod?.unit} · Avail: {formatKg(avail)}
+                    <p
+                      className="text-[10px] mt-1"
+                      style={{ color: price > 0 ? 'var(--vb-text-muted)' : 'var(--vb-danger)' }}
+                    >
+                      {price > 0
+                        ? `Tier Price: ${formatKes(price)}/${prod?.unit} · Avail: ${formatKg(avail)}`
+                        : `Price not set by Finance yet (cannot sell as KES 0) · Avail: ${formatKg(avail)}`}
                     </p>
                   </div>
                   <div className="col-span-3">

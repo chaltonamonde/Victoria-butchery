@@ -352,6 +352,8 @@ export function mapBootstrapResponse(raw: Record<string, any>): ApiBootstrapStat
     name: b.name,
     city: b.city,
     isCentralPlant: Boolean(b.isCentralPlant),
+    retailStatus: b.retailStatus ?? b.butcheryConfig?.retailStatus ?? (b.isCentralPlant ? 'PLANT_ONLY' : 'ACTIVE'),
+    isMainButchery: Boolean(b.isMainButchery ?? b.butcheryConfig?.isMainButchery),
     address: b.address,
     manager: b.managerName,
     phone: b.phone,
@@ -1636,6 +1638,12 @@ export const victoriaApi = {
       method: 'PATCH',
       body: JSON.stringify(body),
     }),
+  createButcheryBranch: (body: CreateButcheryBranchInput) =>
+    apiRequest<{ branch: ButcheryLiveBranch }>('/butchery/branches', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
   updateButcheryBranchConfig: (branchId: string, body: UpdateButcheryBranchInput) =>
     apiRequest<{ branchConfig: unknown }>(`/butchery/branches/${branchId}`, {
       method: 'PATCH',
@@ -1751,13 +1759,13 @@ export interface ButcheryLiveProduct {
   id: string;
   sku: string;
   name: string;
-  category: 'BEEF' | 'GOAT_LAMB' | 'VALUE_ADDED' | 'CHICKEN' | 'SOUP' | 'OTHER';
+  category: 'BEEF' | 'GOAT_LAMB' | 'VALUE_ADDED' | 'CHICKEN' | 'FISH' | 'SOUP' | 'OTHER';
   unit: 'KG' | 'TRAY' | 'CARTON' | 'PIECE' | 'CUP';
   unitWeightKg: number;
   reorderLevelKg: number;
   imageUrl: string;
   availableInButchery: boolean;
-  retailPriceKes: number;
+  retailPriceKes: number | null;
   costingMethod: CutCostingMethodApi;
   standardCostPerKg: number | null;
   manualRecipeCostKes: number | null;
@@ -1827,6 +1835,17 @@ export interface UpdateButcheryProductInput {
   manualRecipeCostKes?: number | null;
   carcassSourceProductId?: string | null;
   quickSalePinned?: boolean;
+}
+
+export interface CreateButcheryBranchInput {
+  code: string;
+  name: string;
+  city: string;
+  address: string;
+  managerName: string;
+  phone: string;
+  retailStatus?: 'ACTIVE' | 'COMING_SOON' | 'PAUSED';
+  notes?: string | null;
 }
 
 export interface UpdateButcheryBranchInput {
@@ -2635,7 +2654,7 @@ export interface FinanceItemsPricesResponse {
     unit: string;
     unitWeightKg: number;
     taxCategory: string;
-    standardCostPerKg: number;
+    standardCostPerKg: number | null;
     reorderLevelKg: number;
     tierPrices: {
       INTERNAL_BRANCH: number | null;

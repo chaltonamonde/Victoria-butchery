@@ -113,6 +113,7 @@ enum ProductCategory {
   GOAT_LAMB
   VALUE_ADDED
   CHICKEN
+  FISH
   SOUP
   OTHER
 }
@@ -1265,7 +1266,7 @@ model ButcheryProductSetting {
   id                     String           @id @default(cuid())
   productId              String           @unique
   availableInButchery    Boolean          @default(true)
-  retailPriceKes         Decimal          @db.Decimal(14, 2)
+  retailPriceKes         Decimal?         @db.Decimal(14, 2)
   costingMethod          CutCostingMethod @default(SALES_VALUE_ALLOCATION)
   manualRecipeCostKes    Decimal?         @db.Decimal(14, 2)
   carcassSourceProductId String?

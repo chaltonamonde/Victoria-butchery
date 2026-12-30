@@ -190,6 +190,7 @@ const CATEGORY_DEFAULT_IMAGE: Record<ProductCategory, string> = {
     goat_lamb: '/images/goat-lamb.jpg',
     value_added: '/images/value-added.jpg',
     chicken: '/images/value-added.jpg',
+    fish: '/images/value-added.jpg',
     soup: '/images/value-added.jpg',
     other: '/images/beef-primal.jpg',
 };

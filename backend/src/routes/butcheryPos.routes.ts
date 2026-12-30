@@ -615,16 +615,17 @@ butcheryPosRouter.post(
         const setting = prod.butcherySetting;
         const fallbackTier =
           prod.tierPrices.find((t) => t.tier === CustomerTier.SMALL_BUTCHERY) ?? prod.tierPrices[0];
-        const unitPriceKes = setting
-          ? Number(setting.retailPriceKes)
-          : fallbackTier
-            ? Number(fallbackTier.priceKes)
-            : 0;
+        const unitPriceKes =
+          setting && setting.retailPriceKes != null
+            ? Number(setting.retailPriceKes)
+            : fallbackTier
+              ? Number(fallbackTier.priceKes)
+              : 0;
         if (!(unitPriceKes > 0)) {
           throw new AppError(
             400,
             'MISSING_RETAIL_PRICE',
-            `${prod.name} does not have an approved Main Office retail price.`
+            `${prod.name} has no selling price set yet. Finance must set a price before it can be sold.`
           );
         }
         const weightKg = quantityToWeightKg(prod.unit, item.quantity, Number(prod.unitWeightKg));

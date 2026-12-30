@@ -27,7 +27,7 @@ export function CatalogProductModal({ product, onClose }: CatalogProductModalPro
   const [unit, setUnit] = useState<SellingUnit>(product?.unit ?? 'kg');
   const [unitWeightKg, setUnitWeightKg] = useState<number>(product?.unitWeightKg ?? 1);
   const [standardCostPerKg, setStandardCostPerKg] = useState<number>(
-    product?.standardCostPerKg && product.standardCostPerKg > 0 ? product.standardCostPerKg : 480
+    product ? product.standardCostPerKg : 480
   );
   const [reorderLevelKg, setReorderLevelKg] = useState<number>(product?.reorderLevelKg ?? 120);
   const [taxCategory, setTaxCategory] = useState<'EXEMPT' | 'VAT_16'>(
@@ -36,16 +36,16 @@ export function CatalogProductModal({ product, onClose }: CatalogProductModalPro
   const [etimsItemCode, setEtimsItemCode] = useState(product?.etimsItemCode ?? 'KE1NTXU0099');
 
   const [internalBranchPrice, setInternalBranchPrice] = useState<number>(
-    product?.tierPrices.internal_branch || 540
+    product ? product.tierPrices.internal_branch : 540
   );
   const [keySupermarketPrice, setKeySupermarketPrice] = useState<number>(
-    product?.tierPrices.key_supermarket || 650
+    product ? product.tierPrices.key_supermarket : 650
   );
   const [corporateHotelPrice, setCorporateHotelPrice] = useState<number>(
-    product?.tierPrices.corporate_hotel || 690
+    product ? product.tierPrices.corporate_hotel : 690
   );
   const [smallButcheryPrice, setSmallButcheryPrice] = useState<number>(
-    product?.tierPrices.small_butchery || 720
+    product ? product.tierPrices.small_butchery : 720
   );
   const [formError, setFormError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -196,7 +196,11 @@ export function CatalogProductModal({ product, onClose }: CatalogProductModalPro
               >
                 <option value="beef">Beef &amp; Primals</option>
                 <option value="goat_lamb">Goat &amp; Lamb</option>
+                <option value="chicken">Poultry / Chicken</option>
+                <option value="fish">Fish</option>
+                <option value="soup">Soup &amp; Bones</option>
                 <option value="value_added">Value-Added &amp; Packs</option>
+                <option value="other">Other Cuts</option>
               </select>
             </div>
 

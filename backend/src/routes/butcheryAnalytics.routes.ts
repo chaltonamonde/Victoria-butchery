@@ -230,11 +230,12 @@ butcheryAnalyticsRouter.get(
         if (p.butcherySetting?.availableInButchery === false) continue;
         const fallbackTier =
           p.tierPrices.find((t) => t.tier === CustomerTier.SMALL_BUTCHERY) ?? p.tierPrices[0];
-        const retailPriceKes = p.butcherySetting
-          ? Number(p.butcherySetting.retailPriceKes)
-          : fallbackTier
-            ? Number(fallbackTier.priceKes)
-            : 0;
+        const retailPriceKes =
+          p.butcherySetting && p.butcherySetting.retailPriceKes != null
+            ? Number(p.butcherySetting.retailPriceKes)
+            : fallbackTier
+              ? Number(fallbackTier.priceKes)
+              : 0;
         const costingMethod =
           p.butcherySetting?.costingMethod ?? CutCostingMethod.SALES_VALUE_ALLOCATION;
         const unitCostRefKes =
@@ -481,11 +482,12 @@ butcheryAnalyticsRouter.get(
           const drafts = linkedCuts.map((c, idx) => {
             const fallbackTier =
               c.tierPrices.find((t) => t.tier === CustomerTier.SMALL_BUTCHERY) ?? c.tierPrices[0];
-            const retailPrice = c.butcherySetting
-              ? Number(c.butcherySetting.retailPriceKes)
-              : fallbackTier
-                ? Number(fallbackTier.priceKes)
-                : Number(c.standardCostPerKg) * 1.25;
+            const retailPrice =
+              c.butcherySetting && c.butcherySetting.retailPriceKes != null
+                ? Number(c.butcherySetting.retailPriceKes)
+                : fallbackTier
+                  ? Number(fallbackTier.priceKes)
+                  : Number(c.standardCostPerKg) * 1.25;
             const rawOutKg =
               idx === linkedCuts.length - 1
                 ? round3(Math.max(0.001, remainingUsableKg))
@@ -557,7 +559,10 @@ butcheryAnalyticsRouter.get(
         ? retailProducts
           .filter((p) => p.butcherySetting?.costingMethod === CutCostingMethod.MANUAL_RECIPE)
           .map((p) => {
-            const sell = Number(p.butcherySetting!.retailPriceKes);
+            const sell =
+              p.butcherySetting?.retailPriceKes != null
+                ? Number(p.butcherySetting.retailPriceKes)
+                : 0;
             const cost = Number(p.butcherySetting!.manualRecipeCostKes ?? p.standardCostPerKg);
             const profit = round2(sell - cost);
             return {

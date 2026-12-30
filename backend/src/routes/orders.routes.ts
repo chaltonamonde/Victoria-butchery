@@ -8,6 +8,7 @@ import {
   OrderStatus,
   PaymentMode,
   Prisma,
+  RetailButcheryStatus,
   Role,
   StoreMovementType,
   TaxCategory,
@@ -202,6 +203,25 @@ ordersRouter.post(
         where: { id: input.customerId },
       });
 
+      if (typeof tx.branch?.findUnique === 'function') {
+        const targetBranch = await tx.branch.findUnique({
+          where: { id: input.branchId },
+          include: { butcheryConfig: { select: { retailStatus: true } } },
+        });
+        if (
+          targetBranch &&
+          !targetBranch.isCentralPlant &&
+          targetBranch.butcheryConfig &&
+          targetBranch.butcheryConfig.retailStatus !== RetailButcheryStatus.ACTIVE
+        ) {
+          throw new AppError(
+            400,
+            'BRANCH_NOT_ACTIVE',
+            `${targetBranch.name} is inactive. Place orders through Gilgil Main Butchery or Head Office.`
+          );
+        }
+      }
+
       const resolvedItems: {
         productId: string;
         quantity: number;
@@ -219,8 +239,12 @@ ordersRouter.post(
           include: { tierPrices: true },
         });
         const tierPrice = product.tierPrices.find((tp) => tp.tier === customer.tier);
-        if (!tierPrice) {
-          throw new AppError(400, 'PRICE_MISSING', `Missing tier price for ${product.name}`);
+        if (!tierPrice || !(Number(tierPrice.priceKes) > 0)) {
+          throw new AppError(
+            400,
+            'PRICE_MISSING',
+            `${product.name} has no selling price set yet. Finance must set a price before it can be sold.`
+          );
         }
 
         const neededKg = Number((line.quantityUnits * Number(product.unitWeightKg)).toFixed(3));

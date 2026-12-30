@@ -138,6 +138,14 @@ export function ButcheryScaleBar({
 
   const handleSendToCart = () => {
     if (!selectedProduct) return;
+    if (!(selectedProduct.retailPriceKes != null && selectedProduct.retailPriceKes > 0)) {
+      pushToast({
+        tone: 'warning',
+        title: 'Price not set yet',
+        description: `${selectedProduct.name} cannot be sold until Finance sets its price.`,
+      });
+      return;
+    }
     if (!(netKg > 0)) {
       pushToast({
         tone: 'warning',
@@ -350,20 +358,20 @@ export function ButcheryScaleBar({
             >
               {weightProducts.map((p) => (
                 <option key={p.id} value={p.id}>
-                  {p.name} ({formatKes(p.retailPriceKes)}/kg)
+                  {p.name} ({p.retailPriceKes != null && p.retailPriceKes > 0 ? `${formatKes(p.retailPriceKes)}/kg` : 'Price not set'})
                 </option>
               ))}
             </select>
 
             <button
               type="button"
-              disabled={!(netKg > 0) || !selectedProduct}
+              disabled={!(netKg > 0) || !selectedProduct || !(selectedProduct.retailPriceKes != null && selectedProduct.retailPriceKes > 0)}
               onClick={handleSendToCart}
               className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs font-extrabold bg-emerald-600 text-white hover:bg-emerald-500 disabled:opacity-40 cursor-pointer shrink-0"
             >
               <CheckCircle2 className="w-4 h-4" />
               Add {netKg.toFixed(3)} kg
-              {selectedProduct && netKg > 0
+              {selectedProduct && selectedProduct.retailPriceKes != null && selectedProduct.retailPriceKes > 0 && netKg > 0
                 ? ` (${formatKes(netKg * selectedProduct.retailPriceKes)})`
                 : ''}
             </button>

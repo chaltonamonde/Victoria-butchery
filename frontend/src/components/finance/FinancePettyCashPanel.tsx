@@ -526,11 +526,13 @@ export function FinancePettyCashPanel() {
                   onChange={(e) => setBranchId(e.target.value)}
                   className="w-full rounded-xl border border-[var(--vb-line-strong)] bg-[var(--vb-panel-solid)] px-3 py-2 text-xs font-semibold text-[var(--vb-text)]"
                 >
-                  {branches.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {b.name}
-                    </option>
-                  ))}
+                  {branches
+                    .filter((b) => b.isCentralPlant || !b.retailStatus || b.retailStatus === 'ACTIVE')
+                    .map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name}
+                      </option>
+                    ))}
                 </select>
               </div>
             </div>

@@ -25,7 +25,7 @@ export type ModuleId =
 
 export type ThemeMode = 'dark' | 'light';
 
-export type ProductCategory = 'beef' | 'goat_lamb' | 'value_added' | 'chicken' | 'soup' | 'other';
+export type ProductCategory = 'beef' | 'goat_lamb' | 'value_added' | 'chicken' | 'fish' | 'soup' | 'other';
 
 export type SellingUnit = 'kg' | 'tray' | 'carton' | 'piece' | 'cup';
 
@@ -70,8 +70,10 @@ export interface Branch {
   id: string;
   code: string;
   name: string;
-  city: 'Nakuru' | 'Nairobi' | 'Kisumu' | 'Eldoret' | 'Mombasa';
+  city: string;
   isCentralPlant: boolean;
+  retailStatus?: 'ACTIVE' | 'COMING_SOON' | 'PAUSED' | 'PLANT_ONLY';
+  isMainButchery?: boolean;
   address: string;
   manager: string;
   phone: string;

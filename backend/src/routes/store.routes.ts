@@ -1012,12 +1012,23 @@ storeRouter.post(
 
         const branch = await tx.branch.findUniqueOrThrow({
           where: { id: input.targetBranchId },
+          include: { butcheryConfig: { select: { retailStatus: true } } },
         });
         if (branch.isCentralPlant) {
           throw new AppError(
             400,
             'INVALID_BUTCHERY_DESTINATION',
-            'Select a retail Butchery outlet (such as Gilgil Main Butchery or Nakuru Flagship), not the Central Plant.'
+            'Select an active retail Butchery (Gilgil Main Butchery), not the Central Plant.'
+          );
+        }
+        if (
+          branch.butcheryConfig &&
+          branch.butcheryConfig.retailStatus !== 'ACTIVE'
+        ) {
+          throw new AppError(
+            400,
+            'BRANCH_NOT_ACTIVE',
+            `${branch.name} is inactive. Stock transfers can only be dispatched to an active butchery.`
           );
         }
 

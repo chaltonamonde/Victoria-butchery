@@ -376,16 +376,16 @@ export function CustomersCreditModule() {
                         </span>
                       </td>
                       <td className="py-2.5 px-4 text-right tabular-nums">
-                        {formatKes(p.tierPrices.internal_branch)}
+                        {p.tierPrices.internal_branch > 0 ? formatKes(p.tierPrices.internal_branch) : '—'}
                       </td>
                       <td className="py-2.5 px-4 text-right tabular-nums" style={{ color: 'var(--vb-gold)' }}>
-                        {formatKes(p.tierPrices.key_supermarket)}
+                        {p.tierPrices.key_supermarket > 0 ? formatKes(p.tierPrices.key_supermarket) : '—'}
                       </td>
                       <td className="py-2.5 px-4 text-right tabular-nums">
-                        {formatKes(p.tierPrices.corporate_hotel)}
+                        {p.tierPrices.corporate_hotel > 0 ? formatKes(p.tierPrices.corporate_hotel) : '—'}
                       </td>
                       <td className="py-2.5 px-4 text-right tabular-nums">
-                        {formatKes(p.tierPrices.small_butchery)}
+                        {p.tierPrices.small_butchery > 0 ? formatKes(p.tierPrices.small_butchery) : '—'}
                       </td>
                       <td className="py-2.5 px-4 text-center">
                         <StatusPill
@@ -878,11 +878,13 @@ export function CustomersCreditModule() {
                   color: 'var(--vb-text)',
                 }}
               >
-                {branches.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.name}
-                  </option>
-                ))}
+                {branches
+                  .filter((b) => b.isCentralPlant || !b.retailStatus || b.retailStatus === 'ACTIVE')
+                  .map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}
+                    </option>
+                  ))}
               </select>
             </div>
 
@@ -1243,9 +1245,11 @@ export function CustomersCreditModule() {
                 onChange={(e) => setDebtBranchId(e.target.value)}
                 className="w-full vb-input text-sm"
               >
-                {branches.map((b) => (
-                  <option key={b.id} value={b.id}>{b.name}</option>
-                ))}
+                {branches
+                  .filter((b) => b.isCentralPlant || !b.retailStatus || b.retailStatus === 'ACTIVE')
+                  .map((b) => (
+                    <option key={b.id} value={b.id}>{b.name}</option>
+                  ))}
               </select>
             </div>
           </div>
