@@ -630,6 +630,13 @@ butcheryPosRouter.post(
         }
         const weightKg = quantityToWeightKg(prod.unit, item.quantity, Number(prod.unitWeightKg));
         const lineTotalKes = round2(item.quantity * unitPriceKes);
+        if (!(lineTotalKes > 0)) {
+          throw new AppError(
+            400,
+            'INVALID_QUANTITY',
+            `${prod.name} quantity must be large enough to produce a positive KES amount.`
+          );
+        }
         return {
           product: prod,
           setting,
@@ -659,12 +666,45 @@ butcheryPosRouter.post(
         cashKes = round2(data.cashKes ?? 0);
         mpesaKes = round2(data.mpesaKes ?? 0);
         creditKes = round2(data.creditKes ?? 0);
-        if (Math.abs(round2(cashKes + mpesaKes + creditKes) - totalKes) > 0.05) {
+        if (Math.abs(round2(cashKes + mpesaKes + creditKes) - totalKes) > 0.01) {
           throw new AppError(
             400,
             'SPLIT_PAYMENT_MISMATCH',
             `Split payment breakdown (${round2(cashKes + mpesaKes + creditKes)}) must match receipt total (${totalKes}).`
           );
+        }
+      }
+
+      if (mpesaKes > 0 && data.mpesaReceiptCode?.trim() && typeof prisma.butcheryMpesaPrompt?.findFirst === 'function') {
+        const matchedPrompt = await prisma.butcheryMpesaPrompt.findFirst({
+          where: {
+            branchId: branch.id,
+            mpesaReceiptCode: data.mpesaReceiptCode.trim(),
+          },
+          orderBy: { createdAt: 'desc' },
+        });
+        if (matchedPrompt) {
+          if (matchedPrompt.linkedSaleId) {
+            throw new AppError(
+              409,
+              'MPESA_PROMPT_ALREADY_LINKED',
+              `M-Pesa receipt ${data.mpesaReceiptCode.trim()} is already linked to another counter sale.`
+            );
+          }
+          if (matchedPrompt.status !== 'CONFIRMED') {
+            throw new AppError(
+              409,
+              'MPESA_PROMPT_NOT_CONFIRMED',
+              `M-Pesa prompt ${data.mpesaReceiptCode.trim()} is not confirmed (${matchedPrompt.status}).`
+            );
+          }
+          if (Number(matchedPrompt.amountKes) + 1 < mpesaKes) {
+            throw new AppError(
+              400,
+              'MPESA_AMOUNT_INSUFFICIENT',
+              `M-Pesa prompt amount (KSh ${Number(matchedPrompt.amountKes)}) is less than POS M-Pesa total (KSh ${mpesaKes}).`
+            );
+          }
         }
       }
 

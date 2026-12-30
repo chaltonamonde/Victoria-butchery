@@ -5,7 +5,27 @@ import { extractRequestMeta, timingSafeEqualStrings } from './sessions.js';
 
 const WEBHOOK_FAIL_WINDOW_MS = 5 * 60 * 1000;
 const WEBHOOK_MAX_FAILS_PER_IP = 60;
+const DARAJA_HTTP_TIMEOUT_MS = 15_000;
 const failedWebhookByIp = new Map<string, { count: number; resetAt: number }>();
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs = DARAJA_HTTP_TIMEOUT_MS
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new AppError(504, 'DARAJA_TIMEOUT', 'Safaricom Daraja request timed out.');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /**
  * Shared fail-closed M-Pesa Daraja webhook authorization + failed-token flood protection.
@@ -36,6 +56,11 @@ export function assertMpesaWebhookAuthorized(req: Request): void {
   const supplied = headerToken || queryToken;
 
   if (!supplied || !timingSafeEqualStrings(supplied, expected)) {
+    if (failedWebhookByIp.size > 1000) {
+      for (const [k, v] of failedWebhookByIp.entries()) {
+        if (v.resetAt <= now) failedWebhookByIp.delete(k);
+      }
+    }
     const prev = failedWebhookByIp.get(ipKey);
     const nextCount = prev && prev.resetAt > now ? prev.count + 1 : 1;
     failedWebhookByIp.set(ipKey, {
@@ -78,6 +103,7 @@ export function formatDarajaTimestamp(date = new Date()): string {
     minute: '2-digit',
     second: '2-digit',
     hour12: false,
+    hourCycle: 'h23',
   }).formatToParts(date);
 
   const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '00';
@@ -117,6 +143,9 @@ export async function initiateDarajaStkPush(params: {
   callbackUrlOverride?: string;
   forceSandbox?: boolean;
 }): Promise<StkPushInitResult> {
+  if (!Number.isFinite(params.amountKes) || params.amountKes <= 0) {
+    throw new AppError(400, 'INVALID_MPESA_AMOUNT', 'M-Pesa STK amount must be a positive number.');
+  }
   const hasLiveCreds =
     Boolean(env.MPESA_CONSUMER_KEY) &&
     Boolean(env.MPESA_CONSUMER_SECRET) &&
@@ -164,7 +193,7 @@ export async function initiateDarajaStkPush(params: {
     `${env.MPESA_CONSUMER_KEY}:${env.MPESA_CONSUMER_SECRET}`
   ).toString('base64');
 
-  const authRes = await fetch(
+  const authRes = await fetchWithTimeout(
     `${baseUrl}/oauth/v1/generate?grant_type=client_credentials`,
     {
       headers: { Authorization: `Basic ${basicAuth}` },
@@ -188,7 +217,7 @@ export async function initiateDarajaStkPush(params: {
     ? `${rawCallbackUrl}${rawCallbackUrl.includes('?') ? '&' : '?'}token=${encodeURIComponent(env.MPESA_CALLBACK_TOKEN)}`
     : rawCallbackUrl;
 
-  const stkRes = await fetch(`${baseUrl}/mpesa/stkpush/v1/processrequest`, {
+  const stkRes = await fetchWithTimeout(`${baseUrl}/mpesa/stkpush/v1/processrequest`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${authJson.access_token}`,
@@ -270,14 +299,23 @@ export function parseDarajaCallback(body: unknown): ParsedDarajaCallback {
   const receiptRaw = findVal('MpesaReceiptNumber');
   const phoneRaw = findVal('PhoneNumber');
 
+  let amountKes: number | undefined;
+  if (amountRaw !== undefined && amountRaw !== null && String(amountRaw).trim() !== '') {
+    const parsedAmount = Number(amountRaw);
+    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+      throw new AppError(400, 'INVALID_DARAJA_CALLBACK', 'Invalid callback Amount value.');
+    }
+    amountKes = Number(parsedAmount.toFixed(2));
+  }
+
   return {
     checkoutRequestId: stk.CheckoutRequestID,
     merchantRequestId: stk.MerchantRequestID ?? '',
     resultCode: stk.ResultCode,
     resultDesc: stk.ResultDesc ?? '',
-    amountKes: amountRaw !== undefined ? Number(amountRaw) : undefined,
-    mpesaReceiptNumber: receiptRaw !== undefined ? String(receiptRaw) : undefined,
-    phoneNumber: phoneRaw !== undefined ? String(phoneRaw) : undefined,
+    amountKes,
+    mpesaReceiptNumber: receiptRaw !== undefined ? String(receiptRaw).trim() || undefined : undefined,
+    phoneNumber: phoneRaw !== undefined ? String(phoneRaw).trim() || undefined : undefined,
   };
 }
 
@@ -289,14 +327,15 @@ export interface StkQueryResult {
 }
 
 export async function queryDarajaStkPushStatus(
-  checkoutRequestId: string
+  checkoutRequestId: string,
+  options?: { forceSandbox?: boolean; businessShortCodeOverride?: string }
 ): Promise<StkQueryResult> {
   const hasLiveCreds =
     Boolean(env.MPESA_CONSUMER_KEY) &&
     Boolean(env.MPESA_CONSUMER_SECRET) &&
     Boolean(env.MPESA_PASSKEY);
 
-  if (!hasLiveCreds) {
+  if (!hasLiveCreds || (Boolean(options?.forceSandbox) && env.MPESA_ENV === 'production')) {
     if (!env.MPESA_SIMULATOR_ENABLED) {
       throw new AppError(
         503,
@@ -312,12 +351,12 @@ export async function queryDarajaStkPushStatus(
     };
   }
 
-  const baseUrl = getDarajaBaseUrl();
+  const baseUrl = getDarajaBaseUrl(Boolean(options?.forceSandbox));
   const basicAuth = Buffer.from(
     `${env.MPESA_CONSUMER_KEY}:${env.MPESA_CONSUMER_SECRET}`
   ).toString('base64');
 
-  const authRes = await fetch(
+  const authRes = await fetchWithTimeout(
     `${baseUrl}/oauth/v1/generate?grant_type=client_credentials`,
     { headers: { Authorization: `Basic ${basicAuth}` } }
   );
@@ -329,17 +368,18 @@ export async function queryDarajaStkPushStatus(
     throw new AppError(502, 'DARAJA_AUTH_FAILED', 'Missing access_token in Daraja OAuth response.');
   }
 
+  const shortCode = options?.businessShortCodeOverride || env.MPESA_SHORTCODE;
   const timestamp = formatDarajaTimestamp();
-  const password = buildDarajaPassword(env.MPESA_SHORTCODE, env.MPESA_PASSKEY, timestamp);
+  const password = buildDarajaPassword(shortCode, env.MPESA_PASSKEY, timestamp);
 
-  const queryRes = await fetch(`${baseUrl}/mpesa/stkpushquery/v1/query`, {
+  const queryRes = await fetchWithTimeout(`${baseUrl}/mpesa/stkpushquery/v1/query`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${authJson.access_token}`,
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({
-      BusinessShortCode: env.MPESA_SHORTCODE,
+      BusinessShortCode: shortCode,
       Password: password,
       Timestamp: timestamp,
       CheckoutRequestID: checkoutRequestId,
@@ -379,6 +419,14 @@ export async function queryDarajaStkPushStatus(
   }
 
   const parsedCode = Number(body.ResultCode);
+  if (!Number.isFinite(parsedCode)) {
+    return {
+      status: 'PENDING',
+      resultCode: null,
+      resultDesc: body.ResultDesc || 'Awaiting final confirmation.',
+      simulated: false,
+    };
+  }
   return {
     status: parsedCode === 0 ? 'COMPLETED' : 'FAILED',
     resultCode: parsedCode,

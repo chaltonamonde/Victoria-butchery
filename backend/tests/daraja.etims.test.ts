@@ -537,5 +537,52 @@ describe('Phase 4 — M-Pesa Daraja STK Push, Callbacks & KRA eTIMS Adapter', ()
     expect(mpesaState.customer.currentBalanceKes).toBe(100000);
     expect(mpesaState.payments).toHaveLength(2);
   });
+
+  it('rejects Daraja callback with NaN/invalid amount or amount mismatch against STK request', async () => {
+    const cashierAuth = authHeadersFor(Role.CASHIER);
+    const initRes = await request(app)
+      .post('/api/payments/mpesa/stk-push')
+      .set(cashierAuth)
+      .send({ customerId: 'cust-1', phoneNumber: '0712345678', amountKes: 50000 });
+    expect(initRes.status).toBe(201);
+
+    const nanCb = await request(app)
+      .post('/api/payments/mpesa/callback')
+      .send({
+        Body: {
+          stkCallback: {
+            MerchantRequestID: initRes.body.stkRequest.merchantRequestId,
+            CheckoutRequestID: initRes.body.stkRequest.checkoutRequestId,
+            ResultCode: 0,
+            ResultDesc: 'Success',
+            CallbackMetadata: { Item: [{ Name: 'Amount', Value: 'NaN' }] },
+          },
+        },
+      });
+    expect(nanCb.status).toBe(400);
+
+    const underpaidCb = await request(app)
+      .post('/api/payments/mpesa/callback')
+      .send({
+        Body: {
+          stkCallback: {
+            MerchantRequestID: initRes.body.stkRequest.merchantRequestId,
+            CheckoutRequestID: initRes.body.stkRequest.checkoutRequestId,
+            ResultCode: 0,
+            ResultDesc: 'Success',
+            CallbackMetadata: {
+              Item: [
+                { Name: 'Amount', Value: 1 },
+                { Name: 'MpesaReceiptNumber', Value: 'FAKE1KES' },
+              ],
+            },
+          },
+        },
+      });
+    expect(underpaidCb.status).toBe(200);
+    expect(mpesaState.stkRequests[0].status).toBe('FAILED');
+    expect(mpesaState.payments).toHaveLength(0);
+    expect(mpesaState.customer.currentBalanceKes).toBe(200000);
+  });
 });
 

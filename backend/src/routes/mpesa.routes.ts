@@ -13,6 +13,7 @@ import { writeAuditLog } from '../lib/audit.js';
 import { createRoleNotification, createRoleNotifications } from '../lib/notifications.js';
 import {
   assertMpesaWebhookAuthorized,
+  formatDarajaTimestamp,
   initiateDarajaStkPush,
   normalizeKenyanPhone,
   parseDarajaC2bConfirmation,
@@ -20,6 +21,7 @@ import {
   queryDarajaStkPushStatus,
   type ParsedDarajaCallback,
 } from '../lib/daraja.js';
+import { assertPeriodOpen } from '../lib/financialPeriods.js';
 import { prisma } from '../lib/prisma.js';
 import { nextReceiptNumber } from '../lib/sequences.js';
 import { requireAuth, requireCapability } from '../middleware/auth.js';
@@ -82,6 +84,8 @@ async function postReconciledMpesaReceipt(
       );
     }
   }
+
+  await assertPeriodOpen(tx, new Date(), 'reconcile an M-Pesa receipt');
 
   const customer = await tx.customer.findUniqueOrThrow({
     where: { id: params.customerId },
@@ -191,7 +195,36 @@ export async function reconcileMpesaCallback(parsed: ParsedDarajaCallback) {
       return { status: 'FAILED' as const, stkReq: failed };
     }
 
-    const paidAmount = parsed.amountKes ?? Number(stkReq.amountKes);
+    const expectedAmount = Number(stkReq.amountKes);
+    if (
+      parsed.amountKes !== undefined &&
+      Math.abs(parsed.amountKes - expectedAmount) > 1
+    ) {
+      const mismatch = await tx.mpesaStkRequest.update({
+        where: { id: stkReq.id },
+        data: {
+          status: 'FAILED',
+          resultCode: -1,
+          resultDesc: `Amount mismatch: expected KSh ${expectedAmount}, callback sent KSh ${parsed.amountKes}.`,
+          rawCallbackPayload: parsed as unknown as object,
+        },
+      });
+
+      await writeAuditLog(tx, {
+        actorId: stkReq.recordedById,
+        actorRole: Role.CASHIER,
+        actorName: 'M-Pesa Daraja Webhook',
+        module: 'payments',
+        action: 'MPESA_AMOUNT_MISMATCH',
+        summary: `Rejected STK ${stkReq.checkoutRequestId}: expected KSh ${expectedAmount}, received KSh ${parsed.amountKes}.`,
+        oldValue: `KSh ${expectedAmount}`,
+        newValue: `KSh ${parsed.amountKes}`,
+      });
+
+      return { status: 'FAILED' as const, stkReq: mismatch };
+    }
+
+    const paidAmount = parsed.amountKes ?? expectedAmount;
     const receiptCode =
       parsed.mpesaReceiptNumber ||
       `UBK${Date.now().toString(36).slice(-7).toUpperCase()}`;
@@ -256,6 +289,15 @@ mpesaRouter.post(
       const customer = await prisma.customer.findUniqueOrThrow({
         where: { id: input.customerId },
       });
+      if ((customer as { active?: boolean }).active === false) {
+        throw new AppError(409, 'CUSTOMER_INACTIVE', 'Cannot initiate STK Push for an inactive customer.');
+      }
+      if (input.orderId && typeof prisma.order?.findUnique === 'function') {
+        const ord = await prisma.order.findUnique({ where: { id: input.orderId } });
+        if (!ord || ord.customerId !== customer.id) {
+          throw new AppError(400, 'ORDER_CUSTOMER_MISMATCH', 'Selected order does not belong to this customer.');
+        }
+      }
 
       const stkInit = await initiateDarajaStkPush({
         phone254,
@@ -383,19 +425,25 @@ mpesaRouter.post(
 
       const queryResult = await queryDarajaStkPushStatus(existing.checkoutRequestId);
       if (queryResult.resultCode !== null) {
-        const outcome = await reconcileMpesaCallback({
-          checkoutRequestId: existing.checkoutRequestId,
-          merchantRequestId: existing.merchantRequestId,
-          resultCode: queryResult.resultCode,
-          resultDesc: queryResult.resultDesc,
-          amountKes: Number(existing.amountKes),
-          mpesaReceiptNumber:
-            queryResult.resultCode === 0
-              ? `QRY${Date.now().toString(36).slice(-7).toUpperCase()}`
-              : undefined,
-          phoneNumber: existing.phoneNumber,
+        if (queryResult.resultCode !== 0) {
+          const outcome = await reconcileMpesaCallback({
+            checkoutRequestId: existing.checkoutRequestId,
+            merchantRequestId: existing.merchantRequestId,
+            resultCode: queryResult.resultCode,
+            resultDesc: queryResult.resultDesc,
+            phoneNumber: existing.phoneNumber,
+          });
+          res.json({ ...outcome, simulated: queryResult.simulated });
+          return;
+        }
+        res.json({
+          status: 'PENDING',
+          verifiedAwaitingCallback: true,
+          stkReq: existing,
+          resultDesc:
+            'M-Pesa PIN entered cleanly; awaiting final Safaricom callback with MpesaReceiptNumber.',
+          simulated: queryResult.simulated,
         });
-        res.json({ ...outcome, simulated: queryResult.simulated });
         return;
       }
 
@@ -415,7 +463,13 @@ mpesaRouter.post('/mpesa/c2b-validation', async (req, res, next) => {
   try {
     assertMpesaWebhookAuthorized(req);
     const parsed = parseDarajaC2bConfirmation(req.body);
-    void parsed;
+    if (
+      env.MPESA_ENV === 'production' &&
+      env.MPESA_SHORTCODE &&
+      parsed.businessShortCode !== env.MPESA_SHORTCODE
+    ) {
+      throw new AppError(403, 'SHORTCODE_MISMATCH', 'Paybill shortcode does not match configured merchant.');
+    }
     res.status(200).json({ ResultCode: 0, ResultDesc: 'Accepted' });
   } catch (err) {
     next(err);
@@ -426,6 +480,13 @@ mpesaRouter.post('/mpesa/c2b-confirmation', async (req, res, next) => {
   try {
     assertMpesaWebhookAuthorized(req);
     const parsed = parseDarajaC2bConfirmation(req.body);
+    if (
+      env.MPESA_ENV === 'production' &&
+      env.MPESA_SHORTCODE &&
+      parsed.businessShortCode !== env.MPESA_SHORTCODE
+    ) {
+      throw new AppError(403, 'SHORTCODE_MISMATCH', 'Paybill shortcode does not match configured merchant.');
+    }
 
     const outcome = await prisma.$transaction(async (tx) => {
       const existing = await tx.mpesaC2bTransaction.findUnique({
@@ -664,7 +725,7 @@ mpesaRouter.post(
       const transaction = await prisma.mpesaC2bTransaction.create({
         data: {
           transId,
-          transTime: new Date().toISOString().replace(/\D/g, '').slice(0, 14),
+          transTime: formatDarajaTimestamp(),
           transAmount: Number(input.amountKes.toFixed(2)),
           businessShortCode: env.MPESA_SHORTCODE,
           billRefNumber: input.billRefNumber.trim(),
