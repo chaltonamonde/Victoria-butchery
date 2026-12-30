@@ -14,7 +14,11 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { writeAuditLog } from '../lib/audit.js';
 import { createRoleNotifications } from '../lib/notifications.js';
-import { hashPassword, strongPasswordSchema } from '../lib/password.js';
+import {
+  hashPassword,
+  isBlockedDefaultSeedPassword,
+  strongPasswordSchema,
+} from '../lib/password.js';
 import { prisma } from '../lib/prisma.js';
 import { hasCapability } from '../lib/rbac.js';
 import { extractRequestMeta } from '../lib/sessions.js';
@@ -821,6 +825,13 @@ butcheryRouter.post(
     try {
       const data = req.body as z.infer<typeof createSalespersonSchema>;
       const actor = req.user!;
+      if (isBlockedDefaultSeedPassword(data.password)) {
+        throw new AppError(
+          400,
+          'WEAK_OR_REUSED_PASSWORD',
+          'Choose a unique personal password instead of the default onboarding password.'
+        );
+      }
       const email = data.email.toLowerCase();
 
       const [existingEmail, branch] = await Promise.all([
@@ -906,6 +917,13 @@ butcheryRouter.patch(
       const data = req.body as z.infer<typeof updateSalespersonSchema>;
       const actor = req.user!;
       const { userId } = req.params;
+      if (data.password && isBlockedDefaultSeedPassword(data.password)) {
+        throw new AppError(
+          400,
+          'WEAK_OR_REUSED_PASSWORD',
+          'Choose a unique personal password instead of the default onboarding password.'
+        );
+      }
 
       const target = await prisma.staffUser.findUnique({
         where: { id: userId },

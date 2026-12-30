@@ -36,8 +36,9 @@ const createRunSchema = z.object({
 processingRouter.get(
   '/runs',
   requireRoles(Role.ADMIN, Role.OPS, Role.PRODUCTION),
-  async (_req, res, next) => {
+  async (req, res, next) => {
   try {
+    const canSeeProfit = hasCapability(req.user!.role, 'canViewCompanyProfit');
     const runs = await prisma.processingRun.findMany({
       orderBy: { createdAt: 'desc' },
       include: {
@@ -46,7 +47,17 @@ processingRouter.get(
         coldRoom: { select: { id: true, name: true } },
       },
     });
-    res.json({ runs });
+    res.json({
+      runs: runs.map((r) => ({
+        ...r,
+        inputCostTotalKes: canSeeProfit ? r.inputCostTotalKes : 0,
+        outputs: r.outputs.map((o) => ({
+          ...o,
+          allocatedCostPerKg: canSeeProfit ? o.allocatedCostPerKg : 0,
+          allocatedTotalKes: canSeeProfit ? o.allocatedTotalKes : 0,
+        })),
+      })),
+    });
   } catch (err) {
     next(err);
   }

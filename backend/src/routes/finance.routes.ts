@@ -162,11 +162,12 @@ financeRouter.get(
     try {
       const actor = req.user!;
       const isCashierOnly = actor.role === Role.CASHIER;
+      const canViewCompanyCash = actor.role === Role.FINANCE || actor.role === Role.ADMIN;
       const canViewCompanyDebts = actor.role === Role.FINANCE || actor.role === Role.ADMIN;
 
       const [cashSummary, cashierAccounts, cashTransactions, clientDebts, butcheryDailySales] =
         await Promise.all([
-          isCashierOnly ? Promise.resolve(null) : getAccountCashSummary(prisma),
+          canViewCompanyCash ? getAccountCashSummary(prisma) : Promise.resolve(null),
           isCashierOnly && typeof prisma.cashAccount?.findMany === 'function'
             ? prisma.cashAccount.findMany({
               where: { active: true },
@@ -438,6 +439,13 @@ financeRouter.post(
             409,
             'CASH_TX_ALREADY_DECIDED',
             `${existing.txCode} was already handled (${existing.status}).`
+          );
+        }
+        if (decision === 'APPROVED' && existing.submittedById === actor.sub) {
+          throw new AppError(
+            403,
+            'SELF_APPROVAL_FORBIDDEN',
+            'You cannot approve your own money in/out transaction; another approver must review it.'
           );
         }
 
@@ -1325,6 +1333,13 @@ financeRouter.post(
             409,
             'DAILY_SALE_ALREADY_DECIDED',
             `${existing.saleCode} was already handled (${existing.status}).`
+          );
+        }
+        if (decision === 'APPROVED' && existing.recordedById === actor.sub) {
+          throw new AppError(
+            403,
+            'SELF_APPROVAL_FORBIDDEN',
+            'You cannot approve your own daily sale sheet; another Finance or Management approver must review it.'
           );
         }
 

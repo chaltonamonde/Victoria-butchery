@@ -27,6 +27,7 @@ import {
 import { buildKraEtimsPayload, submitToEtimsAdapter } from '../lib/etims.js';
 import { assertPeriodOpen } from '../lib/financialPeriods.js';
 import { prisma } from '../lib/prisma.js';
+import { hasCapability } from '../lib/rbac.js';
 import { lockBatchesForUpdate, nextOrderNumber } from '../lib/sequences.js';
 import { requireAuth, requireRoles } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
@@ -171,8 +172,9 @@ export async function deductFefoStockAndPostReceivable(
 ordersRouter.get(
   '/',
   requireRoles(Role.ADMIN, Role.OPS, Role.FINANCE, Role.CASHIER),
-  async (_req, res, next) => {
+  async (req, res, next) => {
   try {
+    const canSeeProfit = hasCapability(req.user!.role, 'canViewCompanyProfit');
     const orders = await prisma.order.findMany({
       orderBy: { createdAt: 'desc' },
       include: {
@@ -182,7 +184,12 @@ ordersRouter.get(
         createdBy: { select: { id: true, name: true, role: true } },
       },
     });
-    res.json({ orders });
+    res.json({
+      orders: orders.map((o) => ({
+        ...o,
+        actualCogsKes: canSeeProfit ? o.actualCogsKes : undefined,
+      })),
+    });
   } catch (err) {
     next(err);
   }

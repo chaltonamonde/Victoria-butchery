@@ -96,7 +96,7 @@ const collectDebtSchema = z.object({
 
 butcheryOrdersDebtsRouter.get(
   '/orders-debts',
-  requireCapability('canOperateButcheryPos'),
+  requireCapability('canViewButcheryAnalytics'),
   async (req, res, next) => {
     try {
       const actor = req.user!;
@@ -549,6 +549,18 @@ butcheryOrdersDebtsRouter.patch(
         );
       }
 
+      if (
+        data.status === ButcheryCarcassOrderStatus.APPROVED &&
+        order.requestedById === actor.sub &&
+        actor.role !== Role.ADMIN
+      ) {
+        throw new AppError(
+          403,
+          'SELF_APPROVAL_FORBIDDEN',
+          'You cannot approve your own carcass order; ask another approver.'
+        );
+      }
+
       if (data.status === ButcheryCarcassOrderStatus.CANCELLED) {
         if (!data.rejectionReason || data.rejectionReason.trim().length < 3) {
           throw new AppError(
@@ -559,6 +571,17 @@ butcheryOrdersDebtsRouter.patch(
         }
         if (order.status === ButcheryCarcassOrderStatus.DELIVERED) {
           throw new AppError(400, 'ALREADY_DELIVERED', 'Delivered carcass orders cannot be cancelled.');
+        }
+        if (
+          (order.status === ButcheryCarcassOrderStatus.APPROVED ||
+            order.status === ButcheryCarcassOrderStatus.WEIGHED_DISPATCHED) &&
+          !isMainOfficeOps
+        ) {
+          throw new AppError(
+            403,
+            'MAIN_OFFICE_REQUIRED',
+            'Only Main Office / Management can cancel an approved or dispatched carcass order.'
+          );
         }
       }
 

@@ -12,6 +12,10 @@ const BLOCKED_COMMON_PASSWORDS = new Set([
   '1234567890!',
 ]);
 
+export function isBlockedDefaultSeedPassword(plainPassword: string): boolean {
+  return plainPassword.trim().toLowerCase() === 'victoria#2026!';
+}
+
 /**
  * Shared strong-password validation for new accounts, self-service password changes,
  * and Admin password resets. Never applied to login so existing users are never locked out.

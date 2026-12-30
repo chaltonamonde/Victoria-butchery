@@ -110,6 +110,19 @@ approvalsRouter.post(
           throw new AppError(403, 'FORBIDDEN', 'Only Operations Manager or Admin can decide this item.');
         }
 
+        const metaObj = (reqRow.metadata ?? {}) as Record<string, unknown>;
+        if (
+          decision === ApprovalStatus.APPROVED &&
+          typeof metaObj.requestedById === 'string' &&
+          metaObj.requestedById === actor.sub
+        ) {
+          throw new AppError(
+            403,
+            'SELF_APPROVAL_FORBIDDEN',
+            'You cannot approve your own request; ask another approver to review it.'
+          );
+        }
+
         const decided = await tx.approvalRequest.update({
           where: { id },
           data: {

@@ -2030,6 +2030,16 @@ storeRouter.post(
           throw new AppError(403, 'FORBIDDEN', 'Only Butchery Counter / Cashier / Management can reject butchery dispatches.');
         }
         if (
+          actor.role === Role.BUTCHERY_SALESPERSON &&
+          mov.targetBranchId !== actor.branchId
+        ) {
+          throw new AppError(
+            403,
+            'BRANCH_MISMATCH',
+            'Butchery counter staff can only reject dispatches addressed to their own branch.'
+          );
+        }
+        if (
           mov.movementType === StoreMovementType.STORE_TO_ORDER &&
           actor.role !== Role.OPS &&
           actor.role !== Role.ADMIN &&
