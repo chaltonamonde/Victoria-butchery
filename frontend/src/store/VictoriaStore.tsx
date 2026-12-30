@@ -23,6 +23,7 @@ import {
     type MfaChallengeResponse,
 } from '../api/victoriaApi';
 import { broadcastAuthEvent, subscribeAuthEvents } from '../lib/authChannel';
+import { getNairobiDateKey } from '../utils/formatters';
 import {
     getNotificationSoundMuted,
     playNotificationTone,
@@ -1097,7 +1098,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                     remainingKg: line.outputWeightKg,
                     reservedKg: 0,
                     unitCostPerKg: line.allocatedCostPerKg,
-                    receivedDate: new Date().toISOString().slice(0, 10),
+                    receivedDate: getNairobiDateKey(),
                     expiryDate: batch.expiryDate,
                     sourceType: 'processing',
                     locationStage: outputStage,
@@ -1343,7 +1344,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                     remainingKg: input.receivedWeightKg,
                     reservedKg: 0,
                     unitCostPerKg: unitCost,
-                    receivedDate: new Date().toISOString().slice(0, 10),
+                    receivedDate: getNairobiDateKey(),
                     expiryDate: input.expiryDate,
                     sourceType: 'grn',
                     locationStage: 'STORE',
@@ -2497,7 +2498,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
             const newExp: ExpenseRecord = {
                 id: makeId('exp'),
                 code,
-                date: new Date().toISOString().slice(0, 10),
+                date: getNairobiDateKey(),
                 category: input.category,
                 branchId: input.branchId,
                 description: input.description.trim(),
@@ -2612,6 +2613,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         setOrderGuideItems(IS_DEMO_MODE_ALLOWED ? INITIAL_ORDER_GUIDES : []);
         setColdRoomReadings(IS_DEMO_MODE_ALLOWED ? INITIAL_COLD_ROOM_READINGS : []);
         setStockRequisitions(IS_DEMO_MODE_ALLOWED ? INITIAL_STOCK_REQUISITIONS : []);
+        setProductionRequests([]);
         setStoreMovements(IS_DEMO_MODE_ALLOWED ? INITIAL_STORE_MOVEMENTS : []);
         setNotifications(IS_DEMO_MODE_ALLOWED ? INITIAL_ROLE_NOTIFICATIONS : []);
         setIncomingNotificationQueue([]);
@@ -2675,6 +2677,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                 setOrderGuideItems([]);
                 setColdRoomReadings([]);
                 setStockRequisitions([]);
+                setProductionRequests([]);
                 setStoreMovements([]);
                 setNotifications([]);
                 setCashAccounts([]);
@@ -2759,6 +2762,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         setOrderGuideItems(INITIAL_ORDER_GUIDES);
         setColdRoomReadings(INITIAL_COLD_ROOM_READINGS);
         setStockRequisitions(INITIAL_STOCK_REQUISITIONS);
+        setProductionRequests([]);
         setStoreMovements(INITIAL_STORE_MOVEMENTS);
         setNotifications(INITIAL_ROLE_NOTIFICATIONS);
         setCashAccounts(INITIAL_CASH_ACCOUNTS);

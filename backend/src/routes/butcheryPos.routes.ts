@@ -19,6 +19,13 @@ import { assertPeriodOpen } from '../lib/financialPeriods.js';
 import { createRoleNotification } from '../lib/notifications.js';
 import { prisma } from '../lib/prisma.js';
 import { hasCapability } from '../lib/rbac.js';
+import {
+  lockBatchesForUpdate,
+  lockRowForUpdate,
+  nextButcheryEodCode,
+  nextButcheryLossCode,
+  nextButcheryPosReceipt,
+} from '../lib/sequences.js';
 import { getNairobiDateKey } from '../lib/sessions.js';
 import { requireCapability } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
@@ -83,6 +90,7 @@ async function deductBranchStockFefo(
   requiredWeightKg: number,
   allowShortfall: boolean
 ): Promise<{ deductedKg: number; weightedAvgCostPerKg: number; firstBatchId: string | null }> {
+  await lockBatchesForUpdate(tx, { productId, branchId });
   const batches = await tx.stockBatch.findMany({
     where: {
       branchId,
@@ -630,6 +638,13 @@ butcheryPosRouter.post(
         }
         const weightKg = quantityToWeightKg(prod.unit, item.quantity, Number(prod.unitWeightKg));
         const lineTotalKes = round2(item.quantity * unitPriceKes);
+        if (!(lineTotalKes > 0)) {
+          throw new AppError(
+            400,
+            'INVALID_QUANTITY',
+            `${prod.name} quantity must be large enough to produce a positive KES amount.`
+          );
+        }
         return {
           product: prod,
           setting,
@@ -659,12 +674,45 @@ butcheryPosRouter.post(
         cashKes = round2(data.cashKes ?? 0);
         mpesaKes = round2(data.mpesaKes ?? 0);
         creditKes = round2(data.creditKes ?? 0);
-        if (Math.abs(round2(cashKes + mpesaKes + creditKes) - totalKes) > 0.05) {
+        if (Math.abs(round2(cashKes + mpesaKes + creditKes) - totalKes) > 0.01) {
           throw new AppError(
             400,
             'SPLIT_PAYMENT_MISMATCH',
             `Split payment breakdown (${round2(cashKes + mpesaKes + creditKes)}) must match receipt total (${totalKes}).`
           );
+        }
+      }
+
+      if (mpesaKes > 0 && data.mpesaReceiptCode?.trim() && typeof prisma.butcheryMpesaPrompt?.findFirst === 'function') {
+        const matchedPrompt = await prisma.butcheryMpesaPrompt.findFirst({
+          where: {
+            branchId: branch.id,
+            mpesaReceiptCode: data.mpesaReceiptCode.trim(),
+          },
+          orderBy: { createdAt: 'desc' },
+        });
+        if (matchedPrompt) {
+          if (matchedPrompt.linkedSaleId) {
+            throw new AppError(
+              409,
+              'MPESA_PROMPT_ALREADY_LINKED',
+              `M-Pesa receipt ${data.mpesaReceiptCode.trim()} is already linked to another counter sale.`
+            );
+          }
+          if (matchedPrompt.status !== 'CONFIRMED') {
+            throw new AppError(
+              409,
+              'MPESA_PROMPT_NOT_CONFIRMED',
+              `M-Pesa prompt ${data.mpesaReceiptCode.trim()} is not confirmed (${matchedPrompt.status}).`
+            );
+          }
+          if (Number(matchedPrompt.amountKes) + 1 < mpesaKes) {
+            throw new AppError(
+              400,
+              'MPESA_AMOUNT_INSUFFICIENT',
+              `M-Pesa prompt amount (KSh ${Number(matchedPrompt.amountKes)}) is less than POS M-Pesa total (KSh ${mpesaKes}).`
+            );
+          }
         }
       }
 
@@ -733,6 +781,35 @@ butcheryPosRouter.post(
 
       // 6. Atomic transaction: FEFO stock deduct + receipt + credit debt + Main Office daily sync + audit
       const created = await prisma.$transaction(async (tx) => {
+        await assertPeriodOpen(tx, soldAt, 'record a counter POS sale');
+
+        if (creditKes > 0 && creditCustomer) {
+          await lockRowForUpdate(tx, 'Customer', creditCustomer.id);
+          const freshCust = await tx.customer.findUnique({
+            where: { id: creditCustomer.id },
+            select: {
+              id: true,
+              name: true,
+              creditLimitKes: true,
+              currentBalanceKes: true,
+              overdueDays: true,
+              active: true,
+            },
+          });
+          if (!freshCust || !freshCust.active) {
+            throw new AppError(400, 'CUSTOMER_NOT_CREDIT_APPROVED', 'Selected customer account is inactive.');
+          }
+          const projectedInTx = round2(Number(freshCust.currentBalanceKes) + creditKes);
+          const limitInTx = Number(freshCust.creditLimitKes);
+          if (projectedInTx > limitInTx + 0.01) {
+            const remInTx = round2(Math.max(0, limitInTx - Number(freshCust.currentBalanceKes)));
+            throw new AppError(
+              400,
+              'CREDIT_LIMIT_EXCEEDED',
+              `${freshCust.name} has KES ${remInTx.toLocaleString()} available credit, below KES ${creditKes.toLocaleString()} requested.`
+            );
+          }
+        }
         const lineRecords: Array<{
           productId: string;
           productName: string;
@@ -791,11 +868,11 @@ butcheryPosRouter.post(
 
         const estimatedCogsKes = round2(lineRecords.reduce((s, l) => s + l.lineCostKes, 0));
 
-        const prefix = `${branch.code.split('-')[0]}-${compactDate}-`;
-        const todayCount = await tx.butcherySale.count({
-          where: { receiptNumber: { startsWith: prefix } },
-        });
-        const receiptNumber = `${prefix}${String(todayCount + 1).padStart(4, '0')}`;
+        const receiptNumber = await nextButcheryPosReceipt(
+          tx,
+          branch.code.split('-')[0],
+          compactDate
+        );
 
         const sale = await tx.butcherySale.create({
           data: {
@@ -911,6 +988,7 @@ butcheryPosRouter.post(
           id: created.id,
           receiptNumber: created.receiptNumber,
           clientReceiptId: created.clientReceiptId,
+          branchId: created.branchId,
           paymentMethod: created.paymentMethod,
           cashKes: Number(created.cashKes),
           mpesaKes: Number(created.mpesaKes),
@@ -921,19 +999,33 @@ butcheryPosRouter.post(
           customerId: created.customerId,
           customerName: created.customerName,
           mpesaReceiptCode: created.mpesaReceiptCode,
+          mpesaPhone: created.mpesaPhone ?? null,
           syncState: created.syncState,
+          offlineCreatedAt:
+            created.offlineCreatedAt instanceof Date
+              ? created.offlineCreatedAt.toISOString()
+              : (created.offlineCreatedAt ?? null),
+          notes: created.notes ?? null,
           soldByName: created.soldByName,
           soldAt: created.soldAt.toISOString(),
+          createdAt:
+            created.createdAt instanceof Date
+              ? created.createdAt.toISOString()
+              : created.soldAt.toISOString(),
           items: created.items.map((i) => ({
             id: i.id,
             productId: i.productId,
             productName: i.productName,
             sku: i.sku,
+            category: i.category,
             unit: i.unit,
             quantity: Number(i.quantity),
             weightKg: Number(i.weightKg),
             unitPriceKes: Number(i.unitPriceKes),
             lineTotalKes: Number(i.lineTotalKes),
+            unitCostKes: canViewCosts ? Number(i.unitCostKes) : null,
+            lineCostKes: canViewCosts ? Number(i.lineCostKes) : null,
+            scaleMeasured: i.scaleMeasured,
           })),
         },
       });
@@ -1056,10 +1148,15 @@ butcheryPosRouter.post(
       }
 
       const weightKg = quantityToWeightKg(product.unit, data.quantity, Number(product.unitWeightKg));
-      const stamp = `${getNairobiDateKey().replace(/-/g, '')}-${String(Date.now()).slice(-4)}`;
-      const lossCode = `LOSS-${branch.code.split('-')[0]}-${stamp}`;
+      const compactDate = getNairobiDateKey().replace(/-/g, '');
 
       const loss = await prisma.$transaction(async (tx) => {
+        await assertPeriodOpen(tx, new Date(), 'record a butchery counter loss');
+        const lossCode = await nextButcheryLossCode(
+          tx,
+          branch.code.split('-')[0],
+          compactDate
+        );
         const fefo = await deductBranchStockFefo(tx, branch.id, product.id, weightKg, false);
         const costPerKg =
           fefo.weightedAvgCostPerKg > 0
@@ -1107,7 +1204,7 @@ butcheryPosRouter.post(
           actorName: actor.name,
           module: 'butchery',
           action: 'BUTCHERY_LOSS_RECORDED',
-          summary: `${lossCode}: logged ${data.quantity} ${product.unit} (${weightKg} kg) loss on ${product.name} (${data.reason}).`,
+          summary: `${created.lossCode}: logged ${data.quantity} ${product.unit} (${weightKg} kg) loss on ${product.name} (${data.reason}).`,
           oldValue: product.sku,
           newValue: `-${weightKg} kg · ${data.reason}`,
         });
@@ -1148,7 +1245,16 @@ butcheryPosRouter.post(
         hasCapability(actor.role, 'canManageButcherySetup');
       const branch = await resolveScopedBranch(actor, data.branchId);
 
-      const productIds = Array.from(new Set(data.lines.map((l) => l.productId)));
+      const uniqueLineIds = new Set(data.lines.map((l) => l.productId));
+      if (uniqueLineIds.size !== data.lines.length) {
+        throw new AppError(
+          400,
+          'DUPLICATE_EOD_PRODUCT',
+          'Each product may only appear once in an End-of-Day stock count.'
+        );
+      }
+
+      const productIds = Array.from(uniqueLineIds);
       const [products, chiller] = await Promise.all([
         prisma.product.findMany({
           where: { id: { in: productIds }, active: true, isRawInput: false },
@@ -1164,10 +1270,11 @@ butcheryPosRouter.post(
       }
 
       const dateKey = getNairobiDateKey();
-      const stamp = `${dateKey.replace(/-/g, '')}-${String(Date.now()).slice(-4)}`;
-      const countCode = `EOD-${branch.code.split('-')[0]}-${stamp}`;
+      const compactDate = dateKey.replace(/-/g, '');
 
       const countRecord = await prisma.$transaction(async (tx) => {
+        await assertPeriodOpen(tx, new Date(), 'submit an End-of-Day stock count');
+        const countCode = await nextButcheryEodCode(tx, branch.code.split('-')[0], compactDate);
         const lineCreates: Array<{
           productId: string;
           productName: string;
@@ -1183,6 +1290,7 @@ butcheryPosRouter.post(
 
         for (const ln of data.lines) {
           const prod = prodMap.get(ln.productId)!;
+          await lockBatchesForUpdate(tx, { productId: prod.id, branchId: branch.id });
           const batches = await tx.stockBatch.findMany({
             where: { branchId: branch.id, productId: prod.id, remainingKg: { gt: 0 } },
             orderBy: [{ expiryDate: 'asc' }, { receivedDate: 'asc' }],

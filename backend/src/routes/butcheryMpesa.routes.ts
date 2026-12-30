@@ -109,30 +109,83 @@ butcheryMpesaCallbackRouter.post('/mpesa/callback', async (req, res, next) => {
     assertMpesaWebhookAuthorized(req);
 
     const parsed = parseDarajaCallback(req.body);
-    const existing = await prisma.butcheryMpesaPrompt.findUnique({
-      where: { checkoutRequestId: parsed.checkoutRequestId },
-    });
-
-    if (
-      existing &&
-      (existing.status !== ButcheryMpesaPromptStatus.CONFIRMED ||
-        (!existing.mpesaReceiptCode && parsed.resultCode === 0 && Boolean(parsed.mpesaReceiptNumber)))
-    ) {
-      const succeeded = parsed.resultCode === 0;
-      await prisma.butcheryMpesaPrompt.update({
-        where: { id: existing.id },
-        data: {
-          status: succeeded
-            ? ButcheryMpesaPromptStatus.CONFIRMED
-            : ButcheryMpesaPromptStatus.FAILED,
-          mpesaReceiptCode: succeeded
-            ? parsed.mpesaReceiptNumber || existing.mpesaReceiptCode
-            : null,
-          resultDesc: parsed.resultDesc,
-          confirmedAt: succeeded ? existing.confirmedAt ?? new Date() : null,
-        },
+    await prisma.$transaction(async (tx) => {
+      const existing = await tx.butcheryMpesaPrompt.findUnique({
+        where: { checkoutRequestId: parsed.checkoutRequestId },
       });
-    }
+
+      if (!existing) {
+        return;
+      }
+
+      // Never overwrite an already-CONFIRMED prompt with a failure or different outcome;
+      // only allow filling a missing receipt code on an idempotent duplicate success callback.
+      if (existing.status === ButcheryMpesaPromptStatus.CONFIRMED) {
+        if (!existing.mpesaReceiptCode && parsed.resultCode === 0 && parsed.mpesaReceiptNumber) {
+          await tx.butcheryMpesaPrompt.update({
+            where: { id: existing.id },
+            data: { mpesaReceiptCode: parsed.mpesaReceiptNumber },
+          });
+        }
+        return;
+      }
+
+      if (existing.status !== ButcheryMpesaPromptStatus.PENDING) {
+        return;
+      }
+
+      if (
+        parsed.resultCode === 0 &&
+        parsed.amountKes !== undefined &&
+        Math.abs(parsed.amountKes - Number(existing.amountKes)) > 1
+      ) {
+        await tx.butcheryMpesaPrompt.update({
+          where: { id: existing.id },
+          data: {
+            status: ButcheryMpesaPromptStatus.FAILED,
+            mpesaReceiptCode: null,
+            resultDesc: `Amount mismatch: expected KES ${Number(existing.amountKes)}, received KES ${parsed.amountKes}.`,
+            confirmedAt: null,
+          },
+        });
+        return;
+      }
+
+      const succeeded = parsed.resultCode === 0;
+      const updateManyFn = (tx.butcheryMpesaPrompt as {
+        updateMany?: (args: unknown) => Promise<{ count: number }>;
+      }).updateMany;
+      if (typeof updateManyFn === 'function') {
+        const claimed = await updateManyFn({
+          where: { id: existing.id, status: ButcheryMpesaPromptStatus.PENDING },
+          data: {
+            status: succeeded
+              ? ButcheryMpesaPromptStatus.CONFIRMED
+              : ButcheryMpesaPromptStatus.FAILED,
+            mpesaReceiptCode: succeeded
+              ? parsed.mpesaReceiptNumber || existing.mpesaReceiptCode
+              : null,
+            resultDesc: parsed.resultDesc,
+            confirmedAt: succeeded ? existing.confirmedAt ?? new Date() : null,
+          },
+        });
+        if (claimed.count === 0) return;
+      } else {
+        await tx.butcheryMpesaPrompt.update({
+          where: { id: existing.id },
+          data: {
+            status: succeeded
+              ? ButcheryMpesaPromptStatus.CONFIRMED
+              : ButcheryMpesaPromptStatus.FAILED,
+            mpesaReceiptCode: succeeded
+              ? parsed.mpesaReceiptNumber || existing.mpesaReceiptCode
+              : null,
+            resultDesc: parsed.resultDesc,
+            confirmedAt: succeeded ? existing.confirmedAt ?? new Date() : null,
+          },
+        });
+      }
+    });
 
     res.json({ ResultCode: 0, ResultDesc: 'Accepted' });
   } catch (err) {
@@ -184,9 +237,17 @@ butcheryMpesaRouter.post(
       const storeNumber = cfg?.mpesaStoreNumber || tillNumber;
       const transactionType = 'CustomerBuyGoodsOnline' as const;
 
-      const baseCallback = env.MPESA_CALLBACK_URL
-        ? env.MPESA_CALLBACK_URL.replace(/\/api\/payments\/mpesa\/callback.*$/i, '/api/butchery/mpesa/callback')
-        : '';
+      let baseCallback = '';
+      if (env.MPESA_CALLBACK_URL) {
+        try {
+          baseCallback = new URL('/api/butchery/mpesa/callback', env.MPESA_CALLBACK_URL).toString();
+        } catch {
+          baseCallback = env.MPESA_CALLBACK_URL.replace(
+            /\/api\/payments\/mpesa\/callback.*$/i,
+            '/api/butchery/mpesa/callback'
+          );
+        }
+      }
 
       const stk = await initiateDarajaStkPush({
         phone254,
@@ -261,19 +322,28 @@ butcheryMpesaRouter.get(
 
       if (prompt.status === ButcheryMpesaPromptStatus.PENDING && !prompt.simulated) {
         try {
-          const query = await queryDarajaStkPushStatus(prompt.checkoutRequestId);
-          if (query.status === 'COMPLETED' || query.status === 'FAILED') {
+          const query = await queryDarajaStkPushStatus(prompt.checkoutRequestId, {
+            forceSandbox: prompt.mpesaMode !== 'LIVE',
+            businessShortCodeOverride: prompt.storeNumber,
+          });
+          if (query.status === 'FAILED') {
             prompt = await prisma.butcheryMpesaPrompt.update({
               where: { id: prompt.id },
               data: {
-                status:
-                  query.status === 'COMPLETED'
-                    ? ButcheryMpesaPromptStatus.CONFIRMED
-                    : ButcheryMpesaPromptStatus.FAILED,
+                status: ButcheryMpesaPromptStatus.FAILED,
                 resultDesc: query.resultDesc,
-                confirmedAt: query.status === 'COMPLETED' ? new Date() : null,
+                confirmedAt: null,
               },
             });
+          } else if (query.status === 'COMPLETED') {
+            // Defer final CONFIRMED status to Daraja callback with authoritative MpesaReceiptNumber
+            // unless prompt has already been confirmed by webhook; expose descriptive note safely.
+            prompt = {
+              ...prompt,
+              resultDesc:
+                prompt.resultDesc ||
+                'M-Pesa PIN entered; awaiting final Safaricom BuyGoods receipt confirmation.',
+            };
           }
         } catch {
           // Keep PENDING if Daraja sandbox query is still processing
@@ -293,6 +363,9 @@ butcheryMpesaRouter.post(
   validateBody(simulatePromptSchema),
   async (req, res, next) => {
     try {
+      if (!env.MPESA_SIMULATOR_ENABLED) {
+        throw new AppError(403, 'SIMULATOR_DISABLED', 'M-Pesa simulator is disabled in production.');
+      }
       const data = req.body as z.infer<typeof simulatePromptSchema>;
       const actor = req.user!;
 

@@ -210,17 +210,35 @@ async function verifyDevicePinOrThrow(params: {
   const valid = await verifyPassword(pin, user.pinHash);
   if (!valid) {
     await recordBucketFailure(failedPinBuckets, 'pin', pinBucketKey, PIN_WINDOW_MS);
-    const nextFailures = trust.pinFailedAttempts + 1;
-    const blocked = nextFailures >= MAX_PIN_FAILURES;
-
-    await prisma.deviceUserTrust.update({
-      where: { id: trust.id },
-      data: {
-        pinFailedAttempts: nextFailures,
-        pinBlockedUntilPassword: blocked,
-        lastPinFailedAt: new Date(),
-      },
-    });
+    let nextFailures = trust.pinFailedAttempts + 1;
+    let blocked = nextFailures >= MAX_PIN_FAILURES;
+    let updatedAtomically = false;
+    if (typeof prisma.$queryRaw === 'function') {
+      const rows = await prisma.$queryRaw<Array<{ pinFailedAttempts: number; pinBlockedUntilPassword: boolean }>>`
+        UPDATE "DeviceUserTrust"
+        SET "pinFailedAttempts" = "pinFailedAttempts" + 1,
+            "pinBlockedUntilPassword" = ("pinFailedAttempts" + 1) >= ${MAX_PIN_FAILURES},
+            "lastPinFailedAt" = NOW(),
+            "updatedAt" = NOW()
+        WHERE "id" = ${trust.id}
+        RETURNING "pinFailedAttempts", "pinBlockedUntilPassword"
+      `;
+      if (Array.isArray(rows) && rows[0] && typeof rows[0].pinFailedAttempts === 'number') {
+        nextFailures = rows[0].pinFailedAttempts;
+        blocked = Boolean(rows[0].pinBlockedUntilPassword);
+        updatedAtomically = true;
+      }
+    }
+    if (!updatedAtomically) {
+      await prisma.deviceUserTrust.update({
+        where: { id: trust.id },
+        data: {
+          pinFailedAttempts: nextFailures,
+          pinBlockedUntilPassword: blocked,
+          lastPinFailedAt: new Date(),
+        },
+      });
+    }
 
     await prisma.auditLog.create({
       data: {
@@ -419,15 +437,28 @@ authRouter.post('/login', validateBody(loginSchema), async (req, res, next) => {
       throw new AppError(401, 'INVALID_CREDENTIALS', 'Invalid email, password, or inactive account.');
     }
 
-    await clearBucket(failedLoginBuckets, 'login', bucketKey);
-    await clearBucket(failedAccountBuckets, 'login-acct', accountKey);
-    await clearBucket(failedPinBuckets, 'pin', getBucketKey(req, `pin:${user.id}`));
-
-    // Two-step login (2FA) for Finance, Manager (OPS), Director (ADMIN), or any opted-in user
+    // Only clear failed password lockout buckets immediately when completing non-2FA login;
+    // when 2FA is required, clear buckets only after second factor succeeds in completeMfaLoginSession.
     if (
       shouldRequireMfaForUser(user) &&
       typeof prisma.authMfaChallenge?.create === 'function'
     ) {
+      if (typeof prisma.authMfaChallenge?.count === 'function') {
+        const recentChallenges = await prisma.authMfaChallenge.count({
+          where: {
+            userId: user.id,
+            consumedAt: null,
+            expiresAt: { gt: new Date() },
+          },
+        });
+        if (recentChallenges >= 6) {
+          throw new AppError(
+            429,
+            'TOO_MANY_MFA_CHALLENGES',
+            'Too many pending 2-step login prompts. Wait a few minutes or complete an active prompt.'
+          );
+        }
+      }
       const challengeToken = generateOpaqueSecret(32);
       const tokenHash = sha256Hex(challengeToken);
       const expiresAt = new Date(Date.now() + MFA_CHALLENGE_TTL_MS);
@@ -505,6 +536,10 @@ authRouter.post('/login', validateBody(loginSchema), async (req, res, next) => {
       });
       return;
     }
+
+    await clearBucket(failedLoginBuckets, 'login', bucketKey);
+    await clearBucket(failedAccountBuckets, 'login-acct', accountKey);
+    await clearBucket(failedPinBuckets, 'pin', getBucketKey(req, `pin:${user.id}`));
 
     const existingRawToken = req.cookies?.[env.COOKIE_NAME];
     const existingSession =
@@ -642,10 +677,27 @@ async function completeMfaLoginSession(params: {
 
   const { session, rawSessionToken, rawCsrfToken, trust, updatedUser } = await prisma.$transaction(
     async (tx) => {
-      await tx.authMfaChallenge.update({
-        where: { id: challengeId },
-        data: { consumedAt: now },
-      });
+      const updateManyFn = (tx.authMfaChallenge as {
+        updateMany?: (args: unknown) => Promise<{ count: number }>;
+      }).updateMany;
+      if (typeof updateManyFn === 'function') {
+        const claimed = await updateManyFn({
+          where: { id: challengeId, consumedAt: null },
+          data: { consumedAt: now },
+        });
+        if (claimed.count === 0) {
+          throw new AppError(
+            401,
+            'MFA_CHALLENGE_EXPIRED',
+            'Your verification step was already used or expired. Please sign in again.'
+          );
+        }
+      } else {
+        await tx.authMfaChallenge.update({
+          where: { id: challengeId },
+          data: { consumedAt: now },
+        });
+      }
 
       if (existingSession && !existingSession.revokedAt) {
         await tx.authSession.update({
@@ -714,6 +766,9 @@ async function completeMfaLoginSession(params: {
   );
 
   setAuthCookies(res, rawSessionToken, rawCsrfToken);
+  await clearBucket(failedLoginBuckets, 'login', getBucketKey(req, user.email));
+  await clearBucket(failedAccountBuckets, 'login-acct', `acct:${user.email.toLowerCase()}`);
+  await clearBucket(failedPinBuckets, 'pin', getBucketKey(req, `pin:${user.id}`));
   const usingDefaultPassword = await isDefaultSeedPassword(updatedUser.passwordHash);
 
   return {
@@ -760,11 +815,26 @@ authRouter.post('/2fa/enroll', validateBody(mfaCodeSchema), async (req, res, nex
 
     const plainSecret = decryptTotpSecret(challenge.pendingSecretEnc);
     if (!verifyTotpCode(plainSecret, code)) {
-      const nextAttempts = challenge.attempts + 1;
-      await prisma.authMfaChallenge.update({
-        where: { id: challenge.id },
-        data: { attempts: nextAttempts },
-      });
+      let nextAttempts = challenge.attempts + 1;
+      let updatedAtomically = false;
+      if (typeof prisma.$queryRaw === 'function') {
+        const rows = await prisma.$queryRaw<Array<{ attempts: number }>>`
+          UPDATE "AuthMfaChallenge"
+          SET "attempts" = "attempts" + 1
+          WHERE "id" = ${challenge.id}
+          RETURNING "attempts"
+        `;
+        if (Array.isArray(rows) && rows[0] && typeof rows[0].attempts === 'number') {
+          nextAttempts = rows[0].attempts;
+          updatedAtomically = true;
+        }
+      }
+      if (!updatedAtomically) {
+        await prisma.authMfaChallenge.update({
+          where: { id: challenge.id },
+          data: { attempts: nextAttempts },
+        });
+      }
       await prisma.auditLog.create({
         data: {
           actorId: challenge.user.id,
@@ -859,11 +929,26 @@ authRouter.post('/2fa/verify', validateBody(mfaCodeSchema), async (req, res, nex
     }
 
     if (!verified) {
-      const nextAttempts = challenge.attempts + 1;
-      await prisma.authMfaChallenge.update({
-        where: { id: challenge.id },
-        data: { attempts: nextAttempts },
-      });
+      let nextAttempts = challenge.attempts + 1;
+      let updatedAtomically = false;
+      if (typeof prisma.$queryRaw === 'function') {
+        const rows = await prisma.$queryRaw<Array<{ attempts: number }>>`
+          UPDATE "AuthMfaChallenge"
+          SET "attempts" = "attempts" + 1
+          WHERE "id" = ${challenge.id}
+          RETURNING "attempts"
+        `;
+        if (Array.isArray(rows) && rows[0] && typeof rows[0].attempts === 'number') {
+          nextAttempts = rows[0].attempts;
+          updatedAtomically = true;
+        }
+      }
+      if (!updatedAtomically) {
+        await prisma.authMfaChallenge.update({
+          where: { id: challenge.id },
+          data: { attempts: nextAttempts },
+        });
+      }
       await prisma.auditLog.create({
         data: {
           actorId: challenge.user.id,

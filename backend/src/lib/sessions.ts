@@ -80,11 +80,8 @@ export function extractRequestMeta(req: Request): {
   ipAddress: string | undefined;
   userAgent: string | undefined;
 } {
-  const forwarded = req.headers['x-forwarded-for'];
-  const rawIp =
-    typeof forwarded === 'string' && forwarded.length > 0
-      ? forwarded.split(',')[0].trim()
-      : req.ip;
+  // Rely on Express trust-proxy-normalized req.ip instead of trusting raw X-Forwarded-For headers
+  const rawIp = req.ip || req.socket?.remoteAddress;
   const rawUa = req.headers['user-agent'];
   return {
     ipAddress: rawIp ? rawIp.slice(0, 120) : undefined,

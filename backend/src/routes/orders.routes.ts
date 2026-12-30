@@ -27,7 +27,8 @@ import {
 import { buildKraEtimsPayload, submitToEtimsAdapter } from '../lib/etims.js';
 import { assertPeriodOpen } from '../lib/financialPeriods.js';
 import { prisma } from '../lib/prisma.js';
-import { lockBatchesForUpdate, nextOrderNumber } from '../lib/sequences.js';
+import { hasCapability } from '../lib/rbac.js';
+import { lockBatchesForUpdate, lockRowForUpdate, nextOrderNumber } from '../lib/sequences.js';
 import { requireAuth, requireRoles } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { validateBody } from '../middleware/validate.js';
@@ -171,8 +172,9 @@ export async function deductFefoStockAndPostReceivable(
 ordersRouter.get(
   '/',
   requireRoles(Role.ADMIN, Role.OPS, Role.FINANCE, Role.CASHIER),
-  async (_req, res, next) => {
+  async (req, res, next) => {
   try {
+    const canSeeProfit = hasCapability(req.user!.role, 'canViewCompanyProfit');
     const orders = await prisma.order.findMany({
       orderBy: { createdAt: 'desc' },
       include: {
@@ -182,7 +184,12 @@ ordersRouter.get(
         createdBy: { select: { id: true, name: true, role: true } },
       },
     });
-    res.json({ orders });
+    res.json({
+      orders: orders.map((o) => ({
+        ...o,
+        actualCogsKes: canSeeProfit ? o.actualCogsKes : undefined,
+      })),
+    });
   } catch (err) {
     next(err);
   }
@@ -199,9 +206,13 @@ ordersRouter.post(
     const input = req.body as z.infer<typeof createOrderSchema>;
 
     const created = await prisma.$transaction(async (tx) => {
+      await lockRowForUpdate(tx, 'Customer', input.customerId);
       const customer = await tx.customer.findUniqueOrThrow({
         where: { id: input.customerId },
       });
+      if ('active' in customer && customer.active === false) {
+        throw new AppError(400, 'CUSTOMER_INACTIVE', `${customer.name} account is inactive.`);
+      }
 
       if (typeof tx.branch?.findUnique === 'function') {
         const targetBranch = await tx.branch.findUnique({
@@ -484,9 +495,9 @@ ordersRouter.patch(
           for (const item of order.items ?? []) {
             let toRelease = Number(item.weightKg);
             if (toRelease <= 0) continue;
-            await lockBatchesForUpdate(tx, { productId: item.productId });
+            await lockBatchesForUpdate(tx, { productId: item.productId, locationStage: 'STORE' });
             const batches = await tx.stockBatch.findMany({
-              where: { productId: item.productId, reservedKg: { gt: 0 } },
+              where: { productId: item.productId, locationStage: 'STORE', reservedKg: { gt: 0 } },
               orderBy: { expiryDate: 'desc' },
             });
             for (const batch of batches) {
@@ -620,9 +631,9 @@ ordersRouter.post(
           const deltaKg = Number((line.actualWeightKg - currentReservedWeight).toFixed(3));
 
           if (deltaKg > 0.001) {
-            await lockBatchesForUpdate(tx, { productId: item.productId });
+            await lockBatchesForUpdate(tx, { productId: item.productId, locationStage: 'STORE' });
             const batches = await tx.stockBatch.findMany({
-              where: { productId: item.productId, remainingKg: { gt: 0 } },
+              where: { productId: item.productId, locationStage: 'STORE', remainingKg: { gt: 0 } },
               orderBy: { expiryDate: 'asc' },
             });
             const freeKg = batches.reduce(
@@ -650,9 +661,9 @@ ordersRouter.post(
             }
           } else if (deltaKg < -0.001) {
             let toRelease = Math.abs(deltaKg);
-            await lockBatchesForUpdate(tx, { productId: item.productId });
+            await lockBatchesForUpdate(tx, { productId: item.productId, locationStage: 'STORE' });
             const batches = await tx.stockBatch.findMany({
-              where: { productId: item.productId, reservedKg: { gt: 0 } },
+              where: { productId: item.productId, locationStage: 'STORE', reservedKg: { gt: 0 } },
               orderBy: { expiryDate: 'desc' },
             });
             for (const batch of batches) {

@@ -42,7 +42,7 @@ const expenseSchema = z.object({
 
 reportsRouter.get('/pnl', requireCapability('canViewCompanyProfit'), async (_req, res, next) => {
   try {
-    const [orders, expenses, customers, suppliers, wastages, ledgerAdjustments, branches, dailySales] =
+    const [orders, expenses, customers, suppliers, wastages, ledgerAdjustments, branches, dailySales, butcheryLosses] =
       await Promise.all([
         prisma.order.findMany({
           where: { status: { not: 'CANCELLED' } },
@@ -70,6 +70,11 @@ reportsRouter.get('/pnl', requireCapability('canViewCompanyProfit'), async (_req
           ? prisma.butcheryDailySale.findMany({
               where: { status: DocumentStatus.COMPLETED },
               orderBy: { saleDate: 'desc' },
+            })
+          : Promise.resolve([]),
+        typeof prisma.butcheryLossRecord?.findMany === 'function'
+          ? prisma.butcheryLossRecord.findMany({
+              select: { estimatedLossKes: true },
             })
           : Promise.resolve([]),
       ]);
@@ -125,7 +130,7 @@ reportsRouter.get('/pnl', requireCapability('canViewCompanyProfit'), async (_req
         entry.cogsKes += orderCogs;
       }
 
-      const dKey = (o.deliveryDate ?? new Date()).toISOString().slice(0, 10);
+      const dKey = getNairobiDateKey(o.deliveryDate ?? new Date());
       const dayRow = touchDay(dKey);
       dayRow.orderSalesKes += orderRev;
       dayRow.totalSalesKes += orderRev;
@@ -161,14 +166,19 @@ reportsRouter.get('/pnl', requireCapability('canViewCompanyProfit'), async (_req
     }
 
     for (const e of expenses) {
-      const mKey = (e.expenseDate ?? new Date()).toISOString().slice(0, 7);
+      const mKey = getNairobiMonthKey(e.expenseDate ?? new Date());
       touchMonth(mKey).expensesKes += Number(e.amountKes);
     }
 
-    const totalWastageLossKes = wastages.reduce(
-      (sum, w) => sum + Math.round(Number(w.quantityKg) * Number(w.batch?.unitCostPerKg ?? 0)),
+    const totalButcheryLossKes = butcheryLosses.reduce(
+      (sum, bl) => sum + Math.round(Number(bl.estimatedLossKes ?? 0)),
       0
     );
+    const totalWastageLossKes =
+      wastages.reduce(
+        (sum, w) => sum + Math.round(Number(w.quantityKg) * Number(w.batch?.unitCostPerKg ?? 0)),
+        0
+      ) + totalButcheryLossKes;
     const reconcileGainKes = ledgerAdjustments
       .filter((l) => l.entryType === LedgerEntryType.STOCK_RECONCILIATION_GAIN)
       .reduce((sum, l) => sum + Number(l.amountKes), 0);

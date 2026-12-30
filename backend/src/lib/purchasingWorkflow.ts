@@ -36,6 +36,7 @@ export const LPO_ACTIVE_CASH_COMMITTED_STATUSES: LpoWorkflowStatus[] = [
   LpoWorkflowStatus.READY_TO_SEND_SUPPLIER,
   LpoWorkflowStatus.SENT_TO_SUPPLIER,
   LpoWorkflowStatus.PARTIALLY_RECEIVED,
+  LpoWorkflowStatus.GOODS_RECEIVED,
 ];
 
 export const LPO_PRINTABLE_STATUSES: ReadonlySet<LpoWorkflowStatus> = new Set([

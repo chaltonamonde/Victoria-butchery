@@ -7,6 +7,7 @@ import {
   StoreMovementType,
 } from '@prisma/client';
 import { AppError } from '../middleware/errorHandler.js';
+import { getNairobiDateKey } from './financialPeriods.js';
 import { createRoleNotification } from './notifications.js';
 
 export const PRODUCTION_REQUEST_TRANSITIONS: Record<
@@ -133,25 +134,33 @@ export async function notifyStoreIfLowStock(
 
   const storeBatches = await tx.stockBatch.findMany({
     where: { productId, locationStage: 'STORE', remainingKg: { gt: 0 } },
-    select: { remainingKg: true, reservedKg: true },
+    select: {
+      remainingKg: true,
+      reservedKg: true,
+      coldRoom: { select: { branch: { select: { isCentralPlant: true } } } },
+    },
   });
-  const freeStoreKg = storeBatches.reduce(
-    (sum, b) => sum + Math.max(0, Number(b.remainingKg) - Number(b.reservedKg)),
-    0
-  );
+  const freeStoreKg = storeBatches.reduce((sum, b) => {
+    const branch = (b as { coldRoom?: { branch?: { isCentralPlant?: boolean } | null } | null })
+      .coldRoom?.branch;
+    if (branch && branch.isCentralPlant === false) return sum;
+    return sum + Math.max(0, Number(b.remainingKg) - Number(b.reservedKg));
+  }, 0);
   if (freeStoreKg >= reorderKg) return false;
 
-  // Deduplicate: do not spam Store if an unread low-stock alert for this product already exists
+  // Deduplicate within the current Nairobi day (shared role notifications do not flip RoleNotification.isRead)
+  const dayStart = new Date(`${getNairobiDateKey()}T00:00:00.000+03:00`);
   if (typeof tx.roleNotification?.findFirst === 'function') {
-    const existingUnread = await tx.roleNotification.findFirst({
+    const existingToday = await tx.roleNotification.findFirst({
       where: {
         targetRole: Role.STORE,
         referenceType: 'low_stock',
         referenceId: product.id,
-        isRead: false,
+        createdAt: { gte: dayStart },
       },
+      orderBy: { createdAt: 'desc' },
     });
-    if (existingUnread) return true;
+    if (existingToday) return true;
   }
 
   await createRoleNotification(tx, {

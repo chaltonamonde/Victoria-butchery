@@ -162,6 +162,14 @@ export function ButcheryScaleBar({
       });
       return;
     }
+    if (!(selectedProduct.retailPriceKes != null && selectedProduct.retailPriceKes > 0)) {
+      pushToast({
+        tone: 'warning',
+        title: 'Price not set yet',
+        description: `${selectedProduct.name} cannot be added until Finance sets its retail price.`,
+      });
+      return;
+    }
     onAddWeightedCut(selectedProduct, netKg, true);
     pushToast({
       tone: 'success',
@@ -183,6 +191,14 @@ export function ButcheryScaleBar({
       return;
     }
     if (!selectedProduct) return;
+    if (!(selectedProduct.retailPriceKes != null && selectedProduct.retailPriceKes > 0)) {
+      pushToast({
+        tone: 'warning',
+        title: 'Price not set yet',
+        description: `${selectedProduct.name} cannot be scanned until Finance sets its retail price.`,
+      });
+      return;
+    }
     setReading({
       grossKg: parsed.weightKg,
       stable: true,

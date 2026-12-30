@@ -354,5 +354,56 @@ describe('Phase 6 — Per-Branch Daraja BuyGoods Till (Sandbox + Callback + Repl
       .send({ checkoutRequestId: 'ws_CO_LIVE_GUARD', succeed: true });
     expect(liveSim.status).toBe(400);
   });
+
+  it('rejects BuyGoods callback amount mismatch inside transaction without confirming prompt', async () => {
+    state.prompts.push({
+      id: 'mp-mismatch',
+      branchId: 'br-gilgil',
+      checkoutRequestId: 'ws_CO_MISMATCH',
+      merchantRequestId: 'MR_MISMATCH',
+      phone254: '254712345678',
+      amountKes: 2500,
+      tillNumber: '174379',
+      storeNumber: '174379',
+      transactionType: 'CustomerBuyGoodsOnline',
+      mpesaMode: 'SANDBOX',
+      simulated: false,
+      status: ButcheryMpesaPromptStatus.PENDING,
+      mpesaReceiptCode: null,
+      resultDesc: null,
+      customerMessage: null,
+      linkedSaleId: null,
+      requestedById: 'u-sales',
+      requestedByName: 'Grace Njeri',
+      confirmedAt: null,
+      createdAt: new Date(),
+    });
+
+    const tokenQs = env.MPESA_CALLBACK_TOKEN
+      ? `?token=${encodeURIComponent(env.MPESA_CALLBACK_TOKEN)}`
+      : '';
+
+    const badCb = await request(app)
+      .post(`/api/butchery/mpesa/callback${tokenQs}`)
+      .send({
+        Body: {
+          stkCallback: {
+            MerchantRequestID: 'MR_MISMATCH',
+            CheckoutRequestID: 'ws_CO_MISMATCH',
+            ResultCode: 0,
+            ResultDesc: 'Success',
+            CallbackMetadata: {
+              Item: [
+                { Name: 'Amount', Value: 10 },
+                { Name: 'MpesaReceiptNumber', Value: 'UNDERPAID10' },
+              ],
+            },
+          },
+        },
+      });
+    expect(badCb.status).toBe(200);
+    expect(state.prompts[0].status).toBe(ButcheryMpesaPromptStatus.FAILED);
+    expect(state.prompts[0].mpesaReceiptCode).toBeNull();
+  });
 });
 

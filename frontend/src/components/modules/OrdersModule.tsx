@@ -20,6 +20,7 @@ import {
   formatKes,
   formatKg,
   formatNairobiTime,
+  getNairobiDateKey,
   isOperationalBranch,
   ORDER_STATUS_META,
   resolveOptionId,
@@ -60,7 +61,7 @@ export function OrdersModule() {
   // Form state
   const [customerId, setCustomerId] = useState('');
   const [branchId, setBranchId] = useState('');
-  const [deliveryDate, setDeliveryDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [deliveryDate, setDeliveryDate] = useState(() => getNairobiDateKey());
   const [paymentMode, setPaymentMode] = useState<PaymentMode>('credit');
   const [notes, setNotes] = useState('');
   const [lines, setLines] = useState<{ productId: string; quantityUnits: number }[]>([
@@ -68,6 +69,7 @@ export function OrdersModule() {
   ]);
   const [formError, setFormError] = useState<string | null>(null);
   const [orderBusy, setOrderBusy] = useState(false);
+  const [actionBusyId, setActionBusyId] = useState<string | null>(null);
 
   // Catch-Weight modal state
   const [weighTarget, setWeighTarget] = useState<Order | null>(null);
@@ -539,8 +541,16 @@ export function OrdersModule() {
                       <div className="flex items-center gap-2">
                         <button
                           type="button"
-                          onClick={() => void resolveApproval(matchingApproval.id, 'approved')}
-                          className="px-3.5 py-1 rounded-full text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          disabled={actionBusyId === matchingApproval.id}
+                          onClick={async () => {
+                            setActionBusyId(matchingApproval.id);
+                            try {
+                              await resolveApproval(matchingApproval.id, 'approved');
+                            } finally {
+                              setActionBusyId(null);
+                            }
+                          }}
+                          className="px-3.5 py-1 rounded-full text-xs font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-45"
                           style={{
                             backgroundColor: 'var(--vb-success-soft)',
                             color: 'var(--vb-success)',
@@ -552,8 +562,16 @@ export function OrdersModule() {
                         </button>
                         <button
                           type="button"
-                          onClick={() => void resolveApproval(matchingApproval.id, 'rejected')}
-                          className="px-3.5 py-1 rounded-full text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          disabled={actionBusyId === matchingApproval.id}
+                          onClick={async () => {
+                            setActionBusyId(matchingApproval.id);
+                            try {
+                              await resolveApproval(matchingApproval.id, 'rejected');
+                            } finally {
+                              setActionBusyId(null);
+                            }
+                          }}
+                          className="px-3.5 py-1 rounded-full text-xs font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-45"
                           style={{
                             backgroundColor: 'var(--vb-danger-soft)',
                             color: 'var(--vb-danger)',
@@ -652,8 +670,16 @@ export function OrdersModule() {
                       {ord.status === 'approved' && (
                         <button
                           type="button"
-                          onClick={() => void advanceOrderStatus(ord.id, 'packing')}
-                          className="px-3.5 py-1.5 text-xs vb-btn-secondary inline-flex items-center gap-1.5 cursor-pointer"
+                          disabled={actionBusyId === ord.id}
+                          onClick={async () => {
+                            setActionBusyId(ord.id);
+                            try {
+                              await advanceOrderStatus(ord.id, 'packing');
+                            } finally {
+                              setActionBusyId(null);
+                            }
+                          }}
+                          className="px-3.5 py-1.5 text-xs vb-btn-secondary inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
                         >
                           Mark Ready
                           <ArrowRight className="w-3.5 h-3.5" />
@@ -662,8 +688,16 @@ export function OrdersModule() {
                       {(ord.status === 'approved' || ord.status === 'packing') && (
                         <button
                           type="button"
-                          onClick={() => void advanceOrderStatus(ord.id, 'dispatched')}
-                          className="px-4 py-1.5 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
+                          disabled={actionBusyId === ord.id}
+                          onClick={async () => {
+                            setActionBusyId(ord.id);
+                            try {
+                              await advanceOrderStatus(ord.id, 'dispatched');
+                            } finally {
+                              setActionBusyId(null);
+                            }
+                          }}
+                          className="px-4 py-1.5 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
                         >
                           Send Order &amp; Make Invoice
                           <ArrowRight className="w-3.5 h-3.5" />
@@ -672,8 +706,16 @@ export function OrdersModule() {
                       {ord.status === 'dispatched' && (
                         <button
                           type="button"
-                          onClick={() => void advanceOrderStatus(ord.id, 'delivered')}
-                          className="px-3.5 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                          disabled={actionBusyId === ord.id}
+                          onClick={async () => {
+                            setActionBusyId(ord.id);
+                            try {
+                              await advanceOrderStatus(ord.id, 'delivered');
+                            } finally {
+                              setActionBusyId(null);
+                            }
+                          }}
+                          className="px-3.5 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
                           style={{
                             backgroundColor: 'var(--vb-success-soft)',
                             color: 'var(--vb-success)',

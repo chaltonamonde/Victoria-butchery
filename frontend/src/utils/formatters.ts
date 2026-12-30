@@ -25,6 +25,23 @@ export function formatKg(weight: number, decimals = 1): string {
   })} kg`;
 }
 
+const NAIROBI_OFFSET_MS = 3 * 60 * 60 * 1000;
+
+export function getNairobiDateKey(dateInput?: Date | string): string {
+  const dt =
+    dateInput instanceof Date
+      ? dateInput
+      : typeof dateInput === 'string' && dateInput
+        ? new Date(dateInput)
+        : new Date();
+  const safeMs = Number.isNaN(dt.getTime()) ? Date.now() : dt.getTime();
+  return new Date(safeMs + NAIROBI_OFFSET_MS).toISOString().slice(0, 10);
+}
+
+export function getNairobiDateOffsetKey(daysOffset: number): string {
+  return getNairobiDateKey(new Date(Date.now() + daysOffset * 86_400_000));
+}
+
 export function formatNairobiTime(iso: string): string {
   try {
     return new Intl.DateTimeFormat('en-KE', {

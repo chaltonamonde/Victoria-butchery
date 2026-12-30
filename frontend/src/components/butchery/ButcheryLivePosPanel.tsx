@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   Banknote,
@@ -87,7 +88,7 @@ export function ButcheryLivePosPanel({
   isOffline,
   onSaleCompleted,
 }: Props) {
-  const { pushToast, liveUser } = useVictoriaStore();
+  const { pushToast, liveUser, isDemoModeAllowed } = useVictoriaStore();
   const [category, setCategory] = useState<'ALL' | ButcheryLiveProduct['category']>('ALL');
   const [cart, setCart] = useState<CartLine[]>([]);
   const [customQtyByProd, setCustomQtyByProd] = useState<Record<string, string>>({});
@@ -1174,7 +1175,7 @@ export function ButcheryLivePosPanel({
                     >
                       Check Status
                     </button>
-                    {mpesaPrompt.mpesaMode === 'SANDBOX' && (
+                    {mpesaPrompt.mpesaMode === 'SANDBOX' && (isDemoModeAllowed || import.meta.env.DEV) && (
                       <>
                         <button
                           type="button"
@@ -1404,103 +1405,106 @@ export function ButcheryLivePosPanel({
         </div>
       </div>
 
-      {/* Receipt Preview Modal */}
-      {lastReceipt && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-          <div
-            className="vb-card rounded-3xl p-6 border w-full max-w-sm space-y-4"
-            style={{ borderColor: 'var(--vb-line-strong)' }}
-          >
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 text-emerald-400 font-bold text-sm">
-                <CheckCircle2 className="w-5 h-5" />
-                Receipt Saved & Synced
-              </div>
-              <button
-                type="button"
-                onClick={() => setLastReceipt(null)}
-                className="p-1 cursor-pointer"
-                style={{ color: 'var(--vb-text-muted)' }}
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="text-center border-b pb-3 space-y-0.5" style={{ borderColor: 'var(--vb-line)' }}>
-              <div className="text-sm font-black tracking-wide" style={{ color: 'var(--vb-text)' }}>
-                VICTORIA BUTCHERIES LIMITED
-              </div>
-              <div className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
-                {posState?.branch.name ?? 'Gilgil Main Butchery'}
-              </div>
-              <div className="text-[11px] font-mono text-amber-300">
-                {lastReceipt.receiptNumber} · {new Date(lastReceipt.soldAt).toLocaleString()}
-              </div>
-            </div>
-
-            <div className="space-y-1.5 text-xs">
-              {lastReceipt.items.map((item) => (
-                <div key={item.id} className="flex justify-between gap-2">
-                  <span style={{ color: 'var(--vb-text)' }}>
-                    {item.quantity} {UNIT_LABEL[item.unit]} × {item.productName}
-                  </span>
-                  <span className="font-semibold" style={{ color: 'var(--vb-text)' }}>
-                    {formatKes(item.lineTotalKes)}
-                  </span>
-                </div>
-              ))}
-            </div>
-
+      {/* Receipt Preview Modal — Portaled to body so AppShell's vb-no-print does not hide it */}
+      {lastReceipt &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 vb-print-backdrop">
             <div
-              className="border-t pt-3 space-y-1 text-xs"
-              style={{ borderColor: 'var(--vb-line)' }}
+              className="vb-card rounded-3xl p-6 border w-full max-w-sm space-y-4 vb-print-sheet"
+              style={{ borderColor: 'var(--vb-line-strong)' }}
             >
-              <div className="flex justify-between text-base font-black text-emerald-400">
-                <span>TOTAL</span>
-                <span>{formatKes(lastReceipt.totalKes)}</span>
-              </div>
-              <div className="flex justify-between" style={{ color: 'var(--vb-text-muted)' }}>
-                <span>Payment Mode</span>
-                <span>{lastReceipt.paymentMethod}</span>
-              </div>
-              {lastReceipt.mpesaReceiptCode && (
-                <div className="flex justify-between" style={{ color: 'var(--vb-text-muted)' }}>
-                  <span>M-Pesa Code</span>
-                  <span className="font-mono">{lastReceipt.mpesaReceiptCode}</span>
+              <div className="flex items-center justify-between vb-no-print">
+                <div className="flex items-center gap-2 text-emerald-400 font-bold text-sm">
+                  <CheckCircle2 className="w-5 h-5" />
+                  Receipt Saved &amp; Synced
                 </div>
-              )}
-              {lastReceipt.customerName && (
-                <div className="flex justify-between" style={{ color: 'var(--vb-text-muted)' }}>
-                  <span>Credit Account</span>
-                  <span>{lastReceipt.customerName}</span>
-                </div>
-              )}
-              <div className="flex justify-between" style={{ color: 'var(--vb-text-soft)' }}>
-                <span>Served By</span>
-                <span>{lastReceipt.soldByName}</span>
+                <button
+                  type="button"
+                  onClick={() => setLastReceipt(null)}
+                  className="p-1 cursor-pointer"
+                  style={{ color: 'var(--vb-text-muted)' }}
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
-            </div>
 
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => window.print()}
-                className="flex-1 py-2 rounded-xl text-xs font-bold border cursor-pointer"
-                style={{ borderColor: 'var(--vb-line-strong)', color: 'var(--vb-text)' }}
+              <div className="text-center border-b pb-3 space-y-0.5" style={{ borderColor: 'var(--vb-line)' }}>
+                <div className="text-sm font-black tracking-wide" style={{ color: 'var(--vb-text)' }}>
+                  VICTORIA BUTCHERIES LIMITED
+                </div>
+                <div className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+                  {posState?.branch.name ?? 'Gilgil Main Butchery'}
+                </div>
+                <div className="text-[11px] font-mono text-amber-300">
+                  {lastReceipt.receiptNumber} · {new Date(lastReceipt.soldAt).toLocaleString()}
+                </div>
+              </div>
+
+              <div className="space-y-1.5 text-xs">
+                {lastReceipt.items.map((item) => (
+                  <div key={item.id} className="flex justify-between gap-2">
+                    <span style={{ color: 'var(--vb-text)' }}>
+                      {item.quantity} {UNIT_LABEL[item.unit]} × {item.productName}
+                    </span>
+                    <span className="font-semibold" style={{ color: 'var(--vb-text)' }}>
+                      {formatKes(item.lineTotalKes)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+
+              <div
+                className="border-t pt-3 space-y-1 text-xs"
+                style={{ borderColor: 'var(--vb-line)' }}
               >
-                Print Receipt
-              </button>
-              <button
-                type="button"
-                onClick={() => setLastReceipt(null)}
-                className="flex-1 py-2 rounded-xl text-xs font-bold bg-rose-600 text-white hover:bg-rose-500 cursor-pointer"
-              >
-                New Sale
-              </button>
+                <div className="flex justify-between text-base font-black text-emerald-400">
+                  <span>TOTAL</span>
+                  <span>{formatKes(lastReceipt.totalKes)}</span>
+                </div>
+                <div className="flex justify-between" style={{ color: 'var(--vb-text-muted)' }}>
+                  <span>Payment Mode</span>
+                  <span>{lastReceipt.paymentMethod}</span>
+                </div>
+                {lastReceipt.mpesaReceiptCode && (
+                  <div className="flex justify-between" style={{ color: 'var(--vb-text-muted)' }}>
+                    <span>M-Pesa Code</span>
+                    <span className="font-mono">{lastReceipt.mpesaReceiptCode}</span>
+                  </div>
+                )}
+                {lastReceipt.customerName && (
+                  <div className="flex justify-between" style={{ color: 'var(--vb-text-muted)' }}>
+                    <span>Credit Account</span>
+                    <span>{lastReceipt.customerName}</span>
+                  </div>
+                )}
+                <div className="flex justify-between" style={{ color: 'var(--vb-text-soft)' }}>
+                  <span>Served By</span>
+                  <span>{lastReceipt.soldByName}</span>
+                </div>
+              </div>
+
+              <div className="flex gap-2 vb-no-print">
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="flex-1 py-2 rounded-xl text-xs font-bold border cursor-pointer"
+                  style={{ borderColor: 'var(--vb-line-strong)', color: 'var(--vb-text)' }}
+                >
+                  Print Receipt
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLastReceipt(null)}
+                  className="flex-1 py-2 rounded-xl text-xs font-bold bg-rose-600 text-white hover:bg-rose-500 cursor-pointer"
+                >
+                  New Sale
+                </button>
+              </div>
             </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
     </div>
   );
 }

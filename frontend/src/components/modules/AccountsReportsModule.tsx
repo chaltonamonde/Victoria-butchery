@@ -34,6 +34,7 @@ import {
   formatKes,
   formatKg,
   formatNairobiTime,
+  getNairobiDateKey,
   resolveOptionId,
 } from '../../utils/formatters';
 import { formatWaitDuration } from '../guided/workTodayBuilder';
@@ -114,6 +115,7 @@ export function AccountsReportsModule() {
   const effectiveExpBranchId = resolveOptionId(expBranchId, operationalBranches);
   const [expDesc, setExpDesc] = useState('');
   const [expAmount, setExpAmount] = useState(18500);
+  const [expError, setExpError] = useState<string | null>(null);
   const [expBusy, setExpBusy] = useState(false);
 
   // Cash flow state
@@ -183,7 +185,7 @@ export function AccountsReportsModule() {
   // Butchery Daily Sale modal & reject
   const [saleModalOpen, setSaleModalOpen] = useState(false);
   const [saleBranchId, setSaleBranchId] = useState('');
-  const [saleDate, setSaleDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [saleDate, setSaleDate] = useState(() => getNairobiDateKey());
   const [saleCashKes, setSaleCashKes] = useState(0);
   const [saleMpesaKes, setSaleMpesaKes] = useState(0);
   const [saleBankKes, setSaleBankKes] = useState(0);
@@ -612,6 +614,7 @@ export function AccountsReportsModule() {
   const handleAddExpense = async (e: React.FormEvent) => {
     e.preventDefault();
     if (expBusy) return;
+    setExpError(null);
     setExpBusy(true);
     try {
       const res = await recordExpense({
@@ -620,10 +623,12 @@ export function AccountsReportsModule() {
         description: expDesc,
         amountKes: expAmount,
       });
-      if (res.ok) {
-        setExpOpen(false);
-        setExpDesc('');
+      if (!res.ok) {
+        setExpError(res.message);
+        return;
       }
+      setExpOpen(false);
+      setExpDesc('');
     } finally {
       setExpBusy(false);
     }
@@ -1652,6 +1657,18 @@ export function AccountsReportsModule() {
         subtitle="Deducts from Net Operating Margin and writes an Audit Trail entry."
       >
         <form onSubmit={handleAddExpense} className="space-y-4">
+          {expError && (
+            <div
+              className="p-3 rounded-xl border text-xs"
+              style={{
+                backgroundColor: 'var(--vb-danger-soft)',
+                borderColor: 'var(--vb-danger)',
+                color: 'var(--vb-danger)',
+              }}
+            >
+              {expError}
+            </div>
+          )}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-semibold mb-1">Category</label>

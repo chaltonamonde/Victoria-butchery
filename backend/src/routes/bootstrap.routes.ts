@@ -40,9 +40,15 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
 
     const isButcherySalesperson = actor.role === Role.BUTCHERY_SALESPERSON;
     const canSeeProfit = hasCapability(actor.role, 'canViewCompanyProfit');
+    const canSeeCashSummary = actor.role === Role.ADMIN || actor.role === Role.FINANCE;
     const canSeePayments = hasCapability(actor.role, 'canRecordPayments');
     const canSeeOrdersAndCustomers =
       actor.role !== Role.PROCUREMENT && !isButcherySalesperson;
+    const canSeeCustomerFinancials =
+      actor.role === Role.ADMIN ||
+      actor.role === Role.FINANCE ||
+      actor.role === Role.OPS ||
+      actor.role === Role.CASHIER;
     const canSeeSellingPrices =
       actor.role !== Role.PROCUREMENT && actor.role !== Role.STORE && actor.role !== Role.PRODUCTION;
     const canSeeStockAndPurchases =
@@ -200,7 +206,7 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
       clientDebts,
       butcheryDailySales,
     ] = await Promise.all([
-      canSeeOrdersAndCustomers && actor.role !== Role.PRODUCTION
+      canSeeCustomerFinancials && actor.role !== Role.PRODUCTION
         ? prisma.customerOrderGuideItem.findMany({ orderBy: { updatedAt: 'desc' } })
         : Promise.resolve([]),
       canSeeStockAndPurchases
@@ -229,7 +235,7 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
         { id: actor.sub, role: actor.role, name: actor.name, branchId: actor.branchId },
         { take: 60 }
       ).then((r) => r.notifications),
-      canSeeStockAndPurchases && actor.role !== Role.STORE
+      canSeeCashSummary
         ? getAccountCashSummary(prisma)
         : Promise.resolve(null),
       actor.role === Role.CASHIER && typeof prisma.cashAccount?.findMany === 'function'
@@ -346,6 +352,20 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
           })
         : [];
 
+    const sanitizedCustomers = customers.map((c) =>
+      canSeeCustomerFinancials
+        ? c
+        : {
+            ...c,
+            phone: '',
+            email: null,
+            kraPin: null,
+            creditLimitKes: 0,
+            currentBalanceKes: 0,
+            overdueDays: 0,
+          }
+    );
+
     const sanitizedOrders = orders.map((o) => ({
       ...o,
       actualCogsKes: canSeeProfit ? o.actualCogsKes : undefined,
@@ -453,7 +473,7 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
       coldRooms,
       products: sanitizedProducts,
       stockBatches: sanitizedBatches,
-      customers,
+      customers: sanitizedCustomers,
       orders: sanitizedOrders,
       processingRuns: sanitizedProcessingRuns,
       suppliers: sanitizedSuppliers,

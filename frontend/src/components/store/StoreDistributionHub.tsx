@@ -132,6 +132,8 @@ export function StoreDistributionHub() {
   const [notes, setNotes] = useState('');
   const [modalErr, setModalErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [rejectReturnMode, setRejectReturnMode] = useState(false);
+  const [rejectReturnReason, setRejectReturnReason] = useState('');
 
   // Review Production Request modal
   const [reviewReq, setReviewReq] = useState<ProductionStockRequest | null>(null);
@@ -984,25 +986,69 @@ export function StoreDistributionHub() {
               />
             </div>
 
+            {rejectReturnMode && (
+              <div>
+                <label className="block text-[11px] font-bold text-[var(--vb-danger)] mb-1">
+                  Reason for rejecting return back to Production
+                </label>
+                <input
+                  type="text"
+                  value={rejectReturnReason}
+                  onChange={(e) => setRejectReturnReason(e.target.value)}
+                  placeholder="Enter at least 3 characters explaining why"
+                  className="w-full rounded-xl border border-[var(--vb-task-red-border)] bg-[var(--vb-panel-solid)] text-[var(--vb-text)] px-3 py-2 text-xs font-semibold"
+                />
+              </div>
+            )}
+
             <div className="flex justify-between items-center gap-2 pt-2">
-              <button
-                type="button"
-                onClick={async () => {
-                  const reason = window.prompt('Reason for rejecting this return back to Production?');
-                  if (!reason || reason.trim().length < 3) return;
-                  setBusy(true);
-                  await rejectStoreMovement(inspectMov.id, reason.trim());
-                  setBusy(false);
-                  setInspectMov(null);
-                }}
-                className="px-3 py-2 rounded-xl border border-[var(--vb-task-red-border)] text-[var(--vb-danger)] text-xs font-bold inline-flex items-center gap-1"
-              >
-                <RotateCcw className="w-3.5 h-3.5" /> Reject Return
-              </button>
+              {rejectReturnMode ? (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={busy || rejectReturnReason.trim().length < 3}
+                    onClick={async () => {
+                      setBusy(true);
+                      await rejectStoreMovement(inspectMov.id, rejectReturnReason.trim());
+                      setBusy(false);
+                      setRejectReturnMode(false);
+                      setRejectReturnReason('');
+                      setInspectMov(null);
+                    }}
+                    className="px-3 py-2 rounded-xl bg-[var(--vb-danger)] text-white text-xs font-bold disabled:opacity-45"
+                  >
+                    Confirm Reject Return
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRejectReturnMode(false);
+                      setRejectReturnReason('');
+                    }}
+                    className="px-3 py-2 rounded-xl border border-[var(--vb-line-strong)] text-xs font-bold"
+                  >
+                    Keep Inspecting
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRejectReturnMode(true);
+                    setRejectReturnReason('');
+                  }}
+                  className="px-3 py-2 rounded-xl border border-[var(--vb-task-red-border)] text-[var(--vb-danger)] text-xs font-bold inline-flex items-center gap-1"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" /> Reject Return
+                </button>
+              )}
               <div className="flex gap-2">
                 <button
                   type="button"
-                  onClick={() => setInspectMov(null)}
+                  onClick={() => {
+                    setRejectReturnMode(false);
+                    setInspectMov(null);
+                  }}
                   className="px-4 py-2 rounded-xl border border-[var(--vb-line-strong)] text-xs font-bold"
                 >
                   Cancel

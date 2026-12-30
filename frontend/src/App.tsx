@@ -1,4 +1,4 @@
-import { lazy, Suspense } from 'react';
+import { Component, lazy, Suspense, type ErrorInfo, type ReactNode } from 'react';
 import { ForcePasswordGate } from './components/auth/ForcePasswordGate';
 import { StaffLoginGate } from './components/auth/LiveLoginModal';
 import { LockScreenGate } from './components/auth/LockScreenGate';
@@ -109,9 +109,9 @@ function RecoveryCodesModal({
   onDone: () => void;
 }) {
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs vb-print-backdrop">
       <div
-        className="vb-shell-frame w-full max-w-md rounded-3xl p-6 space-y-4 shadow-2xl"
+        className="vb-shell-frame w-full max-w-md rounded-3xl p-6 space-y-4 shadow-2xl vb-print-sheet"
         style={{ backgroundColor: 'var(--vb-bg)' }}
       >
         <div className="space-y-1">
@@ -135,7 +135,7 @@ function RecoveryCodesModal({
           ))}
         </div>
 
-        <div className="flex items-center justify-between gap-2 pt-2">
+        <div className="flex items-center justify-between gap-2 pt-2 vb-no-print">
           <button
             type="button"
             onClick={() => window.print()}
@@ -255,6 +255,54 @@ function PlainNotFound() {
   );
 }
 
+class AppErrorBoundary extends Component<
+  { children: ReactNode },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { children: ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error?.message || 'Unexpected display error.' };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error('Victoria Butchery UI error boundary caught:', error, info);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <BrandedAuthBackdrop>
+          <div
+            className="vb-shell-frame rounded-3xl px-7 py-6 max-w-md text-center space-y-3"
+            style={{ backgroundColor: 'var(--vb-bg)', color: 'var(--vb-text)' }}
+          >
+            <VictoriaCrest size={48} className="mx-auto" />
+            <h1 className="text-lg font-bold">Something went wrong on this screen</h1>
+            <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+              Your work saved on the server is safe. Reload the page to continue.
+            </p>
+            <p className="text-[11px] font-mono break-all" style={{ color: 'var(--vb-danger)' }}>
+              {this.state.message}
+            </p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="px-5 py-2.5 text-xs vb-btn-primary cursor-pointer"
+            >
+              Reload Screen
+            </button>
+          </div>
+        </BrandedAuthBackdrop>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export function App() {
   if (typeof window !== 'undefined') {
     const p = window.location.pathname;
@@ -263,9 +311,11 @@ export function App() {
     }
   }
   return (
-    <VictoriaStoreProvider>
-      <AppContent />
-    </VictoriaStoreProvider>
+    <AppErrorBoundary>
+      <VictoriaStoreProvider>
+        <AppContent />
+      </VictoriaStoreProvider>
+    </AppErrorBoundary>
   );
 }
 

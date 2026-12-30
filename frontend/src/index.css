@@ -15,6 +15,7 @@
   --vb-backdrop: #f3eeee;
   --vb-bg: #ffffff;
   --vb-bg-elevated: #faf7f7;
+  --vb-surface: #ffffff;
   --vb-panel: #f9f6f6;
   --vb-panel-solid: #ffffff;
   --vb-panel-hover: #fcf0f1;
@@ -64,6 +65,8 @@
   --vb-task-green-bg: rgba(20, 122, 80, 0.09);
   --vb-task-green-border: rgba(20, 122, 80, 0.32);
   --vb-task-green-ink: #0d6842;
+  --vb-task-green-text: #0d6842;
+  --vb-task-green-solid: #147a50;
   --vb-auth-wallpaper-opacity: 0.22;
   --vb-auth-scrim: radial-gradient(circle at 50% 48%, rgba(255, 255, 255, 0.72) 0%, rgba(250, 244, 244, 0.56) 55%, rgba(17, 17, 20, 0.14) 100%);
   color-scheme: light;
@@ -73,6 +76,7 @@
   --vb-backdrop: #0b090a;
   --vb-bg: #141112;
   --vb-bg-elevated: #1d181a;
+  --vb-surface: #191516;
   --vb-panel: #1d181a;
   --vb-panel-solid: #191516;
   --vb-panel-hover: #2c1e22;
@@ -121,6 +125,8 @@
   --vb-task-green-bg: rgba(77, 209, 152, 0.14);
   --vb-task-green-border: rgba(77, 209, 152, 0.36);
   --vb-task-green-ink: #6ee7b7;
+  --vb-task-green-text: #6ee7b7;
+  --vb-task-green-solid: #147a50;
   --vb-auth-wallpaper-opacity: 0.16;
   --vb-auth-scrim: radial-gradient(circle at 50% 48%, rgba(20, 14, 16, 0.68) 0%, rgba(15, 11, 13, 0.80) 60%, rgba(8, 6, 7, 0.92) 100%);
   color-scheme: dark;
@@ -451,11 +457,17 @@ table tbody tr:nth-child(even) {
   }
 
   .vb-print-sheet {
+    background: #ffffff !important;
+    color: #141214 !important;
     box-shadow: none !important;
     border: none !important;
     max-width: 100% !important;
     width: 100% !important;
     margin: 0 !important;
     padding: 0 !important;
+  }
+
+  .vb-print-sheet * {
+    color: inherit !important;
   }
 }

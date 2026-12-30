@@ -174,6 +174,24 @@ function buildMockModels() {
         Object.assign(row, data);
         return row;
       }),
+      updateMany: vi.fn(
+        async ({
+          where,
+          data,
+        }: {
+          where: { id?: string; consumedAt?: null };
+          data: Record<string, unknown>;
+        }) => {
+          let count = 0;
+          for (const row of state.challenges) {
+            if (where.id && row.id !== where.id) continue;
+            if (where.consumedAt === null && row.consumedAt !== null) continue;
+            Object.assign(row, data);
+            count += 1;
+          }
+          return { count };
+        }
+      ),
     },
     deviceUserTrust: {
       findUnique: vi.fn(async () => null),
@@ -210,7 +228,54 @@ function buildMockModels() {
       create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => data),
       createMany: vi.fn(async () => ({ count: 1 })),
     },
-    branch: { findMany: vi.fn(async () => [{ id: 'br-1', code: 'NKR-HQ', name: 'Nakuru HQ', city: 'Nakuru' }]) },
+    branch: {
+      findMany: vi.fn(async () => [
+        { id: 'br-1', code: 'NKR-HQ', name: 'Nakuru HQ', city: 'Nakuru', isCentralPlant: true },
+        { id: 'br-gilgil', code: 'GIL-01', name: 'Gilgil Main Butchery', city: 'Gilgil', isCentralPlant: false },
+      ]),
+      findUnique: vi.fn(async ({ where }: { where: { id: string } }) =>
+        where.id === 'br-gilgil'
+          ? {
+              id: 'br-gilgil',
+              code: 'GIL-01',
+              name: 'Gilgil Main Butchery',
+              city: 'Gilgil',
+              isCentralPlant: false,
+              butcheryConfig: { branchId: 'br-gilgil', isMainButchery: true, retailStatus: 'ACTIVE' },
+            }
+          : null
+      ),
+    },
+    butcheryBranchConfig: {
+      findFirst: vi.fn(async () => ({ branchId: 'br-gilgil', isMainButchery: true, retailStatus: 'ACTIVE' })),
+    },
+    butcheryCarcassOrder: { findMany: vi.fn(async () => []) },
+    clientDebt: { findMany: vi.fn(async () => []) },
+    paymentRecord: { findMany: vi.fn(async () => []) },
+    cashTransaction: { findMany: vi.fn(async () => []) },
+    butcheryDailySale: { findMany: vi.fn(async () => []) },
+    cashAccount: { findMany: vi.fn(async () => []) },
+    purchaseOrder: { findMany: vi.fn(async () => []) },
+    supplierInvoice: { findMany: vi.fn(async () => []) },
+    order: {
+      findMany: vi.fn(async () => [
+        {
+          id: 'ord-1',
+          orderNumber: 'ORD-001',
+          customerId: 'cust-1',
+          branchId: 'br-1',
+          status: 'DISPATCHED',
+          subtotalKes: 5000,
+          vatKes: 0,
+          totalKes: 5000,
+          actualCogsKes: 3200,
+          items: [],
+          customer: { id: 'cust-1', name: 'Naivas Ltd', tier: 'KEY_SUPERMARKET' },
+          branch: { id: 'br-1', name: 'Nakuru HQ', code: 'NKR-HQ' },
+          createdBy: { id: 'usr-ops', name: 'Ops Manager', role: Role.OPS },
+        },
+      ]),
+    },
     coldRoom: { findMany: vi.fn(async () => [{ id: 'cr-1', name: 'Chiller 1', branchId: 'br-1' }]) },
     product: {
       findMany: vi.fn(async () => [
@@ -266,7 +331,24 @@ function buildMockModels() {
     storeMovement: { findMany: vi.fn(async () => []) },
     wastageAdjustment: { findMany: vi.fn(async () => []) },
     butcheryLossRecord: { findMany: vi.fn(async () => []) },
-    processingRun: { findMany: vi.fn(async () => []) },
+    processingRun: {
+      findMany: vi.fn(async () => [
+        {
+          id: 'run-1',
+          runCode: 'PRC-001',
+          operatorName: 'Production Staff',
+          inputCostTotalKes: 25000,
+          inputWeightKg: 50,
+          totalOutputKg: 42,
+          trimWasteKg: 6,
+          shrinkageLossKg: 2,
+          yieldPercent: 84,
+          createdAt: new Date(),
+          inputProduct: { id: 'prod-raw', sku: 'RAW-01', name: 'Beef Forequarter' },
+          outputs: [{ id: 'out-1', allocatedCostPerKg: 595, allocatedTotalKes: 25000 }],
+        },
+      ]),
+    },
     priceHistory: {
       findMany: vi.fn(async () => [
         {
@@ -619,5 +701,67 @@ describe('Phase 2 Security Hardening — Headers, RBAC, Lockouts, Passwords, Aud
       mutableEnv.MFA_ENFORCE_PRIVILEGED_ROLES = prevMfa;
     }
   }, 15000);
+
+  it('rejects default Victoria#2026! password via isBlockedDefaultSeedPassword case-insensitively', async () => {
+    const { isBlockedDefaultSeedPassword, strongPasswordSchema } = await import('../src/lib/password.js');
+    expect(isBlockedDefaultSeedPassword('Victoria#2026!')).toBe(true);
+    expect(isBlockedDefaultSeedPassword('victoria#2026!')).toBe(true);
+    expect(isBlockedDefaultSeedPassword('VICTORIA#2026!')).toBe(true);
+    expect(strongPasswordSchema.safeParse('LaunchStrong#99!').success).toBe(true);
+  });
+
+  it('blocks cost/cash leaks to OPS and allows FINANCE read on /butchery/orders-debts', async () => {
+    const opsAgent = request.agent(app);
+    const opsLogin = await opsAgent.post('/api/auth/login').send({
+      email: 'ops@victoriabutchery.co.ke',
+      password: 'oldpwd88',
+    });
+    expect(opsLogin.status).toBe(200);
+    // Disable TOTP enforcement check if OPS requires 2FA, otherwise opsLogin already authenticates or needs enroll
+    let opsAuthed = opsAgent;
+    if (opsLogin.body.mfaRequired && opsLogin.body.manualKey) {
+      const secret = String(opsLogin.body.manualKey).replace(/\s+/g, '');
+      const enrollRes = await opsAgent.post('/api/auth/2fa/enroll').send({
+        challengeToken: opsLogin.body.challengeToken,
+        code: generateTotpCode(secret),
+      });
+      expect(enrollRes.status).toBe(200);
+      opsAuthed = opsAgent;
+    }
+
+    const opsFinOverview = await opsAuthed.get('/api/finance/overview');
+    expect(opsFinOverview.status).toBe(200);
+    expect(opsFinOverview.body.cashSummary).toBeNull();
+    expect(opsFinOverview.body.clientDebts).toEqual([]);
+
+    const opsOrders = await opsAuthed.get('/api/orders');
+    expect(opsOrders.status).toBe(200);
+    for (const o of opsOrders.body.orders ?? []) {
+      expect(o.actualCogsKes).toBeUndefined();
+    }
+
+    const opsRuns = await opsAuthed.get('/api/processing/runs');
+    expect(opsRuns.status).toBe(200);
+    for (const r of opsRuns.body.runs ?? []) {
+      expect(r.inputCostTotalKes).toBe(0);
+    }
+
+    // Also test direct login as FINANCE when MFA flag is false
+    const MutableEnv = env as { MFA_ENFORCE_PRIVILEGED_ROLES: boolean };
+    const prev = MutableEnv.MFA_ENFORCE_PRIVILEGED_ROLES;
+    MutableEnv.MFA_ENFORCE_PRIVILEGED_ROLES = false;
+    try {
+      const finAgent = request.agent(app);
+      const finLogin = await finAgent.post('/api/auth/login').send({
+        email: 'finance@victoriabutchery.co.ke',
+        password: 'oldpwd88',
+      });
+      expect(finLogin.status).toBe(200);
+      const finDebts = await finAgent.get('/api/butchery/orders-debts');
+      expect(finDebts.status).toBe(200);
+    } finally {
+      MutableEnv.MFA_ENFORCE_PRIVILEGED_ROLES = prev;
+    }
+  });
 });
 

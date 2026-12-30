@@ -167,6 +167,7 @@ stockRouter.post(
               status: ApprovalStatus.PENDING,
               referenceId: wastage.id,
               proposedAmount: quantityKg,
+              metadata: { requestedById: actor.sub },
             },
           });
           await createRoleNotification(tx, {
@@ -390,11 +391,19 @@ stockRouter.post(
       }
 
       const reconcileOutcome = await prisma.$transaction(async (tx) => {
+        await assertPeriodOpen(tx, new Date(), 'reconcile cold room stock');
         await lockBatchesForUpdate(tx, { batchId: id });
         const existing = await tx.stockBatch.findUniqueOrThrow({
           where: { id },
           include: { product: true, coldRoom: true },
         });
+        if (existing.locationStage === 'BUTCHERY') {
+          throw new AppError(
+            409,
+            'USE_BUTCHERY_EOD_COUNT',
+            `Batch ${existing.batchCode} is retail counter stock; reconcile it through Butchery End-of-Day Stock Count.`
+          );
+        }
 
         let targetColdRoom = existing.coldRoom;
         if (input.coldRoomId && input.coldRoomId !== existing.coldRoomId) {
@@ -429,6 +438,22 @@ stockRouter.post(
           }
 
           if (deltaKg > 0.001 && !hasCapability(actor.role, 'canEditFinance')) {
+            if (typeof tx.approvalRequest?.findFirst === 'function') {
+              const duplicateGain = await tx.approvalRequest.findFirst({
+                where: {
+                  referenceId: existing.id,
+                  type: ApprovalType.STOCK_RECONCILE_GAIN,
+                  status: ApprovalStatus.PENDING,
+                },
+              });
+              if (duplicateGain) {
+                throw new AppError(
+                  409,
+                  'DUPLICATE_PENDING_APPROVAL',
+                  `A pending stock gain verification request already exists for ${existing.batchCode}.`
+                );
+              }
+            }
             await tx.approvalRequest.create({
               data: {
                 type: ApprovalType.STOCK_RECONCILE_GAIN,
@@ -441,6 +466,7 @@ stockRouter.post(
                 referenceId: existing.id,
                 proposedAmount: deltaKg,
                 metadata: {
+                  requestedById: actor.sub,
                   batchId: existing.id,
                   targetColdRoomId: targetColdRoom.id,
                   countedRemainingKg: Number(input.countedRemainingKg.toFixed(3)),

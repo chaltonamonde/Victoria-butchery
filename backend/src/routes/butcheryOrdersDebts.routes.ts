@@ -11,9 +11,11 @@ import {
 import { Router } from 'express';
 import { z } from 'zod';
 import { writeAuditLog } from '../lib/audit.js';
+import { assertPeriodOpen } from '../lib/financialPeriods.js';
 import { createRoleNotification } from '../lib/notifications.js';
 import { prisma } from '../lib/prisma.js';
 import { hasCapability } from '../lib/rbac.js';
+import { lockRowForUpdate, nextCarcassOrderCode, nextReceiptNumber } from '../lib/sequences.js';
 import { getNairobiDateKey } from '../lib/sessions.js';
 import { requireCapability } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
@@ -96,7 +98,7 @@ const collectDebtSchema = z.object({
 
 butcheryOrdersDebtsRouter.get(
   '/orders-debts',
-  requireCapability('canOperateButcheryPos'),
+  requireCapability('canViewButcheryAnalytics'),
   async (req, res, next) => {
     try {
       const actor = req.user!;
@@ -429,13 +431,10 @@ butcheryOrdersDebtsRouter.post(
       }
 
       const compactDate = getNairobiDateKey().replace(/-/g, '');
-      const prefix = `CARC-${compactDate}-`;
 
       const created = await prisma.$transaction(async (tx) => {
-        const count = await tx.butcheryCarcassOrder.count({
-          where: { orderCode: { startsWith: prefix } },
-        });
-        const orderCode = `${prefix}${String(count + 1).padStart(3, '0')}`;
+        await assertPeriodOpen(tx, new Date(), 'create a carcass order');
+        const orderCode = await nextCarcassOrderCode(tx, compactDate);
 
         const order = await tx.butcheryCarcassOrder.create({
           data: {
@@ -520,16 +519,8 @@ butcheryOrdersDebtsRouter.patch(
       const actor = req.user!;
       const { orderId } = req.params;
 
-      const order = await prisma.butcheryCarcassOrder.findUnique({
-        where: { id: orderId },
-        include: { branch: true, customer: true, carcassProduct: true },
-      });
-      if (!order) {
-        throw new AppError(404, 'CARCASS_ORDER_NOT_FOUND', 'Carcass order not found.');
-      }
-      if (actor.role === Role.BUTCHERY_SALESPERSON && order.branchId !== actor.branchId) {
-        throw new AppError(403, 'BRANCH_MISMATCH', 'Cannot manage another branch carcass order.');
-      }
+      const now = new Date();
+      const dateKey = getNairobiDateKey(now);
 
       const isMainOfficeOps =
         actor.role === Role.ADMIN ||
@@ -557,27 +548,8 @@ butcheryOrdersDebtsRouter.patch(
             'Provide a brief reason when cancelling a carcass order.'
           );
         }
-        if (order.status === ButcheryCarcassOrderStatus.DELIVERED) {
-          throw new AppError(400, 'ALREADY_DELIVERED', 'Delivered carcass orders cannot be cancelled.');
-        }
       }
 
-      if (
-        data.status === ButcheryCarcassOrderStatus.APPROVED &&
-        order.status !== ButcheryCarcassOrderStatus.REQUESTED
-      ) {
-        throw new AppError(400, 'INVALID_TRANSITION', 'Only REQUESTED carcass orders can be approved.');
-      }
-      if (
-        data.status === ButcheryCarcassOrderStatus.WEIGHED_DISPATCHED &&
-        order.status !== ButcheryCarcassOrderStatus.APPROVED
-      ) {
-        throw new AppError(
-          400,
-          'INVALID_TRANSITION',
-          'Approve the carcass order before recording catch-weight and dispatching.'
-        );
-      }
       if (
         data.status === ButcheryCarcassOrderStatus.WEIGHED_DISPATCHED &&
         !(data.actualWeightKg && data.actualWeightKg > 0)
@@ -588,21 +560,75 @@ butcheryOrdersDebtsRouter.patch(
           'Enter the actual weighed carcass kg before dispatching.'
         );
       }
-      if (
-        data.status === ButcheryCarcassOrderStatus.DELIVERED &&
-        order.status !== ButcheryCarcassOrderStatus.WEIGHED_DISPATCHED
-      ) {
-        throw new AppError(
-          400,
-          'INVALID_TRANSITION',
-          'Carcass order must be weighed and dispatched before confirming delivery.'
-        );
-      }
-
-      const now = new Date();
-      const dateKey = getNairobiDateKey(now);
 
       const updated = await prisma.$transaction(async (tx) => {
+        await assertPeriodOpen(tx, now, 'update carcass order status');
+        await lockRowForUpdate(tx, 'ButcheryCarcassOrder', orderId);
+
+        const order = await tx.butcheryCarcassOrder.findUnique({
+          where: { id: orderId },
+          include: { branch: true, customer: true, carcassProduct: true },
+        });
+        if (!order) {
+          throw new AppError(404, 'CARCASS_ORDER_NOT_FOUND', 'Carcass order not found.');
+        }
+        if (actor.role === Role.BUTCHERY_SALESPERSON && order.branchId !== actor.branchId) {
+          throw new AppError(403, 'BRANCH_MISMATCH', 'Cannot manage another branch carcass order.');
+        }
+        if (
+          data.status === ButcheryCarcassOrderStatus.APPROVED &&
+          order.requestedById === actor.sub &&
+          actor.role !== Role.ADMIN
+        ) {
+          throw new AppError(
+            403,
+            'SELF_APPROVAL_FORBIDDEN',
+            'You cannot approve your own carcass order; ask another approver.'
+          );
+        }
+        if (data.status === ButcheryCarcassOrderStatus.CANCELLED) {
+          if (order.status === ButcheryCarcassOrderStatus.DELIVERED) {
+            throw new AppError(400, 'ALREADY_DELIVERED', 'Delivered carcass orders cannot be cancelled.');
+          }
+          if (
+            (order.status === ButcheryCarcassOrderStatus.APPROVED ||
+              order.status === ButcheryCarcassOrderStatus.WEIGHED_DISPATCHED) &&
+            !isMainOfficeOps
+          ) {
+            throw new AppError(
+              403,
+              'MAIN_OFFICE_REQUIRED',
+              'Only Main Office / Management can cancel an approved or dispatched carcass order.'
+            );
+          }
+        }
+        if (
+          data.status === ButcheryCarcassOrderStatus.APPROVED &&
+          order.status !== ButcheryCarcassOrderStatus.REQUESTED
+        ) {
+          throw new AppError(400, 'INVALID_TRANSITION', 'Only REQUESTED carcass orders can be approved.');
+        }
+        if (
+          data.status === ButcheryCarcassOrderStatus.WEIGHED_DISPATCHED &&
+          order.status !== ButcheryCarcassOrderStatus.APPROVED
+        ) {
+          throw new AppError(
+            400,
+            'INVALID_TRANSITION',
+            'Approve the carcass order before recording catch-weight and dispatching.'
+          );
+        }
+        if (
+          data.status === ButcheryCarcassOrderStatus.DELIVERED &&
+          order.status !== ButcheryCarcassOrderStatus.WEIGHED_DISPATCHED
+        ) {
+          throw new AppError(
+            400,
+            'INVALID_TRANSITION',
+            'Carcass order must be weighed and dispatched before confirming delivery.'
+          );
+        }
+
         const updateData: Record<string, unknown> = { status: data.status };
         let linkedDebtId: string | null = order.linkedDebtId;
         let linkedStockBatchId: string | null = order.linkedStockBatchId;
@@ -654,6 +680,19 @@ butcheryOrdersDebtsRouter.patch(
           } else if (order.destinationType === ButcheryCarcassDestinationType.HOTEL_CLIENT) {
             // Post ClientDebt & Customer balance when Credit hotel carcass order delivers
             if (order.paymentMethod === ButcheryPaymentMethod.CREDIT && order.customerId) {
+              await lockRowForUpdate(tx, 'Customer', order.customerId);
+              const freshCust = await tx.customer.findUnique({ where: { id: order.customerId } });
+              if (freshCust) {
+                const projectedBal = round2(Number(freshCust.currentBalanceKes) + finalTotalKes);
+                const limitBal = Number(freshCust.creditLimitKes);
+                if (limitBal <= 0 || projectedBal > limitBal + 0.01) {
+                  throw new AppError(
+                    409,
+                    'CREDIT_LIMIT_EXCEEDED',
+                    `${freshCust.name} weighed carcass total (${finalTotalKes.toLocaleString()} KES) exceeds available credit limit (${limitBal.toLocaleString()} KES). Collect payment or raise limit first.`
+                  );
+                }
+              }
               await tx.customer.update({
                 where: { id: order.customerId },
                 data: { currentBalanceKes: { increment: finalTotalKes } },
@@ -787,33 +826,6 @@ butcheryOrdersDebtsRouter.post(
       const actor = req.user!;
       const { debtId } = req.params;
 
-      const debt = await prisma.clientDebt.findUnique({
-        where: { id: debtId },
-        include: { customer: true, branch: true },
-      });
-      if (!debt) {
-        throw new AppError(404, 'DEBT_NOT_FOUND', 'Credit debt record was not found.');
-      }
-      if (actor.role === Role.BUTCHERY_SALESPERSON && debt.branchId !== actor.branchId) {
-        throw new AppError(403, 'BRANCH_MISMATCH', 'Cannot collect debt belonging to another branch.');
-      }
-
-      const amountKes = round2(data.amountKes);
-      const alreadyPaid = Number(debt.paidKes);
-      const totalDue = Number(debt.amountKes);
-      const remainingDue = round2(Math.max(0, totalDue - alreadyPaid));
-
-      if (remainingDue <= 0.01 || debt.status === DocumentStatus.COMPLETED) {
-        throw new AppError(400, 'DEBT_ALREADY_SETTLED', `${debt.debtCode} is already fully paid.`);
-      }
-      if (amountKes > remainingDue + 0.01) {
-        throw new AppError(
-          400,
-          'OVERPAYMENT_NOT_ALLOWED',
-          `Payment KES ${amountKes.toLocaleString()} exceeds remaining debt balance of KES ${remainingDue.toLocaleString()}.`
-        );
-      }
-
       if (
         (data.method === PaymentMode.MPESA || data.method === PaymentMode.BANK) &&
         (!data.referenceCode || data.referenceCode.trim().length < 4)
@@ -825,15 +837,47 @@ butcheryOrdersDebtsRouter.post(
         );
       }
 
+      const amountKes = round2(data.amountKes);
       const compactDate = getNairobiDateKey().replace(/-/g, '');
       const stamp = `${compactDate}-${String(Date.now()).slice(-5)}`;
-      const receiptNumber = `PAY-${debt.branch.code.split('-')[0]}-${stamp}`;
-      const referenceCode =
-        data.method === PaymentMode.CASH
-          ? data.referenceCode?.trim() || `CASH-${stamp}`
-          : data.referenceCode!.trim().toUpperCase();
 
       const result = await prisma.$transaction(async (tx) => {
+        await assertPeriodOpen(tx, new Date(), 'collect a customer debt repayment');
+        await lockRowForUpdate(tx, 'ClientDebt', debtId);
+
+        const debt = await tx.clientDebt.findUnique({
+          where: { id: debtId },
+          include: { customer: true, branch: true },
+        });
+        if (!debt) {
+          throw new AppError(404, 'DEBT_NOT_FOUND', 'Credit debt record was not found.');
+        }
+        if (actor.role === Role.BUTCHERY_SALESPERSON && debt.branchId !== actor.branchId) {
+          throw new AppError(403, 'BRANCH_MISMATCH', 'Cannot collect debt belonging to another branch.');
+        }
+
+        await lockRowForUpdate(tx, 'Customer', debt.customerId);
+        const alreadyPaid = Number(debt.paidKes);
+        const totalDue = Number(debt.amountKes);
+        const remainingDue = round2(Math.max(0, totalDue - alreadyPaid));
+
+        if (remainingDue <= 0.01 || debt.status === DocumentStatus.COMPLETED) {
+          throw new AppError(400, 'DEBT_ALREADY_SETTLED', `${debt.debtCode} is already fully paid.`);
+        }
+        if (amountKes > remainingDue + 0.01) {
+          throw new AppError(
+            400,
+            'OVERPAYMENT_NOT_ALLOWED',
+            `Payment KES ${amountKes.toLocaleString()} exceeds remaining debt balance of KES ${remainingDue.toLocaleString()}.`
+          );
+        }
+
+        const receiptNumber = await nextReceiptNumber(tx);
+        const referenceCode =
+          data.method === PaymentMode.CASH
+            ? data.referenceCode?.trim() || `CASH-${stamp}`
+            : data.referenceCode!.trim().toUpperCase();
+
         const nextPaid = round2(alreadyPaid + amountKes);
         const nextRemaining = round2(Math.max(0, totalDue - nextPaid));
         const nextStatus = nextRemaining <= 0.01 ? DocumentStatus.COMPLETED : DocumentStatus.PENDING;

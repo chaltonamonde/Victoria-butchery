@@ -22,6 +22,7 @@ import {
   formatKes,
   formatKg,
   formatNairobiTime,
+  getNairobiDateKey,
   resolveOptionId,
   TIER_LABELS,
 } from '../../utils/formatters';
@@ -64,7 +65,7 @@ export function CustomersCreditModule() {
   const [debtRef, setDebtRef] = useState('');
   const [debtDesc, setDebtDesc] = useState('');
   const [debtAmount, setDebtAmount] = useState(0);
-  const [debtDueDate, setDebtDueDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [debtDueDate, setDebtDueDate] = useState(() => getNairobiDateKey());
   const [debtBranchId, setDebtBranchId] = useState('');
   const [debtError, setDebtError] = useState<string | null>(null);
   const [debtBusy, setDebtBusy] = useState(false);
@@ -601,7 +602,7 @@ export function CustomersCreditModule() {
                             setDebtRef('');
                             setDebtDesc('');
                             setDebtAmount(0);
-                            setDebtDueDate(new Date().toISOString().slice(0, 10));
+                            setDebtDueDate(getNairobiDateKey());
                             setDebtBranchId(c.branchId || branches[0]?.id || '');
                             setDebtTarget(c);
                           }}

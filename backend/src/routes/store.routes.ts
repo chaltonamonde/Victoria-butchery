@@ -26,6 +26,7 @@ import { hasCapability } from '../lib/rbac.js';
 import { getNairobiDateKey } from '../lib/sessions.js';
 import {
   lockBatchesForUpdate,
+  lockRowForUpdate,
   nextMovementCode,
   nextProductionBatchCode,
   nextProductionRequestCode,
@@ -1129,6 +1130,7 @@ storeRouter.post(
       const input = req.body as z.infer<typeof dispatchToOrderSchema>;
 
       const movement = await prisma.$transaction(async (tx) => {
+        await assertPeriodOpen(tx, new Date(), 'dispatch order stock');
         await lockBatchesForUpdate(tx, { batchId: input.batchId });
         const batch = await tx.stockBatch.findUniqueOrThrow({
           where: { id: input.batchId },
@@ -1141,6 +1143,7 @@ storeRouter.post(
           include: { customer: true, items: true },
         });
         if (
+          order.status === OrderStatus.DISPATCHED ||
           order.status === OrderStatus.DELIVERED ||
           order.status === OrderStatus.CANCELLED ||
           order.status === OrderStatus.PENDING_CREDIT_OVERRIDE
@@ -1161,22 +1164,52 @@ storeRouter.post(
           );
         }
 
-        const availableForThisOrder = Number(batch.remainingKg);
-        if (input.quantityKg > availableForThisOrder + 0.001) {
+        const priorMovementsForOrder =
+          typeof tx.storeMovement?.findMany === 'function'
+            ? await tx.storeMovement.findMany({
+                where: {
+                  targetOrderId: order.id,
+                  productId: batch.productId,
+                  movementType: {
+                    in: [StoreMovementType.STORE_TO_ORDER, StoreMovementType.PRODUCTION_TO_ORDER],
+                  },
+                  status: { not: DocumentStatus.REJECTED },
+                },
+                select: { quantityKg: true },
+              })
+            : [];
+        const alreadyDispatchedForOrder = priorMovementsForOrder.reduce(
+          (s, m) => s + Number(m.quantityKg),
+          0
+        );
+        const remainingOrderNeedKg = Math.max(
+          0,
+          Number((Number(matchingItem.weightKg) - alreadyDispatchedForOrder).toFixed(3))
+        );
+
+        const batchRemainingKg = Number(batch.remainingKg);
+        const batchReservedKg = Number(batch.reservedKg);
+        const freeUnreservedKg = Math.max(0, Number((batchRemainingKg - batchReservedKg).toFixed(3)));
+        const releaseReserved = Math.min(
+          batchReservedKg,
+          remainingOrderNeedKg,
+          input.quantityKg
+        );
+        const maxAvailableForThisOrder = Number((freeUnreservedKg + releaseReserved).toFixed(3));
+        if (input.quantityKg > maxAvailableForThisOrder + 0.001) {
           throw new AppError(
             409,
             'INSUFFICIENT_FREE_STOCK',
-            `Store only has ${availableForThisOrder.toFixed(1)} kg remaining in ${batch.batchCode}. You cannot send ${input.quantityKg} kg.`
+            `Store only has ${maxAvailableForThisOrder.toFixed(1)} kg available for ${order.orderNumber} in ${batch.batchCode} (${Math.max(0, batchReservedKg - releaseReserved).toFixed(1)} kg reserved for other customer orders).`
           );
         }
 
-        // Reduce Store stock immediately on dispatch (and release any matching reservation on this batch)
-        const releaseReserved = Math.min(Number(batch.reservedKg), input.quantityKg);
+        // Reduce Store stock immediately on dispatch (releasing ONLY this order's capped reservation)
         await tx.stockBatch.update({
           where: { id: batch.id },
           data: {
-            remainingKg: Number((Number(batch.remainingKg) - input.quantityKg).toFixed(3)),
-            reservedKg: Math.max(0, Number((Number(batch.reservedKg) - releaseReserved).toFixed(3))),
+            remainingKg: Number((batchRemainingKg - input.quantityKg).toFixed(3)),
+            reservedKg: Math.max(0, Number((batchReservedKg - releaseReserved).toFixed(3))),
           },
         });
 
@@ -1356,7 +1389,22 @@ storeRouter.post(
         if (input.destination === 'BUTCHERY') {
           const branch = await tx.branch.findUniqueOrThrow({
             where: { id: input.targetBranchId! },
+            include: { butcheryConfig: { select: { retailStatus: true } } },
           });
+          if (branch.isCentralPlant) {
+            throw new AppError(
+              400,
+              'INVALID_BUTCHERY_DESTINATION',
+              'Select an active retail Butchery (Gilgil Main Butchery), not the Central Plant.'
+            );
+          }
+          if (branch.butcheryConfig && branch.butcheryConfig.retailStatus !== 'ACTIVE') {
+            throw new AppError(
+              400,
+              'BRANCH_NOT_ACTIVE',
+              `${branch.name} is inactive. Production dispatches can only go to an active butchery.`
+            );
+          }
           let destRoom = await tx.coldRoom.findFirst({
             where: { branchId: branch.id },
             orderBy: { createdAt: 'asc' },
@@ -1435,19 +1483,27 @@ storeRouter.post(
         }
 
         // PRODUCTION_TO_ORDER
+        await assertPeriodOpen(tx, new Date(), 'allocate production stock to order');
         const order = await tx.order.findUniqueOrThrow({
           where: { id: input.targetOrderId! },
           include: { customer: true, items: true },
         });
         if (
-          order.status === OrderStatus.DELIVERED ||
-          order.status === OrderStatus.CANCELLED ||
-          order.status === OrderStatus.PENDING_CREDIT_OVERRIDE
+          order.status !== OrderStatus.APPROVED &&
+          order.status !== OrderStatus.PACKING
         ) {
           throw new AppError(
             409,
             'ORDER_NOT_PACKABLE',
             `Order ${order.orderNumber} (${order.status}) cannot accept Production allocations right now.`
+          );
+        }
+        const matchingProdItem = order.items.find((it) => it.productId === sourceBatch.productId);
+        if (!matchingProdItem) {
+          throw new AppError(
+            409,
+            'ORDER_ITEM_MISMATCH',
+            `${sourceBatch.product.name} is not listed on Order ${order.orderNumber}.`
           );
         }
 
@@ -1538,6 +1594,7 @@ storeRouter.post(
       const input = req.body as z.infer<typeof receiveMovementSchema>;
 
       const outcome = await prisma.$transaction(async (tx) => {
+        await lockRowForUpdate(tx, 'StoreMovement', id);
         const mov = await tx.storeMovement.findUniqueOrThrow({ where: { id } });
         if (mov.status !== DocumentStatus.PENDING) {
           throw new AppError(
@@ -2005,6 +2062,7 @@ storeRouter.post(
       const { rejectionReason } = req.body as z.infer<typeof rejectMovementSchema>;
 
       const updated = await prisma.$transaction(async (tx) => {
+        await lockRowForUpdate(tx, 'StoreMovement', id);
         const mov = await tx.storeMovement.findUniqueOrThrow({ where: { id } });
         if (mov.status !== DocumentStatus.PENDING) {
           throw new AppError(409, 'MOVEMENT_NOT_PENDING', 'Only Pending movements can be rejected.');
@@ -2028,6 +2086,16 @@ storeRouter.post(
           !hasCapability(actor.role, 'canOperateButcheryPos')
         ) {
           throw new AppError(403, 'FORBIDDEN', 'Only Butchery Counter / Cashier / Management can reject butchery dispatches.');
+        }
+        if (
+          actor.role === Role.BUTCHERY_SALESPERSON &&
+          mov.targetBranchId !== actor.branchId
+        ) {
+          throw new AppError(
+            403,
+            'BRANCH_MISMATCH',
+            'Butchery counter staff can only reject dispatches addressed to their own branch.'
+          );
         }
         if (
           mov.movementType === StoreMovementType.STORE_TO_ORDER &&
@@ -2055,6 +2123,26 @@ storeRouter.post(
               where: { id: srcBatch.id },
               data: {
                 reservedKg: Math.max(0, Number((Number(srcBatch.reservedKg) - qty).toFixed(3))),
+              },
+            });
+          }
+        }
+
+        if (
+          mov.movementType === StoreMovementType.STORE_TO_ORDER &&
+          mov.targetOrderId &&
+          typeof tx.order?.findUnique === 'function'
+        ) {
+          const targetOrd = await tx.order.findUnique({ where: { id: mov.targetOrderId } });
+          if (targetOrd && Number(targetOrd.actualCogsKes ?? 0) > 0) {
+            const revertCogs = Math.round(qty * Number(mov.unitCostPerKg ?? 0));
+            await tx.order.update({
+              where: { id: targetOrd.id },
+              data: {
+                actualCogsKes: Math.max(
+                  0,
+                  Number((Number(targetOrd.actualCogsKes ?? 0) - revertCogs).toFixed(2))
+                ),
               },
             });
           }

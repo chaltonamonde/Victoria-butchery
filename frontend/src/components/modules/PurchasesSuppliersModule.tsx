@@ -58,6 +58,8 @@ import {
   formatKes,
   formatKg,
   formatNairobiTime,
+  getNairobiDateKey,
+  getNairobiDateOffsetKey,
   PO_STATUS_META,
   resolveOptionId,
 } from '../../utils/formatters';
@@ -129,7 +131,7 @@ export function PurchasesSuppliersModule() {
   // Create / Edit PO form state
   const [supplierId, setSupplierId] = useState('');
   const [destinationBranchId, setDestinationBranchId] = useState('');
-  const [expectedDate, setExpectedDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [expectedDate, setExpectedDate] = useState(() => getNairobiDateKey());
   const [poLines, setPoLines] = useState<{ productId: string; orderedKg: number; unitCostPerKg: number }[]>([]);
   const [poNotes, setPoNotes] = useState('');
   const [poError, setPoError] = useState<string | null>(null);
@@ -150,7 +152,7 @@ export function PurchasesSuppliersModule() {
   const [invoicePoTarget, setInvoicePoTarget] = useState<PurchaseOrder | null>(null);
   const [invRef, setInvRef] = useState('');
   const [invAmountKes, setInvAmountKes] = useState(0);
-  const [invDate, setInvDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [invDate, setInvDate] = useState(() => getNairobiDateKey());
   const [invDueDate, setInvDueDate] = useState('');
   const [invNotes, setInvNotes] = useState('');
   const [invFileMeta, setInvFileMeta] = useState<{
@@ -197,10 +199,7 @@ export function PurchasesSuppliersModule() {
   const [receivedWeightKg, setReceivedWeightKg] = useState(380);
   const [qualityGrade, setQualityGrade] = useState<'Prime A' | 'Choice B' | 'Standard'>('Prime A');
   const [qualityPassed, setQualityPassed] = useState(true);
-  const [expiryDate, setExpiryDate] = useState(() => {
-    const dt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
-    return dt.toISOString().slice(0, 10);
-  });
+  const [expiryDate, setExpiryDate] = useState(() => getNairobiDateOffsetKey(7));
   const [grnError, setGrnError] = useState<string | null>(null);
   const [grnBusy, setGrnBusy] = useState(false);
 
@@ -238,7 +237,7 @@ export function PurchasesSuppliersModule() {
     setSelectedReqId(chosenReq?.id ?? '');
     setSupplierId(suppliers[0]?.id ?? '');
     setDestinationBranchId(chosenReq?.targetBranchId ?? branches[0]?.id ?? '');
-    setExpectedDate(new Date().toISOString().slice(0, 10));
+    setExpectedDate(getNairobiDateKey());
     if (chosenReq && chosenReq.items.length > 0) {
       setPoLines(
         chosenReq.items.map((item) => {
@@ -246,7 +245,7 @@ export function PurchasesSuppliersModule() {
           return {
             productId: item.productId,
             orderedKg: item.requestedKg,
-            unitCostPerKg: prod?.standardCostPerKg ?? 495,
+            unitCostPerKg: prod && prod.standardCostPerKg > 0 ? prod.standardCostPerKg : 495,
           };
         })
       );
@@ -712,7 +711,7 @@ export function PurchasesSuppliersModule() {
         setSelectedReqId(matchedReq?.id ?? '');
         setSupplierId(suppliers[0]?.id ?? '');
         setDestinationBranchId(matchedReq?.targetBranchId ?? branches[0]?.id ?? '');
-        setExpectedDate(new Date().toISOString().slice(0, 10));
+        setExpectedDate(getNairobiDateKey());
         if (matchedReq && matchedReq.items.length > 0) {
           setPoLines(
             matchedReq.items.map((item) => {
@@ -720,7 +719,7 @@ export function PurchasesSuppliersModule() {
               return {
                 productId: item.productId,
                 orderedKg: item.requestedKg,
-                unitCostPerKg: prod?.standardCostPerKg ?? 495,
+                unitCostPerKg: prod && prod.standardCostPerKg > 0 ? prod.standardCostPerKg : 495,
               };
             })
           );
@@ -940,7 +939,7 @@ export function PurchasesSuppliersModule() {
               setInvError(null);
               setInvRef('');
               setInvAmountKes(target.totalKes);
-              setInvDate(new Date().toISOString().slice(0, 10));
+              setInvDate(getNairobiDateKey());
               setInvDueDate('');
               setInvNotes('');
               setInvFileMeta(null);
@@ -1439,7 +1438,7 @@ export function PurchasesSuppliersModule() {
                     : { label: 'Uninvoiced', tone: 'neutral' as const };
 
           const fundsCheck =
-            wf === 'PENDING_FINANCE_APPROVAL'
+            cashSummary && wf === 'PENDING_FINANCE_APPROVAL'
               ? computeAvailableCashForLpo(cashSummary, purchaseOrders, supplierInvoices, po)
               : null;
 
@@ -1869,7 +1868,7 @@ export function PurchasesSuppliersModule() {
                         setInvError(null);
                         setInvRef('');
                         setInvAmountKes(po.totalKes);
-                        setInvDate(new Date().toISOString().slice(0, 10));
+                        setInvDate(getNairobiDateKey());
                         setInvDueDate('');
                         setInvNotes('');
                         setInvFileMeta(null);
@@ -2758,42 +2757,6 @@ export function PurchasesSuppliersModule() {
               }}
             >
               {supError}
-            </div>
-          )}
-
-          {grnPo && grnPo.items.length > 0 && (
-            <div>
-              <label className="block text-xs font-semibold mb-1">PO Line Item</label>
-              <select
-                value={grnPoItemId || grnPo.items[0]?.id || ''}
-                onChange={(e) => {
-                  const chosenId = e.target.value;
-                  setGrnPoItemId(chosenId);
-                  const chosen = grnPo.items.find((i) => i.id === chosenId);
-                  if (chosen) {
-                    setReceivedWeightKg(
-                      Math.max(1, Number((chosen.orderedKg - (chosen.receivedKg ?? 0)).toFixed(2)))
-                    );
-                  }
-                }}
-                className="w-full px-3 py-2 rounded-xl border text-sm"
-                style={{
-                  backgroundColor: 'var(--vb-bg-elevated)',
-                  borderColor: 'var(--vb-line)',
-                  color: 'var(--vb-text)',
-                }}
-              >
-                {grnPo.items.map((item, idx) => {
-                  const prod = getProduct(item.productId);
-                  const rec = item.receivedKg ?? 0;
-                  const rem = Math.max(0, Number((item.orderedKg - rec).toFixed(2)));
-                  return (
-                    <option key={item.id ?? `${item.productId}-${idx}`} value={item.id ?? ''}>
-                      {prod?.name ?? item.productId} — Ordered {formatKg(item.orderedKg)} · Received {formatKg(rec)} · Remaining {formatKg(rem)}
-                    </option>
-                  );
-                })}
-              </select>
             </div>
           )}
 

@@ -26,72 +26,110 @@ export async function nextOrderNumber(
   tx: Prisma.TransactionClient,
   prefix: 'VB-ORD-2026' | 'VB-POS-2026' = 'VB-ORD-2026'
 ): Promise<string> {
-  const n = await nextSeqVal(tx, 'seq_order_number', 421, () => tx.order.count());
+  const n = await nextSeqVal(tx, 'seq_order_number', 421, () =>
+    typeof tx.order?.count === 'function' ? tx.order.count() : Promise.resolve(0)
+  );
   return `${prefix}-${String(n).padStart(4, '0')}`;
 }
 
 export async function nextPoNumber(tx: Prisma.TransactionClient): Promise<string> {
-  const n = await nextSeqVal(tx, 'seq_po_number', 195, () => tx.purchaseOrder.count());
+  const n = await nextSeqVal(tx, 'seq_po_number', 195, () =>
+    typeof tx.purchaseOrder?.count === 'function' ? tx.purchaseOrder.count() : Promise.resolve(0)
+  );
   return `VB-PO-2026-${String(n).padStart(4, '0')}`;
 }
 
 export async function nextGrnNumber(tx: Prisma.TransactionClient): Promise<string> {
-  const n = await nextSeqVal(tx, 'seq_grn_number', 813, () => tx.goodsReceivedNote.count());
+  const n = await nextSeqVal(tx, 'seq_grn_number', 813, () =>
+    typeof tx.goodsReceivedNote?.count === 'function'
+      ? tx.goodsReceivedNote.count()
+      : Promise.resolve(0)
+  );
   return `VB-GRN-2026-${String(n).padStart(4, '0')}`;
 }
 
 export async function nextGrnBatchCode(tx: Prisma.TransactionClient): Promise<string> {
-  const n = await nextSeqVal(tx, 'seq_grn_batch', 12, () => tx.goodsReceivedNote.count());
+  const n = await nextSeqVal(tx, 'seq_grn_batch', 12, () =>
+    typeof tx.goodsReceivedNote?.count === 'function'
+      ? tx.goodsReceivedNote.count()
+      : Promise.resolve(0)
+  );
   return `NKR-GRN-${String(n).padStart(2, '0')}`;
 }
 
 export async function nextDispatchNumber(tx: Prisma.TransactionClient): Promise<string> {
-  const n = await nextSeqVal(tx, 'seq_dispatch_number', 303, () => tx.deliveryDispatch.count());
+  const n = await nextSeqVal(tx, 'seq_dispatch_number', 303, () =>
+    typeof tx.deliveryDispatch?.count === 'function'
+      ? tx.deliveryDispatch.count()
+      : Promise.resolve(0)
+  );
   return `VB-DSP-2026-${String(n).padStart(4, '0')}`;
 }
 
 export async function nextReceiptNumber(tx: Prisma.TransactionClient): Promise<string> {
-  const n = await nextSeqVal(tx, 'seq_payment_receipt', 1107, () => tx.paymentRecord.count());
+  const n = await nextSeqVal(tx, 'seq_payment_receipt', 1107, () =>
+    typeof tx.paymentRecord?.count === 'function' ? tx.paymentRecord.count() : Promise.resolve(0)
+  );
   return `VB-RCP-2026-${String(n).padStart(4, '0')}`;
 }
 
 export async function nextWastageCode(tx: Prisma.TransactionClient): Promise<string> {
-  const n = await nextSeqVal(tx, 'seq_wastage_code', 45, () => tx.wastageAdjustment.count());
+  const n = await nextSeqVal(tx, 'seq_wastage_code', 45, () =>
+    typeof tx.wastageAdjustment?.count === 'function'
+      ? tx.wastageAdjustment.count()
+      : Promise.resolve(0)
+  );
   return `WST-2026-${String(n).padStart(3, '0')}`;
 }
 
 export async function nextProcessingRunCode(tx: Prisma.TransactionClient): Promise<string> {
-  const n = await nextSeqVal(tx, 'seq_processing_run', 1208, () => tx.processingRun.count());
+  const n = await nextSeqVal(tx, 'seq_processing_run', 1208, () =>
+    typeof tx.processingRun?.count === 'function' ? tx.processingRun.count() : Promise.resolve(0)
+  );
   return `CUT-NKR-${String(n)}`;
 }
 
 export async function nextExpenseCode(tx: Prisma.TransactionClient): Promise<string> {
-  const n = await nextSeqVal(tx, 'seq_expense_code', 314, () => tx.expenseRecord.count());
+  const n = await nextSeqVal(tx, 'seq_expense_code', 314, () =>
+    typeof tx.expenseRecord?.count === 'function' ? tx.expenseRecord.count() : Promise.resolve(0)
+  );
   return `EXP-2026-${String(n).padStart(3, '0')}`;
 }
 
 export async function nextCustomerCode(tx: Prisma.TransactionClient): Promise<string> {
-  const n = await nextSeqVal(tx, 'seq_customer_code', 101, () => tx.customer.count());
+  const n = await nextSeqVal(tx, 'seq_customer_code', 101, () =>
+    typeof tx.customer?.count === 'function' ? tx.customer.count() : Promise.resolve(0)
+  );
   return `CLT-${String(n).padStart(3, '0')}`;
 }
 
 export async function nextSupplierCode(tx: Prisma.TransactionClient): Promise<string> {
-  const n = await nextSeqVal(tx, 'seq_supplier_code', 101, () => tx.supplier.count());
+  const n = await nextSeqVal(tx, 'seq_supplier_code', 101, () =>
+    typeof tx.supplier?.count === 'function' ? tx.supplier.count() : Promise.resolve(0)
+  );
   return `SUP-${String(n).padStart(3, '0')}`;
 }
 
 export async function nextRequisitionNumber(tx: Prisma.TransactionClient): Promise<string> {
-  const n = await nextSeqVal(tx, 'seq_requisition_number', 100, () => tx.stockRequisition.count());
+  const n = await nextSeqVal(tx, 'seq_requisition_number', 100, () =>
+    typeof tx.stockRequisition?.count === 'function'
+      ? tx.stockRequisition.count()
+      : Promise.resolve(0)
+  );
   return `VB-REQ-2026-${String(n).padStart(4, '0')}`;
 }
 
 export async function nextMovementCode(tx: Prisma.TransactionClient): Promise<string> {
-  const n = await nextSeqVal(tx, 'seq_movement_number', 100, () => tx.storeMovement.count());
+  const n = await nextSeqVal(tx, 'seq_movement_number', 100, () =>
+    typeof tx.storeMovement?.count === 'function' ? tx.storeMovement.count() : Promise.resolve(0)
+  );
   return `VB-MOV-2026-${String(n).padStart(4, '0')}`;
 }
 
 export async function nextProductionBatchCode(tx: Prisma.TransactionClient): Promise<string> {
-  const n = await nextSeqVal(tx, 'seq_production_batch', 100, () => tx.stockBatch.count());
+  const n = await nextSeqVal(tx, 'seq_production_batch', 100, () =>
+    typeof tx.stockBatch?.count === 'function' ? tx.stockBatch.count() : Promise.resolve(0)
+  );
   return `PRD-2026-${String(n).padStart(4, '0')}`;
 }
 
@@ -148,6 +186,74 @@ export async function nextProductionRequestCode(tx: Prisma.TransactionClient): P
   return `VB-PRQ-2026-${String(n).padStart(4, '0')}`;
 }
 
+export async function nextButcheryPosReceipt(
+  tx: Prisma.TransactionClient,
+  branchPrefix: string,
+  compactDate: string
+): Promise<string> {
+  const n = await nextSeqVal(
+    tx,
+    'seq_butchery_pos_receipt',
+    1,
+    () =>
+      typeof tx.butcherySale?.count === 'function'
+        ? tx.butcherySale.count({ where: { receiptNumber: { startsWith: `${branchPrefix}-${compactDate}-` } } })
+        : Promise.resolve(0)
+  );
+  return `${branchPrefix}-${compactDate}-${String(n).padStart(4, '0')}`;
+}
+
+export async function nextButcheryLossCode(
+  tx: Prisma.TransactionClient,
+  branchPrefix: string,
+  compactDate: string
+): Promise<string> {
+  const n = await nextSeqVal(
+    tx,
+    'seq_butchery_loss',
+    1,
+    () =>
+      typeof tx.butcheryLossRecord?.count === 'function'
+        ? tx.butcheryLossRecord.count()
+        : Promise.resolve(0)
+  );
+  return `LOSS-${branchPrefix}-${compactDate}-${String(n).padStart(4, '0')}`;
+}
+
+export async function nextButcheryEodCode(
+  tx: Prisma.TransactionClient,
+  branchPrefix: string,
+  compactDate: string
+): Promise<string> {
+  const n = await nextSeqVal(
+    tx,
+    'seq_butchery_eod',
+    1,
+    () =>
+      typeof tx.butcheryEndOfDayCount?.count === 'function'
+        ? tx.butcheryEndOfDayCount.count()
+        : Promise.resolve(0)
+  );
+  return `EOD-${branchPrefix}-${compactDate}-${String(n).padStart(4, '0')}`;
+}
+
+export async function nextCarcassOrderCode(
+  tx: Prisma.TransactionClient,
+  compactDate: string
+): Promise<string> {
+  const prefix = `CARC-${compactDate}-`;
+  const n = await nextSeqVal(
+    tx,
+    'seq_carcass_order',
+    1,
+    () =>
+      typeof tx.butcheryCarcassOrder?.count === 'function'
+        ? tx.butcheryCarcassOrder.count({ where: { orderCode: { startsWith: prefix } } })
+        : Promise.resolve(0)
+  );
+  return `${prefix}${String(n).padStart(3, '0')}`;
+}
+
 /**
  * Locks relevant StockBatch rows FOR UPDATE in PostgreSQL transactions so
  * concurrent orders/wastage/processing cannot over-reserve or negative-deduct stock.
@@ -155,7 +261,7 @@ export async function nextProductionRequestCode(tx: Prisma.TransactionClient): P
  */
 export async function lockBatchesForUpdate(
   tx: Prisma.TransactionClient,
-  opts: { productId?: string; batchId?: string }
+  opts: { productId?: string; batchId?: string; branchId?: string; locationStage?: string }
 ): Promise<void> {
   if (typeof (tx as { $queryRawUnsafe?: unknown }).$queryRawUnsafe !== 'function') {
     return;
@@ -165,11 +271,47 @@ export async function lockBatchesForUpdate(
       'SELECT "id" FROM "StockBatch" WHERE "id" = $1 FOR UPDATE',
       opts.batchId
     );
+  } else if (opts.productId && opts.branchId) {
+    await tx.$queryRawUnsafe(
+      'SELECT "id" FROM "StockBatch" WHERE "branchId" = $1 AND "productId" = $2 AND "remainingKg" > 0 ORDER BY "expiryDate" ASC FOR UPDATE',
+      opts.branchId,
+      opts.productId
+    );
+  } else if (opts.productId && opts.locationStage) {
+    await tx.$queryRawUnsafe(
+      'SELECT "id" FROM "StockBatch" WHERE "productId" = $1 AND "locationStage" = $2 AND "remainingKg" > 0 ORDER BY "expiryDate" ASC FOR UPDATE',
+      opts.productId,
+      opts.locationStage
+    );
   } else if (opts.productId) {
     await tx.$queryRawUnsafe(
       'SELECT "id" FROM "StockBatch" WHERE "productId" = $1 AND "remainingKg" > 0 ORDER BY "expiryDate" ASC FOR UPDATE',
       opts.productId
     );
   }
+}
+
+export type LockableTable =
+  | 'CashAccount'
+  | 'ClientDebt'
+  | 'Customer'
+  | 'SupplierInvoice'
+  | 'StoreMovement'
+  | 'ApprovalRequest'
+  | 'ButcheryCarcassOrder';
+
+/**
+ * Locks a single business row FOR UPDATE inside a PostgreSQL transaction using an allowlisted table name.
+ * Gracefully no-ops inside unit test Prisma mocks without $queryRawUnsafe.
+ */
+export async function lockRowForUpdate(
+  tx: Prisma.TransactionClient,
+  table: LockableTable,
+  id: string
+): Promise<void> {
+  if (typeof (tx as { $queryRawUnsafe?: unknown }).$queryRawUnsafe !== 'function') {
+    return;
+  }
+  await tx.$queryRawUnsafe(`SELECT "id" FROM "${table}" WHERE "id" = $1 FOR UPDATE`, id);
 }
 

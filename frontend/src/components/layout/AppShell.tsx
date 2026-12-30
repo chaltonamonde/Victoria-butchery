@@ -174,6 +174,7 @@ function getInitials(name: string): string {
 
 export function AppShell({ children }: { children: ReactNode }) {
   const {
+    isDemoModeAllowed,
     sessionMode,
     liveUser,
     isSyncingApi,
@@ -204,7 +205,11 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [changePwdOpen, setChangePwdOpen] = useState(false);
 
-  const visibleNav = NAV_ITEMS.filter((item) => roleMeta.allowedModules.includes(item.id));
+  const visibleNav = NAV_ITEMS.filter(
+    (item) =>
+      roleMeta.allowedModules.includes(item.id) &&
+      (item.id !== 'butchery_demo' || isDemoModeAllowed)
+  );
   const pendingForRole = approvals.filter(
     (a) =>
       a.status === 'pending' &&

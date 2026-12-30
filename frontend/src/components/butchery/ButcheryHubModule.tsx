@@ -540,11 +540,18 @@ export function ButcheryHubModule() {
 
   const handleCreateSalesperson = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!spName.trim() || !spEmail.trim() || spPassword.length < 8 || !spBranchId) {
+    const strongOk =
+      spPassword.length >= 10 &&
+      /[A-Z]/.test(spPassword) &&
+      /[a-z]/.test(spPassword) &&
+      /[0-9]/.test(spPassword) &&
+      /[^A-Za-z0-9]/.test(spPassword);
+    if (!spName.trim() || !spEmail.trim() || !strongOk || !spBranchId) {
       pushToast({
         tone: 'warning',
         title: 'Check salesperson form',
-        description: 'Provide name, email, active branch, and a password of at least 8 characters.',
+        description:
+          'Provide name, email, active branch, and a strong password (10+ characters with uppercase, lowercase, number, and symbol).',
       });
       return;
     }
@@ -602,11 +609,18 @@ export function ButcheryHubModule() {
 
   const handleResetSalespersonPassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!resetTarget || resetPasswordVal.length < 8) {
+    const strongOk =
+      resetPasswordVal.length >= 10 &&
+      /[A-Z]/.test(resetPasswordVal) &&
+      /[a-z]/.test(resetPasswordVal) &&
+      /[0-9]/.test(resetPasswordVal) &&
+      /[^A-Za-z0-9]/.test(resetPasswordVal);
+    if (!resetTarget || !strongOk) {
       pushToast({
         tone: 'warning',
-        title: 'Password too short',
-        description: 'Use at least 8 characters for the salesperson password.',
+        title: 'Password does not meet security rules',
+        description:
+          'Use at least 10 characters with uppercase, lowercase, number, and symbol (e.g. Gilgil#9942!).',
       });
       return;
     }
