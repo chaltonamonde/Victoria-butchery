@@ -38,10 +38,12 @@ import {
 import { requireAuth, requireRoles } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { validateBody } from '../middleware/validate.js';
+import { executeApprovedMoneyRequestTx, moneyRequestsRouter } from './moneyRequests.routes.js';
 
 export const financeRouter = Router();
 
 financeRouter.use(requireAuth);
+financeRouter.use('/money-requests', moneyRequestsRouter);
 
 const createCashTxSchema = z.object({
   direction: z.enum(['IN', 'OUT']),
@@ -223,8 +225,16 @@ financeRouter.post(
     try {
       const actor = req.user!;
       const input = req.body as z.infer<typeof createCashTxSchema>;
+      if (input.direction === 'OUT' && input.postImmediately) {
+        throw new AppError(
+          409,
+          'DIRECTOR_APPROVAL_REQUIRED',
+          'Outgoing cash movements cannot post immediately without Director approval. Create a Money Request instead.'
+        );
+      }
       const canPostDirect = actor.role === Role.FINANCE || actor.role === Role.ADMIN;
-      const postImmediately = canPostDirect && Boolean(input.postImmediately);
+      const postImmediately =
+        input.direction === 'IN' && canPostDirect && Boolean(input.postImmediately);
 
       const saved = await prisma.$transaction(async (tx) => {
         const txDate = input.transactionDate
@@ -451,6 +461,37 @@ financeRouter.post(
             'SELF_APPROVAL_FORBIDDEN',
             'You cannot approve your own money in/out transaction; another approver must review it.'
           );
+        }
+        if (existing.direction === CashDirection.OUT && decision === 'APPROVED') {
+          if (actor.role !== Role.ADMIN) {
+            throw new AppError(
+              403,
+              'DIRECTOR_APPROVAL_REQUIRED',
+              'Only the Director (ADMIN) may approve outgoing cash movements, after which Finance executes payout via Money Requests.'
+            );
+          }
+          // Outgoing cash movements approved here still do NOT deduct balances directly; enforce 3-stage Money Request flow.
+          const nextStatus = DocumentStatus.APPROVED;
+          const savedOut = await tx.cashTransaction.update({
+            where: { id },
+            data: {
+              status: nextStatus,
+              reviewedByName: actor.name,
+              reviewedAt: new Date(),
+              rejectionReason: null,
+            },
+          });
+          await writeAuditLog(tx, {
+            actorId: actor.sub,
+            actorRole: actor.role,
+            actorName: actor.name,
+            module: 'reports',
+            action: 'CASH_TX_DIRECTOR_APPROVED',
+            summary: `Director ${actor.name} approved outgoing cash entry ${savedOut.txCode} (KSh ${Number(savedOut.amountKes).toLocaleString()}). Balance unchanged until Finance executes.`,
+            oldValue: DocumentStatus.PENDING,
+            newValue: DocumentStatus.APPROVED,
+          });
+          return savedOut;
         }
 
         const nextStatus =
@@ -1751,99 +1792,39 @@ financeRouter.post(
   async (req, res, next) => {
     try {
       const actor = req.user!;
-      const input = req.body as z.infer<typeof pettyCashTopUpSchema>;
-      const txDate = input.transactionDate
-        ? parseNairobiDateBoundary(input.transactionDate, 'noon')
-        : new Date();
-
-      const result = await prisma.$transaction(async (tx) => {
-        await assertPeriodOpen(tx, txDate, 'top up the petty cash float');
-        await lockRowForUpdate(tx, 'CashAccount', input.fromAccountId);
-        const fromAcc = await tx.cashAccount.findUnique({ where: { id: input.fromAccountId } });
-        if (!fromAcc || !fromAcc.active) {
-          throw new AppError(404, 'CASH_ACCOUNT_NOT_FOUND', 'Source cash account not found.');
-        }
-        const pettyAcc = await tx.cashAccount.findUnique({ where: { code: 'PETTY-CASH' } });
-        if (!pettyAcc || !pettyAcc.active) {
-          throw new AppError(404, 'PETTY_CASH_ACCOUNT_MISSING', 'Petty Cash Float account is missing.');
-        }
-        await lockRowForUpdate(tx, 'CashAccount', pettyAcc.id);
-        if (fromAcc.id === pettyAcc.id) {
-          throw new AppError(400, 'SAME_ACCOUNT', 'Pick a different account (such as Cash Safe or KCB Bank) to fund Petty Cash.');
-        }
-        if (Number(fromAcc.balanceKes) < input.amountKes - 0.01) {
-          throw new AppError(
-            409,
-            'INSUFFICIENT_ACCOUNT_CASH',
-            `${fromAcc.name} balance (KSh ${Number(fromAcc.balanceKes).toLocaleString()}) cannot cover KSh ${input.amountKes.toLocaleString()}.`
-          );
-        }
-
-        const nextFromBal = Number((Number(fromAcc.balanceKes) - input.amountKes).toFixed(2));
-        const nextPettyBal = Number((Number(pettyAcc.balanceKes) + input.amountKes).toFixed(2));
-
-        await tx.cashAccount.update({ where: { id: fromAcc.id }, data: { balanceKes: nextFromBal } });
-        await tx.cashAccount.update({ where: { id: pettyAcc.id }, data: { balanceKes: nextPettyBal } });
-
-        const txCode = await nextCashTxCode(tx);
-        const now = new Date();
-        const noteText = input.notes?.trim() || `Petty cash float replenishment from ${fromAcc.name}`;
-        const voucher = await tx.cashTransaction.create({
-          data: {
-            txCode,
-            direction: CashDirection.IN,
-            category: 'PETTY_CASH_TOPUP',
-            status: DocumentStatus.COMPLETED,
-            amountKes: input.amountKes,
-            cashAccountId: pettyAcc.id,
-            branchId: actor.branchId,
-            counterparty: fromAcc.name,
-            referenceCode: fromAcc.code,
-            description: noteText,
-            transactionDate: txDate,
-            submittedById: actor.sub,
-            submittedByName: actor.name,
-            submittedByRole: actor.role,
-            submittedAt: now,
-            reviewedByName: actor.name,
-            reviewedAt: now,
-          },
-        });
-
-        await writeAuditLog(tx, {
-          actorId: actor.sub,
-          actorRole: actor.role,
-          actorName: actor.name,
-          module: 'reports',
-          action: 'PETTY_CASH_TOPUP',
-          summary: `${txCode}: funded Petty Cash Float with KSh ${input.amountKes.toLocaleString()} from ${fromAcc.name}.`,
-          oldValue: `Petty Cash KSh ${Number(pettyAcc.balanceKes).toLocaleString()}`,
-          newValue: `Petty Cash KSh ${nextPettyBal.toLocaleString()}`,
-        });
-
-        await createRoleNotification(tx, {
-          targetRole: Role.ADMIN,
-          severity: NotificationSeverity.INFO,
-          category: NotificationCategory.FINANCE,
-          actorId: actor.sub,
-          actorName: actor.name,
-          actionLabel: 'View Petty Cash',
-          title: `Petty Cash Topped Up: KSh ${input.amountKes.toLocaleString()}`,
-          message: `${actor.name} transferred KSh ${input.amountKes.toLocaleString()} from ${fromAcc.name} to Petty Cash Float (New float: KSh ${nextPettyBal.toLocaleString()}).`,
-          module: 'reports',
-          referenceType: 'petty_cash',
-          referenceId: voucher.id,
-        });
-
-        return { voucher, nextPettyBal };
+      const bodyWithReq = req.body as z.infer<typeof pettyCashTopUpSchema> & { moneyRequestId?: string };
+      if (!bodyWithReq.moneyRequestId) {
+        throw new AppError(
+          409,
+          'DIRECTOR_APPROVAL_REQUIRED',
+          'Direct Petty Cash top-up blocked on server: submit a PETTY_CASH_TOPUP Money Request for Director approval, then execute after approval.'
+        );
+      }
+      if (actor.role !== Role.FINANCE) {
+        throw new AppError(403, 'FINANCE_EXECUTION_ONLY', 'Only Finance executes approved transfers.');
+      }
+      const executed = await prisma.$transaction(async (tx) =>
+        executeApprovedMoneyRequestTx(tx, bodyWithReq.moneyRequestId!, actor)
+      );
+      res.status(201).json({
+        voucher: executed,
+        nextPettyBal: Number(executed.targetAccount?.balanceKes ?? 0),
       });
-
-      res.status(201).json(result);
     } catch (err) {
       next(err);
     }
   }
 );
+
+financeRouter.delete('/cash-transactions/:id', async (_req, _res, next) => {
+  next(
+    new AppError(
+      409,
+      'DELETION_FORBIDDEN',
+      'Cash transactions and ledger records cannot be deleted. Submit a REVERSAL request for Director approval instead.'
+    )
+  );
+});
 
 // ==================== C3: READ-ONLY EMPLOYEES' ACCOUNTS FOR FINANCE ====================
 

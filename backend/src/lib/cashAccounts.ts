@@ -4,6 +4,9 @@ import { LPO_ACTIVE_CASH_COMMITTED_STATUSES } from './purchasingWorkflow.js';
 
 export interface AccountCashSummary {
   hasCashAccountsConfigured: boolean;
+  hasLpoBudgetAccount: boolean;
+  lpoBudgetAccountId: string | null;
+  lpoBudgetBalanceKes: number;
   accounts: Array<{
     id: string;
     code: string;
@@ -18,6 +21,9 @@ export interface AccountCashSummary {
 
 export interface LpoFundsCheckResult {
   hasCashAccountsConfigured: boolean;
+  hasLpoBudgetAccount: boolean;
+  lpoBudgetAccountId: string | null;
+  lpoBudgetBalanceKes: number;
   totalCashKes: number;
   committedOtherPosKes: number;
   availableForThisLpoKes: number;
@@ -35,6 +41,9 @@ export async function getAccountCashSummary(
   if (typeof db.cashAccount?.findMany !== 'function') {
     return {
       hasCashAccountsConfigured: false,
+      hasLpoBudgetAccount: false,
+      lpoBudgetAccountId: null,
+      lpoBudgetBalanceKes: 0,
       accounts: [],
       totalCashKes: 0,
       committedPendingKes: 0,
@@ -51,6 +60,9 @@ export async function getAccountCashSummary(
     // Fail CLOSED: never silently bypass funds check when cash accounts are missing
     return {
       hasCashAccountsConfigured: false,
+      hasLpoBudgetAccount: false,
+      lpoBudgetAccountId: null,
+      lpoBudgetBalanceKes: 0,
       accounts: [],
       totalCashKes: 0,
       committedPendingKes: 0,
@@ -69,6 +81,9 @@ export async function getAccountCashSummary(
   const totalCashKes = Number(
     accounts.reduce((s, a) => s + a.balanceKes, 0).toFixed(2)
   );
+  const lpoBudgetAccount =
+    accounts.find((a) => a.accountType === 'LPO_BUDGET' || a.code === 'LPO-BUDGET') ?? null;
+  const lpoPoolKes = lpoBudgetAccount ? lpoBudgetAccount.balanceKes : totalCashKes;
 
   // Sum unpaid financial obligations across open LPOs (Pending Finance -> Partially Received)
   const openPos =
@@ -130,11 +145,14 @@ export async function getAccountCashSummary(
 
   const availableForLpoKes = Math.max(
     0,
-    Number((totalCashKes - committedPendingKes).toFixed(2))
+    Number((lpoPoolKes - committedPendingKes).toFixed(2))
   );
 
   return {
     hasCashAccountsConfigured: true,
+    hasLpoBudgetAccount: Boolean(lpoBudgetAccount),
+    lpoBudgetAccountId: lpoBudgetAccount?.id ?? null,
+    lpoBudgetBalanceKes: lpoBudgetAccount ? lpoBudgetAccount.balanceKes : 0,
     accounts,
     totalCashKes,
     committedPendingKes,
@@ -144,7 +162,7 @@ export async function getAccountCashSummary(
 
 /**
  * Evaluates live Ksh cash availability for a specific LPO at Finance Approval (Step 4),
- * excluding the LPO itself from `committedOtherPosKes` so it is never double-counted.
+ * using the dedicated LPO Budget account when present and excluding the LPO itself.
  */
 export async function checkLpoFundsAvailability(
   db: DbLike,
@@ -157,6 +175,9 @@ export async function checkLpoFundsAvailability(
   if (!summary.hasCashAccountsConfigured) {
     return {
       hasCashAccountsConfigured: false,
+      hasLpoBudgetAccount: false,
+      lpoBudgetAccountId: null,
+      lpoBudgetBalanceKes: 0,
       totalCashKes: 0,
       committedOtherPosKes: 0,
       availableForThisLpoKes: 0,
@@ -173,6 +194,9 @@ export async function checkLpoFundsAvailability(
 
   return {
     hasCashAccountsConfigured: true,
+    hasLpoBudgetAccount: summary.hasLpoBudgetAccount,
+    lpoBudgetAccountId: summary.lpoBudgetAccountId,
+    lpoBudgetBalanceKes: summary.lpoBudgetBalanceKes,
     totalCashKes: summary.totalCashKes,
     committedOtherPosKes: summary.committedPendingKes,
     availableForThisLpoKes: summary.availableForLpoKes,
