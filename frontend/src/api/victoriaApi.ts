@@ -903,6 +903,7 @@ export function mapBootstrapResponse(raw: Record<string, any>): ApiBootstrapStat
         hasLpoBudgetAccount: Boolean(raw.cashSummary.hasLpoBudgetAccount),
         lpoBudgetAccountId: raw.cashSummary.lpoBudgetAccountId ?? null,
         lpoBudgetBalanceKes: Number(raw.cashSummary.lpoBudgetBalanceKes ?? 0),
+        lpoBudgetCreatedAt: raw.cashSummary.lpoBudgetCreatedAt ?? null,
         accounts: (raw.cashSummary.accounts ?? []).map((a: any) => ({
           id: a.id,
           code: a.code,
