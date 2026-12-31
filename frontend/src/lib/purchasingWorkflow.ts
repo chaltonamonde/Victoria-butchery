@@ -25,6 +25,7 @@ export const LPO_ACTIVE_CASH_COMMITTED_STATUSES: ReadonlySet<LpoWorkflowStatus> 
   'READY_TO_SEND_SUPPLIER',
   'SENT_TO_SUPPLIER',
   'PARTIALLY_RECEIVED',
+  'GOODS_RECEIVED',
 ]);
 
 export const LPO_PRINTABLE_STATUSES: ReadonlySet<LpoWorkflowStatus> = new Set([
@@ -264,8 +265,22 @@ export function computeAvailableCashForLpo(
     }
   }
 
+  const lpoBudgetCreatedAtMs = cashSummary.lpoBudgetCreatedAt
+    ? new Date(cashSummary.lpoBudgetCreatedAt).getTime()
+    : null;
+
   const committedOtherPosKes = purchaseOrders
-    .filter((p) => p.id !== targetPo.id && LPO_ACTIVE_CASH_COMMITTED_STATUSES.has(resolveLpoStatus(p)))
+    .filter((p) => {
+      if (p.id === targetPo.id) return false;
+      if (!LPO_ACTIVE_CASH_COMMITTED_STATUSES.has(resolveLpoStatus(p))) return false;
+      if (cashSummary.hasLpoBudgetAccount && lpoBudgetCreatedAtMs !== null) {
+        const commitDateStr = p.financeApprovedAt ?? p.createdAt;
+        if (commitDateStr && new Date(commitDateStr).getTime() < lpoBudgetCreatedAtMs) {
+          return false;
+        }
+      }
+      return true;
+    })
     .reduce((sum, p) => {
       const paid = paidByPo.get(p.id) ?? 0;
       return sum + Math.max(0, p.totalKes - paid);
@@ -274,8 +289,9 @@ export function computeAvailableCashForLpo(
   const lpoPoolKes = cashSummary.hasLpoBudgetAccount
     ? Number(cashSummary.lpoBudgetBalanceKes ?? 0)
     : cashSummary.totalCashKes;
-  const availableForThisLpoKes = Math.max(0, lpoPoolKes - committedOtherPosKes);
-  const shortfallKes = Math.max(0, targetPo.totalKes - availableForThisLpoKes);
+  const netHeadroomKes = lpoPoolKes - committedOtherPosKes;
+  const availableForThisLpoKes = Math.max(0, netHeadroomKes);
+  const shortfallKes = Math.max(0, targetPo.totalKes - netHeadroomKes);
 
   return {
     hasCashAccountsConfigured: true,
@@ -284,7 +300,7 @@ export function computeAvailableCashForLpo(
     availableForThisLpoKes,
     lpoTotalKes: targetPo.totalKes,
     shortfallKes,
-    sufficient: targetPo.totalKes <= availableForThisLpoKes + 0.01,
+    sufficient: targetPo.totalKes <= netHeadroomKes + 0.01,
   };
 }
 

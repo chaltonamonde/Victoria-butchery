@@ -7,6 +7,7 @@ export interface AccountCashSummary {
   hasLpoBudgetAccount: boolean;
   lpoBudgetAccountId: string | null;
   lpoBudgetBalanceKes: number;
+  lpoBudgetCreatedAt?: string | null;
   accounts: Array<{
     id: string;
     code: string;
@@ -17,6 +18,7 @@ export interface AccountCashSummary {
   totalCashKes: number;
   committedPendingKes: number;
   availableForLpoKes: number;
+  netHeadroomKes?: number;
 }
 
 export interface LpoFundsCheckResult {
@@ -24,6 +26,7 @@ export interface LpoFundsCheckResult {
   hasLpoBudgetAccount: boolean;
   lpoBudgetAccountId: string | null;
   lpoBudgetBalanceKes: number;
+  lpoBudgetCreatedAt?: string | null;
   totalCashKes: number;
   committedOtherPosKes: number;
   availableForThisLpoKes: number;
@@ -81,52 +84,76 @@ export async function getAccountCashSummary(
   const totalCashKes = Number(
     accounts.reduce((s, a) => s + a.balanceKes, 0).toFixed(2)
   );
-  const lpoBudgetAccount =
-    accounts.find((a) => a.accountType === 'LPO_BUDGET' || a.code === 'LPO-BUDGET') ?? null;
+  const lpoBudgetRaw =
+    rawAccounts.find((a) => a.accountType === 'LPO_BUDGET' || a.code === 'LPO-BUDGET') ?? null;
+  const lpoBudgetAccount = lpoBudgetRaw
+    ? accounts.find((a) => a.id === lpoBudgetRaw.id) ?? null
+    : null;
+  const lpoBudgetCreatedAtDate =
+    lpoBudgetRaw && 'createdAt' in lpoBudgetRaw && lpoBudgetRaw.createdAt
+      ? new Date(lpoBudgetRaw.createdAt as Date | string)
+      : null;
   const lpoPoolKes = lpoBudgetAccount ? lpoBudgetAccount.balanceKes : totalCashKes;
 
   // Sum unpaid financial obligations across open LPOs (Pending Finance -> Partially Received)
   const openPos =
     typeof db.purchaseOrder?.findMany === 'function'
       ? await db.purchaseOrder.findMany({
-          where: {
-            ...(options?.excludePoId ? { id: { not: options.excludePoId } } : {}),
-            OR: [
-              { workflowStatus: { in: LPO_ACTIVE_CASH_COMMITTED_STATUSES } },
-              {
-                status: {
-                  in: [
-                    PurchaseOrderStatus.PENDING_FINANCE_APPROVAL,
-                    PurchaseOrderStatus.APPROVED,
-                    PurchaseOrderStatus.PARTIALLY_RECEIVED,
-                  ],
-                },
-                docStatus: { notIn: [DocumentStatus.DRAFT, DocumentStatus.REJECTED] },
+        where: {
+          ...(options?.excludePoId ? { id: { not: options.excludePoId } } : {}),
+          OR: [
+            { workflowStatus: { in: LPO_ACTIVE_CASH_COMMITTED_STATUSES } },
+            {
+              status: {
+                in: [
+                  PurchaseOrderStatus.PENDING_FINANCE_APPROVAL,
+                  PurchaseOrderStatus.APPROVED,
+                  PurchaseOrderStatus.PARTIALLY_RECEIVED,
+                ],
               },
-            ],
-          },
-          select: { id: true, totalKes: true, workflowStatus: true, docStatus: true },
-        })
+              docStatus: { notIn: [DocumentStatus.DRAFT, DocumentStatus.REJECTED] },
+            },
+          ],
+        },
+        select: {
+          id: true,
+          totalKes: true,
+          workflowStatus: true,
+          docStatus: true,
+          createdAt: true,
+          financeApprovedAt: true,
+        },
+      })
       : [];
 
-  // Filter strictly in JS too so test mocks without full Prisma `where` parsing stay exact
+  // Filter strictly in JS too so test mocks without full Prisma `where` parsing stay exact.
+  // When dedicated LPO-BUDGET exists, historical LPOs created/approved BEFORE LPO-BUDGET was
+  // introduced do not retroactively drain the new 0-initialized LPO-BUDGET pool.
   const activeOpenPos = openPos.filter((po) => {
     if (options?.excludePoId && po.id === options.excludePoId) return false;
-    if (po.workflowStatus) {
-      return LPO_ACTIVE_CASH_COMMITTED_STATUSES.includes(po.workflowStatus);
+    const isCommittedStatus = po.workflowStatus
+      ? LPO_ACTIVE_CASH_COMMITTED_STATUSES.includes(po.workflowStatus)
+      : po.docStatus !== DocumentStatus.DRAFT && po.docStatus !== DocumentStatus.REJECTED;
+    if (!isCommittedStatus) return false;
+    if (lpoBudgetAccount && lpoBudgetCreatedAtDate) {
+      const poRaw = po as { createdAt?: Date | string; financeApprovedAt?: Date | string | null };
+      const commitDate = poRaw.financeApprovedAt ?? poRaw.createdAt;
+      if (commitDate && new Date(commitDate) < lpoBudgetCreatedAtDate) {
+        return false;
+      }
     }
-    return po.docStatus !== DocumentStatus.DRAFT && po.docStatus !== DocumentStatus.REJECTED;
+    return true;
   });
 
   const paidInvoices =
     typeof db.supplierInvoice?.findMany === 'function' && activeOpenPos.length > 0
       ? await db.supplierInvoice.findMany({
-          where: {
-            poId: { in: activeOpenPos.map((p) => p.id) },
-            status: DocumentStatus.COMPLETED,
-          },
-          select: { poId: true, amountKes: true },
-        })
+        where: {
+          poId: { in: activeOpenPos.map((p) => p.id) },
+          status: DocumentStatus.COMPLETED,
+        },
+        select: { poId: true, amountKes: true },
+      })
       : [];
 
   const paidByPo = new Map<string, number>();
@@ -143,20 +170,20 @@ export async function getAccountCashSummary(
       .toFixed(2)
   );
 
-  const availableForLpoKes = Math.max(
-    0,
-    Number((lpoPoolKes - committedPendingKes).toFixed(2))
-  );
+  const netHeadroomKes = Number((lpoPoolKes - committedPendingKes).toFixed(2));
+  const availableForLpoKes = Math.max(0, netHeadroomKes);
 
   return {
     hasCashAccountsConfigured: true,
     hasLpoBudgetAccount: Boolean(lpoBudgetAccount),
     lpoBudgetAccountId: lpoBudgetAccount?.id ?? null,
     lpoBudgetBalanceKes: lpoBudgetAccount ? lpoBudgetAccount.balanceKes : 0,
+    lpoBudgetCreatedAt: lpoBudgetCreatedAtDate ? lpoBudgetCreatedAtDate.toISOString() : null,
     accounts,
     totalCashKes,
     committedPendingKes,
     availableForLpoKes,
+    netHeadroomKes,
   };
 }
 
@@ -178,6 +205,7 @@ export async function checkLpoFundsAvailability(
       hasLpoBudgetAccount: false,
       lpoBudgetAccountId: null,
       lpoBudgetBalanceKes: 0,
+      lpoBudgetCreatedAt: null,
       totalCashKes: 0,
       committedOtherPosKes: 0,
       availableForThisLpoKes: 0,
@@ -187,9 +215,10 @@ export async function checkLpoFundsAvailability(
     };
   }
 
+  const netHeadroom = summary.netHeadroomKes ?? summary.availableForLpoKes;
   const shortfallKes = Math.max(
     0,
-    Number((cleanLpoTotal - summary.availableForLpoKes).toFixed(2))
+    Number((cleanLpoTotal - netHeadroom).toFixed(2))
   );
 
   return {
@@ -197,11 +226,12 @@ export async function checkLpoFundsAvailability(
     hasLpoBudgetAccount: summary.hasLpoBudgetAccount,
     lpoBudgetAccountId: summary.lpoBudgetAccountId,
     lpoBudgetBalanceKes: summary.lpoBudgetBalanceKes,
+    lpoBudgetCreatedAt: summary.lpoBudgetCreatedAt ?? null,
     totalCashKes: summary.totalCashKes,
     committedOtherPosKes: summary.committedPendingKes,
     availableForThisLpoKes: summary.availableForLpoKes,
     lpoTotalKes: cleanLpoTotal,
     shortfallKes,
-    sufficient: cleanLpoTotal <= summary.availableForLpoKes + 0.01,
+    sufficient: cleanLpoTotal <= netHeadroom + 0.01,
   };
 }

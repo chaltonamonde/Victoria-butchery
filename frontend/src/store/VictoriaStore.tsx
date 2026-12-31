@@ -6662,9 +6662,15 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                         const fresh = await victoriaApi.fetchBootstrap();
                         applyBootstrapState(fresh);
                         pushToast({
-                            tone: 'success',
-                            title: `Money Request ${res.moneyRequest.requestNumber} Submitted`,
-                            description: 'Sent to Director for approval — no money balance changed yet.',
+                            tone: 'warning',
+                            title:
+                                input.requestType === 'LPO_TOPUP'
+                                    ? `Top-Up Request ${res.moneyRequest.requestNumber} Submitted (Not Added Yet)`
+                                    : `Approval Request ${res.moneyRequest.requestNumber} Submitted`,
+                            description:
+                                input.requestType === 'LPO_TOPUP'
+                                    ? 'LPO Budget balance is STILL unchanged. Next: Director approves in Pending Approvals -> Finance clicks Execute.'
+                                    : 'No money balance changed yet. Waiting for Director approval & Finance execution.',
                         });
                         return {
                             ok: true,

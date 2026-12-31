@@ -358,6 +358,7 @@ export interface AccountCashSummary {
   hasLpoBudgetAccount?: boolean;
   lpoBudgetAccountId?: string | null;
   lpoBudgetBalanceKes?: number;
+  lpoBudgetCreatedAt?: string | null;
   accounts: CashAccount[];
   totalCashKes: number;
   committedPendingKes: number;

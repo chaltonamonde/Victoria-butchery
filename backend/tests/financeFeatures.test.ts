@@ -1547,5 +1547,106 @@ describe('Finance Features — Price Lists, Client Portal, 30d Invoicing, LPO Fu
     expect(state.ledger.some((l) => l.entryType === LedgerEntryType.REVERSAL)).toBe(true);
     expect(state.moneyRequests.some((r) => r.id === topupReqId)).toBe(true);
   });
+
+  it('excludes legacy pre-LPO-BUDGET LPOs from new LPO-BUDGET commitments and computes exact unclamped shortfallKes', async () => {
+    const finAuth = authFor(Role.FINANCE, 'usr-fin');
+    const dirAuth = authFor(Role.ADMIN, 'usr-dir');
+
+    // Simulate production upgrade: LPO-BUDGET created Dec 30 with balance 0,
+    // while legacy Dec 12 LPOs (8.3M total) existed BEFORE LPO-BUDGET existed.
+    state.cashAccounts[2].createdAt = new Date('2026-12-30T10:00:00Z');
+    state.cashAccounts[2].balanceKes = 0;
+
+    state.purchaseOrders.push(
+      {
+        id: 'po-legacy-approved',
+        poNumber: 'VB-PO-2026-0197',
+        supplierId: 'sup-marula',
+        destinationBranchId: 'br-hq',
+        workflowStatus: LpoWorkflowStatus.READY_TO_SEND_SUPPLIER,
+        status: PurchaseOrderStatus.APPROVED,
+        docStatus: DocumentStatus.APPROVED,
+        totalKes: 2920000,
+        createdAt: new Date('2026-12-08T20:00:00Z'),
+        financeApprovedAt: new Date('2026-12-09T08:00:00Z'),
+        items: [{ id: 'poi-leg-1', productId: 'prd-ribeye', orderedKg: 3000, receivedKg: 0, unitCostPerKg: 973.33 }],
+      },
+      {
+        id: 'po-target-0211',
+        poNumber: 'VB-PO-2026-0211',
+        supplierId: 'sup-marula',
+        destinationBranchId: 'br-hq',
+        workflowStatus: LpoWorkflowStatus.PENDING_FINANCE_APPROVAL,
+        status: PurchaseOrderStatus.PENDING_FINANCE_APPROVAL,
+        docStatus: DocumentStatus.PENDING,
+        totalKes: 15000,
+        createdAt: new Date('2026-12-13T07:04:52Z'),
+        financeApprovedAt: null,
+        items: [{ id: 'poi-0211', productId: 'prd-ribeye', orderedKg: 15, receivedKg: 0, unitCostPerKg: 1000 }],
+      }
+    );
+
+    const checkBefore = await request(app)
+      .get('/api/purchases/lpo-funds-check?poId=po-target-0211&totalKes=15000')
+      .set(finAuth);
+    expect(checkBefore.status).toBe(200);
+    expect(checkBefore.body.funds.committedOtherPosKes).toBe(0);
+    expect(checkBefore.body.funds.shortfallKes).toBe(15000);
+
+    // Top up by exact 15,000 -> Director approves -> Finance executes -> Step 4 MUST succeed!
+    const topupRes = await request(app)
+      .post('/api/finance/money-requests')
+      .set(finAuth)
+      .send({
+        requestType: MoneyRequestType.LPO_TOPUP,
+        sourceAccountId: 'acc-kcb',
+        targetAccountId: 'acc-lpo',
+        amountKes: 15000,
+        purchaseOrderId: 'po-target-0211',
+        reason: 'Fund exact 15,000 shortfall for VB-PO-2026-0211',
+      });
+    expect(topupRes.status).toBe(201);
+    const reqId = topupRes.body.moneyRequest.id as string;
+
+    await request(app)
+      .post(`/api/finance/money-requests/${reqId}/decision`)
+      .set(dirAuth)
+      .send({ decision: 'APPROVED' });
+    await request(app)
+      .post(`/api/finance/money-requests/${reqId}/execute`)
+      .set(finAuth)
+      .send({});
+
+    const approve0211 = await request(app)
+      .post('/api/purchases/orders/po-target-0211/decision')
+      .set(finAuth)
+      .send({ decision: 'APPROVED' });
+    expect(approve0211.status).toBe(200);
+    expect(approve0211.body.purchaseOrder.workflowStatus).toBe(LpoWorkflowStatus.PENDING_MANAGER_APPROVAL);
+
+    // Now simulate post-LPO-BUDGET committed LPO (50,000 > LPO-BUDGET 15,000 => headroom = -35,000)
+    // and check a new 20,000 LPO: exact unclamped shortfall MUST be 20,000 + 35,000 = 55,000!
+    state.purchaseOrders.push({
+      id: 'po-post-budget-committed',
+      poNumber: 'VB-PO-2026-0215',
+      supplierId: 'sup-marula',
+      destinationBranchId: 'br-hq',
+      workflowStatus: LpoWorkflowStatus.PENDING_MANAGER_APPROVAL,
+      status: PurchaseOrderStatus.PENDING_FINANCE_APPROVAL,
+      docStatus: DocumentStatus.PENDING,
+      totalKes: 50000,
+      createdAt: new Date('2026-12-30T22:00:00Z'),
+      financeApprovedAt: new Date('2026-12-30T22:05:00Z'),
+      items: [],
+    });
+
+    const checkUnclamped = await request(app)
+      .get('/api/purchases/lpo-funds-check?poId=po-new-20k&totalKes=20000')
+      .set(finAuth);
+    expect(checkUnclamped.status).toBe(200);
+    expect(checkUnclamped.body.funds.committedOtherPosKes).toBe(65000);
+    expect(checkUnclamped.body.funds.availableForThisLpoKes).toBe(0);
+    expect(checkUnclamped.body.funds.shortfallKes).toBe(70000);
+  });
 });
 
