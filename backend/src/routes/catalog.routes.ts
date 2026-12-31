@@ -103,7 +103,7 @@ catalogRouter.get('/overview', async (req, res, next) => {
         include: { butcheryConfig: { select: { retailStatus: true, isMainButchery: true } } },
         orderBy: { isCentralPlant: 'desc' },
       }),
-      prisma.coldRoom.findMany({ orderBy: { name: 'asc' } }),
+      prisma.coldRoom.findMany({ where: { active: true }, orderBy: { name: 'asc' } }),
       prisma.product.findMany({
         where: { active: true },
         include: { tierPrices: canSeeCustomersAndSellingPrices },

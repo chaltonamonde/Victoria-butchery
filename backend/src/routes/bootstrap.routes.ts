@@ -91,7 +91,7 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
         orderBy: { isCentralPlant: 'desc' },
       }),
       canSeeStoreMovements
-        ? prisma.coldRoom.findMany({ orderBy: { name: 'asc' } })
+        ? prisma.coldRoom.findMany({ where: { active: true }, orderBy: { name: 'asc' } })
         : Promise.resolve([]),
       prisma.product.findMany({
         where: { active: true },

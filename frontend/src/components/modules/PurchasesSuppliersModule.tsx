@@ -281,10 +281,23 @@ export function PurchasesSuppliersModule() {
   );
   const visibleSuppliers = showInactiveSuppliers ? suppliers : activeSuppliers;
 
+  const activeColdRooms = useMemo(
+    () => coldRooms.filter((c) => c.active !== false),
+    [coldRooms]
+  );
+  const defaultStoreBranchId = useMemo(
+    () =>
+      activeColdRooms.find((c) => c.isStoreHub)?.branchId ??
+      activeColdRooms[0]?.branchId ??
+      branches[0]?.id ??
+      '',
+    [activeColdRooms, branches]
+  );
+
   const effectiveSupplierId = resolveOptionId(supplierId, activeSuppliers);
-  const effectiveDestBranchId = resolveOptionId(destinationBranchId, branches);
+  const effectiveDestBranchId = resolveOptionId(destinationBranchId || defaultStoreBranchId, branches);
   const defaultRawProd = rawProducts[0] ?? products[0];
-  const effectiveColdRoomId = resolveOptionId(coldRoomId, coldRooms);
+  const effectiveColdRoomId = resolveOptionId(coldRoomId, activeColdRooms);
 
   const activePoLines = useMemo(() => {
     if (poLines.length > 0) return poLines;
@@ -314,7 +327,7 @@ export function PurchasesSuppliersModule() {
     setSourceReq(chosenReq);
     setSelectedReqId(chosenReq?.id ?? '');
     setSupplierId(activeSuppliers[0]?.id ?? '');
-    setDestinationBranchId(chosenReq?.targetBranchId ?? branches[0]?.id ?? '');
+    setDestinationBranchId(chosenReq?.targetBranchId ?? defaultStoreBranchId);
     setExpectedDate(getNairobiDateKey());
     if (chosenReq && chosenReq.items.length > 0) {
       setPoLines(
@@ -3328,7 +3341,7 @@ export function PurchasesSuppliersModule() {
                   color: 'var(--vb-text)',
                 }}
               >
-                {coldRooms.map((cr) => (
+                {activeColdRooms.map((cr) => (
                   <option key={cr.id} value={cr.id}>
                     {cr.name}
                   </option>

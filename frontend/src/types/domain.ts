@@ -92,6 +92,8 @@ export interface ColdRoom {
   capacityKg: number;
   status: 'optimal' | 'attention';
   sensorPulseOk: boolean;
+  active?: boolean;
+  isStoreHub?: boolean;
 }
 
 export interface Product {

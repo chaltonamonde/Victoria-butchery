@@ -404,6 +404,8 @@ model ColdRoom {
   humidityPct  Int
   capacityKg   Decimal      @db.Decimal(12, 3)
   status       String       @default("optimal")
+  active       Boolean      @default(true)
+  isStoreHub   Boolean      @default(false)
   createdAt    DateTime     @default(now())
   updatedAt    DateTime     @updatedAt
 

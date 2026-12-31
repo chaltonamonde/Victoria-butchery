@@ -65,7 +65,7 @@ stockRouter.get(
           branch: { select: { id: true, code: true, name: true } },
         },
       }),
-      prisma.coldRoom.findMany({ orderBy: { name: 'asc' } }),
+      prisma.coldRoom.findMany({ where: { active: true }, orderBy: { name: 'asc' } }),
       canSeeWastage
         ? prisma.wastageAdjustment.findMany({ orderBy: { createdAt: 'desc' } })
         : Promise.resolve([]),
@@ -215,6 +215,13 @@ stockRouter.patch(
 
       const result = await prisma.$transaction(async (tx) => {
         const existing = await tx.coldRoom.findUniqueOrThrow({ where: { id } });
+        if ((existing as { active?: boolean }).active === false) {
+          throw new AppError(
+            409,
+            'COLD_ROOM_INACTIVE',
+            `Cold room "${existing.name}" is deactivated. Record readings on the active Gilgil Main Cold Room.`
+          );
+        }
         const nextTarget = input.targetTempC ?? Number(existing.targetTempC);
         const excursion = isColdRoomExcursion(input.currentTempC, nextTarget);
         const derivedStatus = input.status ?? (excursion ? 'attention' : 'optimal');

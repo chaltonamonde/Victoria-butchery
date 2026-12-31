@@ -242,10 +242,22 @@ export function StockColdRoomsModule() {
       ),
     [stockBatches]
   );
+  const activeColdRooms = useMemo(
+    () => coldRooms.filter((c) => c.active !== false),
+    [coldRooms]
+  );
+  const defaultStoreBranchId = useMemo(
+    () =>
+      activeColdRooms.find((c) => c.isStoreHub)?.branchId ??
+      activeColdRooms[0]?.branchId ??
+      branches[0]?.id ??
+      '',
+    [activeColdRooms, branches]
+  );
   const effectiveBatchId = resolveOptionId(batchId, freeBatches);
   const effectiveIssueBatchId = resolveOptionId(issueBatchId, freeBatches);
-  const effectiveGrnColdRoomId = resolveOptionId(grnColdRoomId, coldRooms);
-  const effectiveReqBranchId = resolveOptionId(reqBranchId, branches);
+  const effectiveGrnColdRoomId = resolveOptionId(grnColdRoomId, activeColdRooms);
+  const effectiveReqBranchId = resolveOptionId(reqBranchId || defaultStoreBranchId, branches);
 
   const openDeliveriesFromSuppliers = useMemo(
     () => getLposReadyForStoreGrn(purchaseOrders),
@@ -289,7 +301,7 @@ export function StockColdRoomsModule() {
       : 200;
     setGrnPoItemId(nextItem?.id ?? '');
     setGrnWeightKg(remKg);
-    setGrnColdRoomId(coldRooms[0]?.id ?? '');
+    setGrnColdRoomId(activeColdRooms[0]?.id ?? '');
     setGrnError(null);
     setGrnPo(po);
   };
@@ -297,6 +309,7 @@ export function StockColdRoomsModule() {
   const openNewRequestModal = (prefillLowStock = false) => {
     setEditingReq(null);
     setReqError(null);
+    setReqBranchId(defaultStoreBranchId);
     if (prefillLowStock && lowStockProducts.length > 0) {
       setReqTitle('Restock low meat cuts');
       setReqItems(
@@ -365,7 +378,7 @@ export function StockColdRoomsModule() {
             : 200;
           setGrnPoItemId(nextItem?.id ?? '');
           setGrnWeightKg(remKg);
-          setGrnColdRoomId(coldRooms[0]?.id ?? '');
+          setGrnColdRoomId(activeColdRooms[0]?.id ?? '');
           setGrnError(null);
           setGrnPo(targetPo);
         }
@@ -1030,8 +1043,12 @@ export function StockColdRoomsModule() {
       <StoreDistributionHub />
 
       {/* Store Storage Areas Filter Bar */}
-      <section className="vb-stock-rooms-grid grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
-        {coldRooms.map((cr) => {
+      <section
+        className={`vb-stock-rooms-grid grid grid-cols-1 gap-4 ${
+          activeColdRooms.length <= 1 ? 'max-w-md' : 'sm:grid-cols-2 lg:grid-cols-5'
+        }`}
+      >
+        {activeColdRooms.map((cr) => {
           const roomBatches = stockBatches.filter(
             (b) => b.coldRoomId === cr.id && (!b.locationStage || b.locationStage === 'STORE') && b.remainingKg > 0
           );
@@ -1349,8 +1366,10 @@ export function StockColdRoomsModule() {
             <div className="space-y-2.5">
               {pendingReturnsFromProduction.map((mov) => {
                 const prod = getProduct(mov.productId);
-                const chosenRoomId =
-                  returnColdRoomByMovId[mov.id] ?? mov.toColdRoomId ?? coldRooms[0]?.id ?? '';
+                const chosenRoomId = resolveOptionId(
+                  returnColdRoomByMovId[mov.id] ?? mov.toColdRoomId ?? '',
+                  activeColdRooms
+                );
                 return (
                   <div
                     key={mov.id}
@@ -1391,7 +1410,7 @@ export function StockColdRoomsModule() {
                             color: 'var(--vb-text)',
                           }}
                         >
-                          {coldRooms.map((cr) => (
+                          {activeColdRooms.map((cr) => (
                             <option key={cr.id} value={cr.id}>
                               Put in: {cr.name}
                             </option>
@@ -2152,7 +2171,7 @@ export function StockColdRoomsModule() {
               onChange={(e) => setDestRoomId(e.target.value)}
               className="w-full vb-input text-sm"
             >
-              {coldRooms.map((cr) => (
+              {activeColdRooms.map((cr) => (
                 <option key={cr.id} value={cr.id}>
                   {cr.name}
                 </option>
@@ -2266,7 +2285,7 @@ export function StockColdRoomsModule() {
                   onChange={(e) => setGrnColdRoomId(e.target.value)}
                   className="w-full vb-input text-sm"
                 >
-                  {coldRooms.map((cr) => (
+                  {activeColdRooms.map((cr) => (
                     <option key={cr.id} value={cr.id}>
                       {cr.name}
                     </option>

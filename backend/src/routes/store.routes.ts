@@ -37,6 +37,7 @@ import {
   assertDispatchableStoreBatch,
   assertNotSelfReceipt,
   assertProductionRequestTransition,
+  isStoreColdRoom,
   notifyStoreIfLowStock,
   PRODUCTION_RETURN_REASON_LABELS,
 } from '../lib/stockDistributionWorkflow.js';
@@ -739,20 +740,34 @@ storeRouter.post(
         } else if (input.decision === 'REJECT') {
           targetStatus = ProductionRequestStatus.REJECTED;
         } else {
-          // Live HQ Store free stock check before approving or partially approving
+          // Live Store free stock check (supports single Gilgil Main Cold Room OR central plant rooms)
           const storeBatches = await tx.stockBatch.findMany({
             where: {
               productId: existing.productId,
               locationStage: 'STORE',
               remainingKg: { gt: 0 },
-              coldRoom: { branch: { isCentralPlant: true } },
             },
-            select: { remainingKg: true, reservedKg: true },
+            select: {
+              remainingKg: true,
+              reservedKg: true,
+              coldRoom: { select: { isStoreHub: true, branch: { select: { isCentralPlant: true } } } },
+            },
           });
-          const freeStoreKg = storeBatches.reduce(
-            (sum, b) => sum + Math.max(0, Number(b.remainingKg) - Number(b.reservedKg)),
-            0
-          );
+          const freeStoreKg = storeBatches
+            .filter((b) =>
+              isStoreColdRoom(
+                (b as {
+                  coldRoom?: {
+                    isStoreHub?: boolean | null;
+                    branch?: { isCentralPlant?: boolean | null } | null;
+                  } | null;
+                }).coldRoom
+              )
+            )
+            .reduce(
+              (sum, b) => sum + Math.max(0, Number(b.remainingKg) - Number(b.reservedKg)),
+              0
+            );
 
           if (input.decision === 'APPROVE') {
             approvedKg = requestedKg;
@@ -1034,8 +1049,8 @@ storeRouter.post(
         }
 
         let destRoom = input.toColdRoomId
-          ? await tx.coldRoom.findFirst({ where: { id: input.toColdRoomId, branchId: branch.id } })
-          : await tx.coldRoom.findFirst({ where: { branchId: branch.id }, orderBy: { createdAt: 'asc' } });
+          ? await tx.coldRoom.findFirst({ where: { id: input.toColdRoomId, branchId: branch.id, active: true } })
+          : await tx.coldRoom.findFirst({ where: { branchId: branch.id, active: true }, orderBy: { createdAt: 'asc' } });
         if (!destRoom) {
           destRoom = await tx.coldRoom.create({
             data: {
@@ -1325,10 +1340,21 @@ storeRouter.post(
             throw new AppError(400, 'MISSING_COLD_ROOM', 'Select the destination Store cold room.');
           }
           if (!targetRoom) {
-            targetRoom = await tx.coldRoom.findFirst({
-              where: { branch: { isCentralPlant: true } },
-              orderBy: { createdAt: 'asc' },
-            });
+            const activeRooms =
+              typeof tx.coldRoom.findMany === 'function'
+                ? await tx.coldRoom.findMany({
+                    where: { active: true },
+                    orderBy: { createdAt: 'asc' },
+                  })
+                : [];
+            targetRoom =
+              activeRooms.find((r) => (r as { isStoreHub?: boolean }).isStoreHub) ??
+              (await tx.coldRoom.findFirst({
+                where: { branch: { isCentralPlant: true } },
+                orderBy: { createdAt: 'asc' },
+              })) ??
+              activeRooms[0] ??
+              null;
           }
 
           // Deduct from Production immediately on return dispatch; Store decides Usable restock vs Loss/Write-Off!
@@ -1406,7 +1432,7 @@ storeRouter.post(
             );
           }
           let destRoom = await tx.coldRoom.findFirst({
-            where: { branchId: branch.id },
+            where: { branchId: branch.id, active: true },
             orderBy: { createdAt: 'asc' },
           });
           if (!destRoom) {
@@ -1714,7 +1740,7 @@ storeRouter.post(
           const branch = await tx.branch.findUniqueOrThrow({ where: { id: mov.targetBranchId } });
           let destRoom = mov.toColdRoomId
             ? await tx.coldRoom.findUnique({ where: { id: mov.toColdRoomId } })
-            : await tx.coldRoom.findFirst({ where: { branchId: branch.id }, orderBy: { createdAt: 'asc' } });
+            : await tx.coldRoom.findFirst({ where: { branchId: branch.id, active: true }, orderBy: { createdAt: 'asc' } });
           if (!destRoom) {
             destRoom = await tx.coldRoom.create({
               data: {

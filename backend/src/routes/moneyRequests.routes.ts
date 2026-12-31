@@ -481,10 +481,10 @@ export async function executeApprovedMoneyRequestTx(
             paidKes: newInvPaid,
             ...(isInvFullyPaid
               ? {
-                  workflowStatus: InvoiceWorkflowStatus.PAID,
-                  status: toLegacyInvoiceStatus(InvoiceWorkflowStatus.PAID),
-                  paidAt: effectivePayDate,
-                }
+                workflowStatus: InvoiceWorkflowStatus.PAID,
+                status: toLegacyInvoiceStatus(InvoiceWorkflowStatus.PAID),
+                paidAt: effectivePayDate,
+              }
               : {}),
             paidFromAccountId: sourceAcc.id,
             paidByName: actor.name,
@@ -518,24 +518,24 @@ export async function executeApprovedMoneyRequestTx(
       const [paidInvoicesForPo, grnsForPo, priorPaymentsForPo] = await Promise.all([
         typeof tx.supplierInvoice?.findMany === 'function'
           ? tx.supplierInvoice.findMany({
-              where: {
-                poId: targetPo.id,
-                OR: [{ status: DocumentStatus.COMPLETED }, { workflowStatus: InvoiceWorkflowStatus.PAID }],
-              },
-              select: { id: true, amountKes: true },
-            })
+            where: {
+              poId: targetPo.id,
+              OR: [{ status: DocumentStatus.COMPLETED }, { workflowStatus: InvoiceWorkflowStatus.PAID }],
+            },
+            select: { id: true, amountKes: true },
+          })
           : Promise.resolve([]),
         typeof tx.goodsReceivedNote?.findMany === 'function'
           ? tx.goodsReceivedNote.findMany({
-              where: { poId: targetPo.id },
-              select: { poId: true, totalValueKes: true },
-            })
+            where: { poId: targetPo.id },
+            select: { poId: true, totalValueKes: true },
+          })
           : Promise.resolve([]),
         typeof tx.supplierPayment?.findMany === 'function'
           ? tx.supplierPayment.findMany({
-              where: { poId: targetPo.id },
-              select: { poId: true, amountKes: true },
-            })
+            where: { poId: targetPo.id },
+            select: { poId: true, amountKes: true },
+          })
           : Promise.resolve([]),
       ]);
 
@@ -576,10 +576,10 @@ export async function executeApprovedMoneyRequestTx(
           paidKes: newPoPaidKes,
           ...(shouldClosePaid
             ? {
-                workflowStatus: LpoWorkflowStatus.CLOSED_PAID,
-                status: toLegacyPoStatus(LpoWorkflowStatus.CLOSED_PAID),
-                docStatus: toLegacyPoDocStatus(LpoWorkflowStatus.CLOSED_PAID),
-              }
+              workflowStatus: LpoWorkflowStatus.CLOSED_PAID,
+              status: toLegacyPoStatus(LpoWorkflowStatus.CLOSED_PAID),
+              docStatus: toLegacyPoDocStatus(LpoWorkflowStatus.CLOSED_PAID),
+            }
             : {}),
         },
       });
@@ -752,7 +752,7 @@ moneyRequestsRouter.get(
     try {
       const statusFilter =
         typeof req.query.status === 'string' &&
-        Object.values(MoneyRequestStatus).includes(req.query.status as MoneyRequestStatus)
+          Object.values(MoneyRequestStatus).includes(req.query.status as MoneyRequestStatus)
           ? (req.query.status as MoneyRequestStatus)
           : undefined;
 
@@ -933,14 +933,14 @@ moneyRequestsRouter.post(
               const activeInvoiceReqs =
                 typeof tx.moneyRequest?.findMany === 'function'
                   ? await tx.moneyRequest.findMany({
-                      where: {
-                        supplierInvoiceId: inv.id,
-                        status: {
-                          in: [MoneyRequestStatus.PENDING_DIRECTOR_APPROVAL, MoneyRequestStatus.APPROVED],
-                        },
+                    where: {
+                      supplierInvoiceId: inv.id,
+                      status: {
+                        in: [MoneyRequestStatus.PENDING_DIRECTOR_APPROVAL, MoneyRequestStatus.APPROVED],
                       },
-                      select: { requestNumber: true, amountKes: true },
-                    })
+                    },
+                    select: { requestNumber: true, amountKes: true },
+                  })
                   : [];
               const pendingReqSum = activeInvoiceReqs.reduce((s, r) => s + Number(r.amountKes), 0);
               if (pendingReqSum + resolvedAmountKes > remainingInvDue + 0.01) {
@@ -961,9 +961,9 @@ moneyRequestsRouter.post(
               const grnsForPo =
                 typeof tx.goodsReceivedNote?.findMany === 'function'
                   ? await tx.goodsReceivedNote.findMany({
-                      where: { poId: po.id },
-                      select: { poId: true, totalValueKes: true },
-                    })
+                    where: { poId: po.id },
+                    select: { poId: true, totalValueKes: true },
+                  })
                   : [];
               const receivedVal = grnsForPo
                 .filter((g) => !('poId' in g) || g.poId === po.id)
@@ -978,14 +978,14 @@ moneyRequestsRouter.post(
               const activePoReqs =
                 typeof tx.moneyRequest?.findMany === 'function'
                   ? await tx.moneyRequest.findMany({
-                      where: {
-                        purchaseOrderId: po.id,
-                        status: {
-                          in: [MoneyRequestStatus.PENDING_DIRECTOR_APPROVAL, MoneyRequestStatus.APPROVED],
-                        },
+                    where: {
+                      purchaseOrderId: po.id,
+                      status: {
+                        in: [MoneyRequestStatus.PENDING_DIRECTOR_APPROVAL, MoneyRequestStatus.APPROVED],
                       },
-                      select: { amountKes: true },
-                    })
+                    },
+                    select: { amountKes: true },
+                  })
                   : [];
               const pendingPoReqSum = activePoReqs.reduce((s, r) => s + Number(r.amountKes), 0);
               if (pendingPoReqSum + resolvedAmountKes > poSummary.remainingPayableKes + 0.01) {

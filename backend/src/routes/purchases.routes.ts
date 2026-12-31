@@ -1596,9 +1596,26 @@ purchasesRouter.post(
         });
         const currentWf = assertCanRecordGrn(po);
 
+        let targetRoom: { id: string; name: string; branchId: string; active?: boolean; isStoreHub?: boolean } | null = null;
         if (typeof tx.coldRoom?.findUnique === 'function') {
-          const targetRoom = await tx.coldRoom.findUnique({ where: { id: input.coldRoomId } });
-          if (targetRoom && targetRoom.branchId !== po.destinationBranchId) {
+          targetRoom = await tx.coldRoom.findUnique({ where: { id: input.coldRoomId } });
+          if (targetRoom && targetRoom.active === false) {
+            throw new AppError(
+              409,
+              'COLD_ROOM_INACTIVE',
+              `Cold room "${targetRoom.name}" is deactivated. Receive meat into the active Gilgil Main Cold Room instead.`
+            );
+          }
+          const activeRoomsCount =
+            typeof tx.coldRoom?.count === 'function'
+              ? await tx.coldRoom.count({ where: { active: true } })
+              : 0;
+          if (
+            targetRoom &&
+            targetRoom.branchId !== po.destinationBranchId &&
+            targetRoom.isStoreHub !== true &&
+            activeRoomsCount > 1
+          ) {
             throw new AppError(
               409,
               'COLD_ROOM_BRANCH_MISMATCH',
@@ -1635,7 +1652,8 @@ purchasesRouter.post(
           data: {
             batchCode,
             productId: targetItem.productId,
-            branchId: po.destinationBranchId,
+            branchId:
+              targetRoom && targetRoom.isStoreHub ? targetRoom.branchId : po.destinationBranchId,
             coldRoomId: input.coldRoomId,
             initialKg: input.receivedWeightKg,
             remainingKg: input.receivedWeightKg,

@@ -10,6 +10,7 @@ import {
 import request from 'supertest';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { hashPassword } from '../src/lib/password.js';
+import { assertDispatchableStoreBatch } from '../src/lib/stockDistributionWorkflow.js';
 
 interface MockSupplier {
   id: string;
@@ -165,9 +166,21 @@ function buildMockPrisma() {
       findUnique: vi.fn(async () => ({ id: 'br-hq', code: 'NKR-HQ', name: 'Nakuru HQ', city: 'Nakuru', isCentralPlant: true })),
     },
     coldRoom: {
+      findMany: vi.fn(async ({ where }: { where?: { active?: boolean } } = {}) =>
+        state.coldRooms.filter((r) => (where?.active ? r.active !== false : true))
+      ),
+      count: vi.fn(async ({ where }: { where?: { active?: boolean } } = {}) =>
+        state.coldRooms.filter((r) => (where?.active ? r.active !== false : true)).length
+      ),
       findUnique: vi.fn(async ({ where }: { where: { id: string } }) =>
         state.coldRooms.find((r) => r.id === where.id) ?? null
       ),
+    },
+    wastageAdjustment: {
+      findMany: vi.fn(async () => []),
+    },
+    coldRoomReading: {
+      findMany: vi.fn(async () => []),
     },
     staffUser: {
       findUnique: vi.fn(async ({ where }: { where: { id?: string; email?: string } }) =>
@@ -342,6 +355,7 @@ function buildMockPrisma() {
       }),
     },
     stockBatch: {
+      findMany: vi.fn(async () => state.stockBatches),
       count: vi.fn(async () => state.stockBatches.length),
       create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
         const batch = { id: `sb-${state.stockBatches.length + 1}`, ...data };
@@ -811,6 +825,72 @@ describe('Supplier Payments (External & In-App), Advance Prepay, Short-Close & S
     expect(stmtRes.body.summary.totalPaidKes).toBe(50000);
     expect(stmtRes.body.summary.netPayableKes).toBe(0);
     expect(stmtRes.body.transactions).toHaveLength(3);
+  });
+
+  it('routes GRNs and Store stock through the single active Gilgil Main Cold Room while hiding deactivated rooms', async () => {
+    const storeAuth = await loginAs('store@vb.co.ke');
+
+    state.coldRooms = [
+      { id: 'cr-nakuru-old', name: 'Nakuru Carcass Chiller A1', branchId: 'br-hq', active: false, isStoreHub: false },
+      { id: 'cr-gilgil', name: 'Gilgil Main Cold Room', branchId: 'br-gilgil', active: true, isStoreHub: true },
+    ];
+
+    // Stock cold-rooms API returns ONLY active cold room(s)
+    const stockListRes = await request(app).get('/api/stock/batches').set('Cookie', storeAuth.cookieHeader);
+    expect(stockListRes.status).toBe(200);
+    expect(stockListRes.body.coldRooms).toHaveLength(1);
+    expect(stockListRes.body.coldRooms[0].name).toBe('Gilgil Main Cold Room');
+
+    // Trying to receive into deactivated Nakuru room fails with 409 COLD_ROOM_INACTIVE
+    const blockedOldRoom = await request(app)
+      .post('/api/purchases/grn')
+      .set('Cookie', storeAuth.cookieHeader)
+      .set('x-csrf-token', storeAuth.csrfToken)
+      .send({
+        poId: 'po-1',
+        poItemId: 'poi-1',
+        coldRoomId: 'cr-nakuru-old',
+        receivedWeightKg: 100,
+        tempAtIntakeC: 2.0,
+        qualityGrade: 'Prime A',
+        qualityPassed: true,
+        expiryDate: '2027-01-10',
+      });
+    expect(blockedOldRoom.status).toBe(409);
+    expect(blockedOldRoom.body.error.code).toBe('COLD_ROOM_INACTIVE');
+
+    // Receiving an LPO into Gilgil Main Cold Room (isStoreHub: true) succeeds cleanly even if LPO branch was br-hq
+    const okGrn = await request(app)
+      .post('/api/purchases/grn')
+      .set('Cookie', storeAuth.cookieHeader)
+      .set('x-csrf-token', storeAuth.csrfToken)
+      .send({
+        poId: 'po-1',
+        poItemId: 'poi-1',
+        coldRoomId: 'cr-gilgil',
+        receivedWeightKg: 200,
+        tempAtIntakeC: 1.8,
+        qualityGrade: 'Prime A',
+        qualityPassed: true,
+        expiryDate: '2027-01-10',
+      });
+    expect(okGrn.status).toBe(201);
+    expect(state.stockBatches[0].coldRoomId).toBe('cr-gilgil');
+    expect(state.stockBatches[0].branchId).toBe('br-gilgil');
+    expect(state.stockBatches[0].locationStage).toBe('STORE');
+
+    // Store dispatch guard allows STORE stock inside Gilgil Main Cold Room (isStoreHub: true)
+    expect(() =>
+      assertDispatchableStoreBatch({
+        batchCode: 'GRN-BATCH-1',
+        locationStage: 'STORE',
+        coldRoom: {
+          name: 'Gilgil Main Cold Room',
+          isStoreHub: true,
+          branch: { isCentralPlant: false, name: 'Gilgil Main Butchery' },
+        },
+      })
+    ).not.toThrow();
   });
 });
 

@@ -385,6 +385,8 @@ export function mapBootstrapResponse(raw: Record<string, any>): ApiBootstrapStat
     capacityKg: Number(cr.capacityKg),
     status: cr.status === 'attention' ? 'attention' : 'optimal',
     sensorPulseOk: true,
+    active: cr.active !== false,
+    isStoreHub: Boolean(cr.isStoreHub),
   }));
 
   const products: Product[] = (raw.products ?? []).map((p: any) => {

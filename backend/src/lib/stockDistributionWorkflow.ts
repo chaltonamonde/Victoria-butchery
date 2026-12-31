@@ -89,13 +89,33 @@ export function assertNotSelfReceipt(
 }
 
 /**
+ * Returns true when a ColdRoom serves as an active Store / Central Storage room
+ * (either flagged explicitly as isStoreHub — e.g. single Gilgil Main Cold Room — or on a central plant branch).
+ */
+export function isStoreColdRoom(
+  coldRoom?: {
+    isStoreHub?: boolean | null;
+    branch?: { isCentralPlant?: boolean | null } | null;
+  } | null
+): boolean {
+  if (!coldRoom) return true;
+  if (coldRoom.isStoreHub) return true;
+  if (coldRoom.branch && coldRoom.branch.isCentralPlant === false) return false;
+  return true;
+}
+
+/**
  * Verifies a StockBatch physically belongs to Store (locationStage === 'STORE')
- * and, when branch metadata is loaded, is not sitting in a non-HQ retail butchery counter.
+ * and sits in an authorized Store cold room (Store Hub or Central Plant).
  */
 export function assertDispatchableStoreBatch(batch: {
   batchCode: string;
   locationStage: string;
-  coldRoom?: { name: string; branch?: { isCentralPlant: boolean; name: string } | null } | null;
+  coldRoom?: {
+    name: string;
+    isStoreHub?: boolean | null;
+    branch?: { isCentralPlant: boolean; name: string } | null;
+  } | null;
 }): void {
   if (batch.locationStage !== 'STORE') {
     throw new AppError(
@@ -104,11 +124,11 @@ export function assertDispatchableStoreBatch(batch: {
       `Batch ${batch.batchCode} is currently in ${batch.locationStage}, not in Store cold rooms. Only Store stock can be dispatched from Store.`
     );
   }
-  if (batch.coldRoom?.branch && batch.coldRoom.branch.isCentralPlant === false) {
+  if (!isStoreColdRoom(batch.coldRoom)) {
     throw new AppError(
       409,
       'BATCH_IN_RETAIL_OUTLET',
-      `Batch ${batch.batchCode} is at ${batch.coldRoom.name} (${batch.coldRoom.branch.name}), not in Nakuru Central Store.`
+      `Batch ${batch.batchCode} is at ${batch.coldRoom?.name ?? 'Retail'} (${batch.coldRoom?.branch?.name ?? 'Branch'}), not in the main Store cold room.`
     );
   }
 }
@@ -137,13 +157,13 @@ export async function notifyStoreIfLowStock(
     select: {
       remainingKg: true,
       reservedKg: true,
-      coldRoom: { select: { branch: { select: { isCentralPlant: true } } } },
+      coldRoom: { select: { isStoreHub: true, branch: { select: { isCentralPlant: true } } } },
     },
   });
   const freeStoreKg = storeBatches.reduce((sum, b) => {
-    const branch = (b as { coldRoom?: { branch?: { isCentralPlant?: boolean } | null } | null })
-      .coldRoom?.branch;
-    if (branch && branch.isCentralPlant === false) return sum;
+    if (!isStoreColdRoom((b as { coldRoom?: { isStoreHub?: boolean | null; branch?: { isCentralPlant?: boolean | null } | null } | null }).coldRoom)) {
+      return sum;
+    }
     return sum + Math.max(0, Number(b.remainingKg) - Number(b.reservedKg));
   }, 0);
   if (freeStoreKg >= reorderKg) return false;

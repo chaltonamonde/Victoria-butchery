@@ -48,14 +48,23 @@ export function StoreDistributionHub() {
 
   const canOperateStore = role === 'store' || role === 'ops' || role === 'admin';
 
-  // HQ Store cold rooms & batches ONLY (never retail outlet chillers!)
+  // Store cold rooms & batches ONLY (includes single Gilgil Main Cold Room when isStoreHub=true, never retail-only counter batches!)
   const hqBranchIds = useMemo(
     () => new Set(branches.filter((b) => b.isCentralPlant).map((b) => b.id)),
     [branches]
   );
   const hqColdRooms = useMemo(
-    () => coldRooms.filter((cr) => hqBranchIds.size === 0 || hqBranchIds.has(cr.branchId)),
+    () =>
+      coldRooms.filter(
+        (cr) =>
+          cr.active !== false &&
+          (cr.isStoreHub || hqBranchIds.size === 0 || hqBranchIds.has(cr.branchId))
+      ),
     [coldRooms, hqBranchIds]
+  );
+  const hqColdRoomIds = useMemo(
+    () => new Set(hqColdRooms.map((cr) => cr.id)),
+    [hqColdRooms]
   );
   const dispatchableStoreBatches = useMemo(
     () =>
@@ -63,10 +72,11 @@ export function StoreDistributionHub() {
         if (b.locationStage && b.locationStage !== 'STORE') return false;
         const free = b.remainingKg - b.reservedKg;
         if (free <= 0.01) return false;
+        if (hqColdRoomIds.has(b.coldRoomId)) return true;
         if (hqBranchIds.size > 0 && !hqBranchIds.has(b.branchId)) return false;
         return true;
       }),
-    [stockBatches, hqBranchIds]
+    [stockBatches, hqColdRoomIds, hqBranchIds]
   );
 
   const retailBranches = useMemo(
