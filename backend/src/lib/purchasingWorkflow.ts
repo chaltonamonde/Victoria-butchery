@@ -509,3 +509,108 @@ export function assertCanUploadInvoiceForPo(params: {
   }
 }
 
+export function assertCanCloseShortPo(po: {
+  poNumber: string;
+  workflowStatus?: LpoWorkflowStatus | null;
+  status?: PurchaseOrderStatus | null;
+  docStatus?: DocumentStatus | null;
+  rejectionReason?: string | null;
+  sentToSupplierAt?: Date | string | null;
+}): LpoWorkflowStatus {
+  const wf = resolveLpoWorkflowStatus(po);
+  if (wf === LpoWorkflowStatus.GOODS_RECEIVED || wf === LpoWorkflowStatus.CLOSED_PAID) {
+    throw new AppError(
+      409,
+      'LPO_ALREADY_RECEIVED',
+      `LPO ${po.poNumber} delivery is already complete.`
+    );
+  }
+  if (wf !== LpoWorkflowStatus.PARTIALLY_RECEIVED) {
+    throw new AppError(
+      409,
+      'LPO_NOT_PARTIALLY_RECEIVED',
+      `Only a partially delivered LPO (at least one GRN logged) can be short-closed. Current step: "${LPO_STATUS_PLAIN_LABELS[wf]}".`
+    );
+  }
+  return wf;
+}
+
+export function assertCanRecordPoPayment(po: {
+  poNumber: string;
+  workflowStatus?: LpoWorkflowStatus | null;
+  status?: PurchaseOrderStatus | null;
+  docStatus?: DocumentStatus | null;
+  rejectionReason?: string | null;
+  sentToSupplierAt?: Date | string | null;
+}): LpoWorkflowStatus {
+  const wf = resolveLpoWorkflowStatus(po);
+  if (wf === LpoWorkflowStatus.CLOSED_PAID) {
+    throw new AppError(
+      409,
+      'LPO_ALREADY_PAID',
+      `LPO ${po.poNumber} is already settled and closed.`
+    );
+  }
+  if (wf === LpoWorkflowStatus.REJECTED) {
+    throw new AppError(
+      409,
+      'LPO_REJECTED_CLOSED',
+      `LPO ${po.poNumber} was rejected and cannot accept payments.`
+    );
+  }
+  if (
+    wf !== LpoWorkflowStatus.SENT_TO_SUPPLIER &&
+    wf !== LpoWorkflowStatus.PARTIALLY_RECEIVED &&
+    wf !== LpoWorkflowStatus.GOODS_RECEIVED
+  ) {
+    throw new AppError(
+      409,
+      'LPO_NOT_SENT_TO_SUPPLIER',
+      `Cannot record a supplier payment for ${po.poNumber} before Procurement sends the approved LPO to the supplier. Current step: "${LPO_STATUS_PLAIN_LABELS[wf]}".`
+    );
+  }
+  return wf;
+}
+
+export function computePoSettlementSummary(params: {
+  orderedTotalKes: number;
+  receivedValueKes: number;
+  paidKes: number;
+  workflowStatus: LpoWorkflowStatus;
+  shortClosedAt?: Date | string | null;
+}) {
+  const orderedTotalKes = Number((params.orderedTotalKes || 0).toFixed(2));
+  const receivedValueKes = Number((params.receivedValueKes || 0).toFixed(2));
+  const paidKes = Number((params.paidKes || 0).toFixed(2));
+  const isDeliveryComplete =
+    params.workflowStatus === LpoWorkflowStatus.GOODS_RECEIVED ||
+    params.workflowStatus === LpoWorkflowStatus.CLOSED_PAID ||
+    Boolean(params.shortClosedAt);
+
+  // Once delivery is complete (or short-closed), actual GRN value governs final settlement.
+  // Before full delivery, allow advance/part payments up to max(ordered, received).
+  const maxPayableCapKes = isDeliveryComplete
+    ? receivedValueKes > 0
+      ? receivedValueKes
+      : orderedTotalKes
+    : Math.max(orderedTotalKes, receivedValueKes);
+
+  const settledTargetKes =
+    isDeliveryComplete && receivedValueKes > 0 ? receivedValueKes : orderedTotalKes;
+  const deliveredBalanceKes = Number((receivedValueKes - paidKes).toFixed(2));
+  const remainingPayableKes = Number(Math.max(0, maxPayableCapKes - paidKes).toFixed(2));
+  const advanceCreditKes = Number(Math.max(0, paidKes - receivedValueKes).toFixed(2));
+
+  return {
+    orderedTotalKes,
+    receivedValueKes,
+    paidKes,
+    isDeliveryComplete,
+    maxPayableCapKes,
+    settledTargetKes,
+    deliveredBalanceKes,
+    remainingPayableKes,
+    advanceCreditKes,
+  };
+}
+

@@ -143,6 +143,16 @@ export async function nextSupplierInvoiceVoucher(tx: Prisma.TransactionClient): 
   return `VB-SINV-2026-${String(n).padStart(4, '0')}`;
 }
 
+export async function nextSupplierPaymentCode(tx: Prisma.TransactionClient): Promise<string> {
+  const n = await nextSeqVal(
+    tx,
+    'seq_supplier_payment',
+    100,
+    () => (typeof tx.supplierPayment?.count === 'function' ? tx.supplierPayment.count() : Promise.resolve(0))
+  );
+  return `SPAY-2026-${String(n).padStart(4, '0')}`;
+}
+
 export async function nextCashTxCode(tx: Prisma.TransactionClient): Promise<string> {
   const n = await nextSeqVal(
     tx,
@@ -325,6 +335,7 @@ export type LockableTable =
   | 'CashAccount'
   | 'ClientDebt'
   | 'Customer'
+  | 'PurchaseOrder'
   | 'SupplierInvoice'
   | 'StoreMovement'
   | 'ApprovalRequest'

@@ -86,6 +86,7 @@ export function StockColdRoomsModule() {
     getAvailableStockKg,
     recordWastage,
     recordGoodsReceived,
+    closePoShort,
     reconcileStockBatch,
     createRequisition,
     submitRequisition,
@@ -131,6 +132,10 @@ export function StockColdRoomsModule() {
   const [grnExpiryDate, setGrnExpiryDate] = useState(() => getNairobiDateOffsetKey(7));
   const [grnError, setGrnError] = useState<string | null>(null);
   const [grnBusy, setGrnBusy] = useState(false);
+  const [shortClosePo, setShortClosePo] = useState<PurchaseOrder | null>(null);
+  const [shortCloseReason, setShortCloseReason] = useState('');
+  const [shortCloseError, setShortCloseError] = useState<string | null>(null);
+  const [shortCloseBusy, setShortCloseBusy] = useState(false);
 
   // Issue supplies from Store to Production
   const [issueModalOpen, setIssueModalOpen] = useState(false);
@@ -1281,14 +1286,34 @@ export function StockColdRoomsModule() {
                       </p>
                     </div>
                     {canReceiveSupplier && (
-                      <button
-                        type="button"
-                        onClick={() => openGrnModalForPo(po)}
-                        className="px-4 py-2.5 text-sm font-bold vb-btn-primary inline-flex items-center gap-2 cursor-pointer"
-                      >
-                        <PackageCheck className="w-4 h-4" />
-                        Receive meat
-                      </button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {resolveLpoStatus(po) === 'PARTIALLY_RECEIVED' && receivedKg > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShortCloseReason('');
+                              setShortCloseError(null);
+                              setShortClosePo(po);
+                            }}
+                            className="px-3.5 py-2.5 text-xs font-bold rounded-full border inline-flex items-center gap-1.5 cursor-pointer"
+                            style={{
+                              borderColor: 'var(--vb-warning)',
+                              backgroundColor: 'var(--vb-warning-soft)',
+                              color: 'var(--vb-warning)',
+                            }}
+                          >
+                            Close Short Delivery
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => openGrnModalForPo(po)}
+                          className="px-4 py-2.5 text-sm font-bold vb-btn-primary inline-flex items-center gap-2 cursor-pointer"
+                        >
+                          <PackageCheck className="w-4 h-4" />
+                          {resolveLpoStatus(po) === 'PARTIALLY_RECEIVED' ? 'Receive Balance' : 'Receive meat'}
+                        </button>
+                      </div>
                     )}
                   </div>
                 );
@@ -2315,6 +2340,95 @@ export function StockColdRoomsModule() {
                 className="px-6 py-2.5 text-sm font-bold vb-btn-primary cursor-pointer disabled:opacity-50"
               >
                 {grnBusy ? 'Saving...' : 'Receive meat into Store'}
+              </button>
+            </div>
+          </form>
+        )}
+      </ModalShell>
+
+      {/* Close Short Delivery Modal */}
+      <ModalShell
+        open={Boolean(shortClosePo)}
+        onClose={() => setShortClosePo(null)}
+        title={`Close Short Delivery · ${shortClosePo?.poNumber ?? ''}`}
+        subtitle="Lock this LPO at the actual weight already delivered. Finance will only owe for delivered goods."
+      >
+        {shortClosePo && (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!shortClosePo || shortCloseBusy) return;
+              if (shortCloseReason.trim().length < 5) {
+                setShortCloseError('Enter a clear reason (at least 5 characters).');
+                return;
+              }
+              setShortCloseBusy(true);
+              setShortCloseError(null);
+              try {
+                const res = await closePoShort(shortClosePo.id, shortCloseReason.trim());
+                if (!res.ok) {
+                  setShortCloseError(res.message);
+                  return;
+                }
+                setShortClosePo(null);
+              } finally {
+                setShortCloseBusy(false);
+              }
+            }}
+            className="space-y-4"
+          >
+            {shortCloseError && (
+              <div
+                className="p-3 rounded-xl border text-xs"
+                style={{
+                  backgroundColor: 'var(--vb-danger-soft)',
+                  borderColor: 'var(--vb-danger)',
+                  color: 'var(--vb-danger)',
+                }}
+              >
+                {shortCloseError}
+              </div>
+            )}
+            <div
+              className="p-3 rounded-xl border text-xs space-y-1"
+              style={{ backgroundColor: 'var(--vb-bg-elevated)', borderColor: 'var(--vb-line)' }}
+            >
+              <p>
+                Ordered:{' '}
+                <strong>{formatKg(shortClosePo.items.reduce((s, i) => s + i.orderedKg, 0))}</strong>
+                {' · '}Received so far:{' '}
+                <strong>{formatKg(shortClosePo.items.reduce((s, i) => s + (i.receivedKg ?? 0), 0))}</strong>
+              </p>
+              <p style={{ color: 'var(--vb-text-muted)' }}>
+                Supplier: {getSupplier(shortClosePo.supplierId)?.name ?? 'Supplier'}
+              </p>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1">Reason Remaining Meat Won&apos;t Arrive</label>
+              <input
+                type="text"
+                required
+                minLength={5}
+                value={shortCloseReason}
+                onChange={(e) => setShortCloseReason(e.target.value)}
+                placeholder="e.g. Supplier confirmed farm had no more cattle for the remaining 200 kg"
+                className="w-full vb-input text-sm"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShortClosePo(null)}
+                className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={shortCloseBusy}
+                className="px-5 py-2 text-xs vb-btn-primary cursor-pointer disabled:opacity-50"
+              >
+                {shortCloseBusy ? 'Closing...' : 'Confirm Short Delivery Close'}
               </button>
             </div>
           </form>

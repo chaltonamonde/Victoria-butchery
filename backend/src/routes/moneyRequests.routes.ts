@@ -10,15 +10,19 @@ import {
   NotificationSeverity,
   PaymentMode,
   Prisma,
+  PurchaseOrderStatus,
   Role,
 } from '@prisma/client';
 import { Router } from 'express';
 import { z } from 'zod';
 import { writeAuditLog } from '../lib/audit.js';
+import { strictIsoDateSchema } from '../lib/domainRules.js';
 import { assertPeriodOpen } from '../lib/financialPeriods.js';
 import { createRoleNotifications } from '../lib/notifications.js';
 import { prisma } from '../lib/prisma.js';
 import {
+  assertCanRecordPoPayment,
+  computePoSettlementSummary,
   INV_STATUS_PLAIN_LABELS,
   resolveInvoiceWorkflowStatus,
   resolveLpoWorkflowStatus,
@@ -31,6 +35,7 @@ import {
   nextCashTxCode,
   nextExpenseCode,
   nextMoneyRequestNumber,
+  nextSupplierPaymentCode,
 } from '../lib/sequences.js';
 import type { AuthenticatedUserContext } from '../lib/sessions.js';
 import { requireAuth, requireRoles } from '../middleware/auth.js';
@@ -52,6 +57,7 @@ const createMoneyRequestSchema = z.object({
   paymentReference: z.string().trim().max(80).optional(),
   supplierInvoiceId: z.string().min(1).optional(),
   purchaseOrderId: z.string().min(1).optional(),
+  paymentDate: strictIsoDateSchema.optional(),
   clientDebtId: z.string().min(1).optional(),
   expenseCategory: z.string().trim().max(80).optional(),
   branchId: z.string().min(1).optional(),
@@ -418,70 +424,165 @@ export async function executeApprovedMoneyRequestTx(
       });
       resultingLedgerId = ledger.id;
     } else if (existing.requestType === MoneyRequestType.SUPPLIER_PAYMENT) {
-      if (!existing.supplierInvoiceId) {
-        throw new AppError(400, 'SUPPLIER_INVOICE_REQUIRED', 'Supplier invoice ID is missing.');
-      }
-      await lockRowForUpdate(tx, 'SupplierInvoice', existing.supplierInvoiceId);
-      const inv = await tx.supplierInvoice.findUniqueOrThrow({
-        where: { id: existing.supplierInvoiceId },
-        include: { po: true, supplier: true },
-      });
-      const currentWf = resolveInvoiceWorkflowStatus(inv);
-      if (inv.paidAt || currentWf === InvoiceWorkflowStatus.PAID) {
-        throw new AppError(409, 'INVOICE_ALREADY_PAID', `Supplier bill ${inv.voucherNumber} is already paid.`);
-      }
-      if (currentWf !== InvoiceWorkflowStatus.APPROVED_FOR_PAYMENT) {
-        throw new AppError(
-          409,
-          'INVOICE_NOT_APPROVED',
-          `Supplier bill ${inv.voucherNumber} is at ${INV_STATUS_PLAIN_LABELS[currentWf]}.`
-        );
-      }
+      const effectivePayDate = (existing as { paymentDate?: Date | string | null }).paymentDate
+        ? new Date((existing as { paymentDate?: Date | string | null }).paymentDate as Date | string)
+        : now;
 
-      const oldSupBal = Number(inv.supplier.payableBalanceKes);
-      if (oldSupBal > 0) {
-        await tx.supplier.update({
-          where: { id: inv.supplierId },
-          data: { payableBalanceKes: Math.max(0, Number((oldSupBal - amount).toFixed(2))) },
+      let targetPo: {
+        id: string;
+        poNumber: string;
+        supplierId: string;
+        totalKes: unknown;
+        paidKes?: unknown;
+        shortClosedAt?: unknown;
+        workflowStatus?: LpoWorkflowStatus | null;
+        status?: PurchaseOrderStatus | null;
+        docStatus?: DocumentStatus | null;
+        rejectionReason?: string | null;
+        sentToSupplierAt?: Date | string | null;
+        supplier: { id: string; name: string; payableBalanceKes: unknown };
+      };
+      let invVoucherLabel = '';
+      let invIdForPayment: string | null = null;
+
+      if (existing.supplierInvoiceId) {
+        await lockRowForUpdate(tx, 'SupplierInvoice', existing.supplierInvoiceId);
+        const inv = await tx.supplierInvoice.findUniqueOrThrow({
+          where: { id: existing.supplierInvoiceId },
+          include: { po: true, supplier: true },
         });
+        const currentWf = resolveInvoiceWorkflowStatus(inv);
+        if (inv.paidAt || currentWf === InvoiceWorkflowStatus.PAID) {
+          throw new AppError(409, 'INVOICE_ALREADY_PAID', `Supplier bill ${inv.voucherNumber} is already paid.`);
+        }
+        if (currentWf !== InvoiceWorkflowStatus.APPROVED_FOR_PAYMENT) {
+          throw new AppError(
+            409,
+            'INVOICE_NOT_APPROVED',
+            `Supplier bill ${inv.voucherNumber} is at ${INV_STATUS_PLAIN_LABELS[currentWf]}.`
+          );
+        }
+
+        const prevInvPaid = Number((inv as { paidKes?: unknown }).paidKes ?? 0);
+        const newInvPaid = Number((prevInvPaid + amount).toFixed(2));
+        const invTotalKes = Number(inv.amountKes);
+        if (newInvPaid > invTotalKes + 0.01) {
+          throw new AppError(
+            422,
+            'OVERPAYMENT_NOT_ALLOWED',
+            `Payment KSh ${amount.toLocaleString()} exceeds remaining balance (KSh ${Math.max(0, invTotalKes - prevInvPaid).toLocaleString()}) on bill ${inv.voucherNumber}.`
+          );
+        }
+        const isInvFullyPaid = newInvPaid + 0.01 >= invTotalKes;
+
+        const savedInv = await tx.supplierInvoice.update({
+          where: { id: inv.id },
+          data: {
+            paidKes: newInvPaid,
+            ...(isInvFullyPaid
+              ? {
+                  workflowStatus: InvoiceWorkflowStatus.PAID,
+                  status: toLegacyInvoiceStatus(InvoiceWorkflowStatus.PAID),
+                  paidAt: effectivePayDate,
+                }
+              : {}),
+            paidFromAccountId: sourceAcc.id,
+            paidByName: actor.name,
+            paymentMethod: existing.paymentMethod ?? PaymentMode.BANK,
+            paymentReference: effectiveRef,
+          },
+        });
+        targetPo = { ...inv.po, supplier: inv.supplier };
+        invVoucherLabel = `${savedInv.voucherNumber} (${inv.supplierInvoiceRef})`;
+        invIdForPayment = savedInv.id;
+      } else if (existing.purchaseOrderId) {
+        await lockRowForUpdate(tx, 'PurchaseOrder', existing.purchaseOrderId);
+        const po = await tx.purchaseOrder.findUniqueOrThrow({
+          where: { id: existing.purchaseOrderId },
+          include: { supplier: true },
+        });
+        assertCanRecordPoPayment(po);
+        targetPo = po;
+        invVoucherLabel = `${po.poNumber} (Direct PO Payment)`;
+      } else {
+        throw new AppError(400, 'SUPPLIER_TARGET_REQUIRED', 'Supplier bill or Purchase Order ID is missing.');
       }
 
-      const savedInv = await tx.supplierInvoice.update({
-        where: { id: inv.id },
+      const oldSupBal = Number(targetPo.supplier.payableBalanceKes);
+      await tx.supplier.update({
+        where: { id: targetPo.supplierId },
+        data: { payableBalanceKes: Number((oldSupBal - amount).toFixed(2)) },
+      });
+
+      const poWf = resolveLpoWorkflowStatus(targetPo);
+      const [paidInvoicesForPo, grnsForPo, priorPaymentsForPo] = await Promise.all([
+        typeof tx.supplierInvoice?.findMany === 'function'
+          ? tx.supplierInvoice.findMany({
+              where: {
+                poId: targetPo.id,
+                OR: [{ status: DocumentStatus.COMPLETED }, { workflowStatus: InvoiceWorkflowStatus.PAID }],
+              },
+              select: { id: true, amountKes: true },
+            })
+          : Promise.resolve([]),
+        typeof tx.goodsReceivedNote?.findMany === 'function'
+          ? tx.goodsReceivedNote.findMany({
+              where: { poId: targetPo.id },
+              select: { poId: true, totalValueKes: true },
+            })
+          : Promise.resolve([]),
+        typeof tx.supplierPayment?.findMany === 'function'
+          ? tx.supplierPayment.findMany({
+              where: { poId: targetPo.id },
+              select: { poId: true, amountKes: true },
+            })
+          : Promise.resolve([]),
+      ]);
+
+      const priorSpaySum = priorPaymentsForPo
+        .filter((p) => !('poId' in p) || p.poId === targetPo.id)
+        .reduce((s, p) => s + Number(p.amountKes), 0);
+      const priorPaidField = Number((targetPo as { paidKes?: unknown }).paidKes ?? 0);
+      const paidInvSum = paidInvoicesForPo.reduce((s, r) => s + Number(r.amountKes), 0);
+      const basePaidBeforeThis = Math.max(priorPaidField, priorSpaySum);
+      const newPoPaidKes = Number((basePaidBeforeThis + amount).toFixed(2));
+      const totalPaidForSettlement = Math.max(
+        newPoPaidKes,
+        invIdForPayment && paidInvoicesForPo.some((r) => r.id === invIdForPayment)
+          ? paidInvSum
+          : paidInvSum + (invIdForPayment ? amount : 0)
+      );
+
+      const receivedValueKes = grnsForPo
+        .filter((g) => !('poId' in g) || g.poId === targetPo.id)
+        .reduce((s, g) => s + Number(g.totalValueKes ?? 0), 0);
+
+      const poSummary = computePoSettlementSummary({
+        orderedTotalKes: Number(targetPo.totalKes ?? 0),
+        receivedValueKes,
+        paidKes: totalPaidForSettlement,
+        workflowStatus: poWf,
+        shortClosedAt: (targetPo as { shortClosedAt?: Date | string | null }).shortClosedAt ?? null,
+      });
+
+      const shouldClosePaid =
+        poWf === LpoWorkflowStatus.GOODS_RECEIVED &&
+        (poSummary.settledTargetKes <= 0 ||
+          totalPaidForSettlement + 0.01 >= poSummary.settledTargetKes);
+
+      await tx.purchaseOrder.update({
+        where: { id: targetPo.id },
         data: {
-          workflowStatus: InvoiceWorkflowStatus.PAID,
-          status: toLegacyInvoiceStatus(InvoiceWorkflowStatus.PAID),
-          paidFromAccountId: sourceAcc.id,
-          paidByName: actor.name,
-          paidAt: now,
-          paymentMethod: existing.paymentMethod ?? PaymentMode.BANK,
-          paymentReference: effectiveRef,
+          paidKes: newPoPaidKes,
+          ...(shouldClosePaid
+            ? {
+                workflowStatus: LpoWorkflowStatus.CLOSED_PAID,
+                status: toLegacyPoStatus(LpoWorkflowStatus.CLOSED_PAID),
+                docStatus: toLegacyPoDocStatus(LpoWorkflowStatus.CLOSED_PAID),
+              }
+            : {}),
         },
       });
-
-      const poWf = resolveLpoWorkflowStatus(inv.po);
-      if (poWf === LpoWorkflowStatus.GOODS_RECEIVED) {
-        const poTotalKes = Number(inv.po.totalKes ?? 0);
-        const paidInvoicesForPo = await tx.supplierInvoice.findMany({
-          where: {
-            poId: inv.poId,
-            OR: [{ status: DocumentStatus.COMPLETED }, { workflowStatus: InvoiceWorkflowStatus.PAID }],
-          },
-          select: { id: true, amountKes: true },
-        });
-        const paidSum = paidInvoicesForPo.reduce((s, r) => s + Number(r.amountKes), 0);
-        const totalPaidOnPo = paidInvoicesForPo.some((r) => r.id === savedInv.id) ? paidSum : paidSum + amount;
-        if (poTotalKes <= 0 || totalPaidOnPo + 0.01 >= poTotalKes) {
-          await tx.purchaseOrder.update({
-            where: { id: inv.poId },
-            data: {
-              workflowStatus: LpoWorkflowStatus.CLOSED_PAID,
-              status: toLegacyPoStatus(LpoWorkflowStatus.CLOSED_PAID),
-              docStatus: toLegacyPoDocStatus(LpoWorkflowStatus.CLOSED_PAID),
-            },
-          });
-        }
-      }
 
       const txCode = await nextCashTxCode(tx);
       const cashTx = await tx.cashTransaction.create({
@@ -493,9 +594,9 @@ export async function executeApprovedMoneyRequestTx(
           amountKes: amount,
           cashAccountId: sourceAcc.id,
           branchId,
-          counterparty: inv.supplier.name,
+          counterparty: targetPo.supplier.name,
           referenceCode: effectiveRef,
-          description: `${existing.requestNumber}: Paid ${inv.supplier.name} (${savedInv.voucherNumber} / ${inv.po.poNumber})`,
+          description: `${existing.requestNumber}: Paid ${targetPo.supplier.name} (${invVoucherLabel} / ${targetPo.poNumber})`,
           submittedById: existing.requestedById,
           submittedByName: existing.requestedByName,
           submittedByRole: Role.FINANCE,
@@ -506,18 +607,42 @@ export async function executeApprovedMoneyRequestTx(
       });
       resultingCashTxId = cashTx.id;
 
+      if (typeof tx.supplierPayment?.create === 'function') {
+        const paymentCode = await nextSupplierPaymentCode(tx);
+        await tx.supplierPayment.create({
+          data: {
+            paymentCode,
+            amountKes: amount,
+            paymentDate: effectivePayDate,
+            paymentMethod: String(existing.paymentMethod ?? PaymentMode.BANK),
+            paymentReference: effectiveRef,
+            sourceType: 'ACCOUNT',
+            sourceAccountId: sourceAcc.id,
+            sourceAccountName: `${sourceAcc.code} · ${sourceAcc.name}`,
+            notes: existing.reason,
+            recordedById: actor.sub,
+            recordedByName: actor.name,
+            moneyRequestId: existing.id,
+            cashTransactionId: cashTx.id,
+            supplierId: targetPo.supplierId,
+            poId: targetPo.id,
+            supplierInvoiceId: invIdForPayment,
+          },
+        });
+      }
+
       const ledger = await tx.financialLedgerEntry.create({
         data: {
           entryType: LedgerEntryType.SUPPLIER_PAYMENT,
           referenceCode: effectiveRef,
           amountKes: amount,
-          supplierId: inv.supplierId,
+          supplierId: targetPo.supplierId,
           branchId,
           cashAccountId: sourceAcc.id,
           moneyRequestId: existing.id,
           createdById: actor.sub,
           createdByName: actor.name,
-          note: `${existing.requestNumber}: Paid ${savedInv.voucherNumber} (${inv.supplierInvoiceRef}) from ${sourceAcc.code}`,
+          note: `${existing.requestNumber}: Paid ${invVoucherLabel} (${targetPo.poNumber}) from ${sourceAcc.code}`,
         },
       });
       resultingLedgerId = ledger.id;
@@ -687,6 +812,8 @@ moneyRequestsRouter.post(
         let resolvedTargetAccountId = input.targetAccountId ?? null;
         let resolvedAmountKes = input.amountKes;
         let resolvedSupplierInvoiceId = input.supplierInvoiceId ?? null;
+        let resolvedPoId = input.purchaseOrderId ?? null;
+        let resolvedPaymentDate: Date | null = null;
         let resolvedPayeeName = input.payeeName?.trim() || null;
 
         if (input.requestType === MoneyRequestType.LPO_TOPUP) {
@@ -777,39 +904,101 @@ moneyRequestsRouter.post(
             }
           }
 
+          if (input.paymentDate) {
+            const parsedDate = new Date(input.paymentDate);
+            if (Number.isNaN(parsedDate.getTime())) {
+              throw new AppError(400, 'INVALID_PAYMENT_DATE', 'Enter a valid payment date.');
+            }
+            await assertPeriodOpen(tx, parsedDate, 'record a supplier payment');
+            resolvedPaymentDate = parsedDate;
+          }
+
           if (input.requestType === MoneyRequestType.SUPPLIER_PAYMENT) {
-            if (!resolvedSupplierInvoiceId) {
-              throw new AppError(400, 'SUPPLIER_INVOICE_REQUIRED', 'Select an approved supplier bill to pay.');
+            if (resolvedSupplierInvoiceId) {
+              const inv = await tx.supplierInvoice.findUniqueOrThrow({
+                where: { id: resolvedSupplierInvoiceId },
+                include: { supplier: true },
+              });
+              const invWf = resolveInvoiceWorkflowStatus(inv);
+              if (invWf !== InvoiceWorkflowStatus.APPROVED_FOR_PAYMENT || inv.paidAt) {
+                throw new AppError(
+                  409,
+                  'INVOICE_NOT_READY',
+                  `Supplier bill ${inv.voucherNumber} is ${INV_STATUS_PLAIN_LABELS[invWf]}.`
+                );
+              }
+              const invTotal = Number(inv.amountKes);
+              const invAlreadyPaid = Number((inv as { paidKes?: unknown }).paidKes ?? 0);
+              const remainingInvDue = Number(Math.max(0, invTotal - invAlreadyPaid).toFixed(2));
+              const activeInvoiceReqs =
+                typeof tx.moneyRequest?.findMany === 'function'
+                  ? await tx.moneyRequest.findMany({
+                      where: {
+                        supplierInvoiceId: inv.id,
+                        status: {
+                          in: [MoneyRequestStatus.PENDING_DIRECTOR_APPROVAL, MoneyRequestStatus.APPROVED],
+                        },
+                      },
+                      select: { requestNumber: true, amountKes: true },
+                    })
+                  : [];
+              const pendingReqSum = activeInvoiceReqs.reduce((s, r) => s + Number(r.amountKes), 0);
+              if (pendingReqSum + resolvedAmountKes > remainingInvDue + 0.01) {
+                throw new AppError(
+                  409,
+                  'OVERPAYMENT_NOT_ALLOWED',
+                  `Requested KSh ${resolvedAmountKes.toLocaleString()} plus active pending requests (KSh ${pendingReqSum.toLocaleString()}) exceeds remaining bill balance (KSh ${remainingInvDue.toLocaleString()}) on ${inv.voucherNumber}.`
+                );
+              }
+              resolvedPoId = resolvedPoId ?? inv.poId;
+              resolvedPayeeName = resolvedPayeeName || inv.supplier.name;
+            } else if (resolvedPoId) {
+              const po = await tx.purchaseOrder.findUniqueOrThrow({
+                where: { id: resolvedPoId },
+                include: { supplier: true },
+              });
+              const poWf = assertCanRecordPoPayment(po);
+              const grnsForPo =
+                typeof tx.goodsReceivedNote?.findMany === 'function'
+                  ? await tx.goodsReceivedNote.findMany({
+                      where: { poId: po.id },
+                      select: { poId: true, totalValueKes: true },
+                    })
+                  : [];
+              const receivedVal = grnsForPo
+                .filter((g) => !('poId' in g) || g.poId === po.id)
+                .reduce((s, g) => s + Number(g.totalValueKes ?? 0), 0);
+              const poSummary = computePoSettlementSummary({
+                orderedTotalKes: Number(po.totalKes ?? 0),
+                receivedValueKes: receivedVal,
+                paidKes: Number((po as { paidKes?: unknown }).paidKes ?? 0),
+                workflowStatus: poWf,
+                shortClosedAt: (po as { shortClosedAt?: Date | string | null }).shortClosedAt ?? null,
+              });
+              const activePoReqs =
+                typeof tx.moneyRequest?.findMany === 'function'
+                  ? await tx.moneyRequest.findMany({
+                      where: {
+                        purchaseOrderId: po.id,
+                        status: {
+                          in: [MoneyRequestStatus.PENDING_DIRECTOR_APPROVAL, MoneyRequestStatus.APPROVED],
+                        },
+                      },
+                      select: { amountKes: true },
+                    })
+                  : [];
+              const pendingPoReqSum = activePoReqs.reduce((s, r) => s + Number(r.amountKes), 0);
+              if (pendingPoReqSum + resolvedAmountKes > poSummary.remainingPayableKes + 0.01) {
+                throw new AppError(
+                  422,
+                  'OVERPAYMENT_NOT_ALLOWED',
+                  `Requested KSh ${resolvedAmountKes.toLocaleString()} plus active requests (KSh ${pendingPoReqSum.toLocaleString()}) exceeds remaining payable cap (KSh ${poSummary.remainingPayableKes.toLocaleString()}) on ${po.poNumber}.`
+                );
+              }
+              resolvedPayeeName = resolvedPayeeName || po.supplier.name;
+            } else {
+              throw new AppError(400, 'SUPPLIER_TARGET_REQUIRED', 'Select an LPO or an approved supplier bill to pay.');
             }
-            const inv = await tx.supplierInvoice.findUniqueOrThrow({
-              where: { id: resolvedSupplierInvoiceId },
-              include: { supplier: true },
-            });
-            const invWf = resolveInvoiceWorkflowStatus(inv);
-            if (invWf !== InvoiceWorkflowStatus.APPROVED_FOR_PAYMENT || inv.paidAt) {
-              throw new AppError(
-                409,
-                'INVOICE_NOT_READY',
-                `Supplier bill ${inv.voucherNumber} is ${INV_STATUS_PLAIN_LABELS[invWf]}.`
-              );
-            }
-            const dup = await tx.moneyRequest.findFirst({
-              where: {
-                supplierInvoiceId: inv.id,
-                status: {
-                  in: [MoneyRequestStatus.PENDING_DIRECTOR_APPROVAL, MoneyRequestStatus.APPROVED],
-                },
-              },
-            });
-            if (dup) {
-              throw new AppError(
-                409,
-                'DUPLICATE_ACTIVE_REQUEST',
-                `An active payment request (${dup.requestNumber}) already exists for supplier bill ${inv.voucherNumber}.`
-              );
-            }
-            resolvedAmountKes = Number(inv.amountKes);
-            resolvedPayeeName = resolvedPayeeName || inv.supplier.name;
           }
 
           if (resolvedAmountKes > Number(sourceAcc.balanceKes) + 0.01) {
@@ -832,8 +1021,9 @@ moneyRequestsRouter.post(
             payeeName: resolvedPayeeName,
             paymentMethod: (input.paymentMethod as PaymentMode | undefined) ?? null,
             paymentReference: input.paymentReference?.trim().toUpperCase() || null,
+            ...(resolvedPaymentDate ? { paymentDate: resolvedPaymentDate } : {}),
             supplierInvoiceId: resolvedSupplierInvoiceId,
-            purchaseOrderId: input.purchaseOrderId ?? null,
+            purchaseOrderId: resolvedPoId,
             clientDebtId: input.clientDebtId ?? null,
             expenseCategory: input.expenseCategory ?? null,
             branchId: input.branchId ?? actor.branchId,

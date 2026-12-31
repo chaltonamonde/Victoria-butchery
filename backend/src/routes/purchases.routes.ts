@@ -6,6 +6,8 @@ import {
   InvoiceWorkflowStatus,
   LedgerEntryType,
   LpoWorkflowStatus,
+  PaymentMode,
+  PurchaseOrderStatus,
   RequisitionWorkflowStatus,
   Role,
   StoreMovementType,
@@ -20,12 +22,15 @@ import { assertPeriodOpen } from '../lib/financialPeriods.js';
 import { createRoleNotification } from '../lib/notifications.js';
 import { prisma } from '../lib/prisma.js';
 import {
+  assertCanCloseShortPo,
   assertCanDecideLpo,
   assertCanPrintLpo,
   assertCanRecordGrn,
+  assertCanRecordPoPayment,
   assertCanReleaseLpoToProcurement,
   assertCanSendLpoToSupplier,
   assertCanUploadInvoiceForPo,
+  computePoSettlementSummary,
   INV_STATUS_PLAIN_LABELS,
   LPO_STATUS_PLAIN_LABELS,
   LPO_STORE_VISIBLE_STATUSES,
@@ -48,6 +53,7 @@ import {
   nextPoNumber,
   nextSupplierCode,
   nextSupplierInvoiceVoucher,
+  nextSupplierPaymentCode,
 } from '../lib/sequences.js';
 import { requireAuth, requireRoles } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
@@ -175,6 +181,21 @@ const payInvoiceSchema = z.object({
   moneyRequestId: z.string().min(1).optional(),
 });
 
+const recordSupplierPaymentSchema = z.object({
+  sourceType: z.enum(['EXTERNAL', 'ACCOUNT']),
+  cashAccountId: z.string().min(1).optional(),
+  amountKes: z.number().positive(),
+  paymentDate: strictIsoDateSchema,
+  paymentMethod: z.enum(['MPESA', 'BANK', 'CASH']),
+  paymentReference: z.string().trim().min(2, 'Enter M-Pesa code, bank ref, or voucher reference.').max(80),
+  supplierInvoiceId: z.string().min(1).optional(),
+  notes: z.string().trim().max(400).optional(),
+});
+
+const closeShortPoSchema = z.object({
+  reason: z.string().trim().min(5, 'Enter a short-delivery reason (at least 5 characters).').max(400),
+});
+
 const INVOICE_SAFE_SELECT = {
   id: true,
   voucherNumber: true,
@@ -182,6 +203,7 @@ const INVOICE_SAFE_SELECT = {
   poId: true,
   supplierId: true,
   amountKes: true,
+  paidKes: true,
   invoiceDate: true,
   dueDate: true,
   status: true,
@@ -216,7 +238,7 @@ purchasesRouter.get(
       const actor = req.user!;
       const canSeeFinance = hasCapability(actor.role, 'canViewCompanyProfit');
       const canSeeAccountCash = actor.role !== Role.STORE;
-      const [suppliers, purchaseOrders, grns, cashSummary, supplierInvoices] = await Promise.all([
+      const [suppliers, purchaseOrders, grns, cashSummary, supplierInvoices, supplierPayments] = await Promise.all([
         prisma.supplier.findMany({ orderBy: { name: 'asc' } }),
         prisma.purchaseOrder.findMany({
           orderBy: { createdAt: 'desc' },
@@ -230,7 +252,20 @@ purchasesRouter.get(
             select: INVOICE_SAFE_SELECT,
           })
           : Promise.resolve([]),
+        canSeeAccountCash && typeof prisma.supplierPayment?.findMany === 'function'
+          ? prisma.supplierPayment.findMany({
+            orderBy: [{ paymentDate: 'desc' }, { createdAt: 'desc' }],
+          })
+          : Promise.resolve([]),
       ]);
+
+      const grnValueByPo = new Map<string, number>();
+      for (const g of grns) {
+        grnValueByPo.set(
+          g.poId,
+          Number(((grnValueByPo.get(g.poId) ?? 0) + Number(g.totalValueKes ?? 0)).toFixed(2))
+        );
+      }
 
       const sanitizedSuppliers = suppliers.map((s) => ({
         ...s,
@@ -249,9 +284,15 @@ purchasesRouter.get(
             .map((p) => ({
               ...p,
               totalKes: 0,
+              paidKes: 0,
+              receivedValueKes: 0,
               items: p.items.map((i) => ({ ...i, unitCostPerKg: 0, lineTotalKes: 0 })),
             }))
-          : purchaseOrders;
+          : purchaseOrders.map((p) => ({
+              ...p,
+              paidKes: Number((p as { paidKes?: unknown }).paidKes ?? 0),
+              receivedValueKes: grnValueByPo.get(p.id) ?? 0,
+            }));
 
       res.json({
         suppliers: sanitizedSuppliers,
@@ -260,6 +301,7 @@ purchasesRouter.get(
         cashAccounts: cashSummary?.accounts ?? [],
         cashSummary,
         supplierInvoices,
+        supplierPayments,
       });
     } catch (err) {
       next(err);
@@ -1627,9 +1669,29 @@ purchasesRouter.post(
           const itemReceived = item.id === targetItem.id ? nextReceivedKg : Number(item.receivedKg ?? 0);
           return itemReceived >= Number(item.orderedKg) * 0.9;
         });
-        const nextWf = allLinesComplete
-          ? LpoWorkflowStatus.GOODS_RECEIVED
-          : LpoWorkflowStatus.PARTIALLY_RECEIVED;
+
+        const priorGrnsForPo =
+          typeof tx.goodsReceivedNote?.findMany === 'function'
+            ? await tx.goodsReceivedNote.findMany({
+                where: { poId: po.id },
+                select: { poId: true, totalValueKes: true },
+              })
+            : [];
+        const priorDeliveredKes = priorGrnsForPo
+          .filter((g) => !('poId' in g) || g.poId === po.id)
+          .reduce((s, g) => s + Number(g.totalValueKes ?? 0), 0);
+        const totalDeliveredValueKes = Number((priorDeliveredKes + totalValueKes).toFixed(2));
+        const existingPaidKes = Number((po as { paidKes?: unknown }).paidKes ?? 0);
+        const alreadyPrepaidInFull =
+          allLinesComplete &&
+          existingPaidKes > 0 &&
+          existingPaidKes + 0.01 >= totalDeliveredValueKes;
+
+        const nextWf = alreadyPrepaidInFull
+          ? LpoWorkflowStatus.CLOSED_PAID
+          : allLinesComplete
+            ? LpoWorkflowStatus.GOODS_RECEIVED
+            : LpoWorkflowStatus.PARTIALLY_RECEIVED;
         const nextPoStatus = toLegacyPoStatus(nextWf);
 
         await tx.purchaseOrder.update({
@@ -1701,6 +1763,19 @@ purchasesRouter.post(
           targetRole: Role.PROCUREMENT,
           title: `Meat Received at Store (${grnNumber}) — Upload Supplier Bill`,
           message: `Store (${actor.name}) received ${input.receivedWeightKg} kg against ${po.poNumber} (${batchCode}). Next step: upload the supplier bill for Finance payment.`,
+          module: 'purchases',
+          referenceType: 'purchase_order',
+          referenceId: po.id,
+        });
+
+        await createRoleNotification(tx, {
+          targetRole: Role.FINANCE,
+          title: alreadyPrepaidInFull
+            ? `LPO ${po.poNumber} Delivery Matched Advance Payment (Closed & Settled)`
+            : `Store Received ${po.poNumber} (${grnNumber}) — Ready for Settlement`,
+          message: alreadyPrepaidInFull
+            ? `Store (${actor.name}) logged ${grnNumber} (${input.receivedWeightKg} kg, delivered total KSh ${totalDeliveredValueKes.toLocaleString()}), matching advance payment KSh ${existingPaidKes.toLocaleString()}.`
+            : `Store (${actor.name}) logged ${grnNumber} (${input.receivedWeightKg} kg, value KSh ${totalValueKes.toLocaleString()}) against ${po.poNumber}.`,
           module: 'purchases',
           referenceType: 'purchase_order',
           referenceId: po.id,
@@ -1930,14 +2005,551 @@ purchasesRouter.delete(
 
 /**
  * Direct supplier payment bypass permanently retired:
- * All supplier payments must go through an approved Supplier Bill linked to received meat (GRN).
+ * All supplier payments must reference a sent/received Purchase Order or approved Supplier Bill.
  */
 purchasesRouter.post('/suppliers/:id/pay', requireRoles(Role.FINANCE), (_req, _res, next) => {
   next(
     new AppError(
       409,
       'INVOICE_REQUIRED_FOR_PAYMENT',
-      'Direct supplier payment is blocked. Every supplier payment must go through an approved Supplier Bill after Store has received the meat (GRN).'
+      'Direct supplier payment without an LPO is blocked. Record the payment on the Purchase Order card or through an approved Supplier Bill.'
     )
   );
 });
+
+/**
+ * Finance records an OUTSIDE-SYSTEM manual supplier payment (or rejects unapproved in-app account deduction).
+ * Supports advance payments (once SENT_TO_SUPPLIER), partial payments, and custom payment dates.
+ */
+purchasesRouter.post(
+  '/orders/:id/payments',
+  requireRoles(Role.FINANCE),
+  validateBody(recordSupplierPaymentSchema),
+  async (req, res, next) => {
+    try {
+      const poId = String(req.params.id);
+      const actor = req.user!;
+      const input = req.body as z.infer<typeof recordSupplierPaymentSchema>;
+
+      if (input.sourceType === 'ACCOUNT') {
+        throw new AppError(
+          409,
+          'DIRECTOR_APPROVAL_REQUIRED',
+          'Payments from an in-app Money Account must go through a Supplier Payment Money Request with Director approval first.'
+        );
+      }
+
+      const parsedDate = new Date(input.paymentDate);
+      if (Number.isNaN(parsedDate.getTime())) {
+        throw new AppError(400, 'INVALID_PAYMENT_DATE', 'Enter a valid payment date.');
+      }
+
+      const outcome = await prisma.$transaction(async (tx) => {
+        await assertPeriodOpen(tx, parsedDate, 'record a supplier payment');
+        await lockRowForUpdate(tx, 'PurchaseOrder', poId);
+
+        const po = await tx.purchaseOrder.findUniqueOrThrow({
+          where: { id: poId },
+          include: {
+            supplier: true,
+            grns: { select: { totalValueKes: true } },
+          },
+        });
+
+        const poWf = assertCanRecordPoPayment(po);
+        const receivedValueKes = po.grns.reduce((s, g) => s + Number(g.totalValueKes ?? 0), 0);
+        const summary = computePoSettlementSummary({
+          orderedTotalKes: Number(po.totalKes ?? 0),
+          receivedValueKes,
+          paidKes: Number((po as { paidKes?: unknown }).paidKes ?? 0),
+          workflowStatus: poWf,
+          shortClosedAt: (po as { shortClosedAt?: Date | string | null }).shortClosedAt ?? null,
+        });
+
+        const amountKes = Number(input.amountKes.toFixed(2));
+        if (amountKes > summary.remainingPayableKes + 0.01) {
+          throw new AppError(
+            422,
+            'OVERPAYMENT_NOT_ALLOWED',
+            `Payment KSh ${amountKes.toLocaleString()} exceeds remaining payable allowance (KSh ${summary.remainingPayableKes.toLocaleString()}) on LPO ${po.poNumber}.`
+          );
+        }
+
+        const cleanRef = input.paymentReference.trim().toUpperCase();
+        const method = input.paymentMethod as PaymentMode;
+
+        let linkedInvoiceId: string | null = null;
+        if (input.supplierInvoiceId) {
+          await lockRowForUpdate(tx, 'SupplierInvoice', input.supplierInvoiceId);
+          const inv = await tx.supplierInvoice.findUniqueOrThrow({
+            where: { id: input.supplierInvoiceId },
+          });
+          if (inv.poId !== po.id) {
+            throw new AppError(400, 'INVOICE_PO_MISMATCH', 'Selected supplier bill does not belong to this LPO.');
+          }
+          const invWf = resolveInvoiceWorkflowStatus(inv);
+          if (invWf === InvoiceWorkflowStatus.REJECTED || invWf === InvoiceWorkflowStatus.PAID || inv.paidAt) {
+            throw new AppError(409, 'INVOICE_NOT_PAYABLE', `Supplier bill ${inv.voucherNumber} is already paid or rejected.`);
+          }
+          const prevInvPaid = Number((inv as { paidKes?: unknown }).paidKes ?? 0);
+          const remainingInvDue = Number(Math.max(0, Number(inv.amountKes) - prevInvPaid).toFixed(2));
+          if (amountKes > remainingInvDue + 0.01) {
+            throw new AppError(
+              422,
+              'OVERPAYMENT_NOT_ALLOWED',
+              `Payment KSh ${amountKes.toLocaleString()} exceeds remaining balance (KSh ${remainingInvDue.toLocaleString()}) on bill ${inv.voucherNumber}.`
+            );
+          }
+          const newInvPaid = Number((prevInvPaid + amountKes).toFixed(2));
+          const invSettled = newInvPaid + 0.01 >= Number(inv.amountKes);
+          await tx.supplierInvoice.update({
+            where: { id: inv.id },
+            data: {
+              paidKes: newInvPaid,
+              paidFromAccountId: 'EXTERNAL',
+              paidByName: actor.name,
+              paymentMethod: method,
+              paymentReference: cleanRef,
+              ...(invSettled
+                ? {
+                    workflowStatus: InvoiceWorkflowStatus.PAID,
+                    status: toLegacyInvoiceStatus(InvoiceWorkflowStatus.PAID),
+                    paidAt: parsedDate,
+                  }
+                : {}),
+            },
+          });
+          linkedInvoiceId = inv.id;
+        }
+
+        const newPoPaidKes = Number((summary.paidKes + amountKes).toFixed(2));
+        const shouldClosePaid =
+          poWf === LpoWorkflowStatus.GOODS_RECEIVED &&
+          (summary.settledTargetKes <= 0 || newPoPaidKes + 0.01 >= summary.settledTargetKes);
+        const nextPoWf = shouldClosePaid ? LpoWorkflowStatus.CLOSED_PAID : poWf;
+
+        const savedPo = await tx.purchaseOrder.update({
+          where: { id: po.id },
+          data: {
+            paidKes: newPoPaidKes,
+            ...(shouldClosePaid
+              ? {
+                  workflowStatus: LpoWorkflowStatus.CLOSED_PAID,
+                  status: toLegacyPoStatus(LpoWorkflowStatus.CLOSED_PAID),
+                  docStatus: toLegacyPoDocStatus(LpoWorkflowStatus.CLOSED_PAID),
+                }
+              : {}),
+          },
+          include: { items: true, supplier: true, destinationBranch: true },
+        });
+
+        const nextSupBal = Number((Number(po.supplier.payableBalanceKes) - amountKes).toFixed(2));
+        await tx.supplier.update({
+          where: { id: po.supplierId },
+          data: { payableBalanceKes: nextSupBal },
+        });
+
+        const paymentCode = await nextSupplierPaymentCode(tx);
+        const payment = await tx.supplierPayment.create({
+          data: {
+            paymentCode,
+            amountKes,
+            paymentDate: parsedDate,
+            paymentMethod: input.paymentMethod,
+            paymentReference: cleanRef,
+            sourceType: 'EXTERNAL',
+            sourceAccountId: null,
+            sourceAccountName: 'Paid Outside System',
+            notes: input.notes?.trim() || null,
+            recordedById: actor.sub,
+            recordedByName: actor.name,
+            supplierId: po.supplierId,
+            poId: po.id,
+            supplierInvoiceId: linkedInvoiceId,
+          },
+        });
+
+        await tx.financialLedgerEntry.create({
+          data: {
+            entryType: LedgerEntryType.SUPPLIER_PAYMENT,
+            referenceCode: `${paymentCode} · ${cleanRef}`,
+            amountKes,
+            supplierId: po.supplierId,
+            branchId: po.destinationBranchId,
+            createdById: actor.sub,
+            createdByName: actor.name,
+            note: `External ${input.paymentMethod} payment (${input.paymentDate}) for ${po.poNumber} — ${po.supplier.name} (app cash accounts unchanged)`,
+          },
+        });
+
+        if (typeof tx.roleNotification?.create === 'function') {
+          await createRoleNotification(tx, {
+            targetRole: Role.PROCUREMENT,
+            title: shouldClosePaid
+              ? `Supplier Payment Recorded — LPO ${po.poNumber} Settled`
+              : `Supplier Payment (${paymentCode}) Recorded for ${po.poNumber}`,
+            message: `Finance (${actor.name}) recorded external ${input.paymentMethod} payment of KSh ${amountKes.toLocaleString()} (Ref: ${cleanRef}) to ${po.supplier.name}. Total paid on ${po.poNumber}: KSh ${newPoPaidKes.toLocaleString()}.`,
+            module: 'purchases',
+            referenceType: 'purchase_order',
+            referenceId: po.id,
+          });
+        }
+
+        await writeAuditLog(tx, {
+          actorId: actor.sub,
+          actorRole: actor.role,
+          actorName: actor.name,
+          module: 'purchases',
+          action: 'SUPPLIER_PAYMENT_RECORDED_EXTERNAL',
+          summary: `Recorded external ${input.paymentMethod} payment ${paymentCode} (KSh ${amountKes.toLocaleString()}, Ref: ${cleanRef}, Date: ${input.paymentDate}) for ${po.poNumber} (${po.supplier.name}). App cash accounts unchanged.`,
+          oldValue: `Paid KSh ${summary.paidKes.toLocaleString()}`,
+          newValue: `Paid KSh ${newPoPaidKes.toLocaleString()} · ${nextPoWf}`,
+        });
+
+        return {
+          payment,
+          purchaseOrder: savedPo,
+          workflowStatus: nextPoWf,
+          purchaseOrderStatus: toLegacyPoStatus(nextPoWf),
+          supplierPayableBalanceKes: nextSupBal,
+        };
+      });
+
+      res.status(201).json(outcome);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+/**
+ * Short-delivery closure for PARTIALLY_RECEIVED LPOs when supplier cannot deliver the remainder.
+ * Fixes payable obligations to actual GRN delivered value and releases unused LPO-BUDGET headroom.
+ */
+purchasesRouter.post(
+  '/orders/:id/close-short',
+  requireRoles(Role.STORE, Role.PROCUREMENT, Role.OPS, Role.ADMIN),
+  validateBody(closeShortPoSchema),
+  async (req, res, next) => {
+    try {
+      const poId = String(req.params.id);
+      const actor = req.user!;
+      const { reason } = req.body as z.infer<typeof closeShortPoSchema>;
+
+      const outcome = await prisma.$transaction(async (tx) => {
+        await lockRowForUpdate(tx, 'PurchaseOrder', poId);
+        const po = await tx.purchaseOrder.findUniqueOrThrow({
+          where: { id: poId },
+          include: {
+            items: true,
+            supplier: true,
+            grns: { select: { id: true, totalWeightKg: true, totalValueKes: true } },
+          },
+        });
+
+        const prevWf = assertCanCloseShortPo(po);
+        if (!po.grns || po.grns.length === 0) {
+          throw new AppError(
+            409,
+            'GRN_REQUIRED_TO_CLOSE_SHORT',
+            `Log at least one GRN delivery for ${po.poNumber} before closing it as a short delivery.`
+          );
+        }
+
+        const deliveredValueKes = Number(
+          po.grns.reduce((s, g) => s + Number(g.totalValueKes ?? 0), 0).toFixed(2)
+        );
+        const deliveredKg = Number(
+          po.grns.reduce((s, g) => s + Number(g.totalWeightKg ?? 0), 0).toFixed(3)
+        );
+        const paidKes = Number((po as { paidKes?: unknown }).paidKes ?? 0);
+        const alreadySettled =
+          paidKes + 0.01 >= deliveredValueKes && (deliveredValueKes > 0 || paidKes > 0);
+        const nextWf = alreadySettled
+          ? LpoWorkflowStatus.CLOSED_PAID
+          : LpoWorkflowStatus.GOODS_RECEIVED;
+
+        const updatedPo = await tx.purchaseOrder.update({
+          where: { id: po.id },
+          data: {
+            workflowStatus: nextWf,
+            status: toLegacyPoStatus(nextWf),
+            docStatus: toLegacyPoDocStatus(nextWf),
+            shortClosedAt: new Date(),
+            shortClosedByName: actor.name,
+            shortCloseReason: reason,
+          },
+          include: { items: true, supplier: true, destinationBranch: true },
+        });
+
+        if (po.requisitionId && typeof tx.stockRequisition?.updateMany === 'function') {
+          await tx.stockRequisition.updateMany({
+            where: { id: po.requisitionId },
+            data: {
+              workflowStatus: RequisitionWorkflowStatus.FULFILLED,
+              status: toLegacyRequisitionStatus(RequisitionWorkflowStatus.FULFILLED),
+            },
+          });
+        }
+
+        const releasedCommitmentKes = Number(
+          Math.max(0, Number(po.totalKes) - deliveredValueKes).toFixed(2)
+        );
+
+        await Promise.all([
+          typeof tx.roleNotification?.create === 'function'
+            ? createRoleNotification(tx, {
+                targetRole: Role.FINANCE,
+                title: `Short Delivery Closed: ${po.poNumber}`,
+                message: `${actor.name} closed short delivery on ${po.poNumber} (${po.supplier.name}). Received ${deliveredKg} kg worth KSh ${deliveredValueKes.toLocaleString()} (vs KSh ${Number(po.totalKes).toLocaleString()} ordered). Reason: "${reason}".`,
+                module: 'purchases',
+                referenceType: 'purchase_order',
+                referenceId: po.id,
+              })
+            : Promise.resolve(),
+          typeof tx.roleNotification?.create === 'function'
+            ? createRoleNotification(tx, {
+                targetRole: Role.PROCUREMENT,
+                title: `Short Delivery Closed: ${po.poNumber}`,
+                message: `${actor.name} closed short delivery on ${po.poNumber}. Delivered total: KSh ${deliveredValueKes.toLocaleString()}. Reason: "${reason}".`,
+                module: 'purchases',
+                referenceType: 'purchase_order',
+                referenceId: po.id,
+              })
+            : Promise.resolve(),
+        ]);
+
+        await writeAuditLog(tx, {
+          actorId: actor.sub,
+          actorRole: actor.role,
+          actorName: actor.name,
+          module: 'purchases',
+          action: 'LPO_SHORT_CLOSED',
+          summary: `Closed short delivery on ${po.poNumber}: delivered ${deliveredKg} kg (KSh ${deliveredValueKes.toLocaleString()} vs ordered KSh ${Number(po.totalKes).toLocaleString()}). Reason: ${reason}`,
+          oldValue: prevWf,
+          newValue: nextWf,
+        });
+
+        return {
+          purchaseOrder: updatedPo,
+          workflowStatus: nextWf,
+          purchaseOrderStatus: toLegacyPoStatus(nextWf),
+          deliveredValueKes,
+          deliveredKg,
+          releasedCommitmentKes,
+        };
+      });
+
+      res.json(outcome);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+/**
+ * Full Supplier Account Statement: all LPOs, GRN deliveries, invoices, payments & running balance.
+ */
+purchasesRouter.get(
+  '/suppliers/:id/statement',
+  requireRoles(Role.ADMIN, Role.OPS, Role.FINANCE, Role.PROCUREMENT),
+  async (req, res, next) => {
+    try {
+      const supplierId = String(req.params.id);
+      const supplier = await prisma.supplier.findUniqueOrThrow({ where: { id: supplierId } });
+
+      const [purchaseOrders, grns, invoices, payments] = await Promise.all([
+        prisma.purchaseOrder.findMany({
+          where: { supplierId },
+          orderBy: { createdAt: 'desc' },
+          include: { items: true, destinationBranch: true },
+        }),
+        prisma.goodsReceivedNote.findMany({
+          where: { supplierId },
+          orderBy: { receivedAt: 'asc' },
+        }),
+        typeof prisma.supplierInvoice?.findMany === 'function'
+          ? prisma.supplierInvoice.findMany({
+              where: { supplierId },
+              orderBy: { invoiceDate: 'asc' },
+              select: INVOICE_SAFE_SELECT,
+            })
+          : Promise.resolve([]),
+        typeof prisma.supplierPayment?.findMany === 'function'
+          ? prisma.supplierPayment.findMany({
+              where: { supplierId },
+              orderBy: [{ paymentDate: 'asc' }, { createdAt: 'asc' }],
+            })
+          : Promise.resolve([]),
+      ]);
+
+      const poIds = purchaseOrders.map((p) => p.id);
+      const pendingMoneyRequests =
+        poIds.length > 0 && typeof prisma.moneyRequest?.findMany === 'function'
+          ? await prisma.moneyRequest.findMany({
+              where: {
+                requestType: 'SUPPLIER_PAYMENT',
+                purchaseOrderId: { in: poIds },
+                status: { in: ['PENDING_DIRECTOR_APPROVAL', 'APPROVED'] },
+              },
+              select: {
+                id: true,
+                requestNumber: true,
+                purchaseOrderId: true,
+                amountKes: true,
+                status: true,
+                paymentMethod: true,
+                createdAt: true,
+              },
+            })
+          : [];
+
+      const grnsByPo = new Map<string, typeof grns>();
+      for (const g of grns) {
+        const list = grnsByPo.get(g.poId) ?? [];
+        list.push(g);
+        grnsByPo.set(g.poId, list);
+      }
+
+      const paymentsByPo = new Map<string, typeof payments>();
+      for (const pay of payments) {
+        const list = paymentsByPo.get(pay.poId) ?? [];
+        list.push(pay);
+        paymentsByPo.set(pay.poId, list);
+      }
+
+      const poNumberById = new Map(purchaseOrders.map((p) => [p.id, p.poNumber]));
+
+      const orderRows = purchaseOrders.map((po) => {
+        const poWf = resolveLpoWorkflowStatus(po);
+        const poGrns = grnsByPo.get(po.id) ?? [];
+        const poPays = paymentsByPo.get(po.id) ?? [];
+        const orderedKg = Number(
+          po.items.reduce((s, i) => s + Number(i.orderedKg ?? 0), 0).toFixed(3)
+        );
+        const receivedKg = Number(
+          poGrns.reduce((s, g) => s + Number(g.totalWeightKg ?? 0), 0).toFixed(3)
+        );
+        const deliveredValueKes = Number(
+          poGrns.reduce((s, g) => s + Number(g.totalValueKes ?? 0), 0).toFixed(2)
+        );
+        const paidKes = Number(
+          Math.max(
+            Number((po as { paidKes?: unknown }).paidKes ?? 0),
+            poPays.reduce((s, p) => s + Number(p.amountKes ?? 0), 0)
+          ).toFixed(2)
+        );
+        const balanceOwedKes = Number((deliveredValueKes - paidKes).toFixed(2));
+        return {
+          id: po.id,
+          poNumber: po.poNumber,
+          createdAt: po.createdAt,
+          expectedDate: po.expectedDate,
+          branchName: po.destinationBranch?.name ?? 'Main',
+          orderedKg,
+          receivedKg,
+          orderedTotalKes: Number(po.totalKes ?? 0),
+          deliveredValueKes,
+          paidKes,
+          balanceOwedKes,
+          workflowStatus: poWf,
+          stageLabel: LPO_STATUS_PLAIN_LABELS[poWf],
+          shortClosedAt: (po as { shortClosedAt?: Date | null }).shortClosedAt ?? null,
+          shortCloseReason: (po as { shortCloseReason?: string | null }).shortCloseReason ?? null,
+        };
+      });
+
+      const rawLedger: Array<{
+        id: string;
+        date: string;
+        type: 'GRN' | 'PAYMENT';
+        code: string;
+        poNumber: string;
+        description: string;
+        methodOrChannel: string;
+        reference: string;
+        debitKes: number;
+        creditKes: number;
+      }> = [];
+
+      for (const g of grns) {
+        const poNum = poNumberById.get(g.poId) ?? g.poId;
+        rawLedger.push({
+          id: `grn-${g.id}`,
+          date: new Date(g.receivedAt).toISOString(),
+          type: 'GRN',
+          code: g.grnNumber,
+          poNumber: poNum,
+          description: `Goods Received (${Number(g.totalWeightKg).toLocaleString()} kg · Batch ${g.batchCode})`,
+          methodOrChannel: g.qualityGrade || 'Store GRN',
+          reference: g.batchCode,
+          debitKes: Number(g.totalValueKes ?? 0),
+          creditKes: 0,
+        });
+      }
+
+      for (const pay of payments) {
+        const poNum = poNumberById.get(pay.poId) ?? pay.poId;
+        rawLedger.push({
+          id: `spay-${pay.id}`,
+          date: new Date(pay.paymentDate).toISOString(),
+          type: 'PAYMENT',
+          code: pay.paymentCode,
+          poNumber: poNum,
+          description: `${pay.sourceAccountName || (pay.sourceType === 'EXTERNAL' ? 'Paid Outside System' : 'Account Payment')}${pay.notes ? ` — ${pay.notes}` : ''}`,
+          methodOrChannel: pay.paymentMethod,
+          reference: pay.paymentReference,
+          debitKes: 0,
+          creditKes: Number(pay.amountKes ?? 0),
+        });
+      }
+
+      rawLedger.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+
+      let running = 0;
+      const transactions = rawLedger.map((entry) => {
+        running = Number((running + entry.debitKes - entry.creditKes).toFixed(2));
+        return { ...entry, runningBalanceKes: running };
+      });
+
+      const totalOrderedKes = Number(
+        orderRows.reduce((s, r) => s + r.orderedTotalKes, 0).toFixed(2)
+      );
+      const totalDeliveredValueKes = Number(
+        orderRows.reduce((s, r) => s + r.deliveredValueKes, 0).toFixed(2)
+      );
+      const totalPaidKes = Number(orderRows.reduce((s, r) => s + r.paidKes, 0).toFixed(2));
+      const netPayableKes = Number((totalDeliveredValueKes - totalPaidKes).toFixed(2));
+      const pendingApprovalKes = Number(
+        pendingMoneyRequests.reduce((s, r) => s + Number(r.amountKes ?? 0), 0).toFixed(2)
+      );
+
+      res.json({
+        supplier: {
+          ...supplier,
+          active: supplier.active !== false,
+        },
+        summary: {
+          orderCount: orderRows.length,
+          grnCount: grns.length,
+          invoiceCount: invoices.length,
+          paymentCount: payments.length,
+          totalOrderedKes,
+          totalDeliveredValueKes,
+          totalPaidKes,
+          netPayableKes,
+          advanceCreditKes: Number(Math.max(0, -netPayableKes).toFixed(2)),
+          pendingApprovalKes,
+        },
+        orders: orderRows,
+        grns,
+        invoices,
+        payments,
+        pendingMoneyRequests,
+        transactions,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);

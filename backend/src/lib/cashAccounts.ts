@@ -35,7 +35,8 @@ export interface LpoFundsCheckResult {
   sufficient: boolean;
 }
 
-type DbLike = Pick<Prisma.TransactionClient, 'cashAccount' | 'purchaseOrder' | 'supplierInvoice'>;
+type DbLike = Pick<Prisma.TransactionClient, 'cashAccount' | 'purchaseOrder' | 'supplierInvoice'> &
+  Partial<Pick<Prisma.TransactionClient, 'goodsReceivedNote' | 'supplierPayment'>>;
 
 export async function getAccountCashSummary(
   db: DbLike,
@@ -118,6 +119,8 @@ export async function getAccountCashSummary(
         select: {
           id: true,
           totalKes: true,
+          paidKes: true,
+          shortClosedAt: true,
           workflowStatus: true,
           docStatus: true,
           createdAt: true,
@@ -145,27 +148,69 @@ export async function getAccountCashSummary(
     return true;
   });
 
-  const paidInvoices =
-    typeof db.supplierInvoice?.findMany === 'function' && activeOpenPos.length > 0
-      ? await db.supplierInvoice.findMany({
+  const openPoIds = activeOpenPos.map((p) => p.id);
+
+  const [paidInvoices, poGrns, recordedPayments] = await Promise.all([
+    typeof db.supplierInvoice?.findMany === 'function' && openPoIds.length > 0
+      ? db.supplierInvoice.findMany({
         where: {
-          poId: { in: activeOpenPos.map((p) => p.id) },
+          poId: { in: openPoIds },
           status: DocumentStatus.COMPLETED,
         },
         select: { poId: true, amountKes: true },
       })
-      : [];
+      : Promise.resolve([]),
+    typeof db.goodsReceivedNote?.findMany === 'function' && openPoIds.length > 0
+      ? db.goodsReceivedNote.findMany({
+        where: { poId: { in: openPoIds } },
+        select: { poId: true, totalValueKes: true },
+      })
+      : Promise.resolve([]),
+    typeof db.supplierPayment?.findMany === 'function' && openPoIds.length > 0
+      ? db.supplierPayment.findMany({
+        where: { poId: { in: openPoIds } },
+        select: { poId: true, amountKes: true },
+      })
+      : Promise.resolve([]),
+  ]);
 
-  const paidByPo = new Map<string, number>();
+  const paidByInvPo = new Map<string, number>();
   for (const inv of paidInvoices) {
-    paidByPo.set(inv.poId, (paidByPo.get(inv.poId) ?? 0) + Number(inv.amountKes));
+    paidByInvPo.set(inv.poId, (paidByInvPo.get(inv.poId) ?? 0) + Number(inv.amountKes));
+  }
+
+  const paidBySpayPo = new Map<string, number>();
+  for (const sp of recordedPayments) {
+    paidBySpayPo.set(sp.poId, (paidBySpayPo.get(sp.poId) ?? 0) + Number(sp.amountKes));
+  }
+
+  const grnValueByPo = new Map<string, number>();
+  for (const grn of poGrns) {
+    grnValueByPo.set(grn.poId, (grnValueByPo.get(grn.poId) ?? 0) + Number(grn.totalValueKes));
   }
 
   const committedPendingKes = Number(
     activeOpenPos
       .reduce((sum, po) => {
-        const paid = paidByPo.get(po.id) ?? 0;
-        return sum + Math.max(0, Number(po.totalKes) - paid);
+        const poRaw = po as {
+          paidKes?: unknown;
+          shortClosedAt?: unknown;
+          workflowStatus?: LpoWorkflowStatus | null;
+        };
+        const paid = Math.max(
+          Number(poRaw.paidKes ?? 0),
+          paidByInvPo.get(po.id) ?? 0,
+          paidBySpayPo.get(po.id) ?? 0
+        );
+        const receivedVal = grnValueByPo.get(po.id);
+        const isClosedDelivery =
+          poRaw.workflowStatus === LpoWorkflowStatus.GOODS_RECEIVED ||
+          Boolean(poRaw.shortClosedAt);
+        const obligationKes =
+          isClosedDelivery && receivedVal !== undefined && receivedVal > 0
+            ? receivedVal
+            : Math.max(Number(po.totalKes), receivedVal ?? 0);
+        return sum + Math.max(0, obligationKes - paid);
       }, 0)
       .toFixed(2)
   );

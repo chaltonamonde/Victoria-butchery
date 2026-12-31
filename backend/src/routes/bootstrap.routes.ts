@@ -219,6 +219,7 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
       cashSummary,
       cashierAccounts,
       supplierInvoices,
+      supplierPayments,
       cashTransactions,
       clientDebts,
       butcheryDailySales,
@@ -298,10 +299,18 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
               paidAt: true,
               paymentMethod: true,
               paymentReference: true,
+              paidKes: true,
               createdAt: true,
               poId: true,
               supplierId: true,
             },
+          })
+        : Promise.resolve([]),
+      canSeeStockAndPurchases &&
+      actor.role !== Role.STORE &&
+      typeof prisma.supplierPayment?.findMany === 'function'
+        ? prisma.supplierPayment.findMany({
+            orderBy: [{ paymentDate: 'desc' }, { createdAt: 'desc' }],
           })
         : Promise.resolve([]),
       (actor.role === Role.FINANCE ||
@@ -395,6 +404,11 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
       totalKes: canSeeSellingPrices ? o.totalKes : 0,
     }));
 
+    const grnValueByPo = new Map<string, number>();
+    for (const g of grns) {
+      grnValueByPo.set(g.poId, Number(((grnValueByPo.get(g.poId) ?? 0) + Number(g.totalValueKes ?? 0)).toFixed(2)));
+    }
+
     const sanitizedPurchaseOrders =
       actor.role === Role.STORE
         ? purchaseOrders
@@ -402,9 +416,15 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
             .map((p) => ({
               ...p,
               totalKes: 0,
+              paidKes: 0,
+              receivedValueKes: 0,
               items: p.items.map((i) => ({ ...i, unitCostPerKg: 0, lineTotalKes: 0 })),
             }))
-        : purchaseOrders;
+        : purchaseOrders.map((p) => ({
+            ...p,
+            paidKes: Number((p as { paidKes?: unknown }).paidKes ?? 0),
+            receivedValueKes: grnValueByPo.get(p.id) ?? 0,
+          }));
 
     const sanitizedProcessingRuns = processingRuns.map((r) => ({
       ...r,
@@ -564,6 +584,7 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
         cashierAccounts.map((a) => ({ ...a, balanceKes: 0 })),
       cashSummary,
       supplierInvoices,
+      supplierPayments,
       cashTransactions,
       clientDebts,
       butcheryDailySales,

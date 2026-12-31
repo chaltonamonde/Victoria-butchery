@@ -60,6 +60,8 @@ import type {
   StoreMovement,
   Supplier,
   SupplierInvoice,
+  SupplierPayment,
+  SupplierStatementReport,
   ThemeMode,
   ToastItem,
   WastageAdjustment,
@@ -219,6 +221,7 @@ export interface CreateMoneyRequestInput {
   payeeName?: string;
   paymentMethod?: 'BANK' | 'MPESA' | 'CASH';
   paymentReference?: string;
+  paymentDate?: string;
   supplierInvoiceId?: string;
   purchaseOrderId?: string;
   expenseCategory?: string;
@@ -435,6 +438,18 @@ export interface PaySupplierInvoiceInput {
   note?: string;
 }
 
+export interface RecordSupplierPaymentInput {
+  poId: string;
+  sourceType: 'EXTERNAL' | 'ACCOUNT';
+  cashAccountId?: string;
+  amountKes: number;
+  paymentDate: string;
+  paymentMethod: 'MPESA' | 'BANK' | 'CASH';
+  paymentReference: string;
+  supplierInvoiceId?: string;
+  notes?: string;
+}
+
 export interface CreateCashTxInput {
   direction: 'IN' | 'OUT';
   category: string;
@@ -566,6 +581,7 @@ export interface VictoriaStoreContextValue {
   cashAccounts: CashAccount[];
   cashSummary: AccountCashSummary | null;
   supplierInvoices: SupplierInvoice[];
+  supplierPayments: SupplierPayment[];
   cashTransactions: CashTransaction[];
   clientDebts: ClientDebt[];
   butcheryDailySales: ButcheryDailySale[];
@@ -723,6 +739,9 @@ export interface VictoriaStoreContextValue {
     comment?: string
   ) => Promise<ActionResult>;
   paySupplierInvoice: (input: PaySupplierInvoiceInput) => Promise<ActionResult>;
+  recordSupplierPayment: (input: RecordSupplierPaymentInput) => Promise<ActionResult>;
+  closePoShort: (poId: string, reason: string) => Promise<ActionResult>;
+  getSupplierStatement: (supplierId: string) => Promise<SupplierStatementReport>;
   recordCashTransaction: (input: CreateCashTxInput) => Promise<ActionResult>;
   submitCashTransaction: (
     id: string,

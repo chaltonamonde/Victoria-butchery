@@ -74,6 +74,7 @@ import {
     type PaySupplierInvoiceInput,
     type PaySupplierInput,
     type QuickSaleInput,
+    type RecordSupplierPaymentInput,
     type ReceiveStoreMovementOptions,
     type ReconcileBatchInput,
     type RecordCatchWeightInput,
@@ -182,6 +183,8 @@ import type {
     StoreMovement,
     Supplier,
     SupplierInvoice,
+    SupplierPayment,
+    SupplierStatementReport,
     ThemeMode,
     ToastItem,
     WastageAdjustment,
@@ -385,6 +388,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
     const [supplierInvoices, setSupplierInvoices] = useState<SupplierInvoice[]>(
         IS_DEMO_MODE_ALLOWED ? INITIAL_SUPPLIER_INVOICES : []
     );
+    const [supplierPayments, setSupplierPayments] = useState<SupplierPayment[]>([]);
     const [cashTransactions, setCashTransactions] = useState<CashTransaction[]>(
         IS_DEMO_MODE_ALLOWED ? INITIAL_CASH_TRANSACTIONS : []
     );
@@ -579,6 +583,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
             setCashAccounts(data.cashAccounts ?? []);
             setCashSummaryServer(data.cashSummary ?? null);
             setSupplierInvoices(data.supplierInvoices ?? []);
+            setSupplierPayments(data.supplierPayments ?? []);
             setCashTransactions(data.cashTransactions ?? []);
             setClientDebts(data.clientDebts ?? []);
             setButcheryDailySales(data.butcheryDailySales ?? []);
@@ -6080,6 +6085,195 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         [clientDebts, customers, orders, payments, sessionMode]
     );
 
+    const recordSupplierPaymentDemo = useCallback(
+        (input: RecordSupplierPaymentInput): ActionResult => {
+            if (role !== 'finance') {
+                return { ok: false, message: 'Only Finance can record supplier payments.' };
+            }
+            if (input.sourceType === 'ACCOUNT') {
+                return {
+                    ok: false,
+                    message: 'In-app account payments require a Supplier Payment Money Request with Director approval.',
+                };
+            }
+            const po = purchaseOrders.find((p) => p.id === input.poId);
+            if (!po) return { ok: false, message: 'Purchase Order not found.' };
+            const amount = Number(input.amountKes.toFixed(2));
+            if (!(amount > 0)) return { ok: false, message: 'Enter a valid amount.' };
+            const paymentCode = `SPAY-2026-${String(100 + supplierPayments.length).padStart(4, '0')}`;
+            const nextPaid = Number(((po.paidKes ?? 0) + amount).toFixed(2));
+            const deliveredVal = po.receivedValueKes ?? grns.filter((g) => g.poId === po.id).reduce((s, g) => s + g.totalValueKes, 0);
+            const wf = resolveLpoStatus(po);
+            const shouldClose = wf === 'GOODS_RECEIVED' && nextPaid + 0.01 >= (deliveredVal > 0 ? deliveredVal : po.totalKes);
+            setSupplierPayments((prev) => [
+                {
+                    id: makeId('spay'),
+                    paymentCode,
+                    amountKes: amount,
+                    paymentDate: new Date(input.paymentDate).toISOString(),
+                    paymentMethod: input.paymentMethod,
+                    paymentReference: input.paymentReference.trim().toUpperCase(),
+                    sourceType: 'EXTERNAL',
+                    sourceAccountName: 'Paid Outside System',
+                    notes: input.notes ?? null,
+                    recordedById: roleMeta.userName,
+                    recordedByName: roleMeta.userName,
+                    supplierId: po.supplierId,
+                    poId: po.id,
+                    supplierInvoiceId: input.supplierInvoiceId ?? null,
+                    createdAt: new Date().toISOString(),
+                },
+                ...prev,
+            ]);
+            setPurchaseOrders((prev) =>
+                prev.map((x) =>
+                    x.id === po.id
+                        ? {
+                              ...x,
+                              paidKes: nextPaid,
+                              ...(shouldClose ? { workflowStatus: 'CLOSED_PAID' as const } : {}),
+                          }
+                        : x
+                )
+            );
+            setSuppliers((prev) =>
+                prev.map((s) =>
+                    s.id === po.supplierId
+                        ? { ...s, payableBalanceKes: Number((s.payableBalanceKes - amount).toFixed(2)) }
+                        : s
+                )
+            );
+            pushToast({
+                tone: 'success',
+                title: `${paymentCode} Recorded Outside System`,
+                description: `${formatKes(amount)} (${input.paymentMethod} ${input.paymentReference})`,
+            });
+            return { ok: true, message: paymentCode };
+        },
+        [grns, purchaseOrders, pushToast, role, roleMeta.userName, supplierPayments.length]
+    );
+
+    const closePoShortDemo = useCallback(
+        (poId: string, reason: string): ActionResult => {
+            const po = purchaseOrders.find((p) => p.id === poId);
+            if (!po) return { ok: false, message: 'Purchase Order not found.' };
+            const deliveredVal = grns.filter((g) => g.poId === po.id).reduce((s, g) => s + g.totalValueKes, 0);
+            const alreadySettled = (po.paidKes ?? 0) + 0.01 >= deliveredVal && deliveredVal > 0;
+            const nextWf = alreadySettled ? ('CLOSED_PAID' as const) : ('GOODS_RECEIVED' as const);
+            setPurchaseOrders((prev) =>
+                prev.map((x) =>
+                    x.id === poId
+                        ? {
+                              ...x,
+                              workflowStatus: nextWf,
+                              status: 'received',
+                              receivedValueKes: deliveredVal,
+                              shortClosedAt: new Date().toISOString(),
+                              shortClosedByName: roleMeta.userName,
+                              shortCloseReason: reason,
+                          }
+                        : x
+                )
+            );
+            pushToast({ tone: 'warning', title: `Short Delivery Closed (${po.poNumber})`, description: reason });
+            return { ok: true, message: po.poNumber };
+        },
+        [grns, purchaseOrders, pushToast, roleMeta.userName]
+    );
+
+    const getSupplierStatement = useCallback(
+        async (supplierId: string): Promise<SupplierStatementReport> => {
+            if (sessionMode === 'live') {
+                return victoriaApi.fetchSupplierStatement(supplierId);
+            }
+            const supplier = suppliers.find((s) => s.id === supplierId)!;
+            const supPos = purchaseOrders.filter((p) => p.supplierId === supplierId);
+            const supGrns = grns.filter((g) => g.supplierId === supplierId);
+            const supInvs = supplierInvoices.filter((i) => i.supplierId === supplierId);
+            const supPays = supplierPayments.filter((p) => p.supplierId === supplierId);
+            const orderRows = supPos.map((po) => {
+                const poGrns = supGrns.filter((g) => g.poId === po.id);
+                const poPays = supPays.filter((p) => p.poId === po.id);
+                const deliveredValueKes = poGrns.reduce((s, g) => s + g.totalValueKes, 0);
+                const paidKes = Math.max(po.paidKes ?? 0, poPays.reduce((s, p) => s + p.amountKes, 0));
+                const wf = resolveLpoStatus(po);
+                return {
+                    id: po.id,
+                    poNumber: po.poNumber,
+                    createdAt: po.createdAt,
+                    expectedDate: po.expectedDate,
+                    branchName: branches.find((b) => b.id === po.destinationBranchId)?.name ?? 'Main',
+                    orderedKg: po.items.reduce((s, i) => s + i.orderedKg, 0),
+                    receivedKg: poGrns.reduce((s, g) => s + g.totalWeightKg, 0),
+                    orderedTotalKes: po.totalKes,
+                    deliveredValueKes,
+                    paidKes,
+                    balanceOwedKes: Number((deliveredValueKes - paidKes).toFixed(2)),
+                    workflowStatus: wf,
+                    stageLabel: LPO_PLAIN_LABELS[wf],
+                    shortClosedAt: po.shortClosedAt ?? null,
+                    shortCloseReason: po.shortCloseReason ?? null,
+                };
+            });
+            const rawTx = [
+                ...supGrns.map((g) => ({
+                    id: `grn-${g.id}`,
+                    date: g.receivedAt,
+                    type: 'GRN' as const,
+                    code: g.grnNumber,
+                    poNumber: supPos.find((p) => p.id === g.poId)?.poNumber ?? g.poId,
+                    description: `Goods Received (${g.totalWeightKg} kg · ${g.batchCode})`,
+                    methodOrChannel: g.qualityGrade,
+                    reference: g.batchCode,
+                    debitKes: g.totalValueKes,
+                    creditKes: 0,
+                })),
+                ...supPays.map((p) => ({
+                    id: `spay-${p.id}`,
+                    date: p.paymentDate,
+                    type: 'PAYMENT' as const,
+                    code: p.paymentCode,
+                    poNumber: supPos.find((po) => po.id === p.poId)?.poNumber ?? p.poId,
+                    description: p.sourceAccountName ?? 'Paid Outside System',
+                    methodOrChannel: p.paymentMethod,
+                    reference: p.paymentReference,
+                    debitKes: 0,
+                    creditKes: p.amountKes,
+                })),
+            ].sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+            let run = 0;
+            const transactions = rawTx.map((t) => {
+                run = Number((run + t.debitKes - t.creditKes).toFixed(2));
+                return { ...t, runningBalanceKes: run };
+            });
+            const totalDeliveredValueKes = orderRows.reduce((s, r) => s + r.deliveredValueKes, 0);
+            const totalPaidKes = orderRows.reduce((s, r) => s + r.paidKes, 0);
+            const netPayableKes = Number((totalDeliveredValueKes - totalPaidKes).toFixed(2));
+            return {
+                supplier,
+                summary: {
+                    orderCount: orderRows.length,
+                    grnCount: supGrns.length,
+                    invoiceCount: supInvs.length,
+                    paymentCount: supPays.length,
+                    totalOrderedKes: orderRows.reduce((s, r) => s + r.orderedTotalKes, 0),
+                    totalDeliveredValueKes,
+                    totalPaidKes,
+                    netPayableKes,
+                    advanceCreditKes: Math.max(0, -netPayableKes),
+                    pendingApprovalKes: 0,
+                },
+                orders: orderRows,
+                grns: supGrns,
+                invoices: supInvs,
+                payments: supPays,
+                pendingMoneyRequests: [],
+                transactions,
+            };
+        },
+        [branches, grns, purchaseOrders, sessionMode, supplierInvoices, supplierPayments, suppliers]
+    );
+
     const getCashFlowStatement = useCallback(
         async (fromDate?: string, toDate?: string): Promise<CashFlowStatementReport> => {
             if (sessionMode === 'live') {
@@ -6475,6 +6669,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                 cashAccounts,
                 cashSummary,
                 supplierInvoices,
+                supplierPayments,
                 cashTransactions,
                 clientDebts,
                 butcheryDailySales,
@@ -7097,6 +7292,27 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                         }),
                     'Supplier Invoice Paid & Ledger Updated'
                 ),
+                recordSupplierPayment: liveWrap(
+                    recordSupplierPaymentDemo,
+                    (input) =>
+                        victoriaApi.recordSupplierPayment(input.poId, {
+                            sourceType: input.sourceType,
+                            cashAccountId: input.cashAccountId,
+                            amountKes: input.amountKes,
+                            paymentDate: input.paymentDate,
+                            paymentMethod: input.paymentMethod,
+                            paymentReference: input.paymentReference,
+                            supplierInvoiceId: input.supplierInvoiceId,
+                            notes: input.notes,
+                        }),
+                    'Supplier Payment Recorded'
+                ),
+                closePoShort: liveWrap(
+                    closePoShortDemo,
+                    (poId, reason) => victoriaApi.closePoShort(poId, reason),
+                    'Short Delivery Closed'
+                ),
+                getSupplierStatement,
                 recordCashTransaction: liveWrap(
                     recordCashTransactionDemo,
                     (input) => victoriaApi.recordCashTransaction(input),
@@ -7181,6 +7397,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
             cashAccounts,
             cashSummary,
             cashTransactions,
+            closePoShortDemo,
             changeOwnPassword,
             clearGuidedFocus,
             clientDebts,
@@ -7216,6 +7433,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
             getOrder,
             getProduct,
             getSupplier,
+            getSupplierStatement,
             getTotalStockKg,
             grns,
             guidedFocus,
@@ -7273,6 +7491,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
             recordOrderCatchWeightDemo,
             recordPayment,
             recordProcessingRun,
+            recordSupplierPaymentDemo,
             recordWastage,
             reconcileStockBatch,
             refreshLiveData,
@@ -7306,6 +7525,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
             submitSupplierInvoiceDemo,
             sendPoToSupplierDemo,
             supplierInvoices,
+            supplierPayments,
             suppliers,
             teamHandoversToday,
             theme,

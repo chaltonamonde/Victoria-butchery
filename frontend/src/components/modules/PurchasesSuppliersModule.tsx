@@ -55,6 +55,7 @@ import type {
   PurchaseOrder,
   StockRequisition,
   SupplierInvoice,
+  SupplierStatementReport,
 } from '../../types/domain';
 import {
   DOC_STATUS_META,
@@ -81,6 +82,7 @@ export function PurchasesSuppliersModule() {
     stockRequisitions,
     cashSummary,
     supplierInvoices,
+    supplierPayments,
     grns,
     products,
     branches,
@@ -100,6 +102,9 @@ export function PurchasesSuppliersModule() {
     uploadSupplierInvoice,
     submitSupplierInvoice,
     decideSupplierInvoice,
+    recordSupplierPayment,
+    closePoShort,
+    getSupplierStatement,
     recordGoodsReceived,
     decideRequisition,
     addSupplier,
@@ -198,14 +203,49 @@ export function PurchasesSuppliersModule() {
   const [rejectInvError, setRejectInvError] = useState<string | null>(null);
   const [invActionBusyId, setInvActionBusyId] = useState<string | null>(null);
 
-  // Pay approved supplier invoice from CashAccount modal
+  // Pay approved supplier invoice from CashAccount / External modal
   const [payInvTarget, setPayInvTarget] = useState<SupplierInvoice | null>(null);
-  const [payInvAccId, setPayInvAccId] = useState('');
+  const [payInvSource, setPayInvSource] = useState<string>('EXTERNAL');
+  const [payInvDate, setPayInvDate] = useState(() => getNairobiDateKey());
+  const [payInvAmountKes, setPayInvAmountKes] = useState<number>(0);
   const [payInvMethod, setPayInvMethod] = useState<'BANK' | 'MPESA' | 'CASH'>('BANK');
   const [payInvRef, setPayInvRef] = useState('');
   const [payInvNote, setPayInvNote] = useState('');
   const [payInvError, setPayInvError] = useState<string | null>(null);
   const [payInvBusy, setPayInvBusy] = useState(false);
+
+  // Record PO payment modal (Finance — External outside system OR In-app CashAccount request)
+  const [recordPayPoTarget, setRecordPayPoTarget] = useState<PurchaseOrder | null>(null);
+  const [recordPaySource, setRecordPaySource] = useState<string>('EXTERNAL');
+  const [recordPayAmountKes, setRecordPayAmountKes] = useState<number>(0);
+  const [recordPayDate, setRecordPayDate] = useState(() => getNairobiDateKey());
+  const [recordPayMethod, setRecordPayMethod] = useState<'MPESA' | 'BANK' | 'CASH'>('MPESA');
+  const [recordPayRef, setRecordPayRef] = useState('');
+  const [recordPayInvId, setRecordPayInvId] = useState('');
+  const [recordPayNotes, setRecordPayNotes] = useState('');
+  const [recordPayError, setRecordPayError] = useState<string | null>(null);
+  const [recordPayBusy, setRecordPayBusy] = useState(false);
+
+  // Close short delivery modal
+  const [shortClosePoTarget, setShortClosePoTarget] = useState<PurchaseOrder | null>(null);
+  const [shortCloseReason, setShortCloseReason] = useState('');
+  const [shortCloseError, setShortCloseError] = useState<string | null>(null);
+  const [shortCloseBusy, setShortCloseBusy] = useState(false);
+
+  // Supplier statement modal
+  const [statementSupId, setStatementSupId] = useState<string | null>(null);
+  const [statementData, setStatementData] = useState<SupplierStatementReport | null>(null);
+  const [statementLoading, setStatementLoading] = useState(false);
+
+  const openSupplierStatement = (supId: string) => {
+    setStatementSupId(supId);
+    setStatementData(null);
+    setStatementLoading(true);
+    void getSupplierStatement(supId)
+      .then((res) => setStatementData(res))
+      .catch(() => setStatementData(null))
+      .finally(() => setStatementLoading(false));
+  };
 
   const [rejectReq, setRejectReq] = useState<{ req: StockRequisition; decision: 'REJECTED' | 'SENT_BACK' } | null>(null);
   const [rejectReqReason, setRejectReqReason] = useState('');
@@ -954,21 +994,30 @@ export function PurchasesSuppliersModule() {
     },
     {
       stepNumber: 6,
-      title: 'Store GRN → Bill → Pay (Step 8b–e)',
-      description: 'Store receives meat (GRN), Procurement uploads bill, Finance approves & pays.',
+      title: 'Store GRN → Pay Supplier (Steps 9–10)',
+      description: 'Store receives meat (GRN) to add stock; Finance records payments (outside system or via account).',
       status:
-        posWaitingInvoiceList.length > 0 || waitingInvList.length > 0
+        posWaitingInvoiceList.length > 0 ||
+        waitingInvList.length > 0 ||
+        purchaseOrders.some((p) => {
+          const w = resolveLpoStatus(p);
+          return w === 'SENT_TO_SUPPLIER' || w === 'PARTIALLY_RECEIVED' || w === 'GOODS_RECEIVED';
+        })
           ? 'current'
-          : supplierInvoices.some((i) => resolveInvoiceStatus(i) === 'PAID')
+          : purchaseOrders.some((p) => resolveLpoStatus(p) === 'CLOSED_PAID') ||
+              supplierPayments.length > 0 ||
+              supplierInvoices.some((i) => resolveInvoiceStatus(i) === 'PAID')
             ? 'done'
             : 'locked',
       statusNote:
         waitingInvList.length > 0
           ? `${pendingInvList.length} bill to approve · ${approvedUnpaidInvList.length} ready to pay`
           : posWaitingInvoiceList.length > 0
-            ? `${posWaitingInvoiceList.length} received order ready for bill`
-            : undefined,
-      lockReason: 'Locked: Store must receive the meat (GRN) before bill upload and payment.',
+            ? `${posWaitingInvoiceList.length} received order ready`
+            : supplierPayments.length > 0
+              ? `${supplierPayments.length} payment(s) recorded`
+              : undefined,
+      lockReason: 'Locked: Send LPO to supplier first before recording GRN or payment.',
       actionLabel:
         isProcurement && posWaitingInvoiceList.length > 0
           ? 'Upload supplier bill'
@@ -979,9 +1028,12 @@ export function PurchasesSuppliersModule() {
         isProcurement && posWaitingInvoiceList.length > 0
           ? () => {
             const target = posWaitingInvoiceList[0];
+            const targetRec =
+              target.receivedValueKes ??
+              grns.filter((g) => g.poId === target.id).reduce((s, g) => s + g.totalValueKes, 0);
             setInvError(null);
             setInvRef('');
-            setInvAmountKes(target.totalKes);
+            setInvAmountKes(targetRec > 0 ? targetRec : target.totalKes);
             setInvDate(getNairobiDateKey());
             setInvDueDate('');
             setInvNotes('');
@@ -1231,23 +1283,41 @@ export function PurchasesSuppliersModule() {
                 >
                   <div>
                     <span className="block text-[11px]" style={{ color: 'var(--vb-text-soft)' }}>
-                      {roleMeta.canViewCompanyProfit ? 'Payable Balance' : 'Settlement Desk'}
+                      {roleMeta.canViewCompanyProfit
+                        ? sup.payableBalanceKes < -0.01
+                          ? 'Advance Credit'
+                          : 'Payable Balance'
+                        : 'Settlement Desk'}
                     </span>
-                    <span className="font-display text-base font-bold tabular-nums" style={{ color: 'var(--vb-gold)' }}>
-                      {roleMeta.canViewCompanyProfit ? formatKes(sup.payableBalanceKes) : 'Finance Dept Only'}
+                    <span
+                      className="font-display text-base font-bold tabular-nums"
+                      style={{
+                        color:
+                          roleMeta.canViewCompanyProfit && sup.payableBalanceKes < -0.01
+                            ? 'var(--vb-success)'
+                            : 'var(--vb-gold)',
+                      }}
+                    >
+                      {roleMeta.canViewCompanyProfit
+                        ? formatKes(Math.abs(sup.payableBalanceKes))
+                        : 'Finance Dept Only'}
                     </span>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
-                    {roleMeta.canEditFinance && (
-                      <span
-                        className="text-[11px] font-semibold px-2.5 py-1 rounded-full border"
+                    {!isStore && (
+                      <button
+                        type="button"
+                        onClick={() => openSupplierStatement(sup.id)}
+                        className="px-2.5 py-1 rounded-full text-[11px] font-bold border inline-flex items-center gap-1 cursor-pointer"
                         style={{
-                          borderColor: 'var(--vb-line)',
-                          color: 'var(--vb-text-muted)',
+                          borderColor: 'var(--vb-line-gold)',
+                          backgroundColor: 'var(--vb-gold-soft)',
+                          color: 'var(--vb-gold)',
                         }}
                       >
-                        Pay via Supplier Bills below
-                      </span>
+                        <FileText className="w-3 h-3" />
+                        Statement
+                      </button>
                     )}
                     {canManageSuppliers && isInactive && (
                       <button
@@ -1589,8 +1659,109 @@ export function PurchasesSuppliersModule() {
         </div>
       </div>
 
-      {/* Purchase Orders Filter Tabs & List */}
+      {/* Purchase Orders Overview Table (Every Order & Current Stage) + Filter Tabs */}
       <section className="space-y-3">
+        {sortedPurchaseOrders.length > 0 && (
+          <div className="vb-card rounded-2xl p-4 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 className="font-display text-base font-extrabold">
+                  All Purchase Orders — Current Stage Overview
+                </h4>
+                <p className="text-[11px]" style={{ color: 'var(--vb-text-muted)' }}>
+                  Every supplier order at a glance: ordered vs delivered weight, paid vs balance, and active step.
+                </p>
+              </div>
+              <StatusPill label={`${sortedPurchaseOrders.length} orders`} tone="neutral" />
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b" style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-text-muted)' }}>
+                    <th className="py-2 pr-3 font-semibold">LPO #</th>
+                    <th className="py-2 pr-3 font-semibold">Supplier</th>
+                    <th className="py-2 pr-3 font-semibold text-right">Ordered / Rec</th>
+                    {!isStore && <th className="py-2 pr-3 font-semibold text-right">Delivered Value</th>}
+                    {!isStore && <th className="py-2 pr-3 font-semibold text-right">Paid</th>}
+                    {!isStore && <th className="py-2 pr-3 font-semibold text-right">Balance</th>}
+                    <th className="py-2 pr-3 font-semibold">Current Stage</th>
+                    <th className="py-2 text-right font-semibold">Open</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {sortedPurchaseOrders.map((po) => {
+                    const wfRow = resolveLpoStatus(po);
+                    const supRow = getSupplier(po.supplierId);
+                    const ordKg = po.items.reduce((s, i) => s + i.orderedKg, 0);
+                    const recKg = po.items.reduce((s, i) => s + (i.receivedKg ?? 0), 0);
+                    const recVal =
+                      po.receivedValueKes ??
+                      grns.filter((g) => g.poId === po.id).reduce((s, g) => s + g.totalValueKes, 0);
+                    const paidVal = Math.max(
+                      po.paidKes ?? 0,
+                      supplierPayments.filter((sp) => sp.poId === po.id).reduce((s, p) => s + p.amountKes, 0)
+                    );
+                    const balVal = Number((recVal - paidVal).toFixed(2));
+                    const rowTone =
+                      wfRow === 'REJECTED'
+                        ? ('danger' as const)
+                        : wfRow === 'CLOSED_PAID' || wfRow === 'GOODS_RECEIVED' || wfRow === 'READY_TO_SEND_SUPPLIER'
+                          ? ('success' as const)
+                          : wfRow === 'SENT_TO_SUPPLIER' || wfRow === 'PARTIALLY_RECEIVED'
+                            ? ('info' as const)
+                            : ('warning' as const);
+                    return (
+                      <tr key={`ovr-${po.id}`} className="border-b" style={{ borderColor: 'var(--vb-line)' }}>
+                        <td className="py-2 pr-3 font-mono font-bold whitespace-nowrap">{po.poNumber}</td>
+                        <td className="py-2 pr-3 font-medium">{supRow?.name ?? 'Supplier'}</td>
+                        <td className="py-2 pr-3 text-right tabular-nums whitespace-nowrap">
+                          {formatKg(ordKg)} / {formatKg(recKg)}
+                        </td>
+                        {!isStore && (
+                          <td className="py-2 pr-3 text-right tabular-nums whitespace-nowrap">
+                            {recVal > 0 ? formatKes(recVal) : <span style={{ color: 'var(--vb-text-soft)' }}>Ord {formatKes(po.totalKes)}</span>}
+                          </td>
+                        )}
+                        {!isStore && (
+                          <td className="py-2 pr-3 text-right tabular-nums font-semibold whitespace-nowrap" style={{ color: paidVal > 0 ? 'var(--vb-success)' : 'var(--vb-text-soft)' }}>
+                            {formatKes(paidVal)}
+                          </td>
+                        )}
+                        {!isStore && (
+                          <td className="py-2 pr-3 text-right tabular-nums font-bold whitespace-nowrap" style={{ color: balVal < -0.01 ? 'var(--vb-success)' : balVal > 0.01 ? 'var(--vb-gold)' : 'var(--vb-text-muted)' }}>
+                            {balVal < -0.01 ? `Adv ${formatKes(Math.abs(balVal))}` : formatKes(balVal)}
+                          </td>
+                        )}
+                        <td className="py-2 pr-3">
+                          <StatusPill label={LPO_PLAIN_LABELS[wfRow]} tone={rowTone} />
+                        </td>
+                        <td className="py-2 text-right">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPoTabOverride('all');
+                              setHighlightedId(po.id);
+                              window.setTimeout(() => {
+                                document
+                                  .getElementById(`po-card-${po.id}`)
+                                  ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                              }, 50);
+                            }}
+                            className="px-2.5 py-1 rounded-full text-[11px] font-bold border cursor-pointer"
+                            style={{ borderColor: 'var(--vb-line-strong)', color: 'var(--vb-accent-strong)' }}
+                          >
+                            View
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
         <div className="flex flex-wrap items-center gap-2">
           {(
             [
@@ -1659,16 +1830,37 @@ export function PurchasesSuppliersModule() {
               ? stockRequisitions.find((r) => r.id === po.requisitionId)
               : undefined;
             const poInvoices = supplierInvoices.filter((inv) => inv.poId === po.id);
+            const poPayments = supplierPayments.filter((sp) => sp.poId === po.id);
+            const poGrns = grns.filter((g) => g.poId === po.id);
+            const deliveredValKes =
+              po.receivedValueKes && po.receivedValueKes > 0
+                ? po.receivedValueKes
+                : poGrns.reduce((s, g) => s + g.totalValueKes, 0);
+            const paidKes = Math.max(
+              po.paidKes ?? 0,
+              poPayments.reduce((s, p) => s + p.amountKes, 0)
+            );
+            const targetSettlementKes =
+              wf === 'CLOSED_PAID' || wf === 'GOODS_RECEIVED' || Boolean(po.shortClosedAt)
+                ? deliveredValKes > 0
+                  ? deliveredValKes
+                  : po.totalKes
+                : po.totalKes;
+            const balanceDueKes = Number(Math.max(0, targetSettlementKes - paidKes).toFixed(2));
             const paymentStatusLabel =
               wf === 'CLOSED_PAID' || poInvoices.some((i) => resolveInvoiceStatus(i) === 'PAID')
-                ? { label: 'Paid', tone: 'success' as const }
-                : poInvoices.some((i) => resolveInvoiceStatus(i) === 'APPROVED_FOR_PAYMENT')
-                  ? { label: 'Payment Approved', tone: 'success' as const }
-                  : poInvoices.some((i) => resolveInvoiceStatus(i) === 'PENDING_FINANCE_APPROVAL')
-                    ? { label: 'Bill Waiting Finance', tone: 'warning' as const }
-                    : poInvoices.some((i) => resolveInvoiceStatus(i) === 'SENT_BACK_TO_PROCUREMENT')
-                      ? { label: 'Bill Sent Back', tone: 'warning' as const }
-                      : { label: 'Uninvoiced', tone: 'neutral' as const };
+                ? { label: `Paid (${formatKes(paidKes > 0 ? paidKes : targetSettlementKes)})`, tone: 'success' as const }
+                : paidKes > 0
+                  ? wf === 'SENT_TO_SUPPLIER' || wf === 'PARTIALLY_RECEIVED'
+                    ? { label: `Advance Paid · ${formatKes(paidKes)}`, tone: 'warning' as const }
+                    : { label: `Part Paid · ${formatKes(paidKes)} / ${formatKes(targetSettlementKes)}`, tone: 'warning' as const }
+                  : poInvoices.some((i) => resolveInvoiceStatus(i) === 'APPROVED_FOR_PAYMENT')
+                    ? { label: 'Bill Approved — Ready to Pay', tone: 'success' as const }
+                    : poInvoices.some((i) => resolveInvoiceStatus(i) === 'PENDING_FINANCE_APPROVAL')
+                      ? { label: 'Bill Waiting Finance', tone: 'warning' as const }
+                      : poInvoices.some((i) => resolveInvoiceStatus(i) === 'SENT_BACK_TO_PROCUREMENT')
+                        ? { label: 'Bill Sent Back', tone: 'warning' as const }
+                        : { label: 'Unpaid', tone: 'neutral' as const };
 
             const fundsCheck =
               cashSummary && wf === 'PENDING_FINANCE_APPROVAL'
@@ -2205,7 +2397,7 @@ export function PurchasesSuppliersModule() {
                         onClick={() => {
                           setInvError(null);
                           setInvRef('');
-                          setInvAmountKes(po.totalKes);
+                          setInvAmountKes(deliveredValKes > 0 ? deliveredValKes : po.totalKes);
                           setInvDate(getNairobiDateKey());
                           setInvDueDate('');
                           setInvNotes('');
@@ -2222,6 +2414,60 @@ export function PurchasesSuppliersModule() {
                         {invoiceableNow ? 'Upload Supplier Bill' : 'Bill Locked (Wait GRN)'}
                       </button>
                     )}
+
+                    {/* Finance Record Payment (Outside System OR In-App Account Request) — allowed from SENT_TO_SUPPLIER */}
+                    {isFinance &&
+                      (wf === 'SENT_TO_SUPPLIER' ||
+                        wf === 'PARTIALLY_RECEIVED' ||
+                        wf === 'GOODS_RECEIVED') && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRecordPayError(null);
+                            setRecordPaySource('EXTERNAL');
+                            setRecordPayDate(getNairobiDateKey());
+                            setRecordPayMethod('MPESA');
+                            setRecordPayRef('');
+                            setRecordPayNotes('');
+                            const defaultInv = poInvoices.find(
+                              (i) => resolveInvoiceStatus(i) === 'APPROVED_FOR_PAYMENT' && !i.paidAt
+                            );
+                            setRecordPayInvId(defaultInv?.id ?? '');
+                            setRecordPayAmountKes(
+                              defaultInv
+                                ? Math.max(1, defaultInv.amountKes - (defaultInv.paidKes ?? 0))
+                                : Math.max(1, balanceDueKes > 0 ? balanceDueKes : po.totalKes - paidKes)
+                            );
+                            setRecordPayPoTarget(po);
+                          }}
+                          className="px-3.5 py-1.5 text-xs font-bold vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Wallet className="w-3.5 h-3.5" />
+                          Record Payment
+                        </button>
+                      )}
+
+                    {/* Close Short Delivery — PARTIALLY_RECEIVED LPOs */}
+                    {(isStore || isProcurement || isManager || isDirector) &&
+                      wf === 'PARTIALLY_RECEIVED' &&
+                      poGrns.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShortCloseReason('');
+                            setShortCloseError(null);
+                            setShortClosePoTarget(po);
+                          }}
+                          className="px-3 py-1.5 rounded-lg text-xs font-bold border inline-flex items-center gap-1.5 cursor-pointer"
+                          style={{
+                            borderColor: 'var(--vb-warning)',
+                            backgroundColor: 'var(--vb-warning-soft)',
+                            color: 'var(--vb-warning)',
+                          }}
+                        >
+                          Close Short Delivery
+                        </button>
+                      )}
 
                     {/* Record GRN — Store ONLY, strictly after SENT_TO_SUPPLIER */}
                     {(wf === 'SENT_TO_SUPPLIER' || wf === 'PARTIALLY_RECEIVED') && isStore && (
@@ -2245,6 +2491,67 @@ export function PurchasesSuppliersModule() {
                       </button>
                     )}
                   </div>
+
+                  {/* Settlement Breakdown & Recorded Payments Strip */}
+                  {!isStore && (deliveredValKes > 0 || paidKes > 0 || poPayments.length > 0) && (
+                    <div
+                      className="w-full mt-2 p-3 rounded-xl border text-xs space-y-2"
+                      style={{
+                        backgroundColor: 'var(--vb-bg-elevated)',
+                        borderColor: 'var(--vb-line)',
+                      }}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span>
+                          Delivered GRN Value: <strong>{formatKes(deliveredValKes)}</strong>
+                          {' · '}Total Paid: <strong style={{ color: 'var(--vb-success)' }}>{formatKes(paidKes)}</strong>
+                          {deliveredValKes - paidKes < -0.01 ? (
+                            <>
+                              {' · '}Advance Credit:{' '}
+                              <strong style={{ color: 'var(--vb-success)' }}>
+                                {formatKes(paidKes - deliveredValKes)}
+                              </strong>
+                            </>
+                          ) : (
+                            <>
+                              {' · '}Balance Due:{' '}
+                              <strong style={{ color: 'var(--vb-gold)' }}>
+                                {formatKes(Math.max(0, deliveredValKes - paidKes))}
+                              </strong>
+                            </>
+                          )}
+                        </span>
+                        {sup && (
+                          <button
+                            type="button"
+                            onClick={() => openSupplierStatement(sup.id)}
+                            className="text-[11px] font-bold underline cursor-pointer"
+                            style={{ color: 'var(--vb-accent-strong)' }}
+                          >
+                            View {sup.name} Statement
+                          </button>
+                        )}
+                      </div>
+                      {poPayments.length > 0 && (
+                        <div className="space-y-1 pt-1 border-t" style={{ borderColor: 'var(--vb-line)' }}>
+                          {poPayments.map((pay) => (
+                            <div key={pay.id} className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                              <span>
+                                <strong className="font-mono">{pay.paymentCode}</strong> · {pay.paymentDate.slice(0, 10)} ·{' '}
+                                {pay.paymentMethod} ({pay.paymentReference}) ·{' '}
+                                <span style={{ color: 'var(--vb-text-muted)' }}>
+                                  {pay.sourceAccountName || (pay.sourceType === 'EXTERNAL' ? 'Paid Outside System' : 'Cash Account')}
+                                </span>
+                              </span>
+                              <span className="font-bold tabular-nums" style={{ color: 'var(--vb-success)' }}>
+                                {formatKes(pay.amountKes)}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
             );
@@ -2535,18 +2842,10 @@ export function PurchasesSuppliersModule() {
                             type="button"
                             onClick={() => {
                               setPayInvError(null);
-                              const preferredAcc =
-                                cashSummary?.accounts?.find((a) => a.code === 'LPO-BUDGET') ??
-                                cashSummary?.accounts?.[0];
-                              const defaultAcc = preferredAcc?.id ?? '';
-                              setPayInvAccId(defaultAcc);
-                              setPayInvMethod(
-                                preferredAcc?.accountType === 'MPESA'
-                                  ? 'MPESA'
-                                  : preferredAcc?.accountType === 'CASH'
-                                    ? 'CASH'
-                                    : 'BANK'
-                              );
+                              setPayInvSource('EXTERNAL');
+                              setPayInvDate(getNairobiDateKey());
+                              setPayInvAmountKes(Math.max(1, inv.amountKes - (inv.paidKes ?? 0)));
+                              setPayInvMethod('MPESA');
                               setPayInvRef('');
                               setPayInvNote('');
                               setPayInvTarget(inv);
@@ -3759,37 +4058,65 @@ export function PurchasesSuppliersModule() {
         </form>
       </ModalShell>
 
-      {/* Request Director Approval for Approved Supplier Invoice Payment Modal */}
+      {/* Pay Approved Supplier Invoice Modal (Dropdown: Outside System OR Cash Account Request) */}
       <ModalShell
         open={Boolean(payInvTarget)}
         onClose={() => setPayInvTarget(null)}
-        title={`Request Supplier Payment — ${payInvTarget?.voucherNumber ?? ''}`}
-        subtitle="Creates a Finance -> Director -> Finance payment request. Account balance only deducts after Director approves and Finance executes."
+        title={`Pay Supplier Bill — ${payInvTarget?.voucherNumber ?? ''}`}
+        subtitle="Choose 'Paid Outside System' to record immediately without touching app accounts, or choose a Cash Account for Director approval."
       >
         <form
           onSubmit={async (e) => {
             e.preventDefault();
             if (!payInvTarget || payInvBusy) return;
             setPayInvError(null);
-            const accId = payInvAccId || cashSummary?.accounts?.[0]?.id || '';
-            if (!accId || payInvRef.trim().length < 2) {
-              setPayInvError('Select a payment account and enter reference / note.');
+            const remainingInv = Math.max(0, payInvTarget.amountKes - (payInvTarget.paidKes ?? 0));
+            if (payInvAmountKes <= 0 || payInvAmountKes > remainingInv + 0.01) {
+              setPayInvError(`Enter an amount between KSh 1 and ${formatKes(remainingInv)}.`);
               return;
             }
-            const chosenAcc = cashSummary?.accounts?.find((a) => a.id === accId);
-            if (chosenAcc && payInvTarget.amountKes > chosenAcc.balanceKes + 0.01) {
-              setPayInvError(
-                `${chosenAcc.name} (${formatKes(chosenAcc.balanceKes)}) cannot cover ${formatKes(payInvTarget.amountKes)}.`
-              );
+            if (payInvRef.trim().length < 2) {
+              setPayInvError('Enter the M-Pesa code, bank reference, or voucher number.');
               return;
             }
             setPayInvBusy(true);
             try {
+              if (payInvSource === 'EXTERNAL') {
+                const res = await recordSupplierPayment({
+                  poId: payInvTarget.poId,
+                  sourceType: 'EXTERNAL',
+                  amountKes: payInvAmountKes,
+                  paymentDate: payInvDate,
+                  paymentMethod: payInvMethod,
+                  paymentReference: payInvRef.trim(),
+                  supplierInvoiceId: payInvTarget.id,
+                  notes: payInvNote.trim() || `Bill ${payInvTarget.supplierInvoiceRef}`,
+                });
+                if (!res.ok) {
+                  setPayInvError(res.message);
+                  return;
+                }
+                setPayInvTarget(null);
+                return;
+              }
+
+              const chosenAcc = cashSummary?.accounts?.find((a) => a.id === payInvSource);
+              if (!chosenAcc) {
+                setPayInvError('Select a valid source account.');
+                return;
+              }
+              if (payInvAmountKes > chosenAcc.balanceKes + 0.01) {
+                setPayInvError(
+                  `${chosenAcc.name} (${formatKes(chosenAcc.balanceKes)}) cannot cover ${formatKes(payInvAmountKes)}.`
+                );
+                return;
+              }
               const sup = getSupplier(payInvTarget.supplierId);
               const res = await createMoneyRequest({
                 requestType: 'SUPPLIER_PAYMENT',
-                sourceAccountId: accId,
-                amountKes: payInvTarget.amountKes,
+                sourceAccountId: chosenAcc.id,
+                amountKes: payInvAmountKes,
+                paymentDate: payInvDate,
                 supplierInvoiceId: payInvTarget.id,
                 purchaseOrderId: payInvTarget.poId,
                 payeeName: sup?.name ?? 'Supplier',
@@ -3826,32 +4153,64 @@ export function PurchasesSuppliersModule() {
             style={{ backgroundColor: 'var(--vb-bg-elevated)', borderColor: 'var(--vb-line)' }}
           >
             <span>Supplier Ref: <strong>{payInvTarget?.supplierInvoiceRef}</strong></span>
-            <span>Payable Amount: <strong style={{ color: 'var(--vb-gold)' }}>{formatKes(payInvTarget?.amountKes ?? 0)}</strong></span>
+            <span>
+              Remaining:{' '}
+              <strong style={{ color: 'var(--vb-gold)' }}>
+                {formatKes(Math.max(0, (payInvTarget?.amountKes ?? 0) - (payInvTarget?.paidKes ?? 0)))}
+              </strong>
+            </span>
           </div>
 
           <div>
-            <label className="block text-xs font-semibold mb-1">Disburse From Cash Account</label>
+            <label className="block text-xs font-semibold mb-1">Money Source</label>
             <select
-              value={payInvAccId || cashSummary?.accounts?.[0]?.id || ''}
+              value={payInvSource}
               onChange={(e) => {
                 const chosenId = e.target.value;
-                setPayInvAccId(chosenId);
-                const acc = cashSummary?.accounts?.find((a) => a.id === chosenId);
-                if (acc?.accountType === 'MPESA') setPayInvMethod('MPESA');
-                else if (acc?.accountType === 'CASH') setPayInvMethod('CASH');
-                else setPayInvMethod('BANK');
+                setPayInvSource(chosenId);
+                if (chosenId !== 'EXTERNAL') {
+                  const acc = cashSummary?.accounts?.find((a) => a.id === chosenId);
+                  if (acc?.accountType === 'MPESA') setPayInvMethod('MPESA');
+                  else if (acc?.accountType === 'CASH') setPayInvMethod('CASH');
+                  else setPayInvMethod('BANK');
+                }
               }}
               className="w-full vb-input text-sm"
             >
-              {(cashSummary?.accounts ?? []).map((acc) => (
-                <option key={acc.id} value={acc.id}>
-                  {acc.name} ({formatKes(acc.balanceKes)} available)
-                </option>
-              ))}
+              <option value="EXTERNAL">Paid Outside System (do not change app cash accounts)</option>
+              {(cashSummary?.accounts ?? [])
+                .filter((acc) => acc.code !== 'LPO-BUDGET')
+                .map((acc) => (
+                  <option key={acc.id} value={acc.id}>
+                    {acc.name} ({formatKes(acc.balanceKes)} available — needs Director approval)
+                  </option>
+                ))}
             </select>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold mb-1">Amount Paid (KSh)</label>
+              <input
+                type="number"
+                min={1}
+                step="0.01"
+                required
+                value={payInvAmountKes || ''}
+                onChange={(e) => setPayInvAmountKes(Number(e.target.value))}
+                className="w-full vb-input text-sm tabular-nums"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1">Payment Date</label>
+              <input
+                type="date"
+                required
+                value={payInvDate}
+                onChange={(e) => setPayInvDate(e.target.value)}
+                className="w-full vb-input text-sm"
+              />
+            </div>
             <div>
               <label className="block text-xs font-semibold mb-1">Method</label>
               <select
@@ -3859,31 +4218,31 @@ export function PurchasesSuppliersModule() {
                 onChange={(e) => setPayInvMethod(e.target.value as 'BANK' | 'MPESA' | 'CASH')}
                 className="w-full vb-input text-sm"
               >
-                <option value="BANK">Bank EFT / RTGS</option>
                 <option value="MPESA">M-Pesa Paybill / Till</option>
+                <option value="BANK">Bank EFT / RTGS</option>
                 <option value="CASH">Cash Safe</option>
               </select>
             </div>
             <div>
-              <label className="block text-xs font-semibold mb-1">Transaction Reference</label>
+              <label className="block text-xs font-semibold mb-1">M-Pesa / Bank Reference</label>
               <input
                 type="text"
                 required
                 value={payInvRef}
                 onChange={(e) => setPayInvRef(e.target.value)}
-                placeholder="e.g. KCB-EFT-9104"
+                placeholder="e.g. UB91KXYZ or KCB-EFT-9104"
                 className="w-full vb-input text-sm"
               />
             </div>
           </div>
 
           <div>
-            <label className="block text-xs font-semibold mb-1">Disbursement Note (Optional)</label>
+            <label className="block text-xs font-semibold mb-1">Payment Note (Optional)</label>
             <input
               type="text"
               value={payInvNote}
               onChange={(e) => setPayInvNote(e.target.value)}
-              placeholder="e.g. Full settlement per verified supplier statement"
+              placeholder="e.g. Part or full settlement per supplier statement"
               className="w-full vb-input text-sm"
             />
           </div>
@@ -3901,7 +4260,11 @@ export function PurchasesSuppliersModule() {
               disabled={payInvBusy}
               className="px-5 py-2 text-xs vb-btn-primary cursor-pointer disabled:opacity-50"
             >
-              {payInvBusy ? 'Submitting Request...' : 'Submit for Director Approval'}
+              {payInvBusy
+                ? 'Saving...'
+                : payInvSource === 'EXTERNAL'
+                  ? 'Record Outside Payment'
+                  : 'Submit for Director Approval'}
             </button>
           </div>
         </form>
@@ -4143,6 +4506,514 @@ export function PurchasesSuppliersModule() {
             </button>
           </div>
         </form>
+      </ModalShell>
+
+      {/* Finance Record PO Payment Modal (Source Dropdown: Paid Outside System vs App CashAccount) */}
+      <ModalShell
+        open={Boolean(recordPayPoTarget)}
+        onClose={() => setRecordPayPoTarget(null)}
+        title={`Record Supplier Payment — ${recordPayPoTarget?.poNumber ?? ''}`}
+        subtitle="Record full, partial, or advance supplier payments. Choose 'Paid Outside System' when settled off-app."
+      >
+        {recordPayPoTarget && (() => {
+          const recVal =
+            recordPayPoTarget.receivedValueKes && recordPayPoTarget.receivedValueKes > 0
+              ? recordPayPoTarget.receivedValueKes
+              : grns
+                  .filter((g) => g.poId === recordPayPoTarget.id)
+                  .reduce((s, g) => s + g.totalValueKes, 0);
+          const alreadyPaid = Math.max(
+            recordPayPoTarget.paidKes ?? 0,
+            supplierPayments
+              .filter((sp) => sp.poId === recordPayPoTarget.id)
+              .reduce((s, p) => s + p.amountKes, 0)
+          );
+          const capKes =
+            resolveLpoStatus(recordPayPoTarget) === 'GOODS_RECEIVED' ||
+            Boolean(recordPayPoTarget.shortClosedAt)
+              ? recVal > 0
+                ? recVal
+                : recordPayPoTarget.totalKes
+              : Math.max(recordPayPoTarget.totalKes, recVal);
+          const maxPayAllowed = Number(Math.max(0, capKes - alreadyPaid).toFixed(2));
+          const linkedPoBills = supplierInvoices.filter(
+            (i) =>
+              i.poId === recordPayPoTarget.id &&
+              resolveInvoiceStatus(i) !== 'REJECTED' &&
+              resolveInvoiceStatus(i) !== 'PAID'
+          );
+
+          return (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (recordPayBusy) return;
+                setRecordPayError(null);
+                if (recordPayAmountKes <= 0 || recordPayAmountKes > maxPayAllowed + 0.01) {
+                  setRecordPayError(
+                    `Enter a valid amount between KSh 1 and ${formatKes(maxPayAllowed)}.`
+                  );
+                  return;
+                }
+                if (recordPayRef.trim().length < 2) {
+                  setRecordPayError('Enter M-Pesa confirmation code, bank ref, or voucher number.');
+                  return;
+                }
+                setRecordPayBusy(true);
+                try {
+                  if (recordPaySource === 'EXTERNAL') {
+                    const res = await recordSupplierPayment({
+                      poId: recordPayPoTarget.id,
+                      sourceType: 'EXTERNAL',
+                      amountKes: recordPayAmountKes,
+                      paymentDate: recordPayDate,
+                      paymentMethod: recordPayMethod,
+                      paymentReference: recordPayRef.trim(),
+                      ...(recordPayInvId ? { supplierInvoiceId: recordPayInvId } : {}),
+                      notes: recordPayNotes.trim() || undefined,
+                    });
+                    if (!res.ok) {
+                      setRecordPayError(res.message);
+                      return;
+                    }
+                    setRecordPayPoTarget(null);
+                    return;
+                  }
+
+                  const chosenAcc = cashSummary?.accounts?.find((a) => a.id === recordPaySource);
+                  if (!chosenAcc) {
+                    setRecordPayError('Select a valid cash account or Paid Outside System.');
+                    return;
+                  }
+                  if (recordPayAmountKes > chosenAcc.balanceKes + 0.01) {
+                    setRecordPayError(
+                      `${chosenAcc.name} (${formatKes(chosenAcc.balanceKes)}) cannot cover ${formatKes(recordPayAmountKes)}.`
+                    );
+                    return;
+                  }
+                  const sup = getSupplier(recordPayPoTarget.supplierId);
+                  const res = await createMoneyRequest({
+                    requestType: 'SUPPLIER_PAYMENT',
+                    sourceAccountId: chosenAcc.id,
+                    amountKes: recordPayAmountKes,
+                    paymentDate: recordPayDate,
+                    purchaseOrderId: recordPayPoTarget.id,
+                    ...(recordPayInvId ? { supplierInvoiceId: recordPayInvId } : {}),
+                    payeeName: sup?.name ?? 'Supplier',
+                    paymentMethod: recordPayMethod,
+                    paymentReference: recordPayRef.trim(),
+                    reason:
+                      recordPayNotes.trim() ||
+                      `Supplier payment for ${recordPayPoTarget.poNumber} (${sup?.name ?? ''})`,
+                  });
+                  if (!res.ok) {
+                    setRecordPayError(res.message);
+                    return;
+                  }
+                  setRecordPayPoTarget(null);
+                } finally {
+                  setRecordPayBusy(false);
+                }
+              }}
+              className="space-y-4"
+            >
+              {recordPayError && (
+                <div
+                  className="p-3 rounded-xl border text-xs"
+                  style={{
+                    backgroundColor: 'var(--vb-danger-soft)',
+                    borderColor: 'var(--vb-danger)',
+                    color: 'var(--vb-danger)',
+                  }}
+                >
+                  {recordPayError}
+                </div>
+              )}
+
+              <div
+                className="p-3 rounded-xl border text-xs grid grid-cols-2 gap-2"
+                style={{ backgroundColor: 'var(--vb-bg-elevated)', borderColor: 'var(--vb-line)' }}
+              >
+                <span>
+                  LPO Ordered: <strong>{formatKes(recordPayPoTarget.totalKes)}</strong>
+                </span>
+                <span>
+                  Delivered (GRN): <strong>{formatKes(recVal)}</strong>
+                </span>
+                <span>
+                  Already Paid: <strong style={{ color: 'var(--vb-success)' }}>{formatKes(alreadyPaid)}</strong>
+                </span>
+                <span>
+                  Max Remaining: <strong style={{ color: 'var(--vb-gold)' }}>{formatKes(maxPayAllowed)}</strong>
+                </span>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold mb-1">Where Is This Money Coming From?</label>
+                <select
+                  value={recordPaySource}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setRecordPaySource(v);
+                    if (v !== 'EXTERNAL') {
+                      const acc = cashSummary?.accounts?.find((a) => a.id === v);
+                      if (acc?.accountType === 'MPESA') setRecordPayMethod('MPESA');
+                      else if (acc?.accountType === 'CASH') setRecordPayMethod('CASH');
+                      else setRecordPayMethod('BANK');
+                    }
+                  }}
+                  className="w-full vb-input text-sm font-semibold"
+                >
+                  <option value="EXTERNAL">Paid Outside System (do not change app cash accounts)</option>
+                  {(cashSummary?.accounts ?? [])
+                    .filter((a) => a.code !== 'LPO-BUDGET')
+                    .map((acc) => (
+                      <option key={acc.id} value={acc.id}>
+                        {acc.name} ({formatKes(acc.balanceKes)} — Director approval required)
+                      </option>
+                    ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Amount Paid (KSh)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={maxPayAllowed > 0 ? maxPayAllowed : undefined}
+                    step="0.01"
+                    required
+                    value={recordPayAmountKes || ''}
+                    onChange={(e) => setRecordPayAmountKes(Number(e.target.value))}
+                    className="w-full vb-input text-sm tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Payment Date</label>
+                  <input
+                    type="date"
+                    required
+                    value={recordPayDate}
+                    onChange={(e) => setRecordPayDate(e.target.value)}
+                    className="w-full vb-input text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Method</label>
+                  <select
+                    value={recordPayMethod}
+                    onChange={(e) => setRecordPayMethod(e.target.value as 'MPESA' | 'BANK' | 'CASH')}
+                    className="w-full vb-input text-sm"
+                  >
+                    <option value="MPESA">M-Pesa Paybill / Till</option>
+                    <option value="BANK">Bank EFT / RTGS / Cheque</option>
+                    <option value="CASH">Cash</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1">M-Pesa / Bank Ref</label>
+                  <input
+                    type="text"
+                    required
+                    value={recordPayRef}
+                    onChange={(e) => setRecordPayRef(e.target.value)}
+                    placeholder="e.g. UB49H8K2P or KCB-9912"
+                    className="w-full vb-input text-sm"
+                  />
+                </div>
+              </div>
+
+              {linkedPoBills.length > 0 && (
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Link to Uploaded Bill (Optional)</label>
+                  <select
+                    value={recordPayInvId}
+                    onChange={(e) => setRecordPayInvId(e.target.value)}
+                    className="w-full vb-input text-sm"
+                  >
+                    <option value="">Direct LPO Payment (no specific bill)</option>
+                    {linkedPoBills.map((inv) => (
+                      <option key={inv.id} value={inv.id}>
+                        {inv.voucherNumber} ({inv.supplierInvoiceRef}) · Rem {formatKes(Math.max(0, inv.amountKes - (inv.paidKes ?? 0)))}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-semibold mb-1">Notes (Optional)</label>
+                <input
+                  type="text"
+                  value={recordPayNotes}
+                  onChange={(e) => setRecordPayNotes(e.target.value)}
+                  placeholder="e.g. Paid part deposit via director's personal M-Pesa"
+                  className="w-full vb-input text-sm"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setRecordPayPoTarget(null)}
+                  className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={recordPayBusy}
+                  className="px-5 py-2 text-xs vb-btn-primary cursor-pointer disabled:opacity-50"
+                >
+                  {recordPayBusy
+                    ? 'Saving...'
+                    : recordPaySource === 'EXTERNAL'
+                      ? 'Record Payment Now'
+                      : 'Submit for Director Approval'}
+                </button>
+              </div>
+            </form>
+          );
+        })()}
+      </ModalShell>
+
+      {/* Close Short Delivery Modal */}
+      <ModalShell
+        open={Boolean(shortClosePoTarget)}
+        onClose={() => setShortClosePoTarget(null)}
+        title={`Close Short Delivery — ${shortClosePoTarget?.poNumber ?? ''}`}
+        subtitle="Lock LPO to the actual delivered weight. Unused LPO commitment releases automatically."
+      >
+        {shortClosePoTarget && (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (shortCloseBusy) return;
+              if (shortCloseReason.trim().length < 5) {
+                setShortCloseError('Enter a reason at least 5 characters long.');
+                return;
+              }
+              setShortCloseBusy(true);
+              setShortCloseError(null);
+              try {
+                const res = await closePoShort(shortClosePoTarget.id, shortCloseReason.trim());
+                if (!res.ok) {
+                  setShortCloseError(res.message);
+                  return;
+                }
+                setShortClosePoTarget(null);
+              } finally {
+                setShortCloseBusy(false);
+              }
+            }}
+            className="space-y-4"
+          >
+            {shortCloseError && (
+              <div
+                className="p-3 rounded-xl border text-xs"
+                style={{
+                  backgroundColor: 'var(--vb-danger-soft)',
+                  borderColor: 'var(--vb-danger)',
+                  color: 'var(--vb-danger)',
+                }}
+              >
+                {shortCloseError}
+              </div>
+            )}
+            <div
+              className="p-3 rounded-xl border text-xs space-y-1"
+              style={{ backgroundColor: 'var(--vb-bg-elevated)', borderColor: 'var(--vb-line)' }}
+            >
+              <p>
+                Ordered:{' '}
+                <strong>{formatKg(shortClosePoTarget.items.reduce((s, i) => s + i.orderedKg, 0))}</strong>
+                {' · '}Received:{' '}
+                <strong>{formatKg(shortClosePoTarget.items.reduce((s, i) => s + (i.receivedKg ?? 0), 0))}</strong>
+              </p>
+              <p>
+                Ordered Total: <strong>{formatKes(shortClosePoTarget.totalKes)}</strong>
+                {' · '}Delivered Value:{' '}
+                <strong style={{ color: 'var(--vb-gold)' }}>
+                  {formatKes(
+                    shortClosePoTarget.receivedValueKes ||
+                      grns
+                        .filter((g) => g.poId === shortClosePoTarget.id)
+                        .reduce((s, g) => s + g.totalValueKes, 0)
+                  )}
+                </strong>
+              </p>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1">Reason Supplier Won&apos;t Deliver Balance</label>
+              <input
+                type="text"
+                required
+                minLength={5}
+                value={shortCloseReason}
+                onChange={(e) => setShortCloseReason(e.target.value)}
+                placeholder="e.g. Supplier supplied all available goats for this order"
+                className="w-full vb-input text-sm"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShortClosePoTarget(null)}
+                className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={shortCloseBusy}
+                className="px-5 py-2 text-xs vb-btn-primary cursor-pointer disabled:opacity-50"
+              >
+                {shortCloseBusy ? 'Closing...' : 'Confirm Short-Close'}
+              </button>
+            </div>
+          </form>
+        )}
+      </ModalShell>
+
+      {/* Supplier Account Statement Modal */}
+      <ModalShell
+        open={Boolean(statementSupId)}
+        onClose={() => setStatementSupId(null)}
+        title={`Supplier Statement — ${statementData?.supplier.name ?? getSupplier(statementSupId ?? '')?.name ?? ''}`}
+        subtitle="Full history of Purchase Orders, Goods Received (GRNs), Payments, and Net Payable Balance."
+      >
+        {statementLoading ? (
+          <p className="text-sm py-6 text-center" style={{ color: 'var(--vb-text-muted)' }}>
+            Loading supplier account statement...
+          </p>
+        ) : !statementData ? (
+          <p className="text-sm py-6 text-center" style={{ color: 'var(--vb-danger)' }}>
+            Unable to load statement right now.
+          </p>
+        ) : (
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+              <div className="p-3 rounded-xl border" style={{ backgroundColor: 'var(--vb-bg-elevated)', borderColor: 'var(--vb-line)' }}>
+                <span className="block text-[10px]" style={{ color: 'var(--vb-text-muted)' }}>Delivered Value</span>
+                <strong className="text-sm tabular-nums">{formatKes(statementData.summary.totalDeliveredValueKes)}</strong>
+              </div>
+              <div className="p-3 rounded-xl border" style={{ backgroundColor: 'var(--vb-bg-elevated)', borderColor: 'var(--vb-line)' }}>
+                <span className="block text-[10px]" style={{ color: 'var(--vb-text-muted)' }}>Total Paid</span>
+                <strong className="text-sm tabular-nums" style={{ color: 'var(--vb-success)' }}>{formatKes(statementData.summary.totalPaidKes)}</strong>
+              </div>
+              <div className="p-3 rounded-xl border" style={{ backgroundColor: 'var(--vb-bg-elevated)', borderColor: 'var(--vb-line)' }}>
+                <span className="block text-[10px]" style={{ color: 'var(--vb-text-muted)' }}>
+                  {statementData.summary.netPayableKes < -0.01 ? 'Advance Credit' : 'Net Payable'}
+                </span>
+                <strong
+                  className="text-sm tabular-nums"
+                  style={{ color: statementData.summary.netPayableKes < -0.01 ? 'var(--vb-success)' : 'var(--vb-gold)' }}
+                >
+                  {formatKes(Math.abs(statementData.summary.netPayableKes))}
+                </strong>
+              </div>
+              <div className="p-3 rounded-xl border" style={{ backgroundColor: 'var(--vb-bg-elevated)', borderColor: 'var(--vb-line)' }}>
+                <span className="block text-[10px]" style={{ color: 'var(--vb-text-muted)' }}>Orders / Payments</span>
+                <strong className="text-sm tabular-nums">
+                  {statementData.summary.orderCount} / {statementData.summary.paymentCount}
+                </strong>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto max-h-48 overflow-y-auto border rounded-xl" style={{ borderColor: 'var(--vb-line)' }}>
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b" style={{ backgroundColor: 'var(--vb-bg-elevated)', borderColor: 'var(--vb-line)' }}>
+                    <th className="p-2">LPO #</th>
+                    <th className="p-2">Stage</th>
+                    <th className="p-2 text-right">Ord / Rec</th>
+                    <th className="p-2 text-right">Delivered</th>
+                    <th className="p-2 text-right">Paid</th>
+                    <th className="p-2 text-right">Balance</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {statementData.orders.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="p-3 text-center" style={{ color: 'var(--vb-text-muted)' }}>
+                        No LPOs for this supplier yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    statementData.orders.map((ord) => (
+                      <tr key={ord.id} className="border-b" style={{ borderColor: 'var(--vb-line)' }}>
+                        <td className="p-2 font-mono font-bold">{ord.poNumber}</td>
+                        <td className="p-2">{ord.stageLabel}</td>
+                        <td className="p-2 text-right tabular-nums">{formatKg(ord.orderedKg)} / {formatKg(ord.receivedKg)}</td>
+                        <td className="p-2 text-right tabular-nums">{formatKes(ord.deliveredValueKes)}</td>
+                        <td className="p-2 text-right tabular-nums" style={{ color: 'var(--vb-success)' }}>{formatKes(ord.paidKes)}</td>
+                        <td className="p-2 text-right tabular-nums font-bold">{formatKes(ord.balanceOwedKes)}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="overflow-x-auto max-h-56 overflow-y-auto border rounded-xl" style={{ borderColor: 'var(--vb-line)' }}>
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b" style={{ backgroundColor: 'var(--vb-bg-elevated)', borderColor: 'var(--vb-line)' }}>
+                    <th className="p-2">Date</th>
+                    <th className="p-2">Ref / Code</th>
+                    <th className="p-2">Details</th>
+                    <th className="p-2 text-right">GRN (+)</th>
+                    <th className="p-2 text-right">Paid (-)</th>
+                    <th className="p-2 text-right">Running</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {statementData.transactions.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="p-3 text-center" style={{ color: 'var(--vb-text-muted)' }}>
+                        No GRN deliveries or payments logged yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    statementData.transactions.map((line) => (
+                      <tr key={line.id} className="border-b" style={{ borderColor: 'var(--vb-line)' }}>
+                        <td className="p-2 whitespace-nowrap">{line.date.slice(0, 10)}</td>
+                        <td className="p-2 font-mono">{line.code}</td>
+                        <td className="p-2">{line.description} ({line.methodOrChannel} · {line.reference})</td>
+                        <td className="p-2 text-right tabular-nums">{line.debitKes > 0 ? formatKes(line.debitKes) : '—'}</td>
+                        <td className="p-2 text-right tabular-nums" style={{ color: 'var(--vb-success)' }}>{line.creditKes > 0 ? formatKes(line.creditKes) : '—'}</td>
+                        <td className="p-2 text-right tabular-nums font-bold">{formatKes(line.runningBalanceKes)}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setStatementSupId(null)}
+                className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer"
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const id = statementData.supplier.id;
+                  setStatementSupId(null);
+                  openDocument({ kind: 'supplier_statement', supplierId: id });
+                }}
+                className="px-4 py-2 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                Print / Save PDF Statement
+              </button>
+            </div>
+          </div>
+        )}
       </ModalShell>
     </div>
   );

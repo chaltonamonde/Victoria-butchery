@@ -1040,7 +1040,12 @@ describe('Phase 2 Strict End-to-End: Store Distribution (A1-A3), Production Requ
     expect(execPetty.status).toBe(200);
     expect(state.cashAccounts[1].balanceKes).toBe(17500);
 
-    const pettySheet = await request(app).get('/api/finance/petty-cash?mode=monthly&period=2026-12').set(finAuth);
+    const currentNairobiMonth = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Nairobi' })
+      .format(new Date())
+      .slice(0, 7);
+    const pettySheet = await request(app)
+      .get(`/api/finance/petty-cash?mode=monthly&period=${currentNairobiMonth}`)
+      .set(finAuth);
     expect(pettySheet.status).toBe(200);
     expect(pettySheet.body.totalInKes).toBe(20000);
     expect(pettySheet.body.totalOutKes).toBe(2500);

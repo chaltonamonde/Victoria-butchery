@@ -100,6 +100,39 @@ export function PurchasingProgressTracker({
     });
   }
 
+  if (po.shortClosedAt) {
+    timelineEntries.push({
+      key: 'short',
+      label: 'Step 9 · Short Delivery Closed',
+      who: po.shortClosedByName ?? 'Staff',
+      when: po.shortClosedAt,
+      note: po.shortCloseReason ?? undefined,
+      tone: 'warning',
+    });
+  } else if (wf === 'GOODS_RECEIVED' || wf === 'CLOSED_PAID') {
+    timelineEntries.push({
+      key: 'grn_ok',
+      label: 'Step 9 · Store Goods Received (GRN)',
+      who: 'Storekeeper',
+      when: null,
+      tone: 'success',
+    });
+  }
+
+  if ((po.paidKes ?? 0) > 0) {
+    timelineEntries.push({
+      key: 'paid_amt',
+      label:
+        wf === 'CLOSED_PAID'
+          ? 'Step 10 · Settled in Full'
+          : 'Step 10 · Partial / Advance Payment Recorded',
+      who: 'Finance',
+      when: null,
+      note: `Paid so far: ${formatKes(po.paidKes ?? 0)}`,
+      tone: wf === 'CLOSED_PAID' ? 'success' : 'warning',
+    });
+  }
+
   if (wf === 'SENT_BACK_TO_PROCUREMENT' && po.rejectionReason) {
     timelineEntries.push({
       key: 'sb',
@@ -133,7 +166,7 @@ export function PurchasingProgressTracker({
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
         <span className="font-bold uppercase tracking-wider inline-flex items-center gap-1.5" style={{ color: 'var(--vb-text-soft)' }}>
           <ShieldCheck className="w-3.5 h-3.5" style={{ color: 'var(--vb-accent-strong)' }} />
-          8-Step Purchasing Progress
+          10-Step Purchasing Progress
         </span>
         <span
           className="font-bold"
@@ -141,9 +174,9 @@ export function PurchasingProgressTracker({
             color:
               wf === 'REJECTED'
                 ? 'var(--vb-danger)'
-                : wf === 'SENT_BACK_TO_PROCUREMENT'
+                : wf === 'SENT_BACK_TO_PROCUREMENT' || wf === 'PARTIALLY_RECEIVED'
                   ? 'var(--vb-warning)'
-                  : wf === 'CLOSED_PAID' || wf === 'GOODS_RECEIVED' || wf === 'READY_TO_SEND_SUPPLIER'
+                  : wf === 'CLOSED_PAID' || wf === 'GOODS_RECEIVED' || wf === 'READY_TO_SEND_SUPPLIER' || wf === 'SENT_TO_SUPPLIER'
                     ? 'var(--vb-success)'
                     : 'var(--vb-accent-strong)',
           }}
@@ -152,8 +185,8 @@ export function PurchasingProgressTracker({
         </span>
       </div>
 
-      {/* 8-step horizontal pills */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-1.5">
+      {/* 10-step horizontal pills */}
+      <div className="grid grid-cols-2 sm:grid-cols-5 lg:grid-cols-10 gap-1.5">
         {steps.map((step) => {
           const styles =
             step.state === 'done'
@@ -172,7 +205,7 @@ export function PurchasingProgressTracker({
                     dotBg: 'var(--vb-accent)',
                     dotColor: '#ffffff',
                   }
-                : step.state === 'sent_back'
+                : step.state === 'sent_back' || step.state === 'partial'
                   ? {
                       bg: 'var(--vb-warning-soft)',
                       border: 'var(--vb-warning)',
@@ -213,7 +246,7 @@ export function PurchasingProgressTracker({
                 >
                   {step.state === 'done' ? (
                     <Check className="w-2.5 h-2.5" strokeWidth={3} />
-                  ) : step.state === 'current' ? (
+                  ) : step.state === 'current' || step.state === 'partial' ? (
                     <Clock className="w-2.5 h-2.5" />
                   ) : step.state === 'sent_back' ? (
                     <RotateCcw className="w-2.5 h-2.5" />

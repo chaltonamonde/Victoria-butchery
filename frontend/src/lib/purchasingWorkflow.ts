@@ -98,8 +98,8 @@ export const LPO_PLAIN_LABELS: Record<LpoWorkflowStatus, string> = {
   READY_TO_SEND_SUPPLIER: 'Released by Finance — Print & send to supplier',
   SENT_TO_SUPPLIER: 'Sent to supplier — Waiting for Store delivery',
   PARTIALLY_RECEIVED: 'Partially received at Store',
-  GOODS_RECEIVED: 'Meat received at Store — Upload supplier bill',
-  CLOSED_PAID: 'Paid & Closed',
+  GOODS_RECEIVED: 'Meat received at Store — Ready for Finance payment',
+  CLOSED_PAID: 'Delivered & Paid in Full',
   SENT_BACK_TO_PROCUREMENT: 'Sent back — Fix & resend to Finance',
   REJECTED: 'Rejected & Closed',
 };
@@ -305,14 +305,14 @@ export function computeAvailableCashForLpo(
 }
 
 /* ============================================================================
- * OPT-1: 8-STEP VISUAL PROGRESS TRACKER BUILDER
+ * 10-STEP VISUAL PROGRESS TRACKER BUILDER (Unbundled Send -> Receive -> Pay)
  * ========================================================================== */
 
 export interface PurchasingProgressStep {
   stepNumber: number;
   shortLabel: string;
   roleLabel: string;
-  state: 'done' | 'current' | 'locked' | 'sent_back' | 'rejected';
+  state: 'done' | 'current' | 'partial' | 'locked' | 'sent_back' | 'rejected';
   detail?: string;
 }
 
@@ -325,8 +325,9 @@ export function buildLpoProgressSteps(
   const paidInv = poInvoices.find((i) => resolveInvoiceStatus(i) === 'PAID');
   const approvedInv = poInvoices.find((i) => resolveInvoiceStatus(i) === 'APPROVED_FOR_PAYMENT');
   const pendingInv = poInvoices.find((i) => resolveInvoiceStatus(i) === 'PENDING_FINANCE_APPROVAL');
+  const poPaidKes = Number(po.paidKes ?? 0);
 
-  // Map status to completed step index (1..8)
+  // Map status through steps 1..7 first, then cleanly compute 8 (Send), 9 (GRN), 10 (Pay)
   const stepIndexByStatus: Record<LpoWorkflowStatus, number> = {
     DRAFT: 3,
     SENT_BACK_TO_PROCUREMENT: 3,
@@ -335,16 +336,16 @@ export function buildLpoProgressSteps(
     PENDING_DIRECTOR_APPROVAL: 6,
     PENDING_FINANCE_RELEASE: 7,
     READY_TO_SEND_SUPPLIER: 8,
-    SENT_TO_SUPPLIER: 8,
-    PARTIALLY_RECEIVED: 8,
-    GOODS_RECEIVED: 8,
-    CLOSED_PAID: 9,
+    SENT_TO_SUPPLIER: 9,
+    PARTIALLY_RECEIVED: 9,
+    GOODS_RECEIVED: 10,
+    CLOSED_PAID: 11,
     REJECTED: -1,
   };
 
   const currentIdx = stepIndexByStatus[wf];
 
-  const stateFor = (stepNum: number): PurchasingProgressStep['state'] => {
+  const baseStateFor = (stepNum: number): PurchasingProgressStep['state'] => {
     if (wf === 'REJECTED') {
       if (stepNum <= 3) return 'done';
       if (stepNum === 4 && po.financeApprovedAt) return 'done';
@@ -361,38 +362,86 @@ export function buildLpoProgressSteps(
     return 'locked';
   };
 
-  let step8Detail = 'Send -> Receive -> Bill -> Pay';
-  if (wf === 'READY_TO_SEND_SUPPLIER') step8Detail = 'Print & send to supplier';
-  else if (wf === 'SENT_TO_SUPPLIER') step8Detail = 'Waiting for Store to receive meat';
-  else if (wf === 'PARTIALLY_RECEIVED') step8Detail = 'Part received — upload bill or finish GRN';
-  else if (wf === 'GOODS_RECEIVED') {
-    if (approvedInv) step8Detail = 'Bill approved — waiting Finance payment';
-    else if (pendingInv) step8Detail = 'Bill uploaded — waiting Finance approval';
-    else step8Detail = 'Meat received — upload supplier bill';
-  } else if (wf === 'CLOSED_PAID' || paidInv) {
-    step8Detail = 'Meat received & supplier paid';
-  }
+  const step8State: PurchasingProgressStep['state'] =
+    wf === 'SENT_TO_SUPPLIER' ||
+    wf === 'PARTIALLY_RECEIVED' ||
+    wf === 'GOODS_RECEIVED' ||
+    wf === 'CLOSED_PAID'
+      ? 'done'
+      : baseStateFor(8);
+
+  const step9State: PurchasingProgressStep['state'] =
+    wf === 'GOODS_RECEIVED' || wf === 'CLOSED_PAID'
+      ? 'done'
+      : wf === 'PARTIALLY_RECEIVED'
+        ? 'partial'
+        : baseStateFor(9);
+
+  const step10State: PurchasingProgressStep['state'] =
+    wf === 'CLOSED_PAID'
+      ? 'done'
+      : wf === 'REJECTED' || wf === 'SENT_BACK_TO_PROCUREMENT' || currentIdx < 8
+        ? 'locked'
+        : poPaidKes > 0 || Boolean(paidInv) || Boolean(approvedInv) || Boolean(pendingInv)
+          ? 'partial'
+          : wf === 'GOODS_RECEIVED'
+            ? 'current'
+            : 'locked';
+
+  const step8Detail =
+    step8State === 'done'
+      ? po.sentToSupplierBy
+        ? `Sent via ${po.supplierDispatchChannel ?? 'Verified'} by ${po.sentToSupplierBy}`
+        : 'Sent to supplier'
+      : wf === 'READY_TO_SEND_SUPPLIER'
+        ? 'Print & send to supplier'
+        : 'Locked until Finance Release';
+
+  const step9Detail = po.shortClosedAt
+    ? `Short-closed by ${po.shortClosedByName ?? 'Staff'}`
+    : wf === 'PARTIALLY_RECEIVED'
+      ? 'Part received — weigh balance or close short'
+      : wf === 'GOODS_RECEIVED' || wf === 'CLOSED_PAID'
+        ? 'Goods received into Store'
+        : wf === 'SENT_TO_SUPPLIER'
+          ? 'Waiting for Store GRN weighing'
+          : 'Locked until LPO sent';
+
+  const step10Detail =
+    wf === 'CLOSED_PAID'
+      ? 'Settled in full'
+      : poPaidKes > 0
+        ? `Part/Advance paid: KSh ${poPaidKes.toLocaleString()}`
+        : approvedInv
+          ? 'Bill approved — ready to pay'
+          : pendingInv
+            ? 'Bill uploaded — awaiting Finance'
+            : wf === 'GOODS_RECEIVED'
+              ? 'Ready for Finance payment'
+              : wf === 'SENT_TO_SUPPLIER' || wf === 'PARTIALLY_RECEIVED'
+                ? 'Optional advance payment allowed'
+                : 'Locked until LPO sent';
 
   return [
     {
       stepNumber: 1,
       shortLabel: 'Store Request',
       roleLabel: 'Store',
-      state: stateFor(1),
+      state: baseStateFor(1),
       detail: linkedReq ? `${linkedReq.reqNumber} by ${linkedReq.requestedByName}` : 'Requested by Store',
     },
     {
       stepNumber: 2,
       shortLabel: 'Proc Review',
       roleLabel: 'Procurement',
-      state: stateFor(2),
+      state: baseStateFor(2),
       detail: linkedReq?.reviewedByName ? `Approved by ${linkedReq.reviewedByName}` : 'Reviewed by Procurement',
     },
     {
       stepNumber: 3,
       shortLabel: 'LPO Made',
       roleLabel: 'Procurement',
-      state: stateFor(3),
+      state: baseStateFor(3),
       detail:
         wf === 'SENT_BACK_TO_PROCUREMENT'
           ? `Sent back by ${po.sentBackByName ?? rolePlainLabel(po.sentBackByRole)}`
@@ -402,7 +451,7 @@ export function buildLpoProgressSteps(
       stepNumber: 4,
       shortLabel: 'Finance Funds',
       roleLabel: 'Finance',
-      state: stateFor(4),
+      state: baseStateFor(4),
       detail: po.financeApprovedByName
         ? `Approved by ${po.financeApprovedByName}`
         : wf === 'PENDING_FINANCE_APPROVAL'
@@ -413,7 +462,7 @@ export function buildLpoProgressSteps(
       stepNumber: 5,
       shortLabel: 'Manager',
       roleLabel: 'Manager',
-      state: stateFor(5),
+      state: baseStateFor(5),
       detail: po.managerApprovedByName
         ? `Approved by ${po.managerApprovedByName}`
         : wf === 'PENDING_MANAGER_APPROVAL'
@@ -424,7 +473,7 @@ export function buildLpoProgressSteps(
       stepNumber: 6,
       shortLabel: 'Director',
       roleLabel: 'Director',
-      state: stateFor(6),
+      state: baseStateFor(6),
       detail: po.directorApprovedByName
         ? `Approved by ${po.directorApprovedByName}`
         : wf === 'PENDING_DIRECTOR_APPROVAL'
@@ -435,7 +484,7 @@ export function buildLpoProgressSteps(
       stepNumber: 7,
       shortLabel: 'Fin Release',
       roleLabel: 'Finance',
-      state: stateFor(7),
+      state: baseStateFor(7),
       detail: po.releasedToProcurementByName
         ? `Released by ${po.releasedToProcurementByName}`
         : wf === 'PENDING_FINANCE_RELEASE'
@@ -444,10 +493,24 @@ export function buildLpoProgressSteps(
     },
     {
       stepNumber: 8,
-      shortLabel: 'Send & Pay',
-      roleLabel: 'Proc / Store / Fin',
-      state: wf === 'CLOSED_PAID' ? 'done' : stateFor(8),
+      shortLabel: 'Send LPO',
+      roleLabel: 'Procurement',
+      state: step8State,
       detail: step8Detail,
+    },
+    {
+      stepNumber: 9,
+      shortLabel: 'Store GRN',
+      roleLabel: 'Store',
+      state: step9State,
+      detail: step9Detail,
+    },
+    {
+      stepNumber: 10,
+      shortLabel: 'Supplier Pay',
+      roleLabel: 'Finance',
+      state: step10State,
+      detail: step10Detail,
     },
   ];
 }

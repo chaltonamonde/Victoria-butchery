@@ -11,6 +11,7 @@ import {
 import type {
   CashFlowStatementReport,
   CustomerStatementReport,
+  SupplierStatementReport,
 } from '../../types/domain';
 import {
   DOC_STATUS_META,
@@ -57,12 +58,14 @@ function BrandedDocumentSheet() {
     getColdRoom,
     getSupplier,
     getCustomerStatement,
+    getSupplierStatement,
     getCashFlowStatement,
   } = useVictoriaStore();
 
   const [printedAtLabel, setPrintedAtLabel] = useState(() => formatNairobiTime(new Date().toISOString()));
   const [showEtimsPayload, setShowEtimsPayload] = useState(false);
   const [statementData, setStatementData] = useState<CustomerStatementReport | null>(null);
+  const [supplierStatementData, setSupplierStatementData] = useState<SupplierStatementReport | null>(null);
   const [cashFlowData, setCashFlowData] = useState<CashFlowStatementReport | null>(null);
   const [pettySheetData, setPettySheetData] = useState<PettyCashRegisterResponse | null>(null);
 
@@ -82,6 +85,14 @@ function BrandedDocumentSheet() {
         })
         .catch(() => {
           if (active) setStatementData(null);
+        });
+    } else if (activeDocument.kind === 'supplier_statement') {
+      void getSupplierStatement(activeDocument.supplierId)
+        .then((res) => {
+          if (active) setSupplierStatementData(res);
+        })
+        .catch(() => {
+          if (active) setSupplierStatementData(null);
         });
     } else if (activeDocument.kind === 'cash_flow_statement') {
       void getCashFlowStatement(activeDocument.fromDate, activeDocument.toDate)
@@ -104,7 +115,7 @@ function BrandedDocumentSheet() {
     return () => {
       active = false;
     };
-  }, [activeDocument, getCashFlowStatement, getCustomerStatement]);
+  }, [activeDocument, getCashFlowStatement, getCustomerStatement, getSupplierStatement]);
 
   if (!activeDocument) return null;
 
@@ -235,6 +246,7 @@ function BrandedDocumentSheet() {
                   {activeDocument.kind === 'stock_sheet' && 'Store Stock Sheet'}
                   {activeDocument.kind === 'requisition' && 'Store Stock Requisition'}
                   {activeDocument.kind === 'client_statement' && 'Customer Account Statement'}
+                  {activeDocument.kind === 'supplier_statement' && 'Supplier Account Statement'}
                   {activeDocument.kind === 'cash_flow_statement' && 'Cash Flow Statement'}
                   {activeDocument.kind === 'payment_reminder' && 'Payment Reminder Notice'}
                   {activeDocument.kind === 'petty_cash_voucher' && 'Petty Cash Voucher'}
@@ -1651,6 +1663,149 @@ function BrandedDocumentSheet() {
                           : 'Waiting for receiver confirmation'}
                       </p>
                     </div>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* 15. SUPPLIER ACCOUNT STATEMENT */}
+            {activeDocument.kind === 'supplier_statement' && (() => {
+              const st = supplierStatementData;
+              if (!st) return <p>Loading supplier account statement...</p>;
+              const sup = st.supplier;
+              const isAdvanceCredit = st.summary.netPayableKes < 0;
+              return (
+                <div className="space-y-4">
+                  <div className="p-4 rounded-xl border border-[#e6d6d7] bg-white grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <p className="text-[10px] uppercase tracking-wider text-[#b30d15] font-bold">
+                        Supplier Account
+                      </p>
+                      <p className="text-sm font-bold mt-0.5">{sup.name}</p>
+                      <p className="text-[#5c4d4f]">
+                        Code: {sup.code}
+                        {sup.region ? ` · ${sup.region}` : ''}
+                      </p>
+                      {sup.phone && <p className="text-[#5c4d4f]">Tel: {sup.phone}</p>}
+                      {sup.kraPin && <p className="text-[#5c4d4f]">KRA PIN: {sup.kraPin}</p>}
+                    </div>
+                    <div className="sm:text-right">
+                      <p className="text-[10px] uppercase tracking-wider text-[#5c4d4f] font-bold">
+                        {isAdvanceCredit ? 'Advance Credit With Supplier' : 'Net Payable Balance'}
+                      </p>
+                      <p className="font-display text-2xl font-bold text-[#b30d15]">
+                        {formatKes(Math.abs(st.summary.netPayableKes))}
+                      </p>
+                      <p className="text-[11px] text-[#5c4d4f] mt-1">
+                        Delivered: {formatKes(st.summary.totalDeliveredValueKes)} · Paid:{' '}
+                        {formatKes(st.summary.totalPaidKes)}
+                      </p>
+                      {st.summary.pendingApprovalKes > 0 && (
+                        <p className="text-[11px] text-[#9a5b00] font-semibold">
+                          Pending Approval: {formatKes(st.summary.pendingApprovalKes)}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  <div>
+                    <p className="text-[10px] uppercase tracking-wider font-bold text-[#b30d15] mb-1.5">
+                      Purchase Orders Summary ({st.orders.length})
+                    </p>
+                    <table className="w-full border-collapse text-[11px]">
+                      <thead>
+                        <tr className="bg-[#f7f2f2] border-y border-[#e6d6d7] text-left">
+                          <th className="p-2">LPO #</th>
+                          <th className="p-2">Stage</th>
+                          <th className="p-2 text-right">Ordered / Rec (kg)</th>
+                          <th className="p-2 text-right">Delivered Value</th>
+                          <th className="p-2 text-right">Paid</th>
+                          <th className="p-2 text-right">Balance</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {st.orders.length === 0 ? (
+                          <tr>
+                            <td colSpan={6} className="p-3 text-center text-[#5c4d4f]">
+                              No purchase orders recorded for this supplier.
+                            </td>
+                          </tr>
+                        ) : (
+                          st.orders.map((ord) => (
+                            <tr key={ord.id} className="border-b border-[#efe5e6]">
+                              <td className="p-2 font-mono font-semibold">{ord.poNumber}</td>
+                              <td className="p-2">
+                                {ord.stageLabel}
+                                {ord.shortClosedAt ? ' (Short-Closed)' : ''}
+                              </td>
+                              <td className="p-2 text-right tabular-nums">
+                                {formatKg(ord.orderedKg)} / {formatKg(ord.receivedKg)}
+                              </td>
+                              <td className="p-2 text-right tabular-nums">
+                                {formatKes(ord.deliveredValueKes)}
+                              </td>
+                              <td className="p-2 text-right tabular-nums text-[#147a50]">
+                                {formatKes(ord.paidKes)}
+                              </td>
+                              <td className="p-2 text-right tabular-nums font-bold">
+                                {formatKes(ord.balanceOwedKes)}
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <div>
+                    <p className="text-[10px] uppercase tracking-wider font-bold text-[#b30d15] mb-1.5">
+                      Statement Ledger (GRN Deliveries &amp; Supplier Payments)
+                    </p>
+                    <table className="w-full border-collapse text-[11px]">
+                      <thead>
+                        <tr className="bg-[#f7f2f2] border-y border-[#e6d6d7] text-left">
+                          <th className="p-2">Date</th>
+                          <th className="p-2">Ref / Code</th>
+                          <th className="p-2">LPO</th>
+                          <th className="p-2">Details &amp; Method</th>
+                          <th className="p-2 text-right">Delivered (+)</th>
+                          <th className="p-2 text-right">Paid (-)</th>
+                          <th className="p-2 text-right">Balance</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {st.transactions.length === 0 ? (
+                          <tr>
+                            <td colSpan={7} className="p-3 text-center text-[#5c4d4f]">
+                              No deliveries or payments recorded yet.
+                            </td>
+                          </tr>
+                        ) : (
+                          st.transactions.map((line) => (
+                            <tr key={line.id} className="border-b border-[#efe5e6]">
+                              <td className="p-2 whitespace-nowrap">{line.date.slice(0, 10)}</td>
+                              <td className="p-2 font-mono font-semibold">
+                                {line.code}
+                                {line.reference && line.reference !== line.code ? ` · ${line.reference}` : ''}
+                              </td>
+                              <td className="p-2 font-mono">{line.poNumber}</td>
+                              <td className="p-2">
+                                {line.description} ({line.methodOrChannel})
+                              </td>
+                              <td className="p-2 text-right tabular-nums">
+                                {line.debitKes > 0 ? formatKes(line.debitKes) : '—'}
+                              </td>
+                              <td className="p-2 text-right tabular-nums text-[#147a50] font-semibold">
+                                {line.creditKes > 0 ? formatKes(line.creditKes) : '—'}
+                              </td>
+                              <td className="p-2 text-right tabular-nums font-bold">
+                                {formatKes(line.runningBalanceKes)}
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
                   </div>
                 </div>
               );

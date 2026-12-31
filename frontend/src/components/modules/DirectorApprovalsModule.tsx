@@ -14,9 +14,10 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { victoriaApi } from '../../api/victoriaApi';
+import { resolveLpoStatus } from '../../lib/purchasingWorkflow';
 import { useVictoriaStore } from '../../store/storeContext';
 import type { MoneyRequestItem, MoneyRequestType } from '../../types/domain';
-import { formatKes, formatNairobiTime, resolveOptionId } from '../../utils/formatters';
+import { formatKes, formatNairobiTime, getNairobiDateKey, resolveOptionId } from '../../utils/formatters';
 import { ModalShell, StatusPill } from '../ui/MotionPrimitives';
 
 const MONEY_TYPE_LABELS: Record<MoneyRequestType, string> = {
@@ -45,6 +46,8 @@ export function DirectorApprovalsModule({ embedded = false }: { embedded?: boole
     cashAccounts,
     cashSummary,
     supplierInvoices,
+    purchaseOrders,
+    grns,
     suppliers,
     branches,
     moneyRequests: bootstrapRequests,
@@ -91,6 +94,8 @@ export function DirectorApprovalsModule({ embedded = false }: { embedded?: boole
   const [sourceAccountId, setSourceAccountId] = useState('');
   const [targetAccountId, setTargetAccountId] = useState('');
   const [supplierInvoiceId, setSupplierInvoiceId] = useState('');
+  const [supplierPoId, setSupplierPoId] = useState('');
+  const [paymentDate, setPaymentDate] = useState(() => getNairobiDateKey());
   const [amountKes, setAmountKes] = useState<number>(0);
   const [payeeName, setPayeeName] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<'BANK' | 'MPESA' | 'CASH'>('BANK');
@@ -151,6 +156,15 @@ export function DirectorApprovalsModule({ embedded = false }: { embedded?: boole
     [supplierInvoices]
   );
 
+  const payableOrders = useMemo(
+    () =>
+      purchaseOrders.filter((p) => {
+        const wf = resolveLpoStatus(p);
+        return wf === 'SENT_TO_SUPPLIER' || wf === 'PARTIALLY_RECEIVED' || wf === 'GOODS_RECEIVED';
+      }),
+    [purchaseOrders]
+  );
+
   const pendingList = useMemo(
     () => requests.filter((r) => r.status === 'PENDING_DIRECTOR_APPROVAL'),
     [requests]
@@ -177,8 +191,23 @@ export function DirectorApprovalsModule({ embedded = false }: { embedded?: boole
       setTargetAccountId(accounts.find((a) => a.id !== defaultSrc)?.id ?? '');
     }
     const firstInv = payableInvoices[0];
+    const firstPo = payableOrders[0];
     setSupplierInvoiceId(firstInv?.id ?? '');
-    setAmountKes(presetType === 'SUPPLIER_PAYMENT' && firstInv ? firstInv.amountKes : 0);
+    setSupplierPoId(firstInv?.poId ?? firstPo?.id ?? '');
+    setPaymentDate(getNairobiDateKey());
+    if (presetType === 'SUPPLIER_PAYMENT') {
+      if (firstInv) {
+        setAmountKes(Math.max(0, firstInv.amountKes - (firstInv.paidKes ?? 0)));
+      } else if (firstPo) {
+        const recVal = firstPo.receivedValueKes ?? grns.filter((g) => g.poId === firstPo.id).reduce((s, g) => s + g.totalValueKes, 0);
+        const target = recVal > 0 ? recVal : firstPo.totalKes;
+        setAmountKes(Math.max(0, target - (firstPo.paidKes ?? 0)));
+      } else {
+        setAmountKes(0);
+      }
+    } else {
+      setAmountKes(0);
+    }
     setPayeeName('');
     setPaymentReference('');
     setReason('');
@@ -193,10 +222,7 @@ export function DirectorApprovalsModule({ embedded = false }: { embedded?: boole
       return;
     }
 
-    const effectiveAmt =
-      reqType === 'SUPPLIER_PAYMENT'
-        ? supplierInvoices.find((i) => i.id === supplierInvoiceId)?.amountKes ?? amountKes
-        : amountKes;
+    const effectiveAmt = Number(amountKes.toFixed(2));
 
     if (!Number.isFinite(effectiveAmt) || effectiveAmt <= 0) {
       setFormError('Enter a valid amount greater than KSh 0.');
@@ -229,7 +255,11 @@ export function DirectorApprovalsModule({ embedded = false }: { embedded?: boole
         ...(payeeName.trim() ? { payeeName: payeeName.trim() } : {}),
         ...(reqType === 'SUPPLIER_PAYMENT'
           ? {
-              supplierInvoiceId,
+              ...(supplierInvoiceId ? { supplierInvoiceId } : {}),
+              ...(supplierPoId || supplierInvoices.find((i) => i.id === supplierInvoiceId)?.poId
+                ? { purchaseOrderId: supplierPoId || supplierInvoices.find((i) => i.id === supplierInvoiceId)?.poId }
+                : {}),
+              ...(paymentDate ? { paymentDate } : {}),
               paymentMethod,
               ...(paymentReference.trim() ? { paymentReference: paymentReference.trim() } : {}),
             }
@@ -695,9 +725,19 @@ export function DirectorApprovalsModule({ embedded = false }: { embedded?: boole
                   setReqType(next);
                   if (next === 'LPO_TOPUP' && lpoBudgetAcc) setTargetAccountId(lpoBudgetAcc.id);
                   if (next === 'PETTY_CASH_TOPUP' && pettyAcc) setTargetAccountId(pettyAcc.id);
-                  if (next === 'SUPPLIER_PAYMENT' && payableInvoices[0]) {
-                    setSupplierInvoiceId(payableInvoices[0].id);
-                    setAmountKes(payableInvoices[0].amountKes);
+                  if (next === 'SUPPLIER_PAYMENT') {
+                    const inv = payableInvoices[0];
+                    const po = payableOrders[0];
+                    if (inv) {
+                      setSupplierInvoiceId(inv.id);
+                      setSupplierPoId(inv.poId);
+                      setAmountKes(Math.max(0, inv.amountKes - (inv.paidKes ?? 0)));
+                    } else if (po) {
+                      setSupplierInvoiceId('');
+                      setSupplierPoId(po.id);
+                      const recVal = po.receivedValueKes ?? grns.filter((g) => g.poId === po.id).reduce((s, g) => s + g.totalValueKes, 0);
+                      setAmountKes(Math.max(0, (recVal > 0 ? recVal : po.totalKes) - (po.paidKes ?? 0)));
+                    }
                   }
                 }}
                 className="w-full px-3 py-2 rounded-xl border text-sm"
@@ -764,13 +804,21 @@ export function DirectorApprovalsModule({ embedded = false }: { embedded?: boole
             {reqType === 'SUPPLIER_PAYMENT' && (
               <>
                 <div className="sm:col-span-2">
-                  <label className="block text-xs font-semibold mb-1">Approved Supplier Bill</label>
+                  <label className="block text-xs font-semibold mb-1">
+                    Purchase Order (For Advance / Direct LPO Payment)
+                  </label>
                   <select
-                    value={supplierInvoiceId}
+                    value={supplierPoId}
                     onChange={(e) => {
-                      setSupplierInvoiceId(e.target.value);
-                      const inv = payableInvoices.find((i) => i.id === e.target.value);
-                      if (inv) setAmountKes(inv.amountKes);
+                      const nextPoId = e.target.value;
+                      setSupplierPoId(nextPoId);
+                      setSupplierInvoiceId('');
+                      const po = payableOrders.find((p) => p.id === nextPoId);
+                      if (po) {
+                        const recVal = po.receivedValueKes ?? grns.filter((g) => g.poId === po.id).reduce((s, g) => s + g.totalValueKes, 0);
+                        const cap = recVal > 0 && resolveLpoStatus(po) === 'GOODS_RECEIVED' ? recVal : po.totalKes;
+                        setAmountKes(Math.max(0, cap - (po.paidKes ?? 0)));
+                      }
                     }}
                     className="w-full px-3 py-2 rounded-xl border text-sm"
                     style={{
@@ -779,16 +827,67 @@ export function DirectorApprovalsModule({ embedded = false }: { embedded?: boole
                       color: 'var(--vb-text)',
                     }}
                   >
-                    <option value="">Select approved unpaid supplier bill...</option>
-                    {payableInvoices.map((inv) => {
-                      const sup = suppliers.find((s) => s.id === inv.supplierId);
+                    <option value="">Select Purchase Order...</option>
+                    {payableOrders.map((po) => {
+                      const sup = suppliers.find((s) => s.id === po.supplierId);
+                      const recVal = po.receivedValueKes ?? grns.filter((g) => g.poId === po.id).reduce((s, g) => s + g.totalValueKes, 0);
                       return (
-                        <option key={inv.id} value={inv.id}>
-                          {inv.voucherNumber} · {sup?.name ?? 'Supplier'} · {formatKes(inv.amountKes)}
+                        <option key={po.id} value={po.id}>
+                          {po.poNumber} · {sup?.name ?? 'Supplier'} · Ordered {formatKes(po.totalKes)}
+                          {recVal > 0 ? ` / Received ${formatKes(recVal)}` : ''} · Paid {formatKes(po.paidKes ?? 0)}
                         </option>
                       );
                     })}
                   </select>
+                </div>
+                {payableInvoices.length > 0 && (
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-semibold mb-1">
+                      Or Link Approved Supplier Bill (Optional)
+                    </label>
+                    <select
+                      value={supplierInvoiceId}
+                      onChange={(e) => {
+                        setSupplierInvoiceId(e.target.value);
+                        const inv = payableInvoices.find((i) => i.id === e.target.value);
+                        if (inv) {
+                          setSupplierPoId(inv.poId);
+                          setAmountKes(Math.max(0, inv.amountKes - (inv.paidKes ?? 0)));
+                        }
+                      }}
+                      className="w-full px-3 py-2 rounded-xl border text-sm"
+                      style={{
+                        backgroundColor: 'var(--vb-bg-elevated)',
+                        borderColor: 'var(--vb-line)',
+                        color: 'var(--vb-text)',
+                      }}
+                    >
+                      <option value="">Direct LPO payment (no bill linked)</option>
+                      {payableInvoices.map((inv) => {
+                        const sup = suppliers.find((s) => s.id === inv.supplierId);
+                        const rem = Math.max(0, inv.amountKes - (inv.paidKes ?? 0));
+                        return (
+                          <option key={inv.id} value={inv.id}>
+                            {inv.voucherNumber} · {sup?.name ?? 'Supplier'} · Remaining {formatKes(rem)}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+                )}
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Payment Date</label>
+                  <input
+                    type="date"
+                    value={paymentDate}
+                    onChange={(e) => setPaymentDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border text-sm"
+                    style={{
+                      backgroundColor: 'var(--vb-bg-elevated)',
+                      borderColor: 'var(--vb-line)',
+                      color: 'var(--vb-text)',
+                    }}
+                  />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold mb-1">Payment Method</label>
@@ -807,8 +906,8 @@ export function DirectorApprovalsModule({ embedded = false }: { embedded?: boole
                     <option value="CASH">Cash</option>
                   </select>
                 </div>
-                <div>
-                  <label className="block text-xs font-semibold mb-1">Reference (optional now)</label>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold mb-1">Reference (M-Pesa / Bank Code)</label>
                   <input
                     type="text"
                     value={paymentReference}
@@ -867,13 +966,14 @@ export function DirectorApprovalsModule({ embedded = false }: { embedded?: boole
             )}
 
             <div>
-              <label className="block text-xs font-semibold mb-1">Amount (KSh)</label>
+              <label className="block text-xs font-semibold mb-1">
+                Amount (KSh) {reqType === 'SUPPLIER_PAYMENT' ? '(Part Payment Allowed)' : ''}
+              </label>
               <input
                 type="number"
                 min={1}
                 step="0.01"
                 required
-                readOnly={reqType === 'SUPPLIER_PAYMENT'}
                 value={amountKes || ''}
                 onChange={(e) => setAmountKes(Number(e.target.value))}
                 className="w-full px-3 py-2 rounded-xl border text-sm tabular-nums"

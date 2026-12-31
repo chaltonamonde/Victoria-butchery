@@ -342,6 +342,11 @@ export interface PurchaseOrder {
   rejectedAt?: string | null;
   items: PurchaseOrderItem[];
   totalKes: number;
+  paidKes?: number;
+  receivedValueKes?: number;
+  shortClosedAt?: string | null;
+  shortClosedByName?: string | null;
+  shortCloseReason?: string | null;
   approvedBy?: string;
   notes?: string;
 }
@@ -487,6 +492,7 @@ export interface MoneyRequestItem {
   payeeName?: string | null;
   paymentMethod?: string | null;
   paymentReference?: string | null;
+  paymentDate?: string | null;
   supplierInvoiceId?: string | null;
   purchaseOrderId?: string | null;
   clientDebtId?: string | null;
@@ -521,6 +527,7 @@ export interface SupplierInvoice {
   poId: string;
   supplierId: string;
   amountKes: number;
+  paidKes?: number;
   invoiceDate: string;
   dueDate?: string | null;
   status: DocumentStatus;
@@ -545,6 +552,85 @@ export interface SupplierInvoice {
   paymentMethod?: string | null;
   paymentReference?: string | null;
   createdAt: string;
+}
+
+export interface SupplierPayment {
+  id: string;
+  paymentCode: string;
+  amountKes: number;
+  paymentDate: string;
+  paymentMethod: 'MPESA' | 'BANK' | 'CASH' | string;
+  paymentReference: string;
+  sourceType: 'EXTERNAL' | 'ACCOUNT' | string;
+  sourceAccountId?: string | null;
+  sourceAccountName?: string | null;
+  notes?: string | null;
+  recordedById: string;
+  recordedByName: string;
+  moneyRequestId?: string | null;
+  cashTransactionId?: string | null;
+  supplierId: string;
+  poId: string;
+  supplierInvoiceId?: string | null;
+  createdAt: string;
+}
+
+export interface SupplierStatementReport {
+  supplier: Supplier;
+  summary: {
+    orderCount: number;
+    grnCount: number;
+    invoiceCount: number;
+    paymentCount: number;
+    totalOrderedKes: number;
+    totalDeliveredValueKes: number;
+    totalPaidKes: number;
+    netPayableKes: number;
+    advanceCreditKes: number;
+    pendingApprovalKes: number;
+  };
+  orders: Array<{
+    id: string;
+    poNumber: string;
+    createdAt: string;
+    expectedDate: string;
+    branchName: string;
+    orderedKg: number;
+    receivedKg: number;
+    orderedTotalKes: number;
+    deliveredValueKes: number;
+    paidKes: number;
+    balanceOwedKes: number;
+    workflowStatus: LpoWorkflowStatus;
+    stageLabel: string;
+    shortClosedAt?: string | null;
+    shortCloseReason?: string | null;
+  }>;
+  grns: GoodsReceivedNote[];
+  invoices: SupplierInvoice[];
+  payments: SupplierPayment[];
+  pendingMoneyRequests: Array<{
+    id: string;
+    requestNumber: string;
+    purchaseOrderId?: string | null;
+    amountKes: number;
+    status: string;
+    paymentMethod?: string | null;
+    createdAt: string;
+  }>;
+  transactions: Array<{
+    id: string;
+    date: string;
+    type: 'GRN' | 'PAYMENT';
+    code: string;
+    poNumber: string;
+    description: string;
+    methodOrChannel: string;
+    reference: string;
+    debitKes: number;
+    creditKes: number;
+    runningBalanceKes: number;
+  }>;
 }
 
 export interface GoodsReceivedNote {
@@ -731,6 +817,7 @@ export type PrintableDocument =
   | { kind: 'stock_sheet'; branchId?: string }
   | { kind: 'requisition'; requisitionId: string }
   | { kind: 'client_statement'; customerId: string; fromDate?: string; toDate?: string }
+  | { kind: 'supplier_statement'; supplierId: string }
   | { kind: 'cash_flow_statement'; fromDate?: string; toDate?: string }
   | { kind: 'payment_reminder'; customerId: string }
   | { kind: 'petty_cash_voucher'; voucherId: string }

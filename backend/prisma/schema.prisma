@@ -642,6 +642,7 @@ model Supplier {
   purchaseOrders    PurchaseOrder[]
   grns              GoodsReceivedNote[]
   invoices          SupplierInvoice[]
+  payments          SupplierPayment[]
 }
 
 model PurchaseOrder {
@@ -687,6 +688,10 @@ model PurchaseOrder {
   sentToSupplierBy            String?
   supplierDispatchChannel     String?
   totalKes                    Decimal             @db.Decimal(14, 2)
+  paidKes                     Decimal             @db.Decimal(14, 2) @default(0)
+  shortClosedAt               DateTime?
+  shortClosedByName           String?
+  shortCloseReason            String?
   notes                       String?
   createdAt                   DateTime            @default(now())
   updatedAt                   DateTime            @updatedAt
@@ -699,6 +704,7 @@ model PurchaseOrder {
   items                       PurchaseOrderItem[]
   grns                        GoodsReceivedNote[]
   invoices                    SupplierInvoice[]
+  payments                    SupplierPayment[]
 
   @@index([workflowStatus, createdAt])
   @@index([requisitionId])
@@ -1280,6 +1286,7 @@ model SupplierInvoice {
   voucherNumber      String                @unique
   supplierInvoiceRef String
   amountKes          Decimal               @db.Decimal(14, 2)
+  paidKes            Decimal               @db.Decimal(14, 2) @default(0)
   invoiceDate        DateTime
   dueDate            DateTime?
   status             DocumentStatus        @default(PENDING)
@@ -1311,6 +1318,7 @@ model SupplierInvoice {
   po                 PurchaseOrder         @relation(fields: [poId], references: [id], onDelete: Cascade)
   supplierId         String
   supplier           Supplier              @relation(fields: [supplierId], references: [id])
+  payments           SupplierPayment[]
 
   @@index([poId, status, createdAt])
   @@index([poId, workflowStatus, createdAt])
@@ -1756,6 +1764,7 @@ model MoneyRequest {
   payeeName              String?
   paymentMethod          PaymentMode?
   paymentReference       String?
+  paymentDate            DateTime?
   supplierInvoiceId      String?
   purchaseOrderId        String?
   clientDebtId           String?
@@ -1794,6 +1803,36 @@ model MoneyRequest {
   @@index([status, createdAt])
   @@index([requestType, status])
   @@index([purchaseOrderId])
+  @@index([supplierInvoiceId])
+}
+
+model SupplierPayment {
+  id                String   @id @default(cuid())
+  paymentCode       String   @unique
+  amountKes         Decimal  @db.Decimal(14, 2)
+  paymentDate       DateTime
+  paymentMethod     String
+  paymentReference  String
+  sourceType        String   @default("EXTERNAL")
+  sourceAccountId   String?
+  sourceAccountName String?
+  notes             String?
+  recordedById      String
+  recordedByName    String
+  moneyRequestId    String?
+  cashTransactionId String?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  supplierId        String
+  supplier          Supplier        @relation(fields: [supplierId], references: [id])
+  poId              String
+  po                PurchaseOrder   @relation(fields: [poId], references: [id], onDelete: Cascade)
+  supplierInvoiceId String?
+  supplierInvoice   SupplierInvoice? @relation(fields: [supplierInvoiceId], references: [id], onDelete: SetNull)
+
+  @@index([poId, paymentDate])
+  @@index([supplierId, paymentDate])
   @@index([supplierInvoiceId])
 }
 

@@ -55,6 +55,8 @@ import type {
   StoreMovementType,
   Supplier,
   SupplierInvoice,
+  SupplierPayment,
+  SupplierStatementReport,
   WastageAdjustment,
 } from '../types/domain';
 
@@ -225,6 +227,7 @@ export interface ApiBootstrapState {
   cashAccounts: CashAccount[];
   cashSummary: AccountCashSummary | null;
   supplierInvoices: SupplierInvoice[];
+  supplierPayments: SupplierPayment[];
   cashTransactions: CashTransaction[];
   clientDebts: ClientDebt[];
   butcheryDailySales: ButcheryDailySale[];
@@ -600,6 +603,14 @@ export function mapBootstrapResponse(raw: Record<string, any>): ApiBootstrapStat
       lineTotalKes: Number(i.lineTotalKes),
     })),
     totalKes: Number(po.totalKes),
+    paidKes: po.paidKes !== null && po.paidKes !== undefined ? Number(po.paidKes) : 0,
+    receivedValueKes:
+      po.receivedValueKes !== null && po.receivedValueKes !== undefined
+        ? Number(po.receivedValueKes)
+        : 0,
+    shortClosedAt: po.shortClosedAt ?? null,
+    shortClosedByName: po.shortClosedByName ?? null,
+    shortCloseReason: po.shortCloseReason ?? null,
     approvedBy: po.approvedByName ?? undefined,
     notes: po.notes ?? undefined,
   }));
@@ -924,6 +935,7 @@ export function mapBootstrapResponse(raw: Record<string, any>): ApiBootstrapStat
       poId: i.poId,
       supplierId: i.supplierId,
       amountKes: Number(i.amountKes),
+      paidKes: i.paidKes !== null && i.paidKes !== undefined ? Number(i.paidKes) : 0,
       invoiceDate: String(i.invoiceDate).slice(0, 10),
       dueDate: i.dueDate ? String(i.dueDate).slice(0, 10) : undefined,
       status: String(i.status).toLowerCase() as DocumentStatus,
@@ -950,6 +962,26 @@ export function mapBootstrapResponse(raw: Record<string, any>): ApiBootstrapStat
       paymentMethod: i.paymentMethod ?? undefined,
       paymentReference: i.paymentReference ?? undefined,
       createdAt: i.createdAt,
+    })),
+    supplierPayments: (raw.supplierPayments ?? []).map((sp: any) => ({
+      id: sp.id,
+      paymentCode: sp.paymentCode,
+      amountKes: Number(sp.amountKes),
+      paymentDate: String(sp.paymentDate),
+      paymentMethod: String(sp.paymentMethod),
+      paymentReference: String(sp.paymentReference),
+      sourceType: String(sp.sourceType ?? 'EXTERNAL'),
+      sourceAccountId: sp.sourceAccountId ?? null,
+      sourceAccountName: sp.sourceAccountName ?? null,
+      notes: sp.notes ?? null,
+      recordedById: sp.recordedById,
+      recordedByName: sp.recordedByName,
+      moneyRequestId: sp.moneyRequestId ?? null,
+      cashTransactionId: sp.cashTransactionId ?? null,
+      supplierId: sp.supplierId,
+      poId: sp.poId,
+      supplierInvoiceId: sp.supplierInvoiceId ?? null,
+      createdAt: sp.createdAt,
     })),
     cashTransactions: (raw.cashTransactions ?? []).map((c: any) => ({
       id: c.id,
@@ -1463,6 +1495,7 @@ export const victoriaApi = {
     payeeName?: string;
     paymentMethod?: 'BANK' | 'MPESA' | 'CASH';
     paymentReference?: string;
+    paymentDate?: string;
     supplierInvoiceId?: string;
     purchaseOrderId?: string;
     expenseCategory?: string;
@@ -1846,6 +1879,36 @@ export const victoriaApi = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  recordSupplierPayment: (
+    poId: string,
+    body: {
+      sourceType: 'EXTERNAL' | 'ACCOUNT';
+      cashAccountId?: string;
+      amountKes: number;
+      paymentDate: string;
+      paymentMethod: 'MPESA' | 'BANK' | 'CASH';
+      paymentReference: string;
+      supplierInvoiceId?: string;
+      notes?: string;
+    }
+  ) =>
+    apiRequest<{ payment: SupplierPayment; workflowStatus: string }>(
+      `/purchases/orders/${poId}/payments`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }
+    ),
+  closePoShort: (poId: string, reason: string) =>
+    apiRequest<{ purchaseOrder: unknown; deliveredValueKes: number; releasedCommitmentKes: number }>(
+      `/purchases/orders/${poId}/close-short`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ reason }),
+      }
+    ),
+  fetchSupplierStatement: (supplierId: string) =>
+    apiRequest<SupplierStatementReport>(`/purchases/suppliers/${supplierId}/statement`),
   recordCashTransaction: (body: unknown) =>
     apiRequest<{ cashTransaction: unknown }>('/finance/cash-transactions', {
       method: 'POST',
