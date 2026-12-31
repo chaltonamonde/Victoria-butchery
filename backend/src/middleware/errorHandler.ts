@@ -19,6 +19,67 @@ export function notFoundHandler(_req: Request, _res: Response, next: NextFunctio
   next(new AppError(404, 'NOT_FOUND', 'Not found.'));
 }
 
+const VALIDATION_FIELD_LABELS: Record<string, string> = {
+  customerId: 'Customer',
+  branchId: 'Dispatch Branch',
+  deliveryDate: 'Delivery Date',
+  paymentMode: 'Payment Mode',
+  lines: 'Order Items',
+  productId: 'Product',
+  quantityUnits: 'Quantity',
+  unitPriceKes: 'Selling Price',
+  standardCostPerKg: 'Standard Cost',
+  tierPrices: 'Tier Prices',
+  creditLimitKes: 'Credit Limit',
+  paymentTermsDays: 'Payment Terms',
+  tier: 'Customer Tier',
+  notes: 'Notes',
+  reason: 'Reason',
+};
+
+function formatZodIssuePath(path: PropertyKey[]): string {
+  if (path.length === 0) return 'Request';
+  const parts: string[] = [];
+  for (const segment of path) {
+    if (typeof segment === 'number') {
+      if (parts.length > 0 && parts[parts.length - 1] === 'Order Items') {
+        parts[parts.length - 1] = `Line ${segment + 1}`;
+      } else {
+        parts.push(`#${segment + 1}`);
+      }
+    } else {
+      const key = String(segment);
+      parts.push(VALIDATION_FIELD_LABELS[key] ?? key);
+    }
+  }
+  return parts.join(' ');
+}
+
+function formatZodValidationMessage(err: ZodError): string {
+  const seen = new Set<string>();
+  const summaryParts: string[] = [];
+
+  for (const issue of err.issues) {
+    const label = formatZodIssuePath(issue.path);
+    const reason =
+      issue.code === 'too_small' && 'origin' in issue && issue.origin === 'string'
+        ? 'is required (cannot be blank)'
+        : issue.code === 'too_small' && 'origin' in issue && issue.origin === 'array'
+          ? 'must contain at least 1 entry'
+          : issue.message;
+    const entry = `${label}: ${reason}`;
+    if (!seen.has(entry)) {
+      seen.add(entry);
+      summaryParts.push(entry);
+    }
+    if (summaryParts.length >= 3) break;
+  }
+
+  return summaryParts.length > 0
+    ? `Request validation failed — Fix ${summaryParts.join('; ')}`
+    : 'Request validation failed';
+}
+
 export function errorHandler(
   err: unknown,
   _req: Request,
@@ -40,7 +101,7 @@ export function errorHandler(
     res.status(400).json({
       error: {
         code: 'VALIDATION_ERROR',
-        message: 'Request validation failed',
+        message: formatZodValidationMessage(err),
         details: err.flatten().fieldErrors,
       },
     });

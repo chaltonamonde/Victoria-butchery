@@ -1648,5 +1648,63 @@ describe('Finance Features — Price Lists, Client Portal, 30d Invoicing, LPO Fu
     expect(checkUnclamped.body.funds.availableForThisLpoKes).toBe(0);
     expect(checkUnclamped.body.funds.shortfallKes).toBe(70000);
   });
+
+  it('Admin Order Validation names failing fields cleanly, uses standard tier price when no special price exists, and releases reserved stock on cancel', async () => {
+    const adminAuth = authFor(Role.ADMIN, 'usr-admin');
+
+    // 1. Blank customerId must return 400 with field name Customer in error.message
+    const emptyCustomerRes = await request(app)
+      .post('/api/orders')
+      .set(adminAuth)
+      .send({
+        customerId: '',
+        branchId: 'br-hq',
+        deliveryDate: '2026-12-30',
+        paymentMode: PaymentMode.CREDIT,
+        lines: [{ productId: 'prd-ribeye', quantityUnits: 5 }],
+      });
+    expect(emptyCustomerRes.status).toBe(400);
+    expect(emptyCustomerRes.body.error.code).toBe('VALIDATION_ERROR');
+    expect(emptyCustomerRes.body.error.message).toContain('Customer');
+
+    // 2. Non-positive nested quantity must identify Line 1 Quantity
+    const badQtyRes = await request(app)
+      .post('/api/orders')
+      .set(adminAuth)
+      .send({
+        customerId: 'cust-samara',
+        branchId: 'br-hq',
+        deliveryDate: '2026-12-30',
+        paymentMode: PaymentMode.CREDIT,
+        lines: [{ productId: 'prd-ribeye', quantityUnits: 0 }],
+      });
+    expect(badQtyRes.status).toBe(400);
+    expect(badQtyRes.body.error.code).toBe('VALIDATION_ERROR');
+    expect(badQtyRes.body.error.message).toContain('Line 1 Quantity');
+
+    // 3. Valid order by Admin with NO special price falls back cleanly to standard tier price (1000/kg * 5 = 5000)
+    const createOk = await request(app)
+      .post('/api/orders')
+      .set(adminAuth)
+      .send({
+        customerId: 'cust-samara',
+        branchId: 'br-hq',
+        deliveryDate: '2026-12-30',
+        paymentMode: PaymentMode.CREDIT,
+        lines: [{ productId: 'prd-ribeye', quantityUnits: 5 }],
+      });
+    expect(createOk.status).toBe(201);
+    const createdOrder = createOk.body.order;
+    expect(Number(createdOrder.totalKes)).toBe(5000);
+    expect(Number(state.batches[0].reservedKg)).toBe(5);
+
+    // 4. Cancelling order as Admin releases reserved stock back to 0
+    const cancelRes = await request(app)
+      .patch(`/api/orders/${createdOrder.id}/status`)
+      .set(adminAuth)
+      .send({ status: OrderStatus.CANCELLED });
+    expect(cancelRes.status).toBe(200);
+    expect(Number(state.batches[0].reservedKg)).toBe(0);
+  });
 });
 

@@ -41,6 +41,8 @@ export function OrdersModule() {
     customers,
     branches,
     products,
+    customerSpecialPrices,
+    setActiveModule,
     getCustomer,
     getBranch,
     getProduct,
@@ -108,7 +110,29 @@ export function OrdersModule() {
   const effectiveCustomerId = isClientPortal
     ? liveUser?.customerId || customers[0]?.id || ''
     : resolveOptionId(customerId, customers);
-  const effectiveBranchId = resolveOptionId(branchId, operationalBranches);
+  const preferredBranchId =
+    operationalBranches.find((b) => b.code === 'GLG-MAIN' || !b.isCentralPlant)?.id ?? '';
+  const effectiveBranchId = resolveOptionId(branchId || preferredBranchId, operationalBranches);
+  const hasAnyTierPrices = useMemo(
+    () =>
+      sellableProducts.some((p) =>
+        Object.values(p.tierPrices ?? {}).some((priceVal) => Number(priceVal) > 0)
+      ),
+    [sellableProducts]
+  );
+  const selectedCustomer = getCustomer(effectiveCustomerId);
+  const defaultLineProductId = useMemo(() => {
+    const hasConfiguredPrice = (p: (typeof sellableProducts)[number]) =>
+      selectedCustomer
+        ? (getEffectiveProductPrice(selectedCustomer.id, p.id) ?? 0) > 0
+        : Object.values(p.tierPrices ?? {}).some((priceVal) => Number(priceVal) > 0);
+    return (
+      sellableProducts.find((p) => getAvailableStockKg(p.id) > 0 && hasConfiguredPrice(p))?.id ??
+      sellableProducts.find(hasConfiguredPrice)?.id ??
+      sellableProducts[0]?.id ??
+      ''
+    );
+  }, [getAvailableStockKg, getEffectiveProductPrice, selectedCustomer, sellableProducts]);
   const clientOpenOrders = useMemo(
     () =>
       orders.filter(
@@ -124,12 +148,11 @@ export function OrdersModule() {
     () =>
       lines.map((l) => ({
         ...l,
-        productId: resolveOptionId(l.productId, sellableProducts),
+        productId: resolveOptionId(l.productId || defaultLineProductId, sellableProducts),
       })),
-    [lines, sellableProducts]
+    [defaultLineProductId, lines, sellableProducts]
   );
 
-  const selectedCustomer = getCustomer(effectiveCustomerId);
   const customerGuide = useMemo(
     () => orderGuideItems.filter((g) => g.customerId === effectiveCustomerId),
     [effectiveCustomerId, orderGuideItems]
@@ -351,19 +374,46 @@ export function OrdersModule() {
     e.preventDefault();
     if (orderBusy) return;
     setFormError(null);
-    if (selectedCustomer) {
-      const unpricedLine = resolvedLines.find((line) => {
-        const prod = getProduct(line.productId);
-        const effPrice = prod ? getEffectiveProductPrice(selectedCustomer.id, prod.id) : null;
-        return !prod || !(effPrice && effPrice > 0);
-      });
-      if (unpricedLine) {
-        const prod = getProduct(unpricedLine.productId);
-        setFormError(
-          `${prod?.name ?? 'Selected product'} has no price set yet. Finance must set a price before creating an order.`
-        );
-        return;
-      }
+
+    if (!effectiveCustomerId || !selectedCustomer) {
+      setFormError(
+        customers.length === 0
+          ? 'Customer: No customers exist yet. Onboard a customer under Customers & Credit first.'
+          : 'Customer: Please select a customer before submitting.'
+      );
+      return;
+    }
+    if (!effectiveBranchId) {
+      setFormError('Dispatch Branch: Please select an active dispatch branch.');
+      return;
+    }
+    if (!deliveryDate) {
+      setFormError('Delivery Date: Please choose a valid delivery date.');
+      return;
+    }
+    if (resolvedLines.length === 0 || resolvedLines.some((line) => !line.productId)) {
+      setFormError('Order Items: Please choose a valid product for every line.');
+      return;
+    }
+    const invalidQtyIndex = resolvedLines.findIndex(
+      (line) => !Number.isFinite(line.quantityUnits) || line.quantityUnits <= 0
+    );
+    if (invalidQtyIndex >= 0) {
+      setFormError(`Quantity (Line ${invalidQtyIndex + 1}): Enter a positive quantity above 0.`);
+      return;
+    }
+
+    const unpricedLine = resolvedLines.find((line) => {
+      const prod = getProduct(line.productId);
+      const effPrice = prod ? getEffectiveProductPrice(selectedCustomer.id, prod.id) : null;
+      return !prod || !(effPrice && effPrice > 0);
+    });
+    if (unpricedLine) {
+      const prod = getProduct(unpricedLine.productId);
+      setFormError(
+        `Order Items (${prod?.name ?? 'Selected product'}): No selling price is set yet. Finance must set a price before creating an order (cannot sell as KES 0).`
+      );
+      return;
     }
     setOrderBusy(true);
     try {
@@ -390,7 +440,7 @@ export function OrdersModule() {
       setOrderMode('new');
       setTargetExistingOrderId('');
       setNotes('');
-      setLines([{ productId: sellableProducts[0]?.id ?? '', quantityUnits: 25 }]);
+      setLines([{ productId: defaultLineProductId, quantityUnits: 25 }]);
     } finally {
       setOrderBusy(false);
     }
@@ -945,6 +995,39 @@ export function OrdersModule() {
                           Confirm Delivered
                         </button>
                       )}
+                      {(ord.status === 'pending_credit_override' ||
+                        ord.status === 'approved' ||
+                        ord.status === 'packing') && (
+                        <button
+                          type="button"
+                          disabled={actionBusyId === ord.id}
+                          onClick={async () => {
+                            if (
+                              typeof window !== 'undefined' &&
+                              !window.confirm(
+                                `Cancel order ${ord.orderNumber} and release its reserved stock back to store?`
+                              )
+                            ) {
+                              return;
+                            }
+                            setActionBusyId(ord.id);
+                            try {
+                              await advanceOrderStatus(ord.id, 'cancelled');
+                            } finally {
+                              setActionBusyId(null);
+                            }
+                          }}
+                          className="px-3.5 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
+                          style={{
+                            backgroundColor: 'var(--vb-danger-soft)',
+                            color: 'var(--vb-danger)',
+                            border: '1px solid var(--vb-danger)',
+                          }}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          Cancel Order
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
@@ -962,7 +1045,11 @@ export function OrdersModule() {
         open={createOpen}
         onClose={() => setCreateOpen(false)}
         title="Create Customer Order"
-        subtitle="Applies customer tier pricing, checks FEFO stock availability, and enforces credit limits."
+        subtitle={
+          hasAnyTierPrices
+            ? 'Checks FEFO stock availability, standard/tier pricing, and credit limits.'
+            : 'Checks FEFO stock availability, product pricing, and credit limits.'
+        }
       >
         <form onSubmit={handleSubmitOrder} className="space-y-4">
           {formError && (
@@ -982,27 +1069,54 @@ export function OrdersModule() {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {!isClientPortal ? (
               <div>
-                <label className="block text-xs font-semibold mb-1">Customer (Special / Tier Priced)</label>
-                <select
-                  value={effectiveCustomerId}
-                  onChange={(e) => {
-                    setCustomerId(e.target.value);
-                    setOrderMode('new');
-                    setTargetExistingOrderId('');
-                  }}
-                  className="w-full px-3 py-2 rounded-xl border text-sm"
-                  style={{
-                    backgroundColor: 'var(--vb-bg-elevated)',
-                    borderColor: 'var(--vb-line)',
-                    color: 'var(--vb-text)',
-                  }}
-                >
-                  {customers.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name} ({TIER_LABELS[c.tier]})
-                    </option>
-                  ))}
-                </select>
+                <label className="block text-xs font-semibold mb-1">Customer</label>
+                {customers.length === 0 ? (
+                  <div
+                    className="px-3 py-2.5 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2"
+                    style={{
+                      backgroundColor: 'var(--vb-warning-soft)',
+                      borderColor: 'var(--vb-gold)',
+                      color: 'var(--vb-text)',
+                    }}
+                  >
+                    <span>No customers added yet. Add a customer before creating an order.</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCreateOpen(false);
+                        setActiveModule('customers');
+                      }}
+                      className="px-2.5 py-1 rounded-lg font-semibold cursor-pointer"
+                      style={{
+                        backgroundColor: 'var(--vb-gold)',
+                        color: '#1b140d',
+                      }}
+                    >
+                      Add Customer
+                    </button>
+                  </div>
+                ) : (
+                  <select
+                    value={effectiveCustomerId}
+                    onChange={(e) => {
+                      setCustomerId(e.target.value);
+                      setOrderMode('new');
+                      setTargetExistingOrderId('');
+                    }}
+                    className="w-full px-3 py-2 rounded-xl border text-sm"
+                    style={{
+                      backgroundColor: 'var(--vb-bg-elevated)',
+                      borderColor: 'var(--vb-line)',
+                      color: 'var(--vb-text)',
+                    }}
+                  >
+                    {customers.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {hasAnyTierPrices ? `${c.name} (${TIER_LABELS[c.tier]})` : c.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
               </div>
             ) : (
               <div>
@@ -1230,7 +1344,7 @@ export function OrdersModule() {
                 onClick={() =>
                   setLines((prev) => [
                     ...prev,
-                    { productId: sellableProducts[0]?.id ?? '', quantityUnits: 10 },
+                    { productId: defaultLineProductId, quantityUnits: 10 },
                   ])
                 }
                 className="text-xs font-semibold cursor-pointer"
@@ -1247,6 +1361,13 @@ export function OrdersModule() {
                 prod && selectedCustomer
                   ? (getEffectiveProductPrice(selectedCustomer.id, prod.id) ?? 0)
                   : 0;
+              const hasSpecialOverride = Boolean(
+                prod &&
+                  selectedCustomer &&
+                  customerSpecialPrices.some(
+                    (s) => s.customerId === selectedCustomer.id && s.productId === prod.id && s.active
+                  )
+              );
               return (
                 <div
                   key={idx}
@@ -1283,9 +1404,11 @@ export function OrdersModule() {
                       className="text-[10px] mt-1"
                       style={{ color: price > 0 ? 'var(--vb-text-muted)' : 'var(--vb-danger)' }}
                     >
-                      {price > 0
-                        ? `Tier Price: ${formatKes(price)}/${prod?.unit} · Avail: ${formatKg(avail)}`
-                        : `Price not set by Finance yet (cannot sell as KES 0) · Avail: ${formatKg(avail)}`}
+                      {!selectedCustomer
+                        ? `Select or add a customer to calculate price · Avail: ${formatKg(avail)}`
+                        : price > 0
+                          ? `${hasSpecialOverride ? 'Special Price' : hasAnyTierPrices ? 'Tier Price' : 'Standard Price'}: ${formatKes(price)}/${prod?.unit} · Avail: ${formatKg(avail)}`
+                          : `Price not set by Finance yet (cannot sell as KES 0) · Avail: ${formatKg(avail)}`}
                     </p>
                   </div>
                   <div className="col-span-3">

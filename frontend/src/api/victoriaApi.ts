@@ -289,9 +289,39 @@ export async function apiRequest<T>(
   if (!res.ok) {
     const errObj = (payload.error as Record<string, unknown> | undefined) ?? {};
     const code = typeof errObj.code === 'string' ? errObj.code : undefined;
-    const msg =
+    let msg =
       (typeof errObj.message === 'string' ? errObj.message : undefined) ||
       `Request failed (${res.status})`;
+
+    if (
+      msg === 'Request validation failed' &&
+      errObj.details &&
+      typeof errObj.details === 'object' &&
+      !Array.isArray(errObj.details)
+    ) {
+      const labelMap: Record<string, string> = {
+        customerId: 'Customer',
+        branchId: 'Dispatch Branch',
+        deliveryDate: 'Delivery Date',
+        paymentMode: 'Payment Mode',
+        lines: 'Order Items',
+        unitPriceKes: 'Selling Price',
+        standardCostPerKg: 'Standard Cost',
+        tierPrices: 'Tier Prices',
+        creditLimitKes: 'Credit Limit',
+        reason: 'Reason',
+      };
+      const fieldHints = Object.entries(errObj.details as Record<string, unknown>)
+        .flatMap(([field, issues]) => {
+          if (!Array.isArray(issues) || issues.length === 0) return [];
+          const label = labelMap[field] ?? field;
+          return [`${label}: ${String(issues[0])}`];
+        })
+        .slice(0, 3);
+      if (fieldHints.length > 0) {
+        msg = `Request validation failed — Fix ${fieldHints.join('; ')}`;
+      }
+    }
 
     if (!hasRetriedCsrf && isMutation && res.status === 403 && code === 'CSRF_INVALID') {
       csrfTokenCache = null;
