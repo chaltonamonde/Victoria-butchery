@@ -2265,6 +2265,65 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         [appendAudit, pushToast, roleMeta.canEditPurchases, roleMeta.canEditStockAndOrders, suppliers.length]
     );
 
+    const toggleSupplierStatusDemo = useCallback(
+        (supplierId: string, active: boolean, reason?: string): ActionResult => {
+            if (role !== 'admin' && role !== 'ops') {
+                return { ok: false, message: 'Only Director or Manager can activate or deactivate suppliers.' };
+            }
+            const target = suppliers.find((s) => s.id === supplierId);
+            if (!target) return { ok: false, message: 'Supplier not found.' };
+            setSuppliers((prev) =>
+                prev.map((s) => (s.id === supplierId ? { ...s, active } : s))
+            );
+            appendAudit({
+                module: 'purchases',
+                action: active ? 'SUPPLIER_REACTIVATED' : 'SUPPLIER_DEACTIVATED',
+                summary: `${roleMeta.userName} ${active ? 'reactivated' : 'deactivated'} ${target.name} (${target.code})${reason ? `: "${reason}"` : ''}.`,
+                oldValue: target.active === false ? 'INACTIVE' : 'ACTIVE',
+                newValue: active ? 'ACTIVE' : 'INACTIVE',
+            });
+            return {
+                ok: true,
+                message: active ? `${target.name} reactivated.` : `${target.name} deactivated.`,
+            };
+        },
+        [appendAudit, role, roleMeta.userName, suppliers]
+    );
+
+    const removeSupplierDemo = useCallback(
+        (supplierId: string, reason?: string): ActionResult => {
+            if (role !== 'admin' && role !== 'ops') {
+                return { ok: false, message: 'Only Director or Manager can remove suppliers.' };
+            }
+            const target = suppliers.find((s) => s.id === supplierId);
+            if (!target) return { ok: false, message: 'Supplier not found.' };
+            const hasHistory =
+                purchaseOrders.some((p) => p.supplierId === supplierId) ||
+                grns.some((g) => g.supplierId === supplierId) ||
+                supplierInvoices.some((i) => i.supplierId === supplierId) ||
+                Math.abs(target.payableBalanceKes) > 0.01;
+            if (hasHistory) {
+                setSuppliers((prev) =>
+                    prev.map((s) => (s.id === supplierId ? { ...s, active: false } : s))
+                );
+                return {
+                    ok: true,
+                    message: `${target.name} has linked history so they were deactivated instead of deleted.`,
+                };
+            }
+            setSuppliers((prev) => prev.filter((s) => s.id !== supplierId));
+            appendAudit({
+                module: 'purchases',
+                action: 'SUPPLIER_REMOVED',
+                summary: `${roleMeta.userName} removed supplier ${target.name} (${target.code})${reason ? `: "${reason}"` : ''}.`,
+                oldValue: `${target.code} · ${target.name}`,
+                newValue: 'REMOVED',
+            });
+            return { ok: true, message: `Removed supplier ${target.name}.` };
+        },
+        [appendAudit, grns, purchaseOrders, role, roleMeta.userName, supplierInvoices, suppliers]
+    );
+
     const paySupplierBalance = useCallback(
         (input: PaySupplierInput): ActionResult => {
             if (!roleMeta.canEditFinance) {
@@ -6748,6 +6807,17 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                         }),
                     'Supplier Saved to PostgreSQL'
                 ),
+                toggleSupplierStatus: liveWrap(
+                    toggleSupplierStatusDemo,
+                    (supplierId, active, reason) =>
+                        victoriaApi.toggleSupplierStatus(supplierId, active, reason),
+                    'Supplier Status Updated'
+                ),
+                removeSupplier: liveWrap(
+                    removeSupplierDemo,
+                    (supplierId, reason) => victoriaApi.removeSupplier(supplierId, reason),
+                    'Supplier Updated'
+                ),
                 paySupplierBalance: liveWrap(
                     paySupplierBalance,
                     (input) =>
@@ -7221,6 +7291,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
             setActiveModule,
             setRole,
             settleClientDebtDemo,
+            removeSupplierDemo,
             simulateIncomingMpesaC2bDemo,
             simulateMpesaCallbackDemo,
             staffUsers,
@@ -7243,6 +7314,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
             toggleBrowserAlerts,
             toggleNotificationSound,
             toggleStaffActive,
+            toggleSupplierStatusDemo,
             toggleTheme,
             unlockScreen,
             updateColdRoomTelemetry,

@@ -540,6 +540,7 @@ export function mapBootstrapResponse(raw: Record<string, any>): ApiBootstrapStat
     kraPin: s.kraPin || '',
     payableBalanceKes: Number(s.payableBalanceKes),
     rating: Number(s.rating),
+    active: s.active !== false,
   }));
 
   const purchaseOrders: PurchaseOrder[] = (raw.purchaseOrders ?? []).map((po: any) => ({
@@ -1498,6 +1499,28 @@ export const victoriaApi = {
     ),
   addSupplier: (body: unknown) =>
     apiRequest('/purchases/suppliers', { method: 'POST', body: JSON.stringify(body) }),
+  toggleSupplierStatus: (supplierId: string, active: boolean, reason?: string) =>
+    apiRequest<{ supplier: unknown; message: string }>(
+      `/purchases/suppliers/${supplierId}/status`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({
+          active,
+          ...(reason?.trim() ? { reason: reason.trim() } : {}),
+        }),
+      }
+    ),
+  removeSupplier: (supplierId: string, reason?: string) =>
+    apiRequest<{
+      deleted: boolean;
+      deactivated: boolean;
+      id?: string;
+      supplier?: unknown;
+      message: string;
+    }>(`/purchases/suppliers/${supplierId}`, {
+      method: 'DELETE',
+      body: JSON.stringify(reason?.trim() ? { reason: reason.trim() } : {}),
+    }),
   paySupplierBalance: (supplierId: string, body: unknown) =>
     apiRequest(`/purchases/suppliers/${supplierId}/pay`, {
       method: 'POST',

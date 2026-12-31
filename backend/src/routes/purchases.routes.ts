@@ -156,6 +156,17 @@ const createSupplierSchema = z.object({
   kraPin: z.string().max(30).optional(),
 });
 
+const supplierStatusSchema = z.object({
+  active: z.boolean(),
+  reason: z.string().trim().max(300).optional(),
+});
+
+const removeSupplierSchema = z
+  .object({
+    reason: z.string().trim().max(300).optional(),
+  })
+  .optional();
+
 const payInvoiceSchema = z.object({
   cashAccountId: z.string().min(1),
   paymentMethod: z.enum(['MPESA', 'CASH', 'BANK']),
@@ -223,6 +234,7 @@ purchasesRouter.get(
 
       const sanitizedSuppliers = suppliers.map((s) => ({
         ...s,
+        active: s.active !== false,
         payableBalanceKes: canSeeFinance ? s.payableBalanceKes : 0,
         kraPin: canSeeFinance ? s.kraPin : undefined,
       }));
@@ -324,6 +336,13 @@ purchasesRouter.post(
         const supplier = await tx.supplier.findUniqueOrThrow({
           where: { id: input.supplierId },
         });
+        if (supplier.active === false) {
+          throw new AppError(
+            409,
+            'SUPPLIER_INACTIVE',
+            `Supplier ${supplier.name} is deactivated. Select an active supplier or ask the Director or Manager to reactivate them.`
+          );
+        }
         const itemsData = input.items.map((i) => ({
           productId: i.productId,
           orderedKg: i.orderedKg,
@@ -452,13 +471,19 @@ purchasesRouter.patch(
         }
 
         let totalKes = Number(existing.totalKes);
-        let targetSupplierId = existing.supplierId;
-        let supplierName = existing.supplier.name;
+        let targetSupplier = existing.supplier;
         if (input.supplierId && input.supplierId !== existing.supplierId) {
-          const nextSup = await tx.supplier.findUniqueOrThrow({ where: { id: input.supplierId } });
-          targetSupplierId = nextSup.id;
-          supplierName = nextSup.name;
+          targetSupplier = await tx.supplier.findUniqueOrThrow({ where: { id: input.supplierId } });
         }
+        if (targetSupplier.active === false) {
+          throw new AppError(
+            409,
+            'SUPPLIER_INACTIVE',
+            `Supplier ${targetSupplier.name} is deactivated. Select an active supplier or ask the Director or Manager to reactivate them before submitting to Finance.`
+          );
+        }
+        const targetSupplierId = targetSupplier.id;
+        const supplierName = targetSupplier.name;
 
         let itemsReplacement:
           | {
@@ -1739,6 +1764,7 @@ purchasesRouter.post(
             kraPin: input.kraPin?.trim().toUpperCase() || undefined,
             payableBalanceKes: 0,
             rating: 4.6,
+            active: true,
           },
         });
 
@@ -1757,6 +1783,145 @@ purchasesRouter.post(
       });
 
       res.status(201).json({ supplier });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+/**
+ * Only Director (ADMIN) and Manager (OPS) can deactivate or reactivate a supplier.
+ */
+purchasesRouter.patch(
+  '/suppliers/:id/status',
+  requireRoles(Role.ADMIN, Role.OPS),
+  validateBody(supplierStatusSchema),
+  async (req, res, next) => {
+    try {
+      const id = String(req.params.id);
+      const actor = req.user!;
+      const { active, reason } = req.body as z.infer<typeof supplierStatusSchema>;
+
+      const updated = await prisma.$transaction(async (tx) => {
+        const existing = await tx.supplier.findUnique({ where: { id } });
+        if (!existing) {
+          throw new AppError(404, 'SUPPLIER_NOT_FOUND', 'Supplier not found.');
+        }
+
+        const saved = await tx.supplier.update({
+          where: { id },
+          data: { active },
+        });
+
+        await writeAuditLog(tx, {
+          actorId: actor.sub,
+          actorRole: actor.role,
+          actorName: actor.name,
+          module: 'purchases',
+          action: active ? 'SUPPLIER_REACTIVATED' : 'SUPPLIER_DEACTIVATED',
+          summary: `${actor.name} ${active ? 'reactivated' : 'deactivated'} supplier ${existing.name} (${existing.code})${reason ? `: "${reason}"` : ''}.`,
+          oldValue: existing.active === false ? 'INACTIVE' : 'ACTIVE',
+          newValue: active ? 'ACTIVE' : 'INACTIVE',
+        });
+
+        return saved;
+      });
+
+      res.json({
+        supplier: updated,
+        message: active
+          ? `Supplier ${updated.name} (${updated.code}) reactivated and ready for LPOs.`
+          : `Supplier ${updated.name} (${updated.code}) deactivated and hidden from new LPOs.`,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+/**
+ * Only Director (ADMIN) and Manager (OPS) can remove a supplier.
+ * Permanently deletes if no linked LPOs, GRNs, invoices, or balance exist;
+ * otherwise safely deactivates (active=false) to protect accounting & LPO history.
+ */
+purchasesRouter.delete(
+  '/suppliers/:id',
+  requireRoles(Role.ADMIN, Role.OPS),
+  validateBody(removeSupplierSchema),
+  async (req, res, next) => {
+    try {
+      const id = String(req.params.id);
+      const actor = req.user!;
+      const reason = (req.body as z.infer<typeof removeSupplierSchema>)?.reason;
+
+      const outcome = await prisma.$transaction(async (tx) => {
+        const existing = await tx.supplier.findUnique({ where: { id } });
+        if (!existing) {
+          throw new AppError(404, 'SUPPLIER_NOT_FOUND', 'Supplier not found.');
+        }
+
+        const [poCount, grnCount, invoiceCount] = await Promise.all([
+          typeof tx.purchaseOrder?.count === 'function'
+            ? tx.purchaseOrder.count({ where: { supplierId: id } })
+            : Promise.resolve(0),
+          typeof tx.goodsReceivedNote?.count === 'function'
+            ? tx.goodsReceivedNote.count({ where: { supplierId: id } })
+            : Promise.resolve(0),
+          typeof tx.supplierInvoice?.count === 'function'
+            ? tx.supplierInvoice.count({ where: { supplierId: id } })
+            : Promise.resolve(0),
+        ]);
+
+        const hasBalance = Math.abs(Number(existing.payableBalanceKes)) > 0.01;
+        const hasHistory = poCount > 0 || grnCount > 0 || invoiceCount > 0 || hasBalance;
+
+        if (hasHistory) {
+          const updated = await tx.supplier.update({
+            where: { id },
+            data: { active: false },
+          });
+
+          await writeAuditLog(tx, {
+            actorId: actor.sub,
+            actorRole: actor.role,
+            actorName: actor.name,
+            module: 'purchases',
+            action: 'SUPPLIER_DEACTIVATED',
+            summary: `${actor.name} archived supplier ${existing.name} (${existing.code}) with linked history (${poCount} LPOs, ${grnCount} GRNs, ${invoiceCount} bills)${reason ? `: "${reason}"` : ''}.`,
+            oldValue: existing.active === false ? 'INACTIVE' : 'ACTIVE',
+            newValue: 'INACTIVE (History preserved)',
+          });
+
+          return {
+            deleted: false,
+            deactivated: true,
+            supplier: updated,
+            message: `${existing.name} (${existing.code}) already has linked LPOs, deliveries, or bills, so they were deactivated instead of deleted to protect audit history.`,
+          };
+        }
+
+        await tx.supplier.delete({ where: { id } });
+
+        await writeAuditLog(tx, {
+          actorId: actor.sub,
+          actorRole: actor.role,
+          actorName: actor.name,
+          module: 'purchases',
+          action: 'SUPPLIER_REMOVED',
+          summary: `${actor.name} permanently removed unused supplier ${existing.name} (${existing.code})${reason ? `: "${reason}"` : ''}.`,
+          oldValue: `${existing.code} · ${existing.name}`,
+          newValue: 'REMOVED',
+        });
+
+        return {
+          deleted: true,
+          deactivated: false,
+          id: existing.id,
+          message: `Removed supplier ${existing.name} (${existing.code}).`,
+        };
+      });
+
+      res.json(outcome);
     } catch (err) {
       next(err);
     }

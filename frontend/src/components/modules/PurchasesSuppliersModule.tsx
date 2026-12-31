@@ -1,5 +1,6 @@
 import {
   ArrowRight,
+  Ban,
   Check,
   CheckCircle2,
   ClipboardCheck,
@@ -14,6 +15,7 @@ import {
   RotateCcw,
   Send,
   Star,
+  Trash2,
   Truck,
   Upload,
   Wallet,
@@ -101,6 +103,8 @@ export function PurchasesSuppliersModule() {
     recordGoodsReceived,
     decideRequisition,
     addSupplier,
+    toggleSupplierStatus,
+    removeSupplier,
     createMoneyRequest,
     executeMoneyRequest,
     moneyRequests,
@@ -141,6 +145,16 @@ export function PurchasesSuppliersModule() {
   const isStore = role === 'store';
   const canProcure = isProcurement;
   const canOnboardSupplier = isProcurement || isManager || isDirector;
+  const canManageSuppliers = isDirector || isManager;
+
+  const [showInactiveSuppliers, setShowInactiveSuppliers] = useState(false);
+  const [supManageTarget, setSupManageTarget] = useState<{
+    supplier: (typeof suppliers)[number];
+    mode: 'remove' | 'deactivate' | 'reactivate';
+  } | null>(null);
+  const [supManageReason, setSupManageReason] = useState('');
+  const [supManageError, setSupManageError] = useState<string | null>(null);
+  const [supManageBusy, setSupManageBusy] = useState(false);
 
   // Create / Edit PO form state
   const [supplierId, setSupplierId] = useState('');
@@ -217,7 +231,17 @@ export function PurchasesSuppliersModule() {
   const [grnError, setGrnError] = useState<string | null>(null);
   const [grnBusy, setGrnBusy] = useState(false);
 
-  const effectiveSupplierId = resolveOptionId(supplierId, suppliers);
+  const activeSuppliers = useMemo(
+    () => suppliers.filter((s) => s.active !== false),
+    [suppliers]
+  );
+  const inactiveSuppliers = useMemo(
+    () => suppliers.filter((s) => s.active === false),
+    [suppliers]
+  );
+  const visibleSuppliers = showInactiveSuppliers ? suppliers : activeSuppliers;
+
+  const effectiveSupplierId = resolveOptionId(supplierId, activeSuppliers);
   const effectiveDestBranchId = resolveOptionId(destinationBranchId, branches);
   const defaultRawProd = rawProducts[0] ?? products[0];
   const effectiveColdRoomId = resolveOptionId(coldRoomId, coldRooms);
@@ -249,7 +273,7 @@ export function PurchasesSuppliersModule() {
     setEditingPoId(null);
     setSourceReq(chosenReq);
     setSelectedReqId(chosenReq?.id ?? '');
-    setSupplierId(suppliers[0]?.id ?? '');
+    setSupplierId(activeSuppliers[0]?.id ?? '');
     setDestinationBranchId(chosenReq?.targetBranchId ?? branches[0]?.id ?? '');
     setExpectedDate(getNairobiDateKey());
     if (chosenReq && chosenReq.items.length > 0) {
@@ -300,6 +324,10 @@ export function PurchasesSuppliersModule() {
     if (poBusy) return;
     setPoError(null);
     const cleanedLines = activePoLines.filter((l) => l.productId && l.orderedKg > 0 && l.unitCostPerKg > 0);
+    if (!effectiveSupplierId) {
+      setPoError('No active supplier available. Add a supplier or ask the Director / Manager to reactivate one first.');
+      return;
+    }
     if (cleanedLines.length === 0) {
       setPoError('Add at least one meat cut line with positive weight (kg) and cost per kg.');
       return;
@@ -723,7 +751,8 @@ export function PurchasesSuppliersModule() {
         setEditingPoId(null);
         setSourceReq(matchedReq ?? null);
         setSelectedReqId(matchedReq?.id ?? '');
-        setSupplierId(suppliers[0]?.id ?? '');
+        const activeList = suppliers.filter((s) => s.active !== false);
+        setSupplierId(activeList[0]?.id ?? '');
         setDestinationBranchId(matchedReq?.targetBranchId ?? branches[0]?.id ?? '');
         setExpectedDate(getNairobiDateKey());
         if (matchedReq && matchedReq.items.length > 0) {
@@ -1131,60 +1160,158 @@ export function PurchasesSuppliersModule() {
       )}
 
       {/* Suppliers Cards */}
-      <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        {suppliers.map((sup) => (
-          <div key={sup.id} className="vb-card vb-card-interactive rounded-2xl p-5 space-y-3">
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <span className="text-[10px] font-mono" style={{ color: 'var(--vb-gold)' }}>
-                  {sup.code}
-                  {roleMeta.canViewCompanyProfit && sup.kraPin ? ` · KRA ${sup.kraPin}` : ''}
-                </span>
-                <h3 className="font-display text-lg font-semibold leading-snug mt-0.5">
-                  {sup.name}
-                </h3>
-              </div>
-              <span
-                className="inline-flex items-center gap-1 text-xs font-semibold px-2 py-0.5 rounded-full border"
-                style={{
-                  borderColor: 'var(--vb-line-gold)',
-                  color: 'var(--vb-gold)',
-                  backgroundColor: 'var(--vb-gold-soft)',
-                }}
-              >
-                <Star className="w-3 h-3 fill-current" />
-                {sup.rating}
-              </span>
-            </div>
-            <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
-              {sup.region} · {sup.specialty}
-            </p>
-            <div
-              className="pt-3 border-t flex items-center justify-between gap-2 text-xs"
-              style={{ borderColor: 'var(--vb-line)' }}
+      <section className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs font-semibold" style={{ color: 'var(--vb-text-muted)' }}>
+            Active Suppliers: <strong style={{ color: 'var(--vb-text)' }}>{activeSuppliers.length}</strong>
+            {inactiveSuppliers.length > 0 ? ` · Deactivated: ${inactiveSuppliers.length}` : ''}
+            {canManageSuppliers ? ' · Director & Manager can remove or deactivate suppliers' : ''}
+          </p>
+          {inactiveSuppliers.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowInactiveSuppliers((v) => !v)}
+              className="px-3 py-1 rounded-full text-xs font-semibold border cursor-pointer"
+              style={{ borderColor: 'var(--vb-line-strong)', color: 'var(--vb-text-muted)' }}
             >
-              <div>
-                <span className="block text-[11px]" style={{ color: 'var(--vb-text-soft)' }}>
-                  {roleMeta.canViewCompanyProfit ? 'Payable Balance' : 'Settlement Desk'}
-                </span>
-                <span className="font-display text-base font-bold tabular-nums" style={{ color: 'var(--vb-gold)' }}>
-                  {roleMeta.canViewCompanyProfit ? formatKes(sup.payableBalanceKes) : 'Finance Dept Only'}
-                </span>
-              </div>
-              {roleMeta.canEditFinance && (
-                <span
-                  className="text-[11px] font-semibold px-2.5 py-1 rounded-full border"
-                  style={{
-                    borderColor: 'var(--vb-line)',
-                    color: 'var(--vb-text-muted)',
-                  }}
+              {showInactiveSuppliers
+                ? `Hide deactivated (${inactiveSuppliers.length})`
+                : `Show deactivated (${inactiveSuppliers.length})`}
+            </button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          {visibleSuppliers.map((sup) => {
+            const isInactive = sup.active === false;
+            const supDetailText = [sup.region, sup.specialty].filter(Boolean).join(' · ');
+            return (
+              <div
+                key={sup.id}
+                className="vb-card vb-card-interactive rounded-2xl p-5 space-y-3"
+                style={isInactive ? { opacity: 0.72 } : undefined}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <span className="text-[10px] font-mono" style={{ color: 'var(--vb-gold)' }}>
+                      {sup.code}
+                      {roleMeta.canViewCompanyProfit && sup.kraPin ? ` · KRA ${sup.kraPin}` : ''}
+                    </span>
+                    <h3 className="font-display text-lg font-semibold leading-snug mt-0.5">
+                      {sup.name}
+                    </h3>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {isInactive && <StatusPill label="Deactivated" tone="warning" />}
+                    <span
+                      className="inline-flex items-center gap-1 text-xs font-semibold px-2 py-0.5 rounded-full border"
+                      style={{
+                        borderColor: 'var(--vb-line-gold)',
+                        color: 'var(--vb-gold)',
+                        backgroundColor: 'var(--vb-gold-soft)',
+                      }}
+                    >
+                      <Star className="w-3 h-3 fill-current" />
+                      {sup.rating}
+                    </span>
+                  </div>
+                </div>
+                {supDetailText ? (
+                  <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+                    {supDetailText}
+                  </p>
+                ) : (
+                  <p className="text-xs" style={{ color: 'var(--vb-text-soft)' }}>
+                    Active supplier
+                  </p>
+                )}
+                <div
+                  className="pt-3 border-t flex flex-wrap items-center justify-between gap-2 text-xs"
+                  style={{ borderColor: 'var(--vb-line)' }}
                 >
-                  Pay via Supplier Bills below
-                </span>
-              )}
-            </div>
-          </div>
-        ))}
+                  <div>
+                    <span className="block text-[11px]" style={{ color: 'var(--vb-text-soft)' }}>
+                      {roleMeta.canViewCompanyProfit ? 'Payable Balance' : 'Settlement Desk'}
+                    </span>
+                    <span className="font-display text-base font-bold tabular-nums" style={{ color: 'var(--vb-gold)' }}>
+                      {roleMeta.canViewCompanyProfit ? formatKes(sup.payableBalanceKes) : 'Finance Dept Only'}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {roleMeta.canEditFinance && (
+                      <span
+                        className="text-[11px] font-semibold px-2.5 py-1 rounded-full border"
+                        style={{
+                          borderColor: 'var(--vb-line)',
+                          color: 'var(--vb-text-muted)',
+                        }}
+                      >
+                        Pay via Supplier Bills below
+                      </span>
+                    )}
+                    {canManageSuppliers && isInactive && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSupManageReason('');
+                          setSupManageError(null);
+                          setSupManageTarget({ supplier: sup, mode: 'reactivate' });
+                        }}
+                        className="px-2.5 py-1 rounded-full text-[11px] font-bold border inline-flex items-center gap-1 cursor-pointer"
+                        style={{
+                          borderColor: 'var(--vb-success)',
+                          backgroundColor: 'var(--vb-success-soft)',
+                          color: 'var(--vb-success)',
+                        }}
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        Reactivate
+                      </button>
+                    )}
+                    {canManageSuppliers && !isInactive && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSupManageReason('');
+                            setSupManageError(null);
+                            setSupManageTarget({ supplier: sup, mode: 'deactivate' });
+                          }}
+                          className="px-2.5 py-1 rounded-full text-[11px] font-semibold border inline-flex items-center gap-1 cursor-pointer"
+                          style={{
+                            borderColor: 'var(--vb-warning)',
+                            backgroundColor: 'var(--vb-warning-soft)',
+                            color: 'var(--vb-warning)',
+                          }}
+                        >
+                          <Ban className="w-3 h-3" />
+                          Deactivate
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSupManageReason('');
+                            setSupManageError(null);
+                            setSupManageTarget({ supplier: sup, mode: 'remove' });
+                          }}
+                          className="px-2.5 py-1 rounded-full text-[11px] font-semibold border inline-flex items-center gap-1 cursor-pointer"
+                          style={{
+                            borderColor: 'var(--vb-danger)',
+                            backgroundColor: 'var(--vb-danger-soft)',
+                            color: 'var(--vb-danger)',
+                          }}
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          Remove
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
       </section>
 
       {/* Incoming Store Requests to Buy Queue — Single Source of Truth (NO .slice truncation) */}
@@ -2544,7 +2671,7 @@ export function PurchasesSuppliersModule() {
                           return {
                             productId: item.productId,
                             orderedKg: item.requestedKg,
-                            unitCostPerKg: prod?.standardCostPerKg ?? 495,
+                            unitCostPerKg: prod && prod.standardCostPerKg > 0 ? prod.standardCostPerKg : 495,
                           };
                         })
                       );
@@ -2584,9 +2711,12 @@ export function PurchasesSuppliersModule() {
                   color: 'var(--vb-text)',
                 }}
               >
-                {suppliers.map((s) => (
+                {activeSuppliers.length === 0 && (
+                  <option value="">No active suppliers — add or reactivate a supplier first</option>
+                )}
+                {activeSuppliers.map((s) => (
                   <option key={s.id} value={s.id}>
-                    {s.name} ({s.region})
+                    {s.region ? `${s.name} (${s.region})` : s.name}
                   </option>
                 ))}
               </select>
@@ -3900,6 +4030,116 @@ export function PurchasesSuppliersModule() {
               className="px-5 py-2 text-xs vb-btn-primary cursor-pointer disabled:opacity-50"
             >
               {lpoTopUpBusy ? 'Submitting Request...' : 'Submit Top-Up Request & Return to LPO'}
+            </button>
+          </div>
+        </form>
+      </ModalShell>
+
+      {/* Director / Manager Remove or Deactivate Supplier Modal */}
+      <ModalShell
+        open={Boolean(supManageTarget)}
+        onClose={() => setSupManageTarget(null)}
+        title={
+          supManageTarget?.mode === 'reactivate'
+            ? `Reactivate Supplier — ${supManageTarget.supplier.name}`
+            : supManageTarget?.mode === 'deactivate'
+              ? `Deactivate Supplier — ${supManageTarget.supplier.name}`
+              : `Remove Supplier — ${supManageTarget?.supplier.name ?? ''}`
+        }
+        subtitle={
+          supManageTarget?.mode === 'reactivate'
+            ? 'Makes this supplier available again for new Purchase Orders.'
+            : supManageTarget?.mode === 'deactivate'
+              ? 'Hides this supplier from new Purchase Orders while keeping all past LPOs and bills intact.'
+              : 'Deletes the supplier permanently if no LPOs or bills exist; otherwise safely deactivates them so history stays intact.'
+        }
+        maxWidthClass="max-w-md"
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!supManageTarget || supManageBusy) return;
+            setSupManageError(null);
+            setSupManageBusy(true);
+            try {
+              const res =
+                supManageTarget.mode === 'remove'
+                  ? await removeSupplier(supManageTarget.supplier.id, supManageReason)
+                  : await toggleSupplierStatus(
+                      supManageTarget.supplier.id,
+                      supManageTarget.mode === 'reactivate',
+                      supManageReason
+                    );
+              if (!res.ok) {
+                setSupManageError(res.message);
+                return;
+              }
+              setSupManageTarget(null);
+              setSupManageReason('');
+            } finally {
+              setSupManageBusy(false);
+            }
+          }}
+          className="space-y-4"
+        >
+          {supManageError && (
+            <div
+              className="p-3 rounded-xl border text-xs"
+              style={{
+                backgroundColor: 'var(--vb-danger-soft)',
+                borderColor: 'var(--vb-danger)',
+                color: 'var(--vb-danger)',
+              }}
+            >
+              {supManageError}
+            </div>
+          )}
+
+          <div>
+            <label className="block text-xs font-semibold mb-1">Reason (Optional — Logged in Audit Trail)</label>
+            <input
+              type="text"
+              maxLength={300}
+              value={supManageReason}
+              onChange={(e) => setSupManageReason(e.target.value)}
+              placeholder={
+                supManageTarget?.mode === 'reactivate'
+                  ? 'e.g. Resumed livestock supply contract'
+                  : 'e.g. No longer supplying or entered in error'
+              }
+              className="w-full vb-input text-sm"
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setSupManageTarget(null)}
+              className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={supManageBusy}
+              className="px-5 py-2 text-xs rounded-full font-semibold cursor-pointer disabled:opacity-50"
+              style={{
+                backgroundColor:
+                  supManageTarget?.mode === 'reactivate'
+                    ? 'var(--vb-success)'
+                    : supManageTarget?.mode === 'deactivate'
+                      ? 'var(--vb-warning)'
+                      : 'var(--vb-danger)',
+                color: '#fff',
+              }}
+            >
+              {supManageBusy
+                ? 'Saving...'
+                : supManageTarget?.mode === 'reactivate'
+                  ? 'Confirm Reactivate'
+                  : supManageTarget?.mode === 'deactivate'
+                    ? 'Confirm Deactivate'
+                    : 'Confirm Remove'}
             </button>
           </div>
         </form>

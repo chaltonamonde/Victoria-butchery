@@ -246,6 +246,7 @@ export interface Supplier {
   kraPin: string;
   payableBalanceKes: number;
   rating: number;
+  active?: boolean;
 }
 
 export interface PurchaseOrderItem {

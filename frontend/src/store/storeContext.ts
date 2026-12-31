@@ -645,6 +645,12 @@ export interface VictoriaStoreContextValue {
   addProduct: (input: AddProductInput) => Promise<ActionResult>;
   updateProductPrices: (input: UpdateProductPricesInput) => Promise<ActionResult>;
   addSupplier: (input: AddSupplierInput) => Promise<ActionResult>;
+  toggleSupplierStatus: (
+    supplierId: string,
+    active: boolean,
+    reason?: string
+  ) => Promise<ActionResult>;
+  removeSupplier: (supplierId: string, reason?: string) => Promise<ActionResult>;
   paySupplierBalance: (input: PaySupplierInput) => Promise<ActionResult>;
   updateColdRoomTelemetry: (input: UpdateColdRoomInput) => Promise<ActionResult>;
   reconcileStockBatch: (input: ReconcileBatchInput) => Promise<ActionResult>;

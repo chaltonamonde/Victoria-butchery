@@ -355,6 +355,7 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
 
     const sanitizedSuppliers = suppliers.map((sp) => ({
       ...sp,
+      active: (sp as { active?: boolean }).active !== false,
       payableBalanceKes: canSeeProfit ? sp.payableBalanceKes : 0,
       kraPin: canSeeProfit ? sp.kraPin : undefined,
     }));
