@@ -346,7 +346,7 @@ butcheryOrdersDebtsRouter.post(
         throw new AppError(
           400,
           'INVALID_CARCASS_PRODUCT',
-          'Select an active raw beef or goat carcass product.'
+          'Select an active raw carcass product.'
         );
       }
 

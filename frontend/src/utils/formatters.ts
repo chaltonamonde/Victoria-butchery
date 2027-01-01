@@ -109,13 +109,18 @@ export function getCustomerTypeDisplay(c: { customerType?: string; tier: Custome
 }
 
 export const CATEGORY_LABELS: Record<ProductCategory, string> = {
-  beef: 'Prime Beef',
+  beef: 'Beef',
+  goat: 'Goat',
+  lamb: 'Lamb',
+  mutton: 'Mutton',
+  fish: 'Fish',
+  chicken: 'Chicken',
+  capon: 'Capon',
+  pork: 'Pork',
   goat_lamb: 'Goat & Lamb',
   value_added: 'Value-Added',
-  chicken: 'Chicken',
-  fish: 'Fish',
   soup: 'Bone Soup',
-  other: 'Other Cuts',
+  other: 'Other',
 };
 
 export function isActiveRetailButchery(b: {

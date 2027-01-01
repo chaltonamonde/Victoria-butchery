@@ -60,12 +60,17 @@ const CATEGORY_META: Record<
   { label: string; tone: string }
 > = {
   BEEF: { label: 'Beef', tone: 'bg-rose-500/15 text-rose-300 border-rose-500/30' },
-  GOAT_LAMB: { label: 'Goat & Lamb', tone: 'bg-amber-500/15 text-amber-300 border-amber-500/30' },
-  CHICKEN: { label: 'Chicken', tone: 'bg-yellow-500/15 text-yellow-200 border-yellow-500/30' },
+  GOAT: { label: 'Goat', tone: 'bg-amber-500/15 text-amber-300 border-amber-500/30' },
+  LAMB: { label: 'Lamb', tone: 'bg-orange-500/15 text-orange-200 border-orange-500/30' },
+  MUTTON: { label: 'Mutton', tone: 'bg-purple-500/15 text-purple-200 border-purple-500/30' },
   FISH: { label: 'Fish', tone: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30' },
+  CHICKEN: { label: 'Chicken', tone: 'bg-yellow-500/15 text-yellow-200 border-yellow-500/30' },
+  CAPON: { label: 'Capon', tone: 'bg-lime-500/15 text-lime-200 border-lime-500/30' },
+  PORK: { label: 'Pork', tone: 'bg-pink-500/15 text-pink-200 border-pink-500/30' },
+  GOAT_LAMB: { label: 'Goat & Lamb', tone: 'bg-amber-500/15 text-amber-300 border-amber-500/30' },
   SOUP: { label: 'Bone Soup', tone: 'bg-orange-500/15 text-orange-200 border-orange-500/30' },
   VALUE_ADDED: { label: 'Value-Added', tone: 'bg-sky-500/15 text-sky-300 border-sky-500/30' },
-  OTHER: { label: 'Other Cuts', tone: 'bg-slate-500/20 text-slate-200 border-slate-400/30' },
+  OTHER: { label: 'Other', tone: 'bg-slate-500/20 text-slate-200 border-slate-400/30' },
 };
 
 const UNIT_LABEL: Record<ButcheryLiveProduct['unit'], string> = {
@@ -937,7 +942,7 @@ export function ButcheryHubModule() {
       {data && tab === 'catalog' && (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center gap-2">
-            {(['ALL', 'BEEF', 'GOAT_LAMB', 'CHICKEN', 'FISH', 'SOUP', 'VALUE_ADDED', 'OTHER'] as const).map(
+            {(['ALL', 'BEEF', 'GOAT', 'LAMB', 'MUTTON', 'FISH', 'CHICKEN', 'CAPON', 'PORK', 'OTHER'] as const).map(
               (cat) => (
                 <button
                   key={cat}
@@ -1585,12 +1590,14 @@ export function ButcheryHubModule() {
                   style={{ borderColor: 'var(--vb-line-strong)', color: 'var(--vb-text)' }}
                 >
                   <option value="BEEF">Beef</option>
-                  <option value="GOAT_LAMB">Goat & Lamb</option>
-                  <option value="CHICKEN">Chicken</option>
+                  <option value="GOAT">Goat</option>
+                  <option value="LAMB">Lamb</option>
+                  <option value="MUTTON">Mutton</option>
                   <option value="FISH">Fish</option>
-                  <option value="SOUP">Bone Soup</option>
-                  <option value="VALUE_ADDED">Value-Added</option>
-                  <option value="OTHER">Other Cuts</option>
+                  <option value="CHICKEN">Chicken</option>
+                  <option value="CAPON">Capon</option>
+                  <option value="PORK">Pork</option>
+                  <option value="OTHER">Other</option>
                 </select>
               </label>
               <label className="space-y-1 sm:col-span-2">

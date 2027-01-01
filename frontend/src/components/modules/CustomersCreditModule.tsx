@@ -137,7 +137,10 @@ export function CustomersCreditModule() {
   const isAdmin = role === 'admin';
   const canEditLimits = roleMeta.canEditFinance;
   const canEditGuides = roleMeta.canEditStockAndOrders || roleMeta.canEditFinance;
-  const sellableProducts = useMemo(() => products.filter((p) => !p.isRawInput), [products]);
+  const sellableProducts = useMemo(
+    () => products.slice().sort((a, b) => a.name.localeCompare(b.name)),
+    [products]
+  );
 
   const openAddCustomerModal = () => {
     setFormError(null);

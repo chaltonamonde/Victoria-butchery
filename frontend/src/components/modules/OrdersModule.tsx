@@ -118,7 +118,10 @@ export function OrdersModule() {
   const canEditLinePrice = role === 'admin' || role === 'ops' || role === 'finance';
   const canCreate =
     roleMeta.canEditStockAndOrders || role === 'cashier' || role === 'finance' || isClientPortal;
-  const sellableProducts = useMemo(() => products.filter((p) => !p.isRawInput), [products]);
+  const sellableProducts = useMemo(
+    () => products.slice().sort((a, b) => a.name.localeCompare(b.name)),
+    [products]
+  );
   const operationalBranches = useMemo(
     () => branches.filter(isOperationalBranch),
     [branches]

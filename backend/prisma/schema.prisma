@@ -127,10 +127,15 @@ enum ColdRoomZone {
 
 enum ProductCategory {
   BEEF
+  GOAT
+  LAMB
+  MUTTON
+  FISH
+  CHICKEN
+  CAPON
+  PORK
   GOAT_LAMB
   VALUE_ADDED
-  CHICKEN
-  FISH
   SOUP
   OTHER
 }

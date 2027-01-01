@@ -165,7 +165,12 @@ export function MeatCategoryIcon({
       </svg>
     );
   }
-  if (category === 'goat_lamb') {
+  if (
+    category === 'goat' ||
+    category === 'lamb' ||
+    category === 'mutton' ||
+    category === 'goat_lamb'
+  ) {
     return (
       <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
         <path

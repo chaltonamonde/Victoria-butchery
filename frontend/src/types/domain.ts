@@ -28,7 +28,19 @@ export type ModuleId =
 
 export type ThemeMode = 'dark' | 'light';
 
-export type ProductCategory = 'beef' | 'goat_lamb' | 'value_added' | 'chicken' | 'fish' | 'soup' | 'other';
+export type ProductCategory =
+  | 'beef'
+  | 'goat'
+  | 'lamb'
+  | 'mutton'
+  | 'fish'
+  | 'chicken'
+  | 'capon'
+  | 'pork'
+  | 'goat_lamb'
+  | 'value_added'
+  | 'soup'
+  | 'other';
 
 export type SellingUnit = 'kg' | 'tray' | 'carton' | 'piece' | 'cup' | 'pack';
 

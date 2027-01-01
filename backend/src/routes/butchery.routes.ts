@@ -43,10 +43,15 @@ butcheryRouter.use(butcheryMpesaRouter);
 
 const CATEGORY_DEFAULT_IMAGE: Record<ProductCategory, string> = {
   BEEF: '/images/beef-primal.jpg',
+  GOAT: '/images/goat-lamb.jpg',
+  LAMB: '/images/goat-lamb.jpg',
+  MUTTON: '/images/goat-lamb.jpg',
+  FISH: '/images/value-added.jpg',
+  CHICKEN: '/images/value-added.jpg',
+  CAPON: '/images/value-added.jpg',
+  PORK: '/images/beef-primal.jpg',
   GOAT_LAMB: '/images/goat-lamb.jpg',
   VALUE_ADDED: '/images/value-added.jpg',
-  CHICKEN: '/images/value-added.jpg',
-  FISH: '/images/value-added.jpg',
   SOUP: '/images/value-added.jpg',
   OTHER: '/images/beef-primal.jpg',
 };

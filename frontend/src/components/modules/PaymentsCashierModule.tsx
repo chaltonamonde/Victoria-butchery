@@ -186,7 +186,10 @@ export function PaymentsCashierModule() {
   const canTransact = role === 'cashier' || role === 'finance' || role === 'admin';
   const canDirectPost = role === 'finance' || role === 'admin';
   const canApproveFinance = role === 'finance' || role === 'admin' || role === 'ops';
-  const sellableProducts = useMemo(() => products.filter((p) => !p.isRawInput), [products]);
+  const sellableProducts = useMemo(
+    () => products.slice().sort((a, b) => a.name.localeCompare(b.name)),
+    [products]
+  );
 
   const operationalBranches = useMemo(
     () => branches.filter((b) => b.isCentralPlant || !b.retailStatus || b.retailStatus === 'ACTIVE'),

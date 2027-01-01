@@ -2735,7 +2735,19 @@ export interface ButcheryLiveProduct {
   id: string;
   sku: string;
   name: string;
-  category: 'BEEF' | 'GOAT_LAMB' | 'VALUE_ADDED' | 'CHICKEN' | 'FISH' | 'SOUP' | 'OTHER';
+  category:
+    | 'BEEF'
+    | 'GOAT'
+    | 'LAMB'
+    | 'MUTTON'
+    | 'FISH'
+    | 'CHICKEN'
+    | 'CAPON'
+    | 'PORK'
+    | 'GOAT_LAMB'
+    | 'VALUE_ADDED'
+    | 'SOUP'
+    | 'OTHER';
   unit: 'KG' | 'TRAY' | 'CARTON' | 'PIECE' | 'CUP';
   unitWeightKg: number;
   reorderLevelKg: number;

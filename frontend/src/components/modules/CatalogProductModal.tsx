@@ -213,13 +213,15 @@ export function CatalogProductModal({ product, onClose }: CatalogProductModalPro
                 className="w-full px-3 py-2 rounded-xl border text-sm"
                 style={INPUT_STYLE}
               >
-                <option value="beef">Beef &amp; Primals</option>
-                <option value="goat_lamb">Goat &amp; Lamb</option>
-                <option value="chicken">Poultry / Chicken</option>
+                <option value="beef">Beef</option>
+                <option value="goat">Goat</option>
+                <option value="lamb">Lamb</option>
+                <option value="mutton">Mutton</option>
                 <option value="fish">Fish</option>
-                <option value="soup">Soup &amp; Bones</option>
-                <option value="value_added">Value-Added &amp; Packs</option>
-                <option value="other">Other Cuts</option>
+                <option value="chicken">Chicken</option>
+                <option value="capon">Capon</option>
+                <option value="pork">Pork</option>
+                <option value="other">Other</option>
               </select>
             </div>
 

@@ -1170,8 +1170,10 @@ export function StockColdRoomsModule() {
       )}
 
       {/* Visual Product Catalog Strip */}
-      <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        {(['beef', 'goat_lamb', 'value_added'] as ProductCategory[]).map((cat) => {
+      <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+        {(['beef', 'goat', 'lamb', 'mutton', 'fish', 'chicken', 'capon', 'pork', 'other'] as ProductCategory[])
+          .filter((cat) => products.some((p) => p.category === cat))
+          .map((cat) => {
           const catProducts = products.filter((p) => p.category === cat);
           const catTotalKg = catProducts.reduce((s, p) => s + getTotalStockKg(p.id), 0);
           const heroImg = catProducts[0]?.imageUrl ?? '/images/beef-primal.jpg';

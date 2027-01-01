@@ -66,9 +66,14 @@ const UNIT_LABEL: Record<ButcheryLiveProduct['unit'], string> = {
 const CATEGORY_LABELS: Record<'ALL' | ButcheryLiveProduct['category'], string> = {
   ALL: 'All Cuts',
   BEEF: 'Beef',
-  GOAT_LAMB: 'Goat & Lamb',
-  CHICKEN: 'Chicken',
+  GOAT: 'Goat',
+  LAMB: 'Lamb',
+  MUTTON: 'Mutton',
   FISH: 'Fish',
+  CHICKEN: 'Chicken',
+  CAPON: 'Capon',
+  PORK: 'Pork',
+  GOAT_LAMB: 'Goat & Lamb',
   SOUP: 'Bone Soup',
   VALUE_ADDED: 'Value-Added',
   OTHER: 'Other',
@@ -771,7 +776,7 @@ export function ButcheryLivePosPanel({
         <div className="xl:col-span-7 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap gap-1.5">
-              {(['ALL', 'BEEF', 'GOAT_LAMB', 'CHICKEN', 'FISH', 'SOUP', 'VALUE_ADDED', 'OTHER'] as const).map(
+              {(['ALL', 'BEEF', 'GOAT', 'LAMB', 'MUTTON', 'FISH', 'CHICKEN', 'CAPON', 'PORK', 'OTHER'] as const).map(
                 (cat) => (
                   <button
                     key={cat}

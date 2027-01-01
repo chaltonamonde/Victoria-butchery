@@ -3636,7 +3636,10 @@ export function PurchasesSuppliersModule() {
                       color: 'var(--vb-text)',
                     }}
                   >
-                    {(rawProducts.length > 0 ? rawProducts : products).map((p) => (
+                    {products
+                      .slice()
+                      .sort((a, b) => Number(b.isRawInput) - Number(a.isRawInput) || a.name.localeCompare(b.name))
+                      .map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.name}
                       </option>

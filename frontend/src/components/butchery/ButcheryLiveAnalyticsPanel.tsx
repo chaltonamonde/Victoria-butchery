@@ -21,18 +21,30 @@ interface Props {
 }
 
 const CAT_LABELS: Record<string, string> = {
-  BEEF: 'Beef Cuts',
-  GOAT_LAMB: 'Goat & Lamb',
+  BEEF: 'Beef',
+  GOAT: 'Goat',
+  LAMB: 'Lamb',
+  MUTTON: 'Mutton',
+  FISH: 'Fish',
   CHICKEN: 'Chicken',
+  CAPON: 'Capon',
+  PORK: 'Pork',
+  GOAT_LAMB: 'Goat & Lamb',
   SOUP: 'Bone Soup',
   VALUE_ADDED: 'Value-Added',
-  OTHER: 'Other Cuts',
+  OTHER: 'Other',
 };
 
 const CAT_COLORS: Record<string, string> = {
   BEEF: '#f43f5e',
-  GOAT_LAMB: '#f59e0b',
+  GOAT: '#f59e0b',
+  LAMB: '#fb923c',
+  MUTTON: '#a855f7',
+  FISH: '#06b6d4',
   CHICKEN: '#eab308',
+  CAPON: '#84cc16',
+  PORK: '#ec4899',
+  GOAT_LAMB: '#f59e0b',
   SOUP: '#fb923c',
   VALUE_ADDED: '#38bdf8',
   OTHER: '#94a3b8',

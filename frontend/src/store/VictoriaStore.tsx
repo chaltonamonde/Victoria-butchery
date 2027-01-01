@@ -206,10 +206,15 @@ function makeId(prefix: string): string {
 
 const CATEGORY_DEFAULT_IMAGE: Record<ProductCategory, string> = {
     beef: '/images/beef-primal.jpg',
+    goat: '/images/goat-lamb.jpg',
+    lamb: '/images/goat-lamb.jpg',
+    mutton: '/images/goat-lamb.jpg',
+    fish: '/images/value-added.jpg',
+    chicken: '/images/value-added.jpg',
+    capon: '/images/value-added.jpg',
+    pork: '/images/beef-primal.jpg',
     goat_lamb: '/images/goat-lamb.jpg',
     value_added: '/images/value-added.jpg',
-    chicken: '/images/value-added.jpg',
-    fish: '/images/value-added.jpg',
     soup: '/images/value-added.jpg',
     other: '/images/beef-primal.jpg',
 };
