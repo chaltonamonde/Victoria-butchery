@@ -13,6 +13,7 @@ import {
 import type {
   CashFlowStatementReport,
   CustomerStatementReport,
+  PurchaseStatementReport,
   SupplierStatementReport,
 } from '../../types/domain';
 import { formatKesAmountInWords } from '../../utils/amountInWords';
@@ -63,6 +64,7 @@ function BrandedDocumentSheet() {
     getColdRoom,
     getSupplier,
     getCustomerStatement,
+    getPurchaseStatement,
     getSupplierStatement,
     getCashFlowStatement,
     printGrn,
@@ -74,6 +76,7 @@ function BrandedDocumentSheet() {
   const [showEtimsPayload, setShowEtimsPayload] = useState(false);
   const [statementData, setStatementData] = useState<CustomerStatementReport | null>(null);
   const [supplierStatementData, setSupplierStatementData] = useState<SupplierStatementReport | null>(null);
+  const [purchaseStatementData, setPurchaseStatementData] = useState<PurchaseStatementReport | null>(null);
   const [cashFlowData, setCashFlowData] = useState<CashFlowStatementReport | null>(null);
   const [pettySheetData, setPettySheetData] = useState<PettyCashRegisterResponse | null>(null);
 
@@ -102,6 +105,14 @@ function BrandedDocumentSheet() {
         .catch(() => {
           if (active) setSupplierStatementData(null);
         });
+    } else if (activeDocument.kind === 'purchase_statement') {
+      void getPurchaseStatement(activeDocument.poId)
+        .then((res) => {
+          if (active) setPurchaseStatementData(res);
+        })
+        .catch(() => {
+          if (active) setPurchaseStatementData(null);
+        });
     } else if (activeDocument.kind === 'cash_flow_statement') {
       void getCashFlowStatement(activeDocument.fromDate, activeDocument.toDate)
         .then((res) => {
@@ -123,7 +134,7 @@ function BrandedDocumentSheet() {
     return () => {
       active = false;
     };
-  }, [activeDocument, getCashFlowStatement, getCustomerStatement, getSupplierStatement]);
+  }, [activeDocument, getCashFlowStatement, getCustomerStatement, getPurchaseStatement, getSupplierStatement]);
 
   if (!activeDocument) return null;
 
@@ -342,6 +353,9 @@ function BrandedDocumentSheet() {
                   {activeDocument.kind === 'supply_invoice' && 'Supplies & Services Invoice'}
                   {activeDocument.kind === 'supply_receipt' && 'Official Supplies Payment Receipt'}
                   {activeDocument.kind === 'supply_spend_report' && 'Supplies & Services Spend Report'}
+                  {activeDocument.kind === 'purchase_statement' && 'Purchase Transaction Statement'}
+                  {activeDocument.kind === 'monthly_purchases_report' && 'Monthly Purchases Report'}
+                  {activeDocument.kind === 'items_margin_report' && 'Items Margin & Price Report'}
                 </span>
                 {isCopyDocument && (
                   <p className="text-xs font-black uppercase tracking-widest text-[#b30d15] mt-1">
@@ -2810,6 +2824,347 @@ function BrandedDocumentSheet() {
                       </tbody>
                     </table>
                   </div>
+                </div>
+              );
+            })()}
+
+            {/* 23. PER-PURCHASE STATEMENT */}
+            {activeDocument.kind === 'purchase_statement' && (() => {
+              const st = purchaseStatementData;
+              if (!st) {
+                return <p className="text-xs text-[#5c4d4f]">Loading purchase statement...</p>;
+              }
+              return (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-4 rounded-xl border border-[#e6d6d7] bg-[#fcf8f8]">
+                    <div>
+                      <p className="text-[10px] uppercase tracking-wider text-[#b30d15] font-bold">
+                        Supplier &amp; Purchase Order
+                      </p>
+                      <p className="font-mono text-base font-extrabold text-[#141214]">
+                        {st.purchaseOrder.poNumber}
+                      </p>
+                      <p className="font-semibold text-[#141214]">
+                        Supplier: {st.supplier.name} ({st.supplier.code})
+                      </p>
+                      <p className="text-[#5c4d4f]">
+                        Region: {st.supplier.region || '—'} · Tel: {st.supplier.phone || '—'}
+                        {st.supplier.kraPin ? ` · PIN: ${st.supplier.kraPin}` : ''}
+                      </p>
+                    </div>
+                    <div className="sm:text-right space-y-0.5">
+                      <p className="text-[10px] uppercase tracking-wider text-[#b30d15] font-bold">
+                        Purchase Stage &amp; Cold Room
+                      </p>
+                      <p className="font-bold text-[#141214]">{st.purchaseOrder.stageLabel}</p>
+                      <p className="text-[#5c4d4f]">
+                        LPO Date: {st.purchaseOrder.createdAt.slice(0, 10)} · Store Hub: {st.purchaseOrder.branchName}
+                      </p>
+                      {st.purchaseOrder.requisitionNumber && (
+                        <p className="text-[#5c4d4f]">Requisition: {st.purchaseOrder.requisitionNumber}</p>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <div className="p-3 rounded-xl border border-[#e6d6d7] bg-white">
+                      <span className="text-[10px] text-[#5c4d4f]">Ordered Value</span>
+                      <p className="font-bold text-sm tabular-nums">{formatKes(st.summary.orderedTotalKes)}</p>
+                      <span className="text-[10px] text-[#5c4d4f]">{formatKg(st.summary.orderedKg)}</span>
+                    </div>
+                    <div className="p-3 rounded-xl border border-[#e6d6d7] bg-white">
+                      <span className="text-[10px] text-[#5c4d4f]">Accepted Delivered</span>
+                      <p className="font-bold text-sm tabular-nums">{formatKes(st.summary.deliveredValueKes)}</p>
+                      <span className="text-[10px] text-[#5c4d4f]">{formatKg(st.summary.acceptedKg)}</span>
+                    </div>
+                    <div className="p-3 rounded-xl border border-[#e6d6d7] bg-white">
+                      <span className="text-[10px] text-[#5c4d4f]">Amount Paid</span>
+                      <p className="font-bold text-sm tabular-nums text-[#147a50]">{formatKes(st.summary.paidKes)}</p>
+                      <span className="text-[10px] text-[#5c4d4f]">{st.summary.paymentCount} payment(s)</span>
+                    </div>
+                    <div className="p-3 rounded-xl border border-[#b30d15]/30 bg-[#fcf5f5]">
+                      <span className="text-[10px] text-[#5c4d4f]">Remaining Balance</span>
+                      <p className="font-extrabold text-sm tabular-nums text-[#b30d15]">{formatKes(st.summary.balanceKes)}</p>
+                      <span className="text-[10px] text-[#5c4d4f]">GRNs: {st.summary.grnCount} · PVs: {st.summary.voucherCount}</span>
+                    </div>
+                  </div>
+
+                  <div>
+                    <p className="text-[10px] uppercase tracking-wider text-[#b30d15] font-bold mb-1.5">
+                      Items Bought &amp; Frozen Buying Prices
+                    </p>
+                    <table className="w-full border-collapse border border-[#e6d6d7] bg-white text-[11px]">
+                      <thead>
+                        <tr className="bg-[#f9efef] uppercase text-[10px]">
+                          <th className="py-1.5 px-2.5 text-left border-b border-[#e6d6d7]">Item</th>
+                          <th className="py-1.5 px-2.5 text-right border-b border-[#e6d6d7]">Ordered</th>
+                          <th className="py-1.5 px-2.5 text-right border-b border-[#e6d6d7]">Accepted</th>
+                          <th className="py-1.5 px-2.5 text-right border-b border-[#e6d6d7]">Buying Price / Unit</th>
+                          <th className="py-1.5 px-2.5 text-right border-b border-[#e6d6d7]">Ordered Total</th>
+                          <th className="py-1.5 px-2.5 text-right border-b border-[#e6d6d7]">Bought Value</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {st.items.map((it) => (
+                          <tr key={it.id} className="border-b border-[#f0e4e5]">
+                            <td className="py-1.5 px-2.5 font-semibold">
+                              {it.productName} <span className="font-mono text-[10px] text-[#5c4d4f]">({it.productSku})</span>
+                            </td>
+                            <td className="py-1.5 px-2.5 text-right tabular-nums">{formatKg(it.orderedKg)}</td>
+                            <td className="py-1.5 px-2.5 text-right tabular-nums font-bold">{formatKg(it.receivedKg)}</td>
+                            <td className="py-1.5 px-2.5 text-right tabular-nums font-bold">{formatKes(it.buyingPricePerKg)}</td>
+                            <td className="py-1.5 px-2.5 text-right tabular-nums">{formatKes(it.orderedTotalKes)}</td>
+                            <td className="py-1.5 px-2.5 text-right tabular-nums font-bold">{formatKes(it.deliveredValueKes)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {st.grns.length > 0 && (
+                    <div>
+                      <p className="text-[10px] uppercase tracking-wider text-[#b30d15] font-bold mb-1.5">
+                        Goods Received Notes (GRNs)
+                      </p>
+                      <table className="w-full border-collapse border border-[#e6d6d7] bg-white text-[11px]">
+                        <thead>
+                          <tr className="bg-[#f9efef] uppercase text-[10px]">
+                            <th className="py-1.5 px-2 text-left border-b border-[#e6d6d7]">GRN #</th>
+                            <th className="py-1.5 px-2 text-left border-b border-[#e6d6d7]">Date / DN #</th>
+                            <th className="py-1.5 px-2 text-left border-b border-[#e6d6d7]">Inv Ref</th>
+                            <th className="py-1.5 px-2 text-right border-b border-[#e6d6d7]">Accepted</th>
+                            <th className="py-1.5 px-2 text-right border-b border-[#e6d6d7]">Value</th>
+                            <th className="py-1.5 px-2 text-left border-b border-[#e6d6d7]">Status</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {st.grns.map((g) => (
+                            <tr key={g.id} className="border-b border-[#f0e4e5]">
+                              <td className="py-1.5 px-2 font-mono font-bold">{g.grnNumber}</td>
+                              <td className="py-1.5 px-2">{g.receivedDate} · DN {g.deliveryNoteNumber || '—'}</td>
+                              <td className="py-1.5 px-2 font-mono">{g.linkedSupplierInvoiceRef || '—'}</td>
+                              <td className="py-1.5 px-2 text-right tabular-nums">{formatKg(g.acceptedKg)}</td>
+                              <td className="py-1.5 px-2 text-right tabular-nums font-bold">{formatKes(g.totalValueKes)}</td>
+                              <td className="py-1.5 px-2">{g.grnStageLabel}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
+                  {st.vouchers.length > 0 && (
+                    <div>
+                      <p className="text-[10px] uppercase tracking-wider text-[#b30d15] font-bold mb-1.5">
+                        Payment Vouchers &amp; Settlement
+                      </p>
+                      <table className="w-full border-collapse border border-[#e6d6d7] bg-white text-[11px]">
+                        <thead>
+                          <tr className="bg-[#f9efef] uppercase text-[10px]">
+                            <th className="py-1.5 px-2 text-left border-b border-[#e6d6d7]">Voucher #</th>
+                            <th className="py-1.5 px-2 text-left border-b border-[#e6d6d7]">GRN #</th>
+                            <th className="py-1.5 px-2 text-left border-b border-[#e6d6d7]">Status</th>
+                            <th className="py-1.5 px-2 text-left border-b border-[#e6d6d7]">Method / Ref</th>
+                            <th className="py-1.5 px-2 text-right border-b border-[#e6d6d7]">Amount</th>
+                            <th className="py-1.5 px-2 text-right border-b border-[#e6d6d7]">Paid</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {st.vouchers.map((v) => (
+                            <tr key={v.id} className="border-b border-[#f0e4e5]">
+                              <td className="py-1.5 px-2 font-mono font-bold">{v.voucherNumber}</td>
+                              <td className="py-1.5 px-2 font-mono">{v.grnNumber}</td>
+                              <td className="py-1.5 px-2">{v.statusLabel}</td>
+                              <td className="py-1.5 px-2">{v.paymentMethod} {v.paymentReference ? `· ${v.paymentReference}` : ''}</td>
+                              <td className="py-1.5 px-2 text-right tabular-nums">{formatKes(v.amountKes)}</td>
+                              <td className="py-1.5 px-2 text-right tabular-nums font-bold text-[#147a50]">
+                                {v.paidAmountKes != null ? formatKes(v.paidAmountKes) : '—'}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
+                  {st.payments.length > 0 && (
+                    <div>
+                      <p className="text-[10px] uppercase tracking-wider text-[#b30d15] font-bold mb-1.5">
+                        Recorded Supplier Payments
+                      </p>
+                      <table className="w-full border-collapse border border-[#e6d6d7] bg-white text-[11px]">
+                        <thead>
+                          <tr className="bg-[#f9efef] uppercase text-[10px]">
+                            <th className="py-1.5 px-2 text-left border-b border-[#e6d6d7]">Date</th>
+                            <th className="py-1.5 px-2 text-left border-b border-[#e6d6d7]">Code</th>
+                            <th className="py-1.5 px-2 text-left border-b border-[#e6d6d7]">Voucher</th>
+                            <th className="py-1.5 px-2 text-left border-b border-[#e6d6d7]">Method &amp; Ref</th>
+                            <th className="py-1.5 px-2 text-right border-b border-[#e6d6d7]">Amount Paid</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {st.payments.map((p) => (
+                            <tr key={p.id} className="border-b border-[#f0e4e5]">
+                              <td className="py-1.5 px-2">{p.paymentDate}</td>
+                              <td className="py-1.5 px-2 font-mono font-bold">{p.paymentCode}</td>
+                              <td className="py-1.5 px-2 font-mono">{p.voucherNumber || '—'}</td>
+                              <td className="py-1.5 px-2">{p.paymentMethod} · {p.paymentReference} ({p.sourceAccountName})</td>
+                              <td className="py-1.5 px-2 text-right tabular-nums font-bold text-[#147a50]">{formatKes(p.amountKes)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
+                  <p className="text-[10px] text-[#5c4d4f] italic">
+                    Note: Unit buying prices above reflect the exact historical LPO/GRN price at the time of this purchase and are immutable against subsequent catalog cost updates.
+                  </p>
+                </div>
+              );
+            })()}
+
+            {/* 24. MONTHLY PURCHASES TRACKING REPORT */}
+            {activeDocument.kind === 'monthly_purchases_report' && (() => {
+              const rep = activeDocument.report;
+              return (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <div className="p-3 rounded-xl border border-[#e6d6d7] bg-white">
+                      <span className="text-[10px] text-[#5c4d4f]">Cost of Goods Bought</span>
+                      <p className="font-bold text-sm tabular-nums">{formatKes(rep.summary.totalBoughtKes)}</p>
+                    </div>
+                    <div className="p-3 rounded-xl border border-[#e6d6d7] bg-white">
+                      <span className="text-[10px] text-[#5c4d4f]">Accepted Qty Bought</span>
+                      <p className="font-bold text-sm tabular-nums">{formatKg(rep.summary.totalKgBought)}</p>
+                    </div>
+                    <div className="p-3 rounded-xl border border-[#e6d6d7] bg-white">
+                      <span className="text-[10px] text-[#5c4d4f]">Total Paid</span>
+                      <p className="font-bold text-sm tabular-nums text-[#147a50]">{formatKes(rep.summary.totalPaidKes)}</p>
+                    </div>
+                    <div className="p-3 rounded-xl border border-[#e6d6d7] bg-white">
+                      <span className="text-[10px] text-[#5c4d4f]">Balance Due</span>
+                      <p className="font-bold text-sm tabular-nums text-[#b30d15]">{formatKes(rep.summary.totalBalanceKes)}</p>
+                    </div>
+                  </div>
+
+                  <div>
+                    <p className="text-[10px] uppercase font-bold text-[#b30d15] mb-1.5">
+                      Monthly Summary
+                    </p>
+                    <table className="w-full border-collapse border border-[#e6d6d7] bg-white text-[11px]">
+                      <thead>
+                        <tr className="bg-[#f9efef] uppercase text-[10px]">
+                          <th className="py-1.5 px-2 text-left border-b border-[#e6d6d7]">Month</th>
+                          <th className="py-1.5 px-2 text-right border-b border-[#e6d6d7]">LPOs</th>
+                          <th className="py-1.5 px-2 text-right border-b border-[#e6d6d7]">Accepted Qty</th>
+                          <th className="py-1.5 px-2 text-right border-b border-[#e6d6d7]">Total Bought</th>
+                          <th className="py-1.5 px-2 text-right border-b border-[#e6d6d7]">Paid</th>
+                          <th className="py-1.5 px-2 text-right border-b border-[#e6d6d7]">Balance</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {rep.monthlyTotals.map((m) => (
+                          <tr key={m.month} className="border-b border-[#f0e4e5]">
+                            <td className="py-1.5 px-2 font-bold">{m.month} ({m.label})</td>
+                            <td className="py-1.5 px-2 text-right tabular-nums">{m.purchaseCount}</td>
+                            <td className="py-1.5 px-2 text-right tabular-nums">{formatKg(m.totalKg)}</td>
+                            <td className="py-1.5 px-2 text-right tabular-nums font-bold">{formatKes(m.totalBoughtKes)}</td>
+                            <td className="py-1.5 px-2 text-right tabular-nums text-[#147a50]">{formatKes(m.totalPaidKes)}</td>
+                            <td className="py-1.5 px-2 text-right tabular-nums font-bold">{formatKes(m.totalBalanceKes)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <div>
+                    <p className="text-[10px] uppercase font-bold text-[#b30d15] mb-1.5">
+                      Purchase Ledger ({rep.purchases.length})
+                    </p>
+                    <table className="w-full border-collapse border border-[#e6d6d7] bg-white text-[10px]">
+                      <thead>
+                        <tr className="bg-[#f9efef] uppercase">
+                          <th className="py-1.5 px-2 text-left border-b border-[#e6d6d7]">Date / LPO</th>
+                          <th className="py-1.5 px-2 text-left border-b border-[#e6d6d7]">Supplier</th>
+                          <th className="py-1.5 px-2 text-left border-b border-[#e6d6d7]">GRN / Vouchers</th>
+                          <th className="py-1.5 px-2 text-left border-b border-[#e6d6d7]">Items &amp; Buying Price</th>
+                          <th className="py-1.5 px-2 text-right border-b border-[#e6d6d7]">Bought</th>
+                          <th className="py-1.5 px-2 text-right border-b border-[#e6d6d7]">Paid</th>
+                          <th className="py-1.5 px-2 text-right border-b border-[#e6d6d7]">Balance</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {rep.purchases.map((p) => (
+                          <tr key={p.poId} className="border-b border-[#f0e4e5]">
+                            <td className="py-1.5 px-2 font-mono">{p.date} · {p.poNumber}</td>
+                            <td className="py-1.5 px-2 font-semibold">{p.supplierName}</td>
+                            <td className="py-1.5 px-2 font-mono">{p.grnNumbers.join(', ') || '—'} / {p.voucherNumbers.join(', ') || '—'}</td>
+                            <td className="py-1.5 px-2">
+                              {p.items.map((it) => `${it.productName} (${it.acceptedKg}kg @ ${it.buyingPricePerKg})`).join('; ')}
+                            </td>
+                            <td className="py-1.5 px-2 text-right tabular-nums font-bold">{formatKes(p.boughtTotalKes)}</td>
+                            <td className="py-1.5 px-2 text-right tabular-nums text-[#147a50]">{formatKes(p.paidKes)}</td>
+                            <td className="py-1.5 px-2 text-right tabular-nums font-bold">{formatKes(p.balanceKes)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* 25. ITEMS BUYING VS SELLING MARGIN REPORT */}
+            {activeDocument.kind === 'items_margin_report' && (() => {
+              const rep = activeDocument.report;
+              const rows = activeDocument.belowCostOnly ? rep.items.filter((i) => i.belowCost) : rep.items;
+              return (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-3 gap-3">
+                    <div className="p-3 rounded-xl border border-[#e6d6d7] bg-white">
+                      <span className="text-[10px] text-[#5c4d4f]">Items Listed</span>
+                      <p className="font-bold text-sm tabular-nums">{rows.length}</p>
+                    </div>
+                    <div className="p-3 rounded-xl border border-[#b30d15]/30 bg-[#fcf5f5]">
+                      <span className="text-[10px] text-[#5c4d4f]">Flagged Below Cost</span>
+                      <p className="font-extrabold text-sm tabular-nums text-[#b30d15]">{rep.belowCostCount ?? rows.filter((i) => i.belowCost).length}</p>
+                    </div>
+                    <div className="p-3 rounded-xl border border-[#e6d6d7] bg-white">
+                      <span className="text-[10px] text-[#5c4d4f]">Recent Charged Sales</span>
+                      <p className="font-bold text-sm tabular-nums">{rep.chargedPrices?.length ?? 0}</p>
+                    </div>
+                  </div>
+                  <table className="w-full border-collapse border border-[#e6d6d7] bg-white text-[10px]">
+                    <thead>
+                      <tr className="bg-[#f9efef] uppercase">
+                        <th className="py-1.5 px-2 text-left border-b border-[#e6d6d7]">Item &amp; SKU</th>
+                        <th className="py-1.5 px-2 text-right border-b border-[#e6d6d7]">Buy Cost</th>
+                        <th className="py-1.5 px-2 text-right border-b border-[#e6d6d7]">Retail</th>
+                        <th className="py-1.5 px-2 text-right border-b border-[#e6d6d7]">Supermarket</th>
+                        <th className="py-1.5 px-2 text-right border-b border-[#e6d6d7]">Avg Charged</th>
+                        <th className="py-1.5 px-2 text-right border-b border-[#e6d6d7]">Margin</th>
+                        <th className="py-1.5 px-2 text-left border-b border-[#e6d6d7]">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {rows.map((it) => (
+                        <tr key={it.id} className="border-b border-[#f0e4e5]">
+                          <td className="py-1.5 px-2 font-semibold">{it.name} ({it.sku})</td>
+                          <td className="py-1.5 px-2 text-right tabular-nums">{it.effectiveCostPerKg != null ? formatKes(it.effectiveCostPerKg) : '—'}</td>
+                          <td className="py-1.5 px-2 text-right tabular-nums">{it.retailPriceKes != null ? formatKes(it.retailPriceKes) : '—'}</td>
+                          <td className="py-1.5 px-2 text-right tabular-nums">{it.tierPrices.KEY_SUPERMARKET != null ? formatKes(it.tierPrices.KEY_SUPERMARKET) : '—'}</td>
+                          <td className="py-1.5 px-2 text-right tabular-nums">{it.avgChargedPriceKes != null ? formatKes(it.avgChargedPriceKes) : '—'}</td>
+                          <td className="py-1.5 px-2 text-right tabular-nums font-bold">
+                            {it.marginKes != null ? `${formatKes(it.marginKes)} (${it.marginPct?.toFixed(1)}%)` : '—'}
+                          </td>
+                          <td className="py-1.5 px-2 font-bold text-[#b30d15]">
+                            {it.belowCost ? `BELOW COST: ${(it.belowCostReasons ?? []).join('; ')}` : 'OK'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
               );
             })()}

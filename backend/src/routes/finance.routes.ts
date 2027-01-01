@@ -2518,7 +2518,14 @@ financeRouter.get(
   async (req, res, next) => {
     try {
       const canSeeCosts = hasCapability(req.user!.role, 'canViewCompanyProfit');
-      const [products, priceHistory, customerSpecialPrices] = await Promise.all([
+      const [
+        products,
+        priceHistory,
+        customerSpecialPrices,
+        recentGrns,
+        recentOrderItems,
+        recentPosItems,
+      ] = await Promise.all([
         prisma.product.findMany({
           where: { active: true },
           include: {
@@ -2529,10 +2536,10 @@ financeRouter.get(
         }),
         typeof prisma.priceHistory?.findMany === 'function'
           ? prisma.priceHistory.findMany({
-            include: { product: { select: { id: true, sku: true, name: true, unit: true } } },
-            orderBy: { changedAt: 'desc' },
-            take: 150,
-          })
+              include: { product: { select: { id: true, sku: true, name: true, unit: true } } },
+              orderBy: { changedAt: 'desc' },
+              take: 150,
+            })
           : Promise.resolve([]),
         typeof prisma.customerProductPrice?.findMany === 'function'
           ? prisma.customerProductPrice.findMany({
@@ -2544,6 +2551,61 @@ financeRouter.get(
               orderBy: [{ customerId: 'asc' }, { updatedAt: 'desc' }],
             })
           : Promise.resolve([]),
+        canSeeCosts && typeof prisma.goodsReceivedNote?.findMany === 'function'
+          ? prisma.goodsReceivedNote.findMany({
+              orderBy: { receivedAt: 'desc' },
+              take: 250,
+              include: {
+                po: {
+                  select: {
+                    id: true,
+                    poNumber: true,
+                    items: { select: { id: true, productId: true, unitCostPerKg: true } },
+                  },
+                },
+                supplier: { select: { id: true, name: true } },
+              },
+            })
+          : Promise.resolve([]),
+        typeof prisma.orderItem?.findMany === 'function'
+          ? prisma.orderItem.findMany({
+              where: {
+                order: { status: { not: OrderStatus.CANCELLED } },
+              },
+              include: {
+                order: {
+                  select: {
+                    id: true,
+                    orderNumber: true,
+                    createdAt: true,
+                    status: true,
+                    customer: { select: { id: true, code: true, name: true, tier: true } },
+                  },
+                },
+                product: { select: { id: true, sku: true, name: true, unit: true } },
+              },
+              orderBy: { addedAt: 'desc' },
+              take: 200,
+            })
+          : Promise.resolve([]),
+        typeof prisma.butcherySaleItem?.findMany === 'function'
+          ? prisma.butcherySaleItem.findMany({
+              include: {
+                sale: {
+                  select: {
+                    id: true,
+                    receiptNumber: true,
+                    soldAt: true,
+                    customerName: true,
+                    branch: { select: { name: true } },
+                  },
+                },
+                product: { select: { id: true, sku: true, name: true, unit: true } },
+              },
+              orderBy: { createdAt: 'desc' },
+              take: 200,
+            })
+          : Promise.resolve([]),
       ]);
 
       const latestChangeByProduct = new Map<string, (typeof priceHistory)[number]>();
@@ -2553,46 +2615,240 @@ financeRouter.get(
         }
       }
 
-      res.json({
-        items: products.map((p) => {
-          const tierMap: Record<string, number> = {};
-          for (const tp of p.tierPrices) {
-            tierMap[tp.tier] = Number(tp.priceKes);
-          }
-          const latest = latestChangeByProduct.get(p.id);
-          const stdCost = Number(p.standardCostPerKg);
-          const retailPrice =
-            p.butcherySetting?.retailPriceKes != null ? Number(p.butcherySetting.retailPriceKes) : null;
-          const supermarketPrice = tierMap.KEY_SUPERMARKET ?? null;
-          const refSell = retailPrice ?? supermarketPrice;
-          const marginPct =
-            refSell && refSell > 0 && stdCost > 0
-              ? Number((((refSell - stdCost) / refSell) * 100).toFixed(1))
-              : null;
+      // Map latest actual buying price per product from GRNs (never overwritten by catalog changes)
+      const latestBuyByProduct = new Map<
+        string,
+        { pricePerKg: number; date: string; poNumber: string; supplierName: string }
+      >();
+      for (const g of recentGrns) {
+        const poItem =
+          (g.poItemId ? g.po?.items?.find((i) => i.id === g.poItemId) : undefined) ??
+          g.po?.items?.[0];
+        if (!poItem) continue;
+        if (latestBuyByProduct.has(poItem.productId)) continue;
+        const unitCost = Number(poItem.unitCostPerKg ?? 0);
+        if (unitCost <= 0) continue;
+        latestBuyByProduct.set(poItem.productId, {
+          pricePerKg: unitCost,
+          date: new Date(g.receivedDate ?? g.receivedAt).toISOString().slice(0, 10),
+          poNumber: g.po?.poNumber ?? '',
+          supplierName: g.supplier?.name ?? 'Supplier',
+        });
+      }
 
+      // Special customer prices indexed by product
+      const specialsByProduct = new Map<string, typeof customerSpecialPrices>();
+      for (const sp of customerSpecialPrices) {
+        const list = specialsByProduct.get(sp.productId) ?? [];
+        list.push(sp);
+        specialsByProduct.set(sp.productId, list);
+      }
+
+      // Actual charged prices per product from Orders + Butchery Counter POS
+      const chargedStatsByProduct = new Map<
+        string,
+        { sumRev: number; sumQty: number; minPrice: number; maxPrice: number; count: number }
+      >();
+      const recordChargedStat = (productId: string, price: number, qty: number) => {
+        if (!(price > 0) || !(qty > 0)) return;
+        const cur = chargedStatsByProduct.get(productId) ?? {
+          sumRev: 0,
+          sumQty: 0,
+          minPrice: price,
+          maxPrice: price,
+          count: 0,
+        };
+        cur.sumRev += price * qty;
+        cur.sumQty += qty;
+        cur.minPrice = Math.min(cur.minPrice, price);
+        cur.maxPrice = Math.max(cur.maxPrice, price);
+        cur.count += 1;
+        chargedStatsByProduct.set(productId, cur);
+      };
+
+      for (const oi of recentOrderItems) {
+        recordChargedStat(oi.productId, Number(oi.unitPriceKes ?? 0), Number(oi.quantity ?? oi.weightKg ?? 0));
+      }
+      for (const pi of recentPosItems) {
+        recordChargedStat(pi.productId, Number(pi.unitPriceKes ?? 0), Number(pi.quantity ?? pi.weightKg ?? 0));
+      }
+
+      const effectiveCostByProduct = new Map<string, number>();
+
+      const items = products.map((p) => {
+        const tierMap: Record<string, number> = {};
+        for (const tp of p.tierPrices) {
+          tierMap[tp.tier] = Number(tp.priceKes);
+        }
+        const latest = latestChangeByProduct.get(p.id);
+        const stdCost = Number(p.standardCostPerKg);
+        const latestBuy = latestBuyByProduct.get(p.id) ?? null;
+        const effectiveCost =
+          latestBuy?.pricePerKg && latestBuy.pricePerKg > 0
+            ? latestBuy.pricePerKg
+            : stdCost > 0
+              ? stdCost
+              : null;
+        if (effectiveCost != null && effectiveCost > 0) {
+          effectiveCostByProduct.set(p.id, effectiveCost);
+        }
+
+        const retailPrice =
+          p.butcherySetting?.retailPriceKes != null ? Number(p.butcherySetting.retailPriceKes) : null;
+        const charged = chargedStatsByProduct.get(p.id) ?? null;
+        const avgChargedPriceKes =
+          charged && charged.sumQty > 0
+            ? Number((charged.sumRev / charged.sumQty).toFixed(2))
+            : null;
+        const supermarketPrice = tierMap.KEY_SUPERMARKET ?? null;
+        const refSell =
+          retailPrice ??
+          avgChargedPriceKes ??
+          supermarketPrice ??
+          tierMap.CORPORATE_HOTEL ??
+          tierMap.SMALL_BUTCHERY ??
+          null;
+
+        const marginKes =
+          refSell != null && effectiveCost != null
+            ? Number((refSell - effectiveCost).toFixed(2))
+            : null;
+        const marginPct =
+          refSell != null && refSell > 0 && effectiveCost != null
+            ? Number((((refSell - effectiveCost) / refSell) * 100).toFixed(1))
+            : null;
+
+        const belowCostReasons: string[] = [];
+        if (canSeeCosts && effectiveCost != null && effectiveCost > 0) {
+          const checkChannel = (label: string, sellPrice: number | null | undefined) => {
+            if (sellPrice != null && sellPrice > 0 && sellPrice < effectiveCost - 0.01) {
+              belowCostReasons.push(
+                `${label}: KSh ${sellPrice.toLocaleString()} < cost KSh ${effectiveCost.toLocaleString()}`
+              );
+            }
+          };
+          checkChannel('Retail Counter', retailPrice);
+          checkChannel('Supermarket', tierMap.KEY_SUPERMARKET);
+          checkChannel('Hotel/Corp', tierMap.CORPORATE_HOTEL);
+          checkChannel('Butchery Trade', tierMap.SMALL_BUTCHERY);
+          for (const sp of specialsByProduct.get(p.id) ?? []) {
+            checkChannel(`Special (${sp.customer.name})`, Number(sp.unitPriceKes));
+          }
+          if (charged && charged.minPrice < effectiveCost - 0.01) {
+            belowCostReasons.push(
+              `Charged sale low: KSh ${charged.minPrice.toLocaleString()} < cost KSh ${effectiveCost.toLocaleString()}`
+            );
+          }
+        }
+
+        return {
+          id: p.id,
+          sku: p.sku,
+          name: p.name,
+          category: p.category,
+          isRawInput: p.isRawInput,
+          unit: p.unit,
+          unitWeightKg: Number(p.unitWeightKg),
+          taxCategory: p.taxCategory,
+          standardCostPerKg: canSeeCosts ? (stdCost > 0 ? stdCost : null) : null,
+          latestBuyingPricePerKg: canSeeCosts ? (latestBuy?.pricePerKg ?? null) : null,
+          latestBuyingDate: canSeeCosts ? (latestBuy?.date ?? null) : null,
+          latestBuyingPoNumber: canSeeCosts ? (latestBuy?.poNumber ?? null) : null,
+          latestBuyingSupplierName: canSeeCosts ? (latestBuy?.supplierName ?? null) : null,
+          effectiveCostPerKg: canSeeCosts ? effectiveCost : null,
+          reorderLevelKg: Number(p.reorderLevelKg),
+          tierPrices: {
+            INTERNAL_BRANCH: tierMap.INTERNAL_BRANCH ?? null,
+            KEY_SUPERMARKET: tierMap.KEY_SUPERMARKET ?? null,
+            CORPORATE_HOTEL: tierMap.CORPORATE_HOTEL ?? null,
+            SMALL_BUTCHERY: tierMap.SMALL_BUTCHERY ?? null,
+          },
+          retailPriceKes: retailPrice,
+          avgChargedPriceKes,
+          minChargedPriceKes: charged ? Number(charged.minPrice.toFixed(2)) : null,
+          maxChargedPriceKes: charged ? Number(charged.maxPrice.toFixed(2)) : null,
+          chargedCount: charged?.count ?? 0,
+          marginKes: canSeeCosts ? marginKes : null,
+          marginPct: canSeeCosts ? marginPct : null,
+          belowCost: belowCostReasons.length > 0,
+          belowCostReasons,
+          lastChangedBy: latest?.changedByName ?? p.butcherySetting?.updatedByName ?? null,
+          lastChangedAt: latest?.changedAt.toISOString() ?? p.updatedAt.toISOString(),
+        };
+      });
+
+      const chargedPrices = [
+        ...recentOrderItems.map((oi) => {
+          const unitPrice = Number(oi.unitPriceKes ?? 0);
+          const costPerKg = canSeeCosts ? (effectiveCostByProduct.get(oi.productId) ?? null) : null;
+          const mKes =
+            costPerKg != null ? Number((unitPrice - costPerKg).toFixed(2)) : null;
+          const mPct =
+            costPerKg != null && unitPrice > 0
+              ? Number((((unitPrice - costPerKg) / unitPrice) * 100).toFixed(1))
+              : null;
           return {
-            id: p.id,
-            sku: p.sku,
-            name: p.name,
-            category: p.category,
-            isRawInput: p.isRawInput,
-            unit: p.unit,
-            unitWeightKg: Number(p.unitWeightKg),
-            taxCategory: p.taxCategory,
-            standardCostPerKg: canSeeCosts ? (stdCost > 0 ? stdCost : null) : null,
-            reorderLevelKg: Number(p.reorderLevelKg),
-            tierPrices: {
-              INTERNAL_BRANCH: tierMap.INTERNAL_BRANCH ?? null,
-              KEY_SUPERMARKET: tierMap.KEY_SUPERMARKET ?? null,
-              CORPORATE_HOTEL: tierMap.CORPORATE_HOTEL ?? null,
-              SMALL_BUTCHERY: tierMap.SMALL_BUTCHERY ?? null,
-            },
-            retailPriceKes: retailPrice,
-            marginPct: canSeeCosts ? marginPct : null,
-            lastChangedBy: latest?.changedByName ?? p.butcherySetting?.updatedByName ?? null,
-            lastChangedAt: latest?.changedAt.toISOString() ?? p.updatedAt.toISOString(),
+            id: `ord-${oi.id}`,
+            source: 'ORDER' as const,
+            docNumber: oi.order.orderNumber,
+            customerName: oi.order.customer.name,
+            customerTier: oi.order.customer.tier,
+            date: oi.addedAt.toISOString(),
+            productId: oi.productId,
+            productSku: oi.product.sku,
+            productName: oi.product.name,
+            unit: oi.product.unit,
+            quantity: Number(oi.quantity ?? oi.weightKg ?? 0),
+            weightKg: Number(oi.weightKg ?? 0),
+            chargedUnitPriceKes: unitPrice,
+            lineTotalKes: Number(oi.lineTotalKes ?? 0),
+            buyingCostPerKg: costPerKg,
+            marginKes: mKes,
+            marginPct: mPct,
+            belowCost: Boolean(costPerKg != null && costPerKg > 0 && unitPrice < costPerKg - 0.01),
           };
         }),
+        ...recentPosItems.map((pi) => {
+          const unitPrice = Number(pi.unitPriceKes ?? 0);
+          const itemUnitCost = Number(pi.unitCostKes ?? 0);
+          const costPerKg = canSeeCosts
+            ? effectiveCostByProduct.get(pi.productId) ?? (itemUnitCost > 0 ? itemUnitCost : null)
+            : null;
+          const mKes =
+            costPerKg != null ? Number((unitPrice - costPerKg).toFixed(2)) : null;
+          const mPct =
+            costPerKg != null && unitPrice > 0
+              ? Number((((unitPrice - costPerKg) / unitPrice) * 100).toFixed(1))
+              : null;
+          return {
+            id: `pos-${pi.id}`,
+            source: 'BUTCHERY_POS' as const,
+            docNumber: pi.sale.receiptNumber,
+            customerName:
+              pi.sale.customerName?.trim() || `${pi.sale.branch?.name ?? 'Gilgil'} Counter`,
+            customerTier: 'RETAIL_COUNTER',
+            date: pi.sale.soldAt.toISOString(),
+            productId: pi.productId,
+            productSku: pi.product.sku,
+            productName: pi.product.name,
+            unit: pi.product.unit,
+            quantity: Number(pi.quantity ?? pi.weightKg ?? 0),
+            weightKg: Number(pi.weightKg ?? 0),
+            chargedUnitPriceKes: unitPrice,
+            lineTotalKes: Number(pi.lineTotalKes ?? 0),
+            buyingCostPerKg: costPerKg,
+            marginKes: mKes,
+            marginPct: mPct,
+            belowCost: Boolean(costPerKg != null && costPerKg > 0 && unitPrice < costPerKg - 0.01),
+          };
+        }),
+      ]
+        .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
+        .slice(0, 200);
+
+      res.json({
+        items,
+        belowCostCount: items.filter((i) => i.belowCost).length,
         customerSpecialPrices: customerSpecialPrices.map((sp) => ({
           id: sp.id,
           customerId: sp.customerId,
@@ -2607,6 +2863,7 @@ financeRouter.get(
           updatedByName: sp.updatedByName ?? null,
           updatedAt: sp.updatedAt.toISOString(),
         })),
+        chargedPrices,
         history: priceHistory
           .filter(
             (h) =>
@@ -2614,21 +2871,379 @@ financeRouter.get(
               (h.priceType !== 'STANDARD_COST' && h.priceType !== 'MANUAL_RECIPE_COST')
           )
           .map((h) => ({
-          id: h.id,
-          productId: h.productId,
-          productSku: h.product.sku,
-          productName: h.product.name,
-          unit: h.product.unit,
-          priceType: h.priceType,
-          oldPriceKes: h.oldPriceKes != null ? Number(h.oldPriceKes) : null,
-          newPriceKes: Number(h.newPriceKes),
-          customerId: h.customerId ?? null,
-          customerName: h.customerName ?? null,
-          reason: h.reason,
-          changedByName: h.changedByName,
-          changedByRole: h.changedByRole,
-          changedAt: h.changedAt.toISOString(),
-        })),
+            id: h.id,
+            productId: h.productId,
+            productSku: h.product.sku,
+            productName: h.product.name,
+            unit: h.product.unit,
+            priceType: h.priceType,
+            oldPriceKes: h.oldPriceKes != null ? Number(h.oldPriceKes) : null,
+            newPriceKes: Number(h.newPriceKes),
+            customerId: h.customerId ?? null,
+            customerName: h.customerName ?? null,
+            reason: h.reason,
+            changedByName: h.changedByName,
+            changedByRole: h.changedByRole,
+            changedAt: h.changedAt.toISOString(),
+          })),
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// ==================== C7: MONTHLY PURCHASES TRACKING & COST OF GOODS BOUGHT ====================
+
+financeRouter.get(
+  '/purchases-tracking',
+  requireRoles(Role.FINANCE, Role.ADMIN, Role.OPS),
+  async (req, res, next) => {
+    try {
+      const monthFilter =
+        typeof req.query.month === 'string' && /^\d{4}-\d{2}$/.test(req.query.month.trim())
+          ? req.query.month.trim()
+          : '';
+      const supplierFilter =
+        typeof req.query.supplierId === 'string' ? req.query.supplierId.trim() : '';
+      const productFilter =
+        typeof req.query.productId === 'string' ? req.query.productId.trim() : '';
+
+      const [purchaseOrders, suppliers, products] = await Promise.all([
+        prisma.purchaseOrder.findMany({
+          include: {
+            supplier: { select: { id: true, code: true, name: true, phone: true } },
+            destinationBranch: { select: { id: true, name: true } },
+            items: {
+              include: {
+                product: { select: { id: true, sku: true, name: true, unit: true, category: true } },
+              },
+            },
+            grns: {
+              orderBy: { receivedAt: 'asc' },
+            },
+            paymentVouchers: {
+              orderBy: { createdAt: 'asc' },
+            },
+            payments: {
+              orderBy: { paymentDate: 'asc' },
+            },
+          },
+          orderBy: { createdAt: 'desc' },
+        }),
+        prisma.supplier.findMany({
+          where: { active: true },
+          select: { id: true, code: true, name: true },
+          orderBy: { name: 'asc' },
+        }),
+        prisma.product.findMany({
+          where: { active: true },
+          select: { id: true, sku: true, name: true, isRawInput: true, unit: true },
+          orderBy: [{ isRawInput: 'desc' }, { name: 'asc' }],
+        }),
+      ]);
+
+      const allMonthsSet = new Set<string>();
+      const monthlyAggMap = new Map<
+        string,
+        {
+          month: string;
+          label: string;
+          poIds: Set<string>;
+          grnIds: Set<string>;
+          totalKg: number;
+          totalBoughtKes: number;
+          totalPaidKes: number;
+        }
+      >();
+
+      const purchaseRows: Array<{
+        poId: string;
+        poNumber: string;
+        date: string;
+        month: string;
+        supplierId: string;
+        supplierCode: string;
+        supplierName: string;
+        branchName: string;
+        workflowStatus: string;
+        grnNumbers: string[];
+        voucherNumbers: string[];
+        orderedKg: number;
+        acceptedKg: number;
+        orderedTotalKes: number;
+        deliveredValueKes: number;
+        boughtTotalKes: number;
+        paidKes: number;
+        balanceKes: number;
+        items: Array<{
+          productId: string;
+          productSku: string;
+          productName: string;
+          unit: string;
+          orderedKg: number;
+          acceptedKg: number;
+          buyingPricePerKg: number;
+          totalBoughtKes: number;
+        }>;
+      }> = [];
+
+      const itemLines: Array<{
+        id: string;
+        date: string;
+        month: string;
+        poId: string;
+        poNumber: string;
+        grnNumber: string | null;
+        voucherNumbers: string[];
+        supplierId: string;
+        supplierName: string;
+        productId: string;
+        productSku: string;
+        productName: string;
+        unit: string;
+        orderedKg: number;
+        acceptedKg: number;
+        buyingPricePerKg: number;
+        totalBoughtKes: number;
+        poPaidKes: number;
+        poBalanceKes: number;
+        workflowStatus: string;
+      }> = [];
+
+      for (const po of purchaseOrders) {
+        if (po.workflowStatus === 'REJECTED' || po.workflowStatus === 'DRAFT') continue;
+        if (supplierFilter && po.supplierId !== supplierFilter) continue;
+
+        const matchingPoItems = productFilter
+          ? po.items.filter((i) => i.productId === productFilter)
+          : po.items;
+        if (productFilter && matchingPoItems.length === 0) continue;
+
+        const poItemById = new Map(po.items.map((i) => [i.id, i]));
+        const hasGrns = po.grns.length > 0;
+        const primaryDateObj = hasGrns
+          ? new Date(po.grns[0].receivedDate ?? po.grns[0].receivedAt)
+          : new Date(po.createdAt);
+        const primaryDate = primaryDateObj.toISOString().slice(0, 10);
+        const poMonth = getNairobiMonthKey(primaryDateObj);
+
+        const poDeliveredTotalKes = Number(
+          po.grns.reduce((s, g) => s + Number(g.totalValueKes ?? 0), 0).toFixed(2)
+        );
+        const poOrderedTotalKes = Number(po.totalKes ?? 0);
+        const poTotalPaidKes = Number(
+          Math.max(
+            Number(po.paidKes ?? 0),
+            po.payments.reduce((s, p) => s + Number(p.amountKes ?? 0), 0)
+          ).toFixed(2)
+        );
+        const voucherNums = po.paymentVouchers
+          .filter((v) => v.status !== 'REJECTED')
+          .map((v) => v.voucherNumber);
+
+        // Compute monthly totals per supplier & product filter before applying monthFilter
+        if (hasGrns) {
+          for (const g of po.grns) {
+            const linkedItem =
+              (g.poItemId ? poItemById.get(g.poItemId) : undefined) ?? po.items[0];
+            if (!linkedItem) continue;
+            if (productFilter && linkedItem.productId !== productFilter) continue;
+
+            const gDateObj = new Date(g.receivedDate ?? g.receivedAt);
+            const gDate = gDateObj.toISOString().slice(0, 10);
+            const gMonth = getNairobiMonthKey(gDateObj);
+            allMonthsSet.add(gMonth);
+
+            const accKg = Number(g.acceptedKg ?? g.totalWeightKg ?? 0);
+            const origBuyPrice = Number(linkedItem.unitCostPerKg ?? 0);
+            const boughtKes = Number(g.totalValueKes ?? accKg * origBuyPrice);
+
+            // Proportional paid allocation across this PO's GRNs for accurate monthly & item tracking
+            const allocPaidKes =
+              poDeliveredTotalKes > 0
+                ? Number(((boughtKes / poDeliveredTotalKes) * poTotalPaidKes).toFixed(2))
+                : 0;
+
+            const curM = monthlyAggMap.get(gMonth) ?? {
+              month: gMonth,
+              label: new Date(`${gMonth}-15T12:00:00Z`).toLocaleDateString('en-KE', {
+                month: 'long',
+                year: 'numeric',
+              }),
+              poIds: new Set<string>(),
+              grnIds: new Set<string>(),
+              totalKg: 0,
+              totalBoughtKes: 0,
+              totalPaidKes: 0,
+            };
+            curM.poIds.add(po.id);
+            curM.grnIds.add(g.id);
+            curM.totalKg = Number((curM.totalKg + accKg).toFixed(3));
+            curM.totalBoughtKes = Number((curM.totalBoughtKes + boughtKes).toFixed(2));
+            curM.totalPaidKes = Number((curM.totalPaidKes + allocPaidKes).toFixed(2));
+            monthlyAggMap.set(gMonth, curM);
+
+            if (!monthFilter || gMonth === monthFilter) {
+              itemLines.push({
+                id: g.id,
+                date: gDate,
+                month: gMonth,
+                poId: po.id,
+                poNumber: po.poNumber,
+                grnNumber: g.grnNumber,
+                voucherNumbers: voucherNums,
+                supplierId: po.supplierId,
+                supplierName: po.supplier.name,
+                productId: linkedItem.productId,
+                productSku: linkedItem.product.sku,
+                productName: linkedItem.product.name,
+                unit: linkedItem.product.unit,
+                orderedKg: Number(g.orderedKgSnapshot ?? linkedItem.orderedKg ?? 0),
+                acceptedKg: accKg,
+                buyingPricePerKg: origBuyPrice,
+                totalBoughtKes: boughtKes,
+                poPaidKes: allocPaidKes,
+                poBalanceKes: Number((boughtKes - allocPaidKes).toFixed(2)),
+                workflowStatus: po.workflowStatus,
+              });
+            }
+          }
+        } else {
+          // LPOs approved / awaiting delivery with 0 GRNs yet
+          allMonthsSet.add(poMonth);
+          const curM = monthlyAggMap.get(poMonth) ?? {
+            month: poMonth,
+            label: new Date(`${poMonth}-15T12:00:00Z`).toLocaleDateString('en-KE', {
+              month: 'long',
+              year: 'numeric',
+            }),
+            poIds: new Set<string>(),
+            grnIds: new Set<string>(),
+            totalKg: 0,
+            totalBoughtKes: 0,
+            totalPaidKes: 0,
+          };
+          monthlyAggMap.set(poMonth, curM);
+        }
+
+        // Purchase-level row inclusion under monthFilter
+        const relevantGrns = hasGrns
+          ? po.grns.filter((g) => {
+              const linkedItem =
+                (g.poItemId ? poItemById.get(g.poItemId) : undefined) ?? po.items[0];
+              if (productFilter && linkedItem?.productId !== productFilter) return false;
+              const gMonth = getNairobiMonthKey(new Date(g.receivedDate ?? g.receivedAt));
+              return !monthFilter || gMonth === monthFilter;
+            })
+          : [];
+
+        if (hasGrns && relevantGrns.length === 0) continue;
+        if (!hasGrns && monthFilter && poMonth !== monthFilter) continue;
+
+        const scopedItems = matchingPoItems.map((it) => {
+          const itemGrns = relevantGrns.filter(
+            (g) => (g.poItemId ?? po.items[0]?.id) === it.id
+          );
+          const accKg = itemGrns.reduce(
+            (s, g) => s + Number(g.acceptedKg ?? g.totalWeightKg ?? 0),
+            0
+          );
+          const boughtKes = itemGrns.reduce((s, g) => s + Number(g.totalValueKes ?? 0), 0);
+          return {
+            productId: it.productId,
+            productSku: it.product.sku,
+            productName: it.product.name,
+            unit: it.product.unit,
+            orderedKg: Number(it.orderedKg ?? 0),
+            acceptedKg: Number(accKg.toFixed(3)),
+            buyingPricePerKg: Number(it.unitCostPerKg ?? 0),
+            totalBoughtKes: Number(boughtKes.toFixed(2)),
+          };
+        });
+
+        const scopedDeliveredKes = Number(
+          scopedItems.reduce((s, i) => s + i.totalBoughtKes, 0).toFixed(2)
+        );
+        const scopedOrderedKes = Number(
+          matchingPoItems.reduce((s, i) => s + Number(i.lineTotalKes ?? 0), 0).toFixed(2)
+        );
+        const scopedPaidKes =
+          productFilter || monthFilter
+            ? poDeliveredTotalKes > 0
+              ? Number(((scopedDeliveredKes / poDeliveredTotalKes) * poTotalPaidKes).toFixed(2))
+              : 0
+            : poTotalPaidKes;
+
+        purchaseRows.push({
+          poId: po.id,
+          poNumber: po.poNumber,
+          date: primaryDate,
+          month: poMonth,
+          supplierId: po.supplierId,
+          supplierCode: po.supplier.code,
+          supplierName: po.supplier.name,
+          branchName: po.destinationBranch?.name ?? 'Gilgil Main Cold Room',
+          workflowStatus: po.workflowStatus,
+          grnNumbers: relevantGrns.map((g) => g.grnNumber),
+          voucherNumbers: voucherNums,
+          orderedKg: Number(scopedItems.reduce((s, i) => s + i.orderedKg, 0).toFixed(3)),
+          acceptedKg: Number(scopedItems.reduce((s, i) => s + i.acceptedKg, 0).toFixed(3)),
+          orderedTotalKes: scopedOrderedKes > 0 ? scopedOrderedKes : poOrderedTotalKes,
+          deliveredValueKes: scopedDeliveredKes,
+          boughtTotalKes: hasGrns ? scopedDeliveredKes : 0,
+          paidKes: scopedPaidKes,
+          balanceKes: Number(((hasGrns ? scopedDeliveredKes : 0) - scopedPaidKes).toFixed(2)),
+          items: scopedItems,
+        });
+      }
+
+      const monthlyTotals = Array.from(monthlyAggMap.values())
+        .map((m) => ({
+          month: m.month,
+          label: m.label,
+          purchaseCount: m.poIds.size,
+          grnCount: m.grnIds.size,
+          totalKg: m.totalKg,
+          totalBoughtKes: m.totalBoughtKes,
+          totalPaidKes: m.totalPaidKes,
+          totalBalanceKes: Number((m.totalBoughtKes - m.totalPaidKes).toFixed(2)),
+        }))
+        .sort((a, b) => b.month.localeCompare(a.month));
+
+      const totalBoughtKes = Number(
+        purchaseRows.reduce((s, r) => s + r.boughtTotalKes, 0).toFixed(2)
+      );
+      const totalKgBought = Number(
+        purchaseRows.reduce((s, r) => s + r.acceptedKg, 0).toFixed(3)
+      );
+      const totalPaidKes = Number(
+        purchaseRows.reduce((s, r) => s + r.paidKes, 0).toFixed(2)
+      );
+
+      res.json({
+        filters: {
+          month: monthFilter || null,
+          supplierId: supplierFilter || null,
+          productId: productFilter || null,
+        },
+        summary: {
+          totalBoughtKes,
+          totalKgBought,
+          totalPaidKes,
+          totalBalanceKes: Number((totalBoughtKes - totalPaidKes).toFixed(2)),
+          purchaseCount: purchaseRows.length,
+          grnCount: itemLines.length,
+          suppliersCount: new Set(purchaseRows.map((r) => r.supplierId)).size,
+        },
+        monthlyTotals,
+        purchases: purchaseRows,
+        itemLines: itemLines.sort((a, b) => b.date.localeCompare(a.date)),
+        filterOptions: {
+          months: Array.from(allMonthsSet).sort((a, b) => b.localeCompare(a)),
+          suppliers,
+          products,
+        },
       });
     } catch (err) {
       next(err);

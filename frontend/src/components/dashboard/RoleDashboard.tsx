@@ -103,6 +103,7 @@ export function RoleDashboard() {
     processingRuns,
     suppliers,
     purchaseOrders,
+    grns,
     approvals,
     auditLog,
     stockRequisitions,
@@ -246,8 +247,12 @@ export function RoleDashboard() {
           : [];
   const myLposForRelease =
     role === 'finance' ? getLposWaitingFinanceRelease(purchaseOrders) : [];
-  const pendingSupplierInvoices = getInvoicesWaitingFinanceApproval(supplierInvoices);
-  const readyToPayInvoices = getInvoicesReadyToPay(supplierInvoices);
+  const nonGrnInvoices = useMemo(() => {
+    const grnPoIds = new Set(grns.map((g) => g.poId));
+    return supplierInvoices.filter((inv) => !grnPoIds.has(inv.poId));
+  }, [grns, supplierInvoices]);
+  const pendingSupplierInvoices = getInvoicesWaitingFinanceApproval(nonGrnInvoices);
+  const readyToPayInvoices = getInvoicesReadyToPay(nonGrnInvoices);
   const myTotalInboxCount =
     myLposForApproval.length +
     myLposForRelease.length +

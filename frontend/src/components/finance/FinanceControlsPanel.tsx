@@ -8,6 +8,8 @@ import {
   Lock,
   Package,
   Plus,
+  Printer,
+  Receipt,
   RefreshCw,
   Search,
   ShieldCheck,
@@ -1032,12 +1034,14 @@ export function FinanceStockControlPanel() {
 // ==================== C6: ITEMS, CURRENT PRICES & PRICE HISTORY ====================
 
 export function FinanceItemsPricesPanel() {
+  const { openDocument } = useVictoriaStore();
   const [data, setData] = useState<FinanceItemsPricesResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [unpricedOnly, setUnpricedOnly] = useState(false);
-  const [tab, setTab] = useState<'catalog' | 'history'>('catalog');
+  const [belowCostOnly, setBelowCostOnly] = useState(false);
+  const [tab, setTab] = useState<'catalog' | 'charged' | 'history'>('catalog');
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -1085,9 +1089,15 @@ export function FinanceItemsPricesPanel() {
     [data]
   );
 
+  const belowCostCount = useMemo(
+    () => data?.belowCostCount ?? (data?.items ?? []).filter((i) => i.belowCost).length,
+    [data]
+  );
+
   const filteredItems = useMemo(() => {
     const q = search.trim().toLowerCase();
     const list = (data?.items ?? []).filter((i) => {
+      if (belowCostOnly && !i.belowCost) return false;
       if (!unpricedOnly) return true;
       return (
         i.retailPriceKes == null &&
@@ -1104,7 +1114,95 @@ export function FinanceItemsPricesPanel() {
         i.sku.toLowerCase().includes(q) ||
         i.category.toLowerCase().includes(q)
     );
-  }, [data, search, unpricedOnly]);
+  }, [belowCostOnly, data, search, unpricedOnly]);
+
+  const filteredCharged = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const rows = (data?.chargedPrices ?? []).filter((c) => (belowCostOnly ? c.belowCost : true));
+    if (!q) return rows;
+    return rows.filter(
+      (c) =>
+        c.productName.toLowerCase().includes(q) ||
+        c.productSku.toLowerCase().includes(q) ||
+        c.customerName.toLowerCase().includes(q) ||
+        c.docNumber.toLowerCase().includes(q)
+    );
+  }, [belowCostOnly, data, search]);
+
+  const handleExportMarginCsv = () => {
+    if (!data) return;
+    if (tab === 'charged') {
+      downloadCsv(
+        'victoria-butchery-actual-charged-prices.csv',
+        [
+          'Date',
+          'Source',
+          'Doc #',
+          'Customer / Counter',
+          'Item',
+          'SKU',
+          'Qty',
+          'Charged Price (KSh)',
+          'Buying Cost (KSh)',
+          'Margin (KSh)',
+          'Margin %',
+          'Below Cost',
+        ],
+        filteredCharged.map((c) => [
+          c.date.slice(0, 10),
+          c.source,
+          c.docNumber,
+          c.customerName,
+          c.productName,
+          c.productSku,
+          c.quantity,
+          c.chargedUnitPriceKes,
+          c.buyingCostPerKg ?? '',
+          c.marginKes ?? '',
+          c.marginPct ?? '',
+          c.belowCost ? 'YES - BELOW COST' : 'NO',
+        ])
+      );
+      return;
+    }
+    downloadCsv(
+      'victoria-butchery-buying-selling-margins.csv',
+      [
+        'SKU',
+        'Item',
+        'Category',
+        'Latest Buy Price (KSh)',
+        'Catalog Std Cost (KSh)',
+        'Effective Cost (KSh)',
+        'Supermarket (KSh)',
+        'Hotel/Corp (KSh)',
+        'Butchery (KSh)',
+        'Retail Counter (KSh)',
+        'Actual Avg Charged (KSh)',
+        'Margin (KSh)',
+        'Margin %',
+        'Below Cost Flag',
+        'Flag Details',
+      ],
+      filteredItems.map((it) => [
+        it.sku,
+        it.name,
+        it.category,
+        it.latestBuyingPricePerKg ?? '',
+        it.standardCostPerKg ?? '',
+        it.effectiveCostPerKg ?? '',
+        it.tierPrices.KEY_SUPERMARKET ?? '',
+        it.tierPrices.CORPORATE_HOTEL ?? '',
+        it.tierPrices.SMALL_BUTCHERY ?? '',
+        it.retailPriceKes ?? '',
+        it.avgChargedPriceKes ?? '',
+        it.marginKes ?? '',
+        it.marginPct ?? '',
+        it.belowCost ? 'BELOW COST' : 'OK',
+        (it.belowCostReasons ?? []).join('; '),
+      ])
+    );
+  };
 
   return (
     <div className="space-y-4">
@@ -1112,28 +1210,40 @@ export function FinanceItemsPricesPanel() {
         <div>
           <div className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[var(--vb-accent)]">
             <Tag className="w-4 h-4" />
-            Items, Current Prices &amp; Price History
+            Items, Buying vs Selling Margins &amp; Charged Prices
           </div>
           <h3 className="text-lg font-extrabold text-[var(--vb-text)] mt-0.5">
-            Complete Price List (Wholesale Tiers + Retail Counter + Cost) &amp; Who Changed What
+            Selling Prices, Actual Customer Prices, Margins &amp; Below-Cost Alerts
           </h3>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => setTab('catalog')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold ${
+            className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer ${
               tab === 'catalog'
                 ? 'bg-[var(--vb-accent)] text-white'
                 : 'bg-[var(--vb-panel-solid)] text-[var(--vb-text)] border border-[var(--vb-line-strong)]'
             }`}
           >
-            All Items ({data?.items.length ?? 0})
+            Buying vs Selling ({data?.items.length ?? 0})
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('charged')}
+            className={`px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer ${
+              tab === 'charged'
+                ? 'bg-[var(--vb-accent)] text-white'
+                : 'bg-[var(--vb-panel-solid)] text-[var(--vb-text)] border border-[var(--vb-line-strong)]'
+            }`}
+          >
+            <Receipt className="w-3.5 h-3.5" />
+            Charged Prices ({data?.chargedPrices?.length ?? 0})
           </button>
           <button
             type="button"
             onClick={() => setTab('history')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 ${
+            className={`px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer ${
               tab === 'history'
                 ? 'bg-[var(--vb-accent)] text-white'
                 : 'bg-[var(--vb-panel-solid)] text-[var(--vb-text)] border border-[var(--vb-line-strong)]'
@@ -1141,15 +1251,43 @@ export function FinanceItemsPricesPanel() {
           >
             <History className="w-3.5 h-3.5" /> Price History ({data?.history.length ?? 0})
           </button>
-          {(data?.customerSpecialPrices?.length ?? 0) > 0 && (
-            <span className="px-2.5 py-1 rounded-xl text-[11px] font-bold bg-[var(--vb-gold-soft)] text-[var(--vb-gold)]">
-              {data?.customerSpecialPrices?.length} Client Special Price(s)
-            </span>
+          {belowCostCount > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setBelowCostOnly((v) => !v);
+                if (tab === 'history') setTab('catalog');
+              }}
+              className="px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold bg-[var(--vb-danger-soft)] text-[var(--vb-danger)] border border-[var(--vb-danger)] inline-flex items-center gap-1 cursor-pointer"
+            >
+              <AlertTriangle className="w-3.5 h-3.5" />
+              {belowCostCount} Selling Below Cost
+            </button>
           )}
           <button
             type="button"
+            disabled={!data}
+            onClick={() =>
+              data && openDocument({ kind: 'items_margin_report', report: data, belowCostOnly })
+            }
+            className="px-3 py-1.5 rounded-xl border border-[var(--vb-line-gold)] bg-[var(--vb-panel-solid)] text-[var(--vb-gold)] text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-45"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            Print
+          </button>
+          <button
+            type="button"
+            disabled={!data}
+            onClick={handleExportMarginCsv}
+            className="px-3 py-1.5 rounded-xl border border-[var(--vb-line-strong)] bg-[var(--vb-panel-solid)] text-[var(--vb-text)] text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-45"
+          >
+            <Download className="w-3.5 h-3.5" />
+            CSV
+          </button>
+          <button
+            type="button"
             onClick={() => void load()}
-            className="px-3 py-1.5 rounded-xl border border-[var(--vb-line-strong)] bg-[var(--vb-panel-solid)] text-[var(--vb-text)] text-xs font-bold inline-flex items-center gap-1"
+            className="px-3 py-1.5 rounded-xl border border-[var(--vb-line-strong)] bg-[var(--vb-panel-solid)] text-[var(--vb-text)] text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
           </button>
@@ -1175,28 +1313,38 @@ export function FinanceItemsPricesPanel() {
                 className="w-full bg-transparent text-xs font-semibold outline-none"
               />
             </div>
-            {unpricedCount > 0 && (
-              <label className="inline-flex items-center gap-2 text-xs font-semibold text-amber-400 cursor-pointer px-2">
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--vb-danger)] cursor-pointer px-2">
                 <input
                   type="checkbox"
-                  checked={unpricedOnly}
-                  onChange={(e) => setUnpricedOnly(e.target.checked)}
+                  checked={belowCostOnly}
+                  onChange={(e) => setBelowCostOnly(e.target.checked)}
                 />
-                Flagged Needs Price ({unpricedCount})
+                Below Cost Flagged ({belowCostCount})
               </label>
-            )}
+              {unpricedCount > 0 && (
+                <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-400 cursor-pointer px-2">
+                  <input
+                    type="checkbox"
+                    checked={unpricedOnly}
+                    onChange={(e) => setUnpricedOnly(e.target.checked)}
+                  />
+                  Needs Price ({unpricedCount})
+                </label>
+              )}
+            </div>
           </div>
           <div className="vb-soft-glass rounded-2xl overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead className="bg-[var(--vb-bg-elevated)] text-[10px] uppercase text-[var(--vb-text-muted)]">
                   <tr>
-                    <th className="px-3.5 py-3">Item &amp; SKU</th>
-                    <th className="px-3.5 py-3 text-right">Std Cost</th>
-                    <th className="px-3.5 py-3 text-right">Supermarket</th>
-                    <th className="px-3.5 py-3 text-right">Hotel / NYS</th>
-                    <th className="px-3.5 py-3 text-right">Butchery</th>
+                    <th className="px-3.5 py-3">Item &amp; Margin Alert</th>
+                    <th className="px-3.5 py-3 text-right">Buying Cost</th>
+                    <th className="px-3.5 py-3 text-right">Supermarket / Hotel / Butchery</th>
                     <th className="px-3.5 py-3 text-right">Retail Counter</th>
+                    <th className="px-3.5 py-3 text-right">Actual Avg Charged</th>
+                    <th className="px-3.5 py-3 text-right">Margin (KSh / %)</th>
                     <th className="px-3.5 py-3">Last Changed</th>
                   </tr>
                 </thead>
@@ -1208,11 +1356,23 @@ export function FinanceItemsPricesPanel() {
                       it.tierPrices.CORPORATE_HOTEL == null &&
                       it.tierPrices.SMALL_BUTCHERY == null &&
                       it.tierPrices.INTERNAL_BRANCH == null;
+                    const buyCost = it.effectiveCostPerKg ?? it.latestBuyingPricePerKg ?? it.standardCostPerKg;
                     return (
-                      <tr key={it.id} className="hover:bg-[var(--vb-panel-hover)]">
+                      <tr
+                        key={it.id}
+                        className="hover:bg-[var(--vb-panel-hover)]"
+                        style={{
+                          backgroundColor: it.belowCost ? 'rgba(179, 13, 21, 0.08)' : undefined,
+                        }}
+                      >
                         <td className="px-3.5 py-2.5">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span className="font-bold text-[var(--vb-text)]">{it.name}</span>
+                            {it.belowCost && (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-[var(--vb-danger-soft)] text-[var(--vb-danger)] border border-[var(--vb-danger)]">
+                                BELOW COST
+                              </span>
+                            )}
                             {needsPrice && (
                               <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40">
                                 Needs Price
@@ -1222,21 +1382,69 @@ export function FinanceItemsPricesPanel() {
                           <div className="text-[10px] text-[var(--vb-text-muted)]">
                             {it.sku} · {it.category} · {it.isRawInput ? 'Raw Carcass Input' : `Per ${it.unit}`}
                           </div>
+                          {it.belowCostReasons && it.belowCostReasons.length > 0 && (
+                            <div className="text-[10px] font-semibold text-[var(--vb-danger)] mt-0.5">
+                              {it.belowCostReasons.join(' · ')}
+                            </div>
+                          )}
                         </td>
-                        <td className="px-3.5 py-2.5 text-right font-semibold text-[var(--vb-text-muted)]">
-                          {it.standardCostPerKg != null ? formatKes(it.standardCostPerKg) : '—'}
+                        <td className="px-3.5 py-2.5 text-right tabular-nums">
+                          <div className="font-bold">
+                            {buyCost != null ? formatKes(buyCost) : '—'}
+                          </div>
+                          <div className="text-[10px] text-[var(--vb-text-muted)]">
+                            {it.latestBuyingPricePerKg != null
+                              ? `${it.latestBuyingPoNumber ?? 'GRN'} (${it.latestBuyingDate ?? ''})`
+                              : it.standardCostPerKg != null
+                                ? 'Std Cost'
+                                : ''}
+                          </div>
                         </td>
-                        <td className="px-3.5 py-2.5 text-right font-bold">
-                          {it.tierPrices.KEY_SUPERMARKET != null ? formatKes(it.tierPrices.KEY_SUPERMARKET) : '—'}
+                        <td className="px-3.5 py-2.5 text-right tabular-nums text-[11px]">
+                          <div>
+                            SM: <strong>{it.tierPrices.KEY_SUPERMARKET != null ? formatKes(it.tierPrices.KEY_SUPERMARKET) : '—'}</strong>
+                          </div>
+                          <div>
+                            HT: <strong>{it.tierPrices.CORPORATE_HOTEL != null ? formatKes(it.tierPrices.CORPORATE_HOTEL) : '—'}</strong>
+                          </div>
+                          <div>
+                            BT: <strong>{it.tierPrices.SMALL_BUTCHERY != null ? formatKes(it.tierPrices.SMALL_BUTCHERY) : '—'}</strong>
+                          </div>
                         </td>
-                        <td className="px-3.5 py-2.5 text-right font-bold">
-                          {it.tierPrices.CORPORATE_HOTEL != null ? formatKes(it.tierPrices.CORPORATE_HOTEL) : '—'}
-                        </td>
-                        <td className="px-3.5 py-2.5 text-right font-bold">
-                          {it.tierPrices.SMALL_BUTCHERY != null ? formatKes(it.tierPrices.SMALL_BUTCHERY) : '—'}
-                        </td>
-                        <td className="px-3.5 py-2.5 text-right font-extrabold text-[var(--vb-accent)]">
+                        <td className="px-3.5 py-2.5 text-right font-extrabold text-[var(--vb-accent)] tabular-nums">
                           {it.retailPriceKes != null ? formatKes(it.retailPriceKes) : '—'}
+                        </td>
+                        <td className="px-3.5 py-2.5 text-right tabular-nums">
+                          <div className="font-bold">
+                            {it.avgChargedPriceKes != null ? formatKes(it.avgChargedPriceKes) : '—'}
+                          </div>
+                          {(it.chargedCount ?? 0) > 0 && (
+                            <div className="text-[10px] text-[var(--vb-text-muted)]">
+                              {it.chargedCount} sale(s)
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-3.5 py-2.5 text-right tabular-nums font-bold">
+                          {it.marginKes != null ? (
+                            <div
+                              style={{
+                                color:
+                                  it.marginKes < 0
+                                    ? 'var(--vb-danger)'
+                                    : it.belowCost
+                                      ? 'var(--vb-warning)'
+                                      : 'var(--vb-success)',
+                              }}
+                            >
+                              {it.marginKes >= 0 ? '+' : ''}
+                              {formatKes(it.marginKes)}
+                              <div className="text-[10px]">
+                                ({it.marginPct != null ? `${it.marginPct.toFixed(1)}%` : '—'})
+                              </div>
+                            </div>
+                          ) : (
+                            '—'
+                          )}
                         </td>
                         <td className="px-3.5 py-2.5 text-[11px] text-[var(--vb-text-muted)]">
                           <div>{it.lastChangedBy ?? 'Seed / Setup'}</div>
@@ -1250,61 +1458,179 @@ export function FinanceItemsPricesPanel() {
             </div>
           </div>
         </>
-      ) : (
-        <div className="vb-soft-glass rounded-2xl overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-[var(--vb-bg-elevated)] text-[10px] uppercase text-[var(--vb-text-muted)]">
-                <tr>
-                  <th className="px-4 py-3">When</th>
-                  <th className="px-4 py-3">Item</th>
-                  <th className="px-4 py-3">Price Type</th>
-                  <th className="px-4 py-3 text-right">Old Price</th>
-                  <th className="px-4 py-3 text-right">New Price</th>
-                  <th className="px-4 py-3">Changed By</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--vb-line-strong)]">
-                {(data?.history ?? []).length === 0 ? (
+      ) : tab === 'charged' ? (
+        <>
+          <div className="vb-soft-glass rounded-2xl p-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2 flex-1 min-w-[220px]">
+              <Search className="w-4 h-4 text-[var(--vb-text-muted)] ml-1" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search customer, order/receipt #, or item..."
+                className="w-full bg-transparent text-xs font-semibold outline-none"
+              />
+            </div>
+            <label className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--vb-danger)] cursor-pointer px-2">
+              <input
+                type="checkbox"
+                checked={belowCostOnly}
+                onChange={(e) => setBelowCostOnly(e.target.checked)}
+              />
+              Below Cost Sales Only
+            </label>
+          </div>
+          <div className="vb-soft-glass rounded-2xl overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-[var(--vb-bg-elevated)] text-[10px] uppercase text-[var(--vb-text-muted)]">
                   <tr>
-                    <td colSpan={6} className="px-4 py-8 text-center text-xs text-[var(--vb-text-muted)]">
-                      No price changes logged yet. Every future cost, tier, or retail counter price update is automatically recorded here.
-                    </td>
+                    <th className="px-3.5 py-3">When &amp; Doc #</th>
+                    <th className="px-3.5 py-3">Customer / Counter</th>
+                    <th className="px-3.5 py-3">Item</th>
+                    <th className="px-3.5 py-3 text-right">Qty</th>
+                    <th className="px-3.5 py-3 text-right">Charged Price</th>
+                    <th className="px-3.5 py-3 text-right">Buying Cost</th>
+                    <th className="px-3.5 py-3 text-right">Margin (KSh / %)</th>
                   </tr>
-                ) : (
-                  (data?.history ?? []).map((h) => (
-                    <tr key={h.id}>
-                      <td className="px-4 py-2.5 text-[11px] text-[var(--vb-text-muted)]">
-                        {formatNairobiTime(h.changedAt)}
-                      </td>
-                      <td className="px-4 py-2.5 font-bold text-[var(--vb-text)]">
-                        {h.productName}{' '}
-                        <span className="text-[10px] text-[var(--vb-text-muted)]">({h.productSku})</span>
-                        {h.customerName && (
-                          <span className="block text-[10px] text-[var(--vb-accent)]">
-                            Client: {h.customerName}
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-4 py-2.5">
-                        <span className="px-2 py-0.5 rounded-full bg-[var(--vb-bg-elevated)] text-[10px] font-bold">
-                          {h.priceType.replace(/_/g, ' ')}
-                        </span>
-                      </td>
-                      <td className="px-4 py-2.5 text-right text-[var(--vb-text-muted)]">
-                        {h.oldPriceKes != null ? formatKes(h.oldPriceKes) : 'Initial'}
-                      </td>
-                      <td className="px-4 py-2.5 text-right font-extrabold text-[var(--vb-accent)]">
-                        {formatKes(h.newPriceKes)}
-                      </td>
-                      <td className="px-4 py-2.5 text-[11px]">
-                        <strong>{h.changedByName}</strong> ({h.changedByRole})
+                </thead>
+                <tbody className="divide-y divide-[var(--vb-line-strong)]">
+                  {filteredCharged.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="px-4 py-8 text-center text-xs text-[var(--vb-text-muted)]">
+                        No recorded customer orders or counter sales match these filters yet.
                       </td>
                     </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
+                  ) : (
+                    filteredCharged.map((c) => (
+                      <tr
+                        key={c.id}
+                        style={{
+                          backgroundColor: c.belowCost ? 'rgba(179, 13, 21, 0.08)' : undefined,
+                        }}
+                      >
+                        <td className="px-3.5 py-2.5 text-[11px]">
+                          <div className="font-mono font-bold">{c.docNumber}</div>
+                          <div className="text-[var(--vb-text-muted)]">
+                            {c.source === 'ORDER' ? 'Order' : 'Butchery POS'} · {c.date.slice(0, 10)}
+                          </div>
+                        </td>
+                        <td className="px-3.5 py-2.5 font-semibold">{c.customerName}</td>
+                        <td className="px-3.5 py-2.5">
+                          <div className="flex items-center gap-1.5 font-bold">
+                            <span>{c.productName}</span>
+                            {c.belowCost && (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-[var(--vb-danger-soft)] text-[var(--vb-danger)] border border-[var(--vb-danger)]">
+                                BELOW COST
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[10px] text-[var(--vb-text-muted)]">{c.productSku}</div>
+                        </td>
+                        <td className="px-3.5 py-2.5 text-right tabular-nums">
+                          {formatKg(c.weightKg)}
+                        </td>
+                        <td className="px-3.5 py-2.5 text-right font-extrabold tabular-nums text-[var(--vb-accent)]">
+                          {formatKes(c.chargedUnitPriceKes)}
+                        </td>
+                        <td className="px-3.5 py-2.5 text-right tabular-nums text-[var(--vb-text-muted)]">
+                          {c.buyingCostPerKg != null ? formatKes(c.buyingCostPerKg) : '—'}
+                        </td>
+                        <td className="px-3.5 py-2.5 text-right tabular-nums font-bold">
+                          {c.marginKes != null ? (
+                            <span style={{ color: c.belowCost ? 'var(--vb-danger)' : 'var(--vb-success)' }}>
+                              {c.marginKes >= 0 ? '+' : ''}
+                              {formatKes(c.marginKes)} ({c.marginPct?.toFixed(1)}%)
+                            </span>
+                          ) : (
+                            '—'
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </>
+      ) : (
+        <div className="space-y-3">
+          {(data?.customerSpecialPrices?.length ?? 0) > 0 && (
+            <div className="vb-soft-glass rounded-2xl p-4 space-y-2">
+              <p className="text-xs font-extrabold text-[var(--vb-gold)]">
+                Active Special Customer Prices ({data?.customerSpecialPrices?.length})
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-xs">
+                {(data?.customerSpecialPrices ?? []).map((sp) => (
+                  <div
+                    key={sp.id}
+                    className="rounded-xl p-2.5 border border-[var(--vb-line-strong)] bg-[var(--vb-panel-solid)]"
+                  >
+                    <div className="font-bold">{sp.customerName}</div>
+                    <div className="text-[11px] text-[var(--vb-text-muted)]">
+                      {sp.productName}: <strong className="text-[var(--vb-accent)]">{formatKes(sp.unitPriceKes)}/{sp.unit.toLowerCase()}</strong>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+          <div className="vb-soft-glass rounded-2xl overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-[var(--vb-bg-elevated)] text-[10px] uppercase text-[var(--vb-text-muted)]">
+                  <tr>
+                    <th className="px-4 py-3">When</th>
+                    <th className="px-4 py-3">Item</th>
+                    <th className="px-4 py-3">Price Type</th>
+                    <th className="px-4 py-3 text-right">Old Price</th>
+                    <th className="px-4 py-3 text-right">New Price</th>
+                    <th className="px-4 py-3">Changed By</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--vb-line-strong)]">
+                  {(data?.history ?? []).length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="px-4 py-8 text-center text-xs text-[var(--vb-text-muted)]">
+                        No price changes logged yet. Every future cost, tier, or retail counter price update is automatically recorded here.
+                      </td>
+                    </tr>
+                  ) : (
+                    (data?.history ?? []).map((h) => (
+                      <tr key={h.id}>
+                        <td className="px-4 py-2.5 text-[11px] text-[var(--vb-text-muted)]">
+                          {formatNairobiTime(h.changedAt)}
+                        </td>
+                        <td className="px-4 py-2.5 font-bold text-[var(--vb-text)]">
+                          {h.productName}{' '}
+                          <span className="text-[10px] text-[var(--vb-text-muted)]">({h.productSku})</span>
+                          {h.customerName && (
+                            <span className="block text-[10px] text-[var(--vb-accent)]">
+                              Client: {h.customerName}
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-4 py-2.5">
+                          <span className="px-2 py-0.5 rounded-full bg-[var(--vb-bg-elevated)] text-[10px] font-bold">
+                            {h.priceType.replace(/_/g, ' ')}
+                          </span>
+                        </td>
+                        <td className="px-4 py-2.5 text-right text-[var(--vb-text-muted)]">
+                          {h.oldPriceKes != null ? formatKes(h.oldPriceKes) : 'Initial'}
+                        </td>
+                        <td className="px-4 py-2.5 text-right font-extrabold text-[var(--vb-accent)]">
+                          {formatKes(h.newPriceKes)}
+                        </td>
+                        <td className="px-4 py-2.5 text-[11px]">
+                          <strong>{h.changedByName}</strong> ({h.changedByRole})
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       )}

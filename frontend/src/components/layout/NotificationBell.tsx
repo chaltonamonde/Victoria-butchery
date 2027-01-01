@@ -230,6 +230,12 @@ function getNotificationVisualMeta(n: RoleNotification): NotificationVisualMeta 
         return { icon: CalendarCheck2, typeLabel: 'End of Day' };
       case 'grn':
         return { icon: ClipboardCheck, typeLabel: 'GRN' };
+      case 'supply_grn':
+        return { icon: ClipboardCheck, typeLabel: 'Supply GRN' };
+      case 'supply_lpo':
+        return { icon: ShoppingBag, typeLabel: 'Supply LPO' };
+      case 'supply_voucher':
+        return { icon: Receipt, typeLabel: 'Supply Voucher' };
       case 'delivery':
         return { icon: Truck, typeLabel: 'Delivery' };
       case 'payment_voucher':

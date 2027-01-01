@@ -665,6 +665,301 @@ export interface SupplierStatementReport {
   }>;
 }
 
+export interface PurchaseStatementReport {
+  generatedAt: string;
+  purchaseOrder: {
+    id: string;
+    poNumber: string;
+    createdAt: string;
+    expectedDate: string;
+    workflowStatus: LpoWorkflowStatus;
+    stageLabel: string;
+    createdByName: string;
+    financeApprovedByName?: string | null;
+    managerApprovedByName?: string | null;
+    directorApprovedByName?: string | null;
+    releasedToProcurementByName?: string | null;
+    sentToSupplierAt?: string | null;
+    supplierDispatchChannel?: string | null;
+    shortClosedAt?: string | null;
+    shortCloseReason?: string | null;
+    notes?: string | null;
+    branchName: string;
+    requisitionNumber?: string | null;
+  };
+  supplier: {
+    id: string;
+    code: string;
+    name: string;
+    region: string;
+    phone: string;
+    kraPin?: string | null;
+  };
+  summary: {
+    orderedKg: number;
+    acceptedKg: number;
+    rejectedKg: number;
+    orderedTotalKes: number;
+    deliveredValueKes: number;
+    totalBoughtKes: number;
+    voucheredKes: number;
+    paidKes: number;
+    balanceOnDeliveredKes: number;
+    balanceOnOrderedKes: number;
+    balanceKes: number;
+    grnCount: number;
+    voucherCount: number;
+    paymentCount: number;
+  };
+  items: Array<{
+    id: string;
+    productId: string;
+    productSku: string;
+    productName: string;
+    category: string;
+    unit: string;
+    orderedKg: number;
+    receivedKg: number;
+    remainingKg: number;
+    buyingPricePerKg: number;
+    orderedTotalKes: number;
+    deliveredValueKes: number;
+  }>;
+  grns: Array<{
+    id: string;
+    grnNumber: string;
+    receivedDate: string;
+    receivedAt: string;
+    receivedByName: string;
+    deliveryNoteNumber: string;
+    condition: string;
+    conditionNotes?: string | null;
+    coldRoomName: string;
+    productId?: string | null;
+    productName: string;
+    unit: string;
+    orderedKg: number;
+    receivedKg: number;
+    acceptedKg: number;
+    rejectedKg: number;
+    buyingPricePerKg: number;
+    totalValueKes: number;
+    batchCode: string;
+    grnStatus: GrnWorkflowStatus;
+    grnStageLabel: string;
+    procurementCheckedByName?: string | null;
+    linkedSupplierInvoiceRef?: string | null;
+    linkedSupplierInvoiceKes?: number | null;
+    printCount: number;
+  }>;
+  vouchers: Array<{
+    id: string;
+    voucherNumber: string;
+    voucherDate: string;
+    grnId: string;
+    grnNumber: string;
+    status: PaymentVoucherStatus;
+    statusLabel: string;
+    amountKes: number;
+    acceptedGoodsKes: number;
+    paidAmountKes?: number | null;
+    paymentMethod: string;
+    paymentDate?: string | null;
+    paymentReference?: string | null;
+    preparedByName: string;
+    approvedByName?: string | null;
+    rejectedReason?: string | null;
+    paidByName?: string | null;
+    printCount: number;
+  }>;
+  invoices: SupplierInvoice[];
+  payments: Array<{
+    id: string;
+    paymentCode: string;
+    paymentDate: string;
+    amountKes: number;
+    paymentMethod: string;
+    paymentReference: string;
+    sourceType: string;
+    sourceAccountName: string;
+    voucherNumber?: string | null;
+    recordedByName: string;
+    notes?: string | null;
+  }>;
+}
+
+export interface FinancePurchasesTrackingResponse {
+  filters: {
+    month: string | null;
+    supplierId: string | null;
+    productId: string | null;
+  };
+  summary: {
+    totalBoughtKes: number;
+    totalKgBought: number;
+    totalPaidKes: number;
+    totalBalanceKes: number;
+    purchaseCount: number;
+    grnCount: number;
+    suppliersCount: number;
+  };
+  monthlyTotals: Array<{
+    month: string;
+    label: string;
+    purchaseCount: number;
+    grnCount: number;
+    totalKg: number;
+    totalBoughtKes: number;
+    totalPaidKes: number;
+    totalBalanceKes: number;
+  }>;
+  purchases: Array<{
+    poId: string;
+    poNumber: string;
+    date: string;
+    month: string;
+    supplierId: string;
+    supplierCode: string;
+    supplierName: string;
+    branchName: string;
+    workflowStatus: string;
+    grnNumbers: string[];
+    voucherNumbers: string[];
+    orderedKg: number;
+    acceptedKg: number;
+    orderedTotalKes: number;
+    deliveredValueKes: number;
+    boughtTotalKes: number;
+    paidKes: number;
+    balanceKes: number;
+    items: Array<{
+      productId: string;
+      productSku: string;
+      productName: string;
+      unit: string;
+      orderedKg: number;
+      acceptedKg: number;
+      buyingPricePerKg: number;
+      totalBoughtKes: number;
+    }>;
+  }>;
+  itemLines: Array<{
+    id: string;
+    date: string;
+    month: string;
+    poId: string;
+    poNumber: string;
+    grnNumber: string | null;
+    voucherNumbers: string[];
+    supplierId: string;
+    supplierName: string;
+    productId: string;
+    productSku: string;
+    productName: string;
+    unit: string;
+    orderedKg: number;
+    acceptedKg: number;
+    buyingPricePerKg: number;
+    totalBoughtKes: number;
+    poPaidKes: number;
+    poBalanceKes: number;
+    workflowStatus: string;
+  }>;
+  filterOptions: {
+    months: string[];
+    suppliers: Array<{ id: string; code: string; name: string }>;
+    products: Array<{ id: string; sku: string; name: string; isRawInput: boolean; unit: string }>;
+  };
+}
+
+export interface FinanceItemsPricesResponse {
+  items: Array<{
+    id: string;
+    sku: string;
+    name: string;
+    category: string;
+    isRawInput: boolean;
+    unit: string;
+    unitWeightKg: number;
+    taxCategory: string;
+    standardCostPerKg: number | null;
+    latestBuyingPricePerKg?: number | null;
+    latestBuyingDate?: string | null;
+    latestBuyingPoNumber?: string | null;
+    latestBuyingSupplierName?: string | null;
+    effectiveCostPerKg?: number | null;
+    reorderLevelKg: number;
+    tierPrices: {
+      INTERNAL_BRANCH: number | null;
+      KEY_SUPERMARKET: number | null;
+      CORPORATE_HOTEL: number | null;
+      SMALL_BUTCHERY: number | null;
+    };
+    retailPriceKes: number | null;
+    avgChargedPriceKes?: number | null;
+    minChargedPriceKes?: number | null;
+    maxChargedPriceKes?: number | null;
+    chargedCount?: number;
+    marginKes?: number | null;
+    marginPct: number | null;
+    belowCost?: boolean;
+    belowCostReasons?: string[];
+    lastChangedBy: string | null;
+    lastChangedAt: string;
+  }>;
+  belowCostCount?: number;
+  customerSpecialPrices?: Array<{
+    id: string;
+    customerId: string;
+    customerCode: string;
+    customerName: string;
+    customerTier: string;
+    productId: string;
+    productSku: string;
+    productName: string;
+    unit: string;
+    unitPriceKes: number;
+    updatedByName: string | null;
+    updatedAt: string;
+  }>;
+  chargedPrices?: Array<{
+    id: string;
+    source: 'ORDER' | 'BUTCHERY_POS';
+    docNumber: string;
+    customerName: string;
+    customerTier: string;
+    date: string;
+    productId: string;
+    productSku: string;
+    productName: string;
+    unit: string;
+    quantity: number;
+    weightKg: number;
+    chargedUnitPriceKes: number;
+    lineTotalKes: number;
+    buyingCostPerKg: number | null;
+    marginKes: number | null;
+    marginPct: number | null;
+    belowCost: boolean;
+  }>;
+  history: Array<{
+    id: string;
+    productId: string;
+    productSku: string;
+    productName: string;
+    unit: string;
+    priceType: string;
+    oldPriceKes: number | null;
+    newPriceKes: number;
+    customerId?: string | null;
+    customerName?: string | null;
+    reason: string | null;
+    changedByName: string;
+    changedByRole: string;
+    changedAt: string;
+  }>;
+}
+
 export interface GoodsReceivedNote {
   id: string;
   grnNumber: string;
@@ -922,7 +1217,10 @@ export type PrintableDocument =
   | { kind: 'supply_voucher'; voucher: SupplyPaymentVoucher; isCopy?: boolean }
   | { kind: 'supply_invoice'; voucher?: SupplyPaymentVoucher; lpo?: SupplyLpo; grn?: SupplyGrn; fuelLog?: SupplyFuelLog; repairJob?: SupplyRepairJob }
   | { kind: 'supply_receipt'; voucher: SupplyPaymentVoucher }
-  | { kind: 'supply_spend_report'; report: SupplySpendReport; filterLabel?: string };
+  | { kind: 'supply_spend_report'; report: SupplySpendReport; filterLabel?: string }
+  | { kind: 'purchase_statement'; poId: string }
+  | { kind: 'monthly_purchases_report'; report: FinancePurchasesTrackingResponse }
+  | { kind: 'items_margin_report'; report: FinanceItemsPricesResponse; belowCostOnly?: boolean };
 
 export type DocumentStatus = 'draft' | 'pending' | 'approved' | 'rejected' | 'completed';
 

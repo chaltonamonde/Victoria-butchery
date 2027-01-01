@@ -43,6 +43,9 @@ import type {
   ProductionStockRequest,
   PurchaseOrder,
   PurchaseOrderStatus,
+  PurchaseStatementReport,
+  FinanceItemsPricesResponse,
+  FinancePurchasesTrackingResponse,
   NotificationCategory,
   NotificationSeverity,
   RequisitionWorkflowStatus,
@@ -2001,6 +2004,18 @@ export const victoriaApi = {
     apiRequest<FinanceStockControlResponse>('/finance/stock-control'),
   fetchFinanceItemsPrices: () =>
     apiRequest<FinanceItemsPricesResponse>('/finance/items-prices'),
+  fetchFinancePurchasesTracking: (params?: {
+    month?: string;
+    supplierId?: string;
+    productId?: string;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.month) qs.set('month', params.month);
+    if (params?.supplierId) qs.set('supplierId', params.supplierId);
+    if (params?.productId) qs.set('productId', params.productId);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiRequest<FinancePurchasesTrackingResponse>(`/finance/purchases-tracking${suffix}`);
+  },
   rejectStoreMovement: (movementId: string, rejectionReason: string) =>
     apiRequest<{ movement: unknown }>(`/store/movements/${movementId}/reject`, {
       method: 'POST',
@@ -2179,6 +2194,8 @@ export const victoriaApi = {
     }),
   fetchSupplierStatement: (supplierId: string) =>
     apiRequest<SupplierStatementReport>(`/purchases/suppliers/${supplierId}/statement`),
+  fetchPurchaseStatement: (poId: string) =>
+    apiRequest<PurchaseStatementReport>(`/purchases/orders/${poId}/statement`),
   recordCashTransaction: (body: unknown) =>
     apiRequest<{ cashTransaction: unknown }>('/finance/cash-transactions', {
       method: 'POST',
@@ -3637,58 +3654,5 @@ export interface FinanceStockControlResponse {
   }>;
 }
 
-export interface FinanceItemsPricesResponse {
-  items: Array<{
-    id: string;
-    sku: string;
-    name: string;
-    category: string;
-    isRawInput: boolean;
-    unit: string;
-    unitWeightKg: number;
-    taxCategory: string;
-    standardCostPerKg: number | null;
-    reorderLevelKg: number;
-    tierPrices: {
-      INTERNAL_BRANCH: number | null;
-      KEY_SUPERMARKET: number | null;
-      CORPORATE_HOTEL: number | null;
-      SMALL_BUTCHERY: number | null;
-    };
-    retailPriceKes: number | null;
-    marginPct: number | null;
-    lastChangedBy: string | null;
-    lastChangedAt: string;
-  }>;
-  customerSpecialPrices?: Array<{
-    id: string;
-    customerId: string;
-    customerCode: string;
-    customerName: string;
-    customerTier: string;
-    productId: string;
-    productSku: string;
-    productName: string;
-    unit: string;
-    unitPriceKes: number;
-    updatedByName: string | null;
-    updatedAt: string;
-  }>;
-  history: Array<{
-    id: string;
-    productId: string;
-    productSku: string;
-    productName: string;
-    unit: string;
-    priceType: string;
-    oldPriceKes: number | null;
-    newPriceKes: number;
-    customerId?: string | null;
-    customerName?: string | null;
-    reason: string | null;
-    changedByName: string;
-    changedByRole: string;
-    changedAt: string;
-  }>;
-}
+export type { FinanceItemsPricesResponse, FinancePurchasesTrackingResponse };
 

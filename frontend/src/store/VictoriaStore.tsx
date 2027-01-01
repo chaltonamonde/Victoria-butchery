@@ -179,6 +179,7 @@ import type {
     ProductionStockRequest,
     PurchaseOrder,
     PurchaseOrderItem,
+    PurchaseStatementReport,
     RoleId,
     RoleNotification,
     SalesInvoice,
@@ -6692,6 +6693,164 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         [branches, grns, purchaseOrders, sessionMode, supplierInvoices, supplierPayments, suppliers]
     );
 
+    const getPurchaseStatement = useCallback(
+        async (poId: string): Promise<PurchaseStatementReport> => {
+            if (sessionMode === 'live') {
+                return victoriaApi.fetchPurchaseStatement(poId);
+            }
+            const po = purchaseOrders.find((p) => p.id === poId)!;
+            const supplier = suppliers.find((s) => s.id === po.supplierId)!;
+            const poGrns = grns.filter((g) => g.poId === po.id);
+            const poVouchers = paymentVouchers.filter((v) => v.poId === po.id);
+            const poInvs = supplierInvoices.filter((i) => i.poId === po.id);
+            const poPays = supplierPayments.filter((p) => p.poId === po.id);
+            const wf = resolveLpoStatus(po);
+            const orderedTotalKes = Number(po.totalKes ?? 0);
+            const deliveredValueKes = Number(
+                poGrns.reduce((s, g) => s + Number(g.totalValueKes ?? 0), 0).toFixed(2)
+            );
+            const paidKes = Number(
+                Math.max(Number(po.paidKes ?? 0), poPays.reduce((s, p) => s + Number(p.amountKes ?? 0), 0)).toFixed(2)
+            );
+            const balanceOnDeliveredKes = Number((deliveredValueKes - paidKes).toFixed(2));
+            const balanceOnOrderedKes = Number((orderedTotalKes - paidKes).toFixed(2));
+            const items = po.items.map((item) => {
+                const prod = products.find((p) => p.id === item.productId);
+                const receivedKg = poGrns
+                    .filter((g) => (g.poItemId ?? po.items[0]?.id) === item.id)
+                    .reduce((s, g) => s + Number(g.acceptedKg ?? g.totalWeightKg ?? 0), 0);
+                return {
+                    id: item.id ?? `${po.id}-${item.productId}`,
+                    productId: item.productId,
+                    productSku: prod?.sku ?? '',
+                    productName: prod?.name ?? item.productId,
+                    category: prod?.category ?? 'BEEF',
+                    unit: prod?.unit ?? 'KG',
+                    orderedKg: item.orderedKg,
+                    receivedKg,
+                    remainingKg: Math.max(0, item.orderedKg - receivedKg),
+                    buyingPricePerKg: item.unitCostPerKg,
+                    orderedTotalKes: item.lineTotalKes,
+                    deliveredValueKes: Number((receivedKg * item.unitCostPerKg).toFixed(2)),
+                };
+            });
+            return {
+                generatedAt: new Date().toISOString(),
+                purchaseOrder: {
+                    id: po.id,
+                    poNumber: po.poNumber,
+                    createdAt: po.createdAt,
+                    expectedDate: po.expectedDate,
+                    workflowStatus: wf,
+                    stageLabel: LPO_PLAIN_LABELS[wf],
+                    createdByName: po.createdBy,
+                    financeApprovedByName: po.financeApprovedByName ?? null,
+                    managerApprovedByName: po.managerApprovedByName ?? null,
+                    directorApprovedByName: po.directorApprovedByName ?? null,
+                    releasedToProcurementByName: po.releasedToProcurementByName ?? null,
+                    sentToSupplierAt: po.sentToSupplierAt ?? null,
+                    supplierDispatchChannel: po.supplierDispatchChannel ?? null,
+                    shortClosedAt: po.shortClosedAt ?? null,
+                    shortCloseReason: po.shortCloseReason ?? null,
+                    notes: po.notes ?? null,
+                    branchName: branches.find((b) => b.id === po.destinationBranchId)?.name ?? 'Main',
+                    requisitionNumber: stockRequisitions.find((r) => r.id === po.requisitionId)?.reqNumber ?? null,
+                },
+                supplier: {
+                    id: supplier.id,
+                    code: supplier.code,
+                    name: supplier.name,
+                    region: supplier.region,
+                    phone: supplier.phone,
+                    kraPin: supplier.kraPin ?? null,
+                },
+                summary: {
+                    orderedKg: items.reduce((s, i) => s + i.orderedKg, 0),
+                    acceptedKg: poGrns.reduce((s, g) => s + Number(g.acceptedKg ?? g.totalWeightKg ?? 0), 0),
+                    rejectedKg: poGrns.reduce((s, g) => s + Number(g.rejectedKg ?? 0), 0),
+                    orderedTotalKes,
+                    deliveredValueKes,
+                    totalBoughtKes: poGrns.length > 0 ? deliveredValueKes : orderedTotalKes,
+                    voucheredKes: poVouchers.filter((v) => v.status !== 'REJECTED').reduce((s, v) => s + v.amountKes, 0),
+                    paidKes,
+                    balanceOnDeliveredKes,
+                    balanceOnOrderedKes,
+                    balanceKes: poGrns.length > 0 ? balanceOnDeliveredKes : balanceOnOrderedKes,
+                    grnCount: poGrns.length,
+                    voucherCount: poVouchers.length,
+                    paymentCount: poPays.length,
+                },
+                items,
+                grns: poGrns.map((g) => {
+                    const poIt = po.items.find((i) => i.id === g.poItemId) ?? po.items[0];
+                    const prod = poIt ? products.find((p) => p.id === poIt.productId) : undefined;
+                    return {
+                        id: g.id,
+                        grnNumber: g.grnNumber,
+                        receivedDate: g.receivedDate || g.receivedAt.slice(0, 10),
+                        receivedAt: g.receivedAt,
+                        receivedByName: g.receivedBy,
+                        deliveryNoteNumber: g.deliveryNoteNumber || '',
+                        condition: g.condition || 'Good',
+                        conditionNotes: g.conditionNotes ?? null,
+                        coldRoomName: coldRooms.find((c) => c.id === g.coldRoomId)?.name ?? 'Cold Room',
+                        productId: poIt?.productId ?? null,
+                        productName: prod?.name ?? 'Carcass Lot',
+                        unit: prod?.unit ?? 'KG',
+                        orderedKg: g.orderedKgSnapshot ?? poIt?.orderedKg ?? g.totalWeightKg,
+                        receivedKg: g.totalWeightKg,
+                        acceptedKg: g.acceptedKg ?? g.totalWeightKg,
+                        rejectedKg: g.rejectedKg ?? 0,
+                        buyingPricePerKg: poIt?.unitCostPerKg ?? 0,
+                        totalValueKes: g.totalValueKes,
+                        batchCode: g.batchCode,
+                        grnStatus: g.grnStatus ?? 'RECORDED',
+                        grnStageLabel: g.grnStatus ?? 'RECORDED',
+                        procurementCheckedByName: g.procurementCheckedByName ?? null,
+                        linkedSupplierInvoiceRef: g.linkedSupplierInvoiceRef ?? null,
+                        linkedSupplierInvoiceKes: g.linkedInvoiceAmountKes ?? null,
+                        printCount: g.printCount ?? 0,
+                    };
+                }),
+                vouchers: poVouchers.map((v) => ({
+                    id: v.id,
+                    voucherNumber: v.voucherNumber,
+                    voucherDate: v.voucherDate,
+                    grnId: v.grnId,
+                    grnNumber: poGrns.find((g) => g.id === v.grnId)?.grnNumber ?? v.grnId,
+                    status: v.status,
+                    statusLabel: v.status,
+                    amountKes: v.amountKes,
+                    acceptedGoodsKes: poGrns.find((g) => g.id === v.grnId)?.totalValueKes ?? v.amountKes,
+                    paidAmountKes: v.paidAmountKes ?? null,
+                    paymentMethod: v.paymentMethod,
+                    paymentDate: v.paidAt ? v.paidAt.slice(0, 10) : null,
+                    paymentReference: v.paymentReference ?? null,
+                    preparedByName: v.preparedByName,
+                    approvedByName: v.approvedByName ?? null,
+                    rejectedReason: v.rejectionReason ?? null,
+                    paidByName: v.paidByName ?? null,
+                    printCount: v.printCount ?? 0,
+                })),
+                invoices: poInvs,
+                payments: poPays.map((p) => ({
+                    id: p.id,
+                    paymentCode: p.paymentCode,
+                    paymentDate: p.paymentDate,
+                    amountKes: p.amountKes,
+                    paymentMethod: p.paymentMethod,
+                    paymentReference: p.paymentReference,
+                    sourceType: p.sourceType ?? 'EXTERNAL',
+                    sourceAccountName: p.sourceAccountName ?? 'Paid Outside System',
+                    voucherNumber: poVouchers.find((v) => v.id === p.paymentVoucherId)?.voucherNumber ?? null,
+                    recordedByName: p.recordedByName,
+                    notes: p.notes ?? null,
+                })),
+            };
+        },
+        [branches, coldRooms, grns, paymentVouchers, products, purchaseOrders, sessionMode, stockRequisitions, supplierInvoices, supplierPayments, suppliers]
+    );
+
     const getCashFlowStatement = useCallback(
         async (fromDate?: string, toDate?: string): Promise<CashFlowStatementReport> => {
             if (sessionMode === 'live') {
@@ -7932,6 +8091,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                         }),
                     'Voucher Paid & Supplier Balance Updated'
                 ),
+                getPurchaseStatement,
                 getSupplierStatement,
                 recordCashTransaction: liveWrap(
                     recordCashTransactionDemo,
@@ -8057,6 +8217,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
             getCustomerStatement,
             getOrder,
             getProduct,
+            getPurchaseStatement,
             getSupplier,
             getSupplierStatement,
             getTotalStockKg,

@@ -163,6 +163,11 @@ const { state } = vi.hoisted(() => ({
     audits: [] as Array<Record<string, unknown>>,
     notifs: [] as Array<Record<string, unknown>>,
     coldRooms: [] as Array<Record<string, unknown>>,
+    products: [] as Array<Record<string, unknown>>,
+    priceHistory: [] as Array<Record<string, unknown>>,
+    orderItems: [] as Array<Record<string, unknown>>,
+    butcherySaleItems: [] as Array<Record<string, unknown>>,
+    customerSpecialPrices: [] as Array<Record<string, unknown>>,
   },
 }));
 
@@ -274,6 +279,9 @@ function buildMockPrisma() {
       }),
     },
     stockRequisition: {
+      findUnique: vi.fn(async ({ where }: { where: { id: string } }) =>
+        state.requisitions.find((r) => r.id === where.id) ?? null
+      ),
       updateMany: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
         for (const r of state.requisitions) {
           if (r.id === where.id) Object.assign(r, data);
@@ -287,8 +295,40 @@ function buildMockPrisma() {
           ...p,
           supplier: state.suppliers.find((s) => s.id === p.supplierId)!,
           destinationBranch: { id: 'br-hq', code: 'NKR-HQ', name: 'Nakuru HQ', city: 'Nakuru' },
+          items: p.items.map((i) => ({
+            ...i,
+            product: state.products.find((pr) => pr.id === i.productId) ?? {
+              id: i.productId,
+              sku: 'SKU-BEEF',
+              name: 'Beef Carcass',
+              category: 'BEEF',
+              unit: 'KG',
+            },
+          })),
+          grns: state.grns.filter((g) => g.poId === p.id),
+          paymentVouchers: state.vouchers.filter((v) => v.poId === p.id),
+          payments: state.payments.filter((pay) => pay.poId === p.id),
         }))
       ),
+      findUnique: vi.fn(async ({ where }: { where: { id: string } }) => {
+        const po = state.purchaseOrders.find((p) => p.id === where.id);
+        if (!po) return null;
+        return {
+          ...po,
+          supplier: state.suppliers.find((s) => s.id === po.supplierId)!,
+          destinationBranch: { id: 'br-hq', code: 'NKR-HQ', name: 'Nakuru HQ', city: 'Nakuru' },
+          items: po.items.map((i) => ({
+            ...i,
+            product: state.products.find((pr) => pr.id === i.productId) ?? {
+              id: i.productId,
+              sku: 'SKU-BEEF',
+              name: 'Beef Carcass',
+              category: 'BEEF',
+              unit: 'KG',
+            },
+          })),
+        };
+      }),
       findUniqueOrThrow: vi.fn(async ({ where }: { where: { id: string } }) => {
         const po = state.purchaseOrders.find((p) => p.id === where.id);
         if (!po) throw new Error('PO not found');
@@ -324,7 +364,12 @@ function buildMockPrisma() {
     },
     goodsReceivedNote: {
       findMany: vi.fn(async ({ where }: { where?: { poId?: string } } = {}) =>
-        where?.poId ? state.grns.filter((g) => g.poId === where.poId) : state.grns
+        (where?.poId ? state.grns.filter((g) => g.poId === where.poId) : state.grns).map((g) => ({
+          ...g,
+          po: state.purchaseOrders.find((p) => p.id === g.poId)!,
+          supplier: state.suppliers.find((s) => s.id === g.supplierId)!,
+          coldRoom: state.coldRooms.find((r) => r.id === g.coldRoomId) ?? { id: g.coldRoomId, name: 'Gilgil Main Cold Room' },
+        }))
       ),
       findUniqueOrThrow: vi.fn(async ({ where }: { where: { id: string } }) => {
         const g = state.grns.find((x) => x.id === where.id);
@@ -459,6 +504,21 @@ function buildMockPrisma() {
         return e;
       }),
     },
+    product: {
+      findMany: vi.fn(async () => state.products),
+    },
+    priceHistory: {
+      findMany: vi.fn(async () => state.priceHistory),
+    },
+    customerProductPrice: {
+      findMany: vi.fn(async () => state.customerSpecialPrices),
+    },
+    orderItem: {
+      findMany: vi.fn(async () => state.orderItems),
+    },
+    butcherySaleItem: {
+      findMany: vi.fn(async () => state.butcherySaleItems),
+    },
   };
   return {
     ...helpers,
@@ -514,6 +574,118 @@ describe('Part 4 Strict Flow — LPO Sent (Awaiting delivery) -> Store GRN -> Pr
     state.coldRooms = [
       { id: 'cr-gilgil', name: 'Gilgil Main Cold Room', branchId: 'br-gilgil', active: true, isStoreHub: true },
     ];
+    state.products = [
+      {
+        id: 'prod-beef',
+        sku: 'BEEF-CARC',
+        name: 'Beef Carcass',
+        category: 'BEEF',
+        isRawInput: true,
+        unit: 'KG',
+        unitWeightKg: 1,
+        taxCategory: 'EXEMPT',
+        standardCostPerKg: 500,
+        reorderLevelKg: 50,
+        active: true,
+        updatedAt: new Date(),
+        tierPrices: [
+          { tier: 'KEY_SUPERMARKET', priceKes: 620 },
+          { tier: 'CORPORATE_HOTEL', priceKes: 650 },
+          { tier: 'SMALL_BUTCHERY', priceKes: 580 },
+        ],
+        butcherySetting: { retailPriceKes: 680, updatedByName: 'Finance Brian' },
+      },
+      {
+        id: 'prod-loss',
+        sku: 'GOAT-RIBS',
+        name: 'Goat Ribs',
+        category: 'GOAT',
+        isRawInput: false,
+        unit: 'KG',
+        unitWeightKg: 1,
+        taxCategory: 'EXEMPT',
+        standardCostPerKg: 550,
+        reorderLevelKg: 20,
+        active: true,
+        updatedAt: new Date(),
+        tierPrices: [{ tier: 'KEY_SUPERMARKET', priceKes: 600 }],
+        butcherySetting: { retailPriceKes: 510, updatedByName: 'Finance Brian' },
+      },
+    ];
+    state.priceHistory = [
+      {
+        id: 'ph-1',
+        productId: 'prod-beef',
+        priceType: 'RETAIL_COUNTER',
+        oldPriceKes: 640,
+        newPriceKes: 680,
+        customerId: null,
+        customerName: null,
+        reason: 'Market update',
+        changedByName: 'Finance Brian',
+        changedByRole: Role.FINANCE,
+        changedAt: new Date('2027-01-01T08:00:00Z'),
+        product: { id: 'prod-beef', sku: 'BEEF-CARC', name: 'Beef Carcass', unit: 'KG' },
+      },
+    ];
+    state.orderItems = [
+      {
+        id: 'oi-1',
+        productId: 'prod-beef',
+        quantity: 20,
+        weightKg: 20,
+        unitPriceKes: 660,
+        lineTotalKes: 13200,
+        addedAt: new Date('2027-01-01T10:00:00Z'),
+        order: {
+          id: 'ord-1',
+          orderNumber: 'VB-ORD-2027-0001',
+          createdAt: new Date('2027-01-01T10:00:00Z'),
+          status: 'APPROVED',
+          customer: { id: 'cust-1', code: 'CUS-001', name: 'Savannah Hotel', tier: 'CORPORATE_HOTEL' },
+        },
+        product: { id: 'prod-beef', sku: 'BEEF-CARC', name: 'Beef Carcass', unit: 'KG' },
+      },
+      {
+        id: 'oi-2',
+        productId: 'prod-loss',
+        quantity: 5,
+        weightKg: 5,
+        unitPriceKes: 500,
+        lineTotalKes: 2500,
+        addedAt: new Date('2027-01-01T11:00:00Z'),
+        order: {
+          id: 'ord-2',
+          orderNumber: 'VB-ORD-2027-0002',
+          createdAt: new Date('2027-01-01T11:00:00Z'),
+          status: 'APPROVED',
+          customer: { id: 'cust-1', code: 'CUS-001', name: 'Savannah Hotel', tier: 'CORPORATE_HOTEL' },
+        },
+        product: { id: 'prod-loss', sku: 'GOAT-RIBS', name: 'Goat Ribs', unit: 'KG' },
+      },
+    ];
+    state.butcherySaleItems = [
+      {
+        id: 'bsi-1',
+        productId: 'prod-beef',
+        quantity: 10,
+        weightKg: 10,
+        unitPriceKes: 700,
+        lineTotalKes: 7000,
+        unitCostKes: 500,
+        lineCostKes: 5000,
+        createdAt: new Date('2027-01-01T12:00:00Z'),
+        sale: {
+          id: 'bs-1',
+          receiptNumber: 'GIL-POS-2027-0001',
+          soldAt: new Date('2027-01-01T12:00:00Z'),
+          customerName: null,
+          branch: { name: 'Victoria Butchery Gilgil' },
+        },
+        product: { id: 'prod-beef', sku: 'BEEF-CARC', name: 'Beef Carcass', unit: 'KG' },
+      },
+    ];
+    state.customerSpecialPrices = [];
     state.cashAccounts = [
       { id: 'acc-bank', code: 'BANK-KCB', name: 'KCB Corporate', accountType: 'BANK', balanceKes: 500000, active: true },
     ];
@@ -812,6 +984,20 @@ describe('Part 4 Strict Flow — LPO Sent (Awaiting delivery) -> Store GRN -> Pr
       .set('x-csrf-token', storeAuth.csrfToken)
       .send({});
 
+    // Reject supplier invoice exceeding accepted GRN value (422) so over-billed mistakes cannot pass 3-way check
+    const overInvoiceRes = await request(app)
+      .post(`/api/purchases/grns/${grnId}/procurement-decision`)
+      .set('Cookie', procAuth.cookieHeader)
+      .set('x-csrf-token', procAuth.csrfToken)
+      .send({
+        decision: 'APPROVED',
+        supplierInvoiceRef: 'DAL-INV-OVER',
+        invoiceDate: '2027-01-01',
+        invoiceAmountKes: 79200,
+      });
+    expect(overInvoiceRes.status).toBe(422);
+    expect(overInvoiceRes.body.error.code).toBe('INVOICE_EXCEEDS_ACCEPTED_GRN');
+
     const procApproveGrn = await request(app)
       .post(`/api/purchases/grns/${grnId}/procurement-decision`)
       .set('Cookie', procAuth.cookieHeader)
@@ -972,5 +1158,59 @@ describe('Part 4 Strict Flow — LPO Sent (Awaiting delivery) -> Store GRN -> Pr
         'PAYMENT_VOUCHER_PAID',
       ])
     );
+
+    // PART 2 VERIFICATION: Per-Purchase Statement + Monthly Tracking + Price Immutability + Selling/Margin/Below-Cost Flag
+    const stmtRes = await request(app)
+      .get('/api/purchases/orders/po-1/statement')
+      .set('Cookie', finAuth.cookieHeader);
+    expect(stmtRes.status).toBe(200);
+    expect(stmtRes.body.purchaseOrder.poNumber).toBe('VB-PO-2026-0010');
+    expect(stmtRes.body.supplier.name).toBe('Dalamere Estates Ltd');
+    expect(stmtRes.body.grns).toHaveLength(1);
+    expect(stmtRes.body.grns[0].totalValueKes).toBe(15000);
+    expect(stmtRes.body.vouchers).toHaveLength(2);
+    expect(stmtRes.body.items[0].buyingPricePerKg).toBe(500);
+    expect(stmtRes.body.summary.deliveredValueKes).toBe(15000);
+    expect(stmtRes.body.summary.paidKes).toBe(15000);
+    expect(stmtRes.body.summary.balanceKes).toBe(0);
+
+    // Monthly Purchases Tracking filtered by month, supplier & product
+    const trackRes = await request(app)
+      .get('/api/finance/purchases-tracking?month=2027-01&supplierId=sup-1&productId=prod-beef')
+      .set('Cookie', finAuth.cookieHeader);
+    expect(trackRes.status).toBe(200);
+    expect(trackRes.body.summary.totalBoughtKes).toBe(15000);
+    expect(trackRes.body.summary.totalKgBought).toBe(30);
+    expect(trackRes.body.summary.totalPaidKes).toBe(15000);
+    expect(trackRes.body.summary.totalBalanceKes).toBe(0);
+    expect(trackRes.body.purchases[0].items[0].buyingPricePerKg).toBe(500);
+
+    // Simulate later catalog buying price increase (500 -> 680): historical purchase MUST stay 500 & 15,000!
+    state.products[0].standardCostPerKg = 680;
+    const stmtAfterPriceRise = await request(app)
+      .get('/api/purchases/orders/po-1/statement')
+      .set('Cookie', finAuth.cookieHeader);
+    expect(stmtAfterPriceRise.status).toBe(200);
+    expect(stmtAfterPriceRise.body.items[0].buyingPricePerKg).toBe(500);
+    expect(stmtAfterPriceRise.body.summary.deliveredValueKes).toBe(15000);
+
+    // Finance Items & Prices: shows latest buying cost vs selling price, charged prices, history, margin & BELOW COST flag
+    const itemsPricesRes = await request(app)
+      .get('/api/finance/items-prices')
+      .set('Cookie', finAuth.cookieHeader);
+    expect(itemsPricesRes.status).toBe(200);
+    expect(itemsPricesRes.body.belowCostCount).toBe(1);
+    const beefRow = itemsPricesRes.body.items.find((i: any) => i.id === 'prod-beef');
+    expect(beefRow.latestBuyingPricePerKg).toBe(500);
+    expect(beefRow.retailPriceKes).toBe(680);
+    // Weighted average across 20kg @ 660 Order + 10kg @ 700 Butchery POS = 673.33
+    expect(beefRow.avgChargedPriceKes).toBeCloseTo(673.33, 1);
+    expect(beefRow.marginKes).toBe(180);
+    expect(beefRow.belowCost).toBe(false);
+    const lossRow = itemsPricesRes.body.items.find((i: any) => i.id === 'prod-loss');
+    expect(lossRow.belowCost).toBe(true);
+    expect(lossRow.marginKes).toBe(-40);
+    expect(itemsPricesRes.body.chargedPrices.length).toBeGreaterThanOrEqual(3);
+    expect(itemsPricesRes.body.history).toHaveLength(1);
   });
 });

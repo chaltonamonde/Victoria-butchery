@@ -866,9 +866,11 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
       );
     });
     const approvedNotSentPos = getLposReadyToSendSupplier(input.purchaseOrders);
-    const sentBackInvoices = getInvoicesSentBackToProcurement(input.supplierInvoices);
-    const pendingInvoices = getInvoicesWaitingFinanceApproval(input.supplierInvoices);
-    const approvedUnpaidInvoices = getInvoicesReadyToPay(input.supplierInvoices);
+    const grnPoIds = new Set(input.grns.map((g) => g.poId));
+    const nonGrnInvoices = input.supplierInvoices.filter((inv) => !grnPoIds.has(inv.poId));
+    const sentBackInvoices = getInvoicesSentBackToProcurement(nonGrnInvoices);
+    const pendingInvoices = getInvoicesWaitingFinanceApproval(nonGrnInvoices);
+    const approvedUnpaidInvoices = getInvoicesReadyToPay(nonGrnInvoices);
     const posNeedingInvoice = getLposReadyForInvoiceUpload(
       input.purchaseOrders,
       input.grns,
@@ -1182,8 +1184,10 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
     const grnsNeedingVoucher = getGrnsApprovedForVoucher(input.grns, input.paymentVouchers ?? []);
     const vouchersReadyPay = getVouchersReadyToPay(input.paymentVouchers ?? []);
     const vouchersPendingAdmin = getVouchersPendingAdmin(input.paymentVouchers ?? []);
-    const pendingInvoices = getInvoicesWaitingFinanceApproval(input.supplierInvoices);
-    const approvedUnpaidInvoices = getInvoicesReadyToPay(input.supplierInvoices);
+    const grnPoIds = new Set(input.grns.map((g) => g.poId));
+    const nonGrnInvoices = input.supplierInvoices.filter((inv) => !grnPoIds.has(inv.poId));
+    const pendingInvoices = getInvoicesWaitingFinanceApproval(nonGrnInvoices);
+    const approvedUnpaidInvoices = getInvoicesReadyToPay(nonGrnInvoices);
     const pendingCash = input.cashTransactions.filter((c) => c.status === 'pending');
     const pendingDailySales = input.butcheryDailySales.filter((s) => s.status === 'pending');
     const pendingGeneralApprovals = input.approvals.filter(

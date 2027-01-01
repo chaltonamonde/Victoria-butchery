@@ -45,6 +45,7 @@ import {
   FinanceStockControlPanel,
 } from '../finance/FinanceControlsPanel';
 import { FinancePettyCashPanel } from '../finance/FinancePettyCashPanel';
+import { FinancePurchasesTrackingPanel } from '../finance/FinancePurchasesTrackingPanel';
 import { FinanceRevenueAnalysisPanel } from '../finance/FinanceRevenueAnalysisPanel';
 import { DirectorApprovalsModule } from './DirectorApprovalsModule';
 import { AnimatedNumber } from '../ui/AnimatedNumber';
@@ -52,6 +53,7 @@ import { ModalShell, StatusPill } from '../ui/MotionPrimitives';
 
 type FinanceTab =
   | 'pnl_sales'
+  | 'purchases_tracking'
   | 'money_approvals'
   | 'revenue_analysis'
   | 'petty_cash'
@@ -680,6 +682,7 @@ export function AccountsReportsModule() {
         <div className="flex flex-wrap gap-1.5">
           {([
             { id: 'pnl_sales', label: 'Sales & P&L', badge: pendingSalesCount },
+            { id: 'purchases_tracking', label: 'Purchases & Statements', badge: 0 },
             {
               id: 'money_approvals',
               label: 'Money Approvals & Ledger',
@@ -720,6 +723,7 @@ export function AccountsReportsModule() {
       </div>
 
       {mainTab === 'money_approvals' && <DirectorApprovalsModule embedded />}
+      {mainTab === 'purchases_tracking' && <FinancePurchasesTrackingPanel />}
       {mainTab === 'revenue_analysis' && <FinanceRevenueAnalysisPanel />}
       {mainTab === 'petty_cash' && <FinancePettyCashPanel />}
       {mainTab === 'financial_periods' && <FinancePeriodsPanel />}

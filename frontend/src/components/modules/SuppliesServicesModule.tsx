@@ -380,16 +380,27 @@ export function SuppliesServicesModule() {
 
   useEffect(() => {
     if (!guidedFocus) return;
+    const focusRefId = guidedFocus.referenceId;
+    const focusSection = guidedFocus.section;
     const timer = window.setTimeout(() => {
       if (
-        guidedFocus.section === 'items' ||
-        guidedFocus.section === 'vendors' ||
-        guidedFocus.section === 'buying' ||
-        guidedFocus.section === 'issuing' ||
-        guidedFocus.section === 'fuel_repairs' ||
-        guidedFocus.section === 'reports'
+        focusSection === 'items' ||
+        focusSection === 'vendors' ||
+        focusSection === 'buying' ||
+        focusSection === 'issuing' ||
+        focusSection === 'fuel_repairs' ||
+        focusSection === 'reports'
       ) {
-        setTab(guidedFocus.section);
+        setTab(focusSection);
+      }
+      if (focusRefId) {
+        window.setTimeout(() => {
+          const el =
+            document.getElementById(`supply-grn-card-${focusRefId}`) ??
+            document.getElementById(`supply-lpo-card-${focusRefId}`) ??
+            document.getElementById(`supply-voucher-card-${focusRefId}`);
+          el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }, 60);
       }
       clearGuidedFocus();
     }, 20);
@@ -569,12 +580,12 @@ export function SuppliesServicesModule() {
     setReqLines([
       it
         ? {
-            supplyItemId: it.id,
-            description: `${it.code} · ${it.name}`,
-            unit: it.unit,
-            requestedQty: Math.max(1, Math.ceil(Math.max(it.reorderLevel * 2, 5))),
-            estimatedUnitCostKes: it.defaultUnitCostKes || 0,
-          }
+          supplyItemId: it.id,
+          description: `${it.code} · ${it.name}`,
+          unit: it.unit,
+          requestedQty: Math.max(1, Math.ceil(Math.max(it.reorderLevel * 2, 5))),
+          estimatedUnitCostKes: it.defaultUnitCostKes || 0,
+        }
         : { supplyItemId: '', description: '', unit: 'pcs', requestedQty: 1, estimatedUnitCostKes: 0 },
     ]);
     setTab('buying');
@@ -824,9 +835,8 @@ export function SuppliesServicesModule() {
                 key={t.id}
                 type="button"
                 onClick={() => setTab(t.id)}
-                className={`px-3.5 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 border cursor-pointer transition-all ${
-                  active ? 'vb-btn-primary border-transparent' : 'vb-btn-secondary'
-                }`}
+                className={`px-3.5 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 border cursor-pointer transition-all ${active ? 'vb-btn-primary border-transparent' : 'vb-btn-secondary'
+                  }`}
               >
                 <Icon className="w-3.5 h-3.5" />
                 {t.label}
@@ -1351,6 +1361,7 @@ export function SuppliesServicesModule() {
                   return (
                     <div
                       key={l.id}
+                      id={`supply-lpo-card-${l.id}`}
                       className="rounded-2xl p-4 border space-y-2.5 text-xs"
                       style={{ borderColor: 'var(--vb-line)', backgroundColor: 'var(--vb-panel-solid)' }}
                     >
@@ -1559,6 +1570,7 @@ export function SuppliesServicesModule() {
                   return (
                     <div
                       key={g.id}
+                      id={`supply-grn-card-${g.id}`}
                       className="rounded-2xl p-4 border space-y-2 text-xs"
                       style={{ borderColor: 'var(--vb-line)', backgroundColor: 'var(--vb-panel-solid)' }}
                     >
@@ -1689,6 +1701,7 @@ export function SuppliesServicesModule() {
                   return (
                     <div
                       key={v.id}
+                      id={`supply-voucher-card-${v.id}`}
                       className="rounded-2xl p-4 border space-y-2 text-xs"
                       style={{ borderColor: 'var(--vb-line)', backgroundColor: 'var(--vb-panel-solid)' }}
                     >
@@ -2856,12 +2869,12 @@ export function SuppliesServicesModule() {
                       prev.map((row, i) =>
                         i === idx
                           ? {
-                              ...row,
-                              supplyItemId: e.target.value,
-                              description: chosen ? `${chosen.code} · ${chosen.name}` : row.description,
-                              unit: chosen ? chosen.unit : row.unit,
-                              estimatedUnitCostKes: chosen ? chosen.defaultUnitCostKes : row.estimatedUnitCostKes,
-                            }
+                            ...row,
+                            supplyItemId: e.target.value,
+                            description: chosen ? `${chosen.code} · ${chosen.name}` : row.description,
+                            unit: chosen ? chosen.unit : row.unit,
+                            estimatedUnitCostKes: chosen ? chosen.defaultUnitCostKes : row.estimatedUnitCostKes,
+                          }
                           : row
                       )
                     );

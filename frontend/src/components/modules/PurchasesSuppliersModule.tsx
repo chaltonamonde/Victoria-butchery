@@ -12,6 +12,7 @@ import {
   Paperclip,
   Plus,
   Printer,
+  Receipt,
   RotateCcw,
   Send,
   Star,
@@ -780,13 +781,18 @@ export function PurchasesSuppliersModule() {
     });
   }, [supplierInvoices]);
 
+  const nonGrnInvoices = useMemo(() => {
+    const grnPoIds = new Set(grns.map((g) => g.poId));
+    return sortedInvoices.filter((inv) => !grnPoIds.has(inv.poId));
+  }, [grns, sortedInvoices]);
+
   const pendingInvList = useMemo(
-    () => getInvoicesWaitingFinanceApproval(sortedInvoices),
-    [sortedInvoices]
+    () => getInvoicesWaitingFinanceApproval(nonGrnInvoices),
+    [nonGrnInvoices]
   );
   const approvedUnpaidInvList = useMemo(
-    () => getInvoicesReadyToPay(sortedInvoices),
-    [sortedInvoices]
+    () => getInvoicesReadyToPay(nonGrnInvoices),
+    [nonGrnInvoices]
   );
   const waitingInvList = useMemo(
     () => [...pendingInvList, ...approvedUnpaidInvList],
@@ -3124,6 +3130,23 @@ export function PurchasesSuppliersModule() {
                       {printableNow ? <FileText className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
                       {printableNow ? 'Print Signed LPO' : 'Print Locked'}
                     </button>
+
+                    {/* Per-Purchase Statement (LPO + GRN + Vouchers + Items + Payments + Balance) */}
+                    {!isStore && wf !== 'DRAFT' && (
+                      <button
+                        type="button"
+                        onClick={() => openDocument({ kind: 'purchase_statement', poId: po.id })}
+                        className="px-3 py-1.5 rounded-lg text-xs font-semibold border inline-flex items-center gap-1.5 cursor-pointer"
+                        style={{
+                          borderColor: 'var(--vb-line-strong)',
+                          backgroundColor: 'var(--vb-bg-elevated)',
+                          color: 'var(--vb-text)',
+                        }}
+                      >
+                        <Receipt className="w-3.5 h-3.5" />
+                        Purchase Statement
+                      </button>
+                    )}
 
                     {/* Send to Supplier — Only Procurement, Only after Finance Release (Step 7) */}
                     {isProcurement && (
@@ -6077,6 +6100,11 @@ export function PurchasesSuppliersModule() {
                   <div>
                     <label className="block font-semibold mb-1">Invoice Amount (KES) *</label>
                     <input type="number" min={1} step="0.01" value={checkInvAmt} onChange={(e) => setCheckInvAmt(Number(e.target.value))} required className="w-full vb-input text-sm tabular-nums" />
+                    {checkInvAmt > checkGrnTarget.totalValueKes + 0.01 && (
+                      <p className="text-[11px] font-bold mt-1" style={{ color: 'var(--vb-danger)' }}>
+                        Exceeds accepted GRN goods value ({formatKes(checkGrnTarget.totalValueKes)}). Adjust invoice to accepted value or return GRN to Store.
+                      </p>
+                    )}
                   </div>
                   <div>
                     <label className="block font-semibold mb-1">Check Comment (optional)</label>

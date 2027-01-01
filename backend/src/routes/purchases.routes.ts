@@ -40,6 +40,7 @@ import {
   assertCanSendLpoToSupplier,
   assertCanUploadInvoiceForPo,
   computePoSettlementSummary,
+  GRN_STATUS_PLAIN_LABELS,
   INV_STATUS_PLAIN_LABELS,
   LPO_STATUS_PLAIN_LABELS,
   LPO_STORE_VISIBLE_STATUSES,
@@ -51,6 +52,7 @@ import {
   toLegacyPoDocStatus,
   toLegacyPoStatus,
   toLegacyRequisitionStatus,
+  VOUCHER_STATUS_PLAIN_LABELS,
 } from '../lib/purchasingWorkflow.js';
 import { hasCapability } from '../lib/rbac.js';
 import {
@@ -2280,6 +2282,14 @@ purchasesRouter.post(
           if (!found || found.poId !== existing.poId) {
             throw new AppError(400, 'INVOICE_PO_MISMATCH', 'Selected supplier invoice does not belong to this LPO.');
           }
+          const acceptedValueKes = Number(Number(existing.totalValueKes ?? 0).toFixed(2));
+          if (Number(found.amountKes) > acceptedValueKes + 0.01) {
+            throw new AppError(
+              422,
+              'INVOICE_EXCEEDS_ACCEPTED_GRN',
+              `Selected invoice ${found.supplierInvoiceRef} (KSh ${Number(found.amountKes).toLocaleString()}) exceeds accepted GRN goods value (KSh ${acceptedValueKes.toLocaleString()}) on ${existing.grnNumber}.`
+            );
+          }
           linkedInvoice = found;
         } else {
           if (!input.supplierInvoiceRef || input.supplierInvoiceRef.trim().length < 2) {
@@ -2290,7 +2300,15 @@ purchasesRouter.post(
             );
           }
           const invDateVal = input.invoiceDate ? new Date(input.invoiceDate) : existing.receivedDate;
-          const invAmt = Number((input.invoiceAmountKes ?? Number(existing.totalValueKes)).toFixed(2));
+          const acceptedValueKes = Number(Number(existing.totalValueKes ?? 0).toFixed(2));
+          const invAmt = Number((input.invoiceAmountKes ?? acceptedValueKes).toFixed(2));
+          if (invAmt > acceptedValueKes + 0.01) {
+            throw new AppError(
+              422,
+              'INVOICE_EXCEEDS_ACCEPTED_GRN',
+              `Fix Invoice Amount (KES): KSh ${invAmt.toLocaleString()} exceeds accepted GRN goods value (KSh ${acceptedValueKes.toLocaleString()}) on ${existing.grnNumber}. Rejected or undelivered goods cannot be billed.`
+            );
+          }
           if (typeof tx.supplierInvoice?.findFirst === 'function') {
             linkedInvoice = await tx.supplierInvoice.findFirst({
               where: {
@@ -3620,6 +3638,264 @@ purchasesRouter.get(
         payments,
         pendingMoneyRequests,
         transactions,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+/**
+ * Per-Purchase Statement: supplier, LPO, GRNs, Payment Vouchers, items, quantities,
+ * frozen original buying prices, total bought, amount paid, and remaining balance.
+ */
+purchasesRouter.get(
+  '/orders/:id/statement',
+  requireRoles(Role.ADMIN, Role.OPS, Role.FINANCE, Role.PROCUREMENT),
+  async (req, res, next) => {
+    try {
+      const poId = String(req.params.id);
+      const po = await prisma.purchaseOrder.findUnique({
+        where: { id: poId },
+        include: {
+          supplier: true,
+          destinationBranch: true,
+          items: {
+            include: {
+              product: { select: { id: true, sku: true, name: true, category: true, unit: true } },
+            },
+          },
+        },
+      });
+      if (!po) {
+        throw new AppError(404, 'PO_NOT_FOUND', 'Purchase order not found.');
+      }
+
+      const [requisition, grns, vouchers, invoices, payments] = await Promise.all([
+        po.requisitionId && typeof prisma.stockRequisition?.findUnique === 'function'
+          ? prisma.stockRequisition.findUnique({
+              where: { id: po.requisitionId },
+              select: { id: true, reqNumber: true, requestedByName: true, createdAt: true },
+            })
+          : Promise.resolve(null),
+        typeof prisma.goodsReceivedNote?.findMany === 'function'
+          ? prisma.goodsReceivedNote.findMany({
+              where: { poId: po.id },
+              include: { coldRoom: { select: { id: true, name: true } } },
+              orderBy: { receivedAt: 'asc' },
+            })
+          : Promise.resolve([]),
+        typeof prisma.paymentVoucher?.findMany === 'function'
+          ? prisma.paymentVoucher.findMany({
+              where: { poId: po.id },
+              orderBy: { createdAt: 'asc' },
+            })
+          : Promise.resolve([]),
+        typeof prisma.supplierInvoice?.findMany === 'function'
+          ? prisma.supplierInvoice.findMany({
+              where: { poId: po.id },
+              orderBy: { invoiceDate: 'asc' },
+              select: INVOICE_SAFE_SELECT,
+            })
+          : Promise.resolve([]),
+        typeof prisma.supplierPayment?.findMany === 'function'
+          ? prisma.supplierPayment.findMany({
+              where: { poId: po.id },
+              orderBy: [{ paymentDate: 'asc' }, { createdAt: 'asc' }],
+            })
+          : Promise.resolve([]),
+      ]);
+
+      const poWf = resolveLpoWorkflowStatus(po);
+      const poItemById = new Map(po.items.map((item) => [item.id, item]));
+      const grnNumberById = new Map(grns.map((g) => [g.id, g.grnNumber]));
+      const voucherNumberById = new Map(vouchers.map((v) => [v.id, v.voucherNumber]));
+
+      const acceptedKgByItemId = new Map<string, number>();
+      const deliveredKesByItemId = new Map<string, number>();
+      for (const g of grns) {
+        const key = g.poItemId ?? po.items[0]?.id ?? '';
+        if (!key) continue;
+        const accKg = Number(g.acceptedKg ?? g.totalWeightKg ?? 0);
+        const valKes = Number(g.totalValueKes ?? 0);
+        acceptedKgByItemId.set(key, Number(((acceptedKgByItemId.get(key) ?? 0) + accKg).toFixed(3)));
+        deliveredKesByItemId.set(key, Number(((deliveredKesByItemId.get(key) ?? 0) + valKes).toFixed(2)));
+      }
+
+      const itemLines = po.items.map((item) => {
+        const orderedKg = Number(item.orderedKg ?? 0);
+        const receivedKg = Number(
+          (acceptedKgByItemId.get(item.id) ?? Number(item.receivedKg ?? 0)).toFixed(3)
+        );
+        const buyingPricePerKg = Number(item.unitCostPerKg ?? 0);
+        const orderedTotalKes = Number(item.lineTotalKes ?? orderedKg * buyingPricePerKg);
+        const deliveredValueKes = Number(
+          (
+            deliveredKesByItemId.get(item.id) ?? Number((receivedKg * buyingPricePerKg).toFixed(2))
+          ).toFixed(2)
+        );
+        return {
+          id: item.id,
+          productId: item.productId,
+          productSku: item.product?.sku ?? '',
+          productName: item.product?.name ?? item.productId,
+          category: item.product?.category ?? 'BEEF',
+          unit: item.product?.unit ?? 'KG',
+          orderedKg,
+          receivedKg,
+          remainingKg: Number(Math.max(0, orderedKg - receivedKg).toFixed(3)),
+          buyingPricePerKg,
+          orderedTotalKes,
+          deliveredValueKes,
+        };
+      });
+
+      const grnRows = grns.map((g) => {
+        const linkedItem =
+          (g.poItemId ? poItemById.get(g.poItemId) : undefined) ?? po.items[0];
+        const accKg = Number(g.acceptedKg ?? g.totalWeightKg ?? 0);
+        const unitCost = linkedItem
+          ? Number(linkedItem.unitCostPerKg ?? 0)
+          : accKg > 0
+            ? Number((Number(g.totalValueKes ?? 0) / accKg).toFixed(2))
+            : 0;
+        const grnSt = (g.grnStatus ?? GrnWorkflowStatus.RECORDED) as GrnWorkflowStatus;
+        return {
+          id: g.id,
+          grnNumber: g.grnNumber,
+          receivedDate: g.receivedDate ? new Date(g.receivedDate).toISOString().slice(0, 10) : new Date(g.receivedAt).toISOString().slice(0, 10),
+          receivedAt: new Date(g.receivedAt).toISOString(),
+          receivedByName: g.receivedByName,
+          deliveryNoteNumber: g.deliveryNoteNumber || '',
+          condition: g.condition || 'Good',
+          conditionNotes: g.conditionNotes ?? null,
+          coldRoomName: (g as { coldRoom?: { name?: string } }).coldRoom?.name ?? 'Main Cold Room',
+          productId: linkedItem?.productId ?? null,
+          productName: linkedItem?.product?.name ?? 'Carcass / Meat Lot',
+          unit: linkedItem?.product?.unit ?? 'KG',
+          orderedKg: Number(g.orderedKgSnapshot ?? linkedItem?.orderedKg ?? g.totalWeightKg ?? 0),
+          receivedKg: Number(g.totalWeightKg ?? 0),
+          acceptedKg: accKg,
+          rejectedKg: Number(g.rejectedKg ?? 0),
+          buyingPricePerKg: unitCost,
+          totalValueKes: Number(g.totalValueKes ?? 0),
+          batchCode: g.batchCode,
+          grnStatus: grnSt,
+          grnStageLabel: GRN_STATUS_PLAIN_LABELS[grnSt] ?? grnSt,
+          procurementCheckedByName: g.procurementCheckedByName ?? null,
+          linkedSupplierInvoiceRef: g.linkedSupplierInvoiceRef ?? null,
+          linkedSupplierInvoiceKes:
+            g.linkedSupplierInvoiceKes != null ? Number(g.linkedSupplierInvoiceKes) : null,
+          printCount: Number(g.printCount ?? 0),
+        };
+      });
+
+      const voucherRows = vouchers.map((v) => ({
+        id: v.id,
+        voucherNumber: v.voucherNumber,
+        voucherDate: new Date(v.voucherDate).toISOString().slice(0, 10),
+        grnId: v.grnId,
+        grnNumber: grnNumberById.get(v.grnId) ?? v.grnId,
+        status: v.status,
+        statusLabel: VOUCHER_STATUS_PLAIN_LABELS[v.status] ?? v.status,
+        amountKes: Number(v.amountKes ?? 0),
+        acceptedGoodsKes: Number(v.acceptedGoodsKes ?? 0),
+        paidAmountKes: v.paidAmountKes != null ? Number(v.paidAmountKes) : null,
+        paymentMethod: v.paymentMethod,
+        paymentDate: v.paymentDate ? new Date(v.paymentDate).toISOString().slice(0, 10) : null,
+        paymentReference: v.paymentReference ?? null,
+        preparedByName: v.preparedByName,
+        approvedByName: v.approvedByName ?? null,
+        rejectedReason: v.rejectionReason ?? null,
+        paidByName: v.paidByName ?? null,
+        printCount: Number(v.printCount ?? 0),
+      }));
+
+      const paymentRows = payments.map((p) => ({
+        id: p.id,
+        paymentCode: p.paymentCode,
+        paymentDate: new Date(p.paymentDate).toISOString().slice(0, 10),
+        amountKes: Number(p.amountKes ?? 0),
+        paymentMethod: p.paymentMethod,
+        paymentReference: p.paymentReference,
+        sourceType: p.sourceType,
+        sourceAccountName: p.sourceAccountName || 'Paid Outside System',
+        voucherNumber: p.paymentVoucherId ? (voucherNumberById.get(p.paymentVoucherId) ?? null) : null,
+        recordedByName: p.recordedByName,
+        notes: p.notes ?? null,
+      }));
+
+      const orderedTotalKes = Number(po.totalKes ?? 0);
+      const deliveredValueKes = Number(
+        grnRows.reduce((s, g) => s + g.totalValueKes, 0).toFixed(2)
+      );
+      const paidKes = Number(
+        Math.max(
+          Number((po as { paidKes?: unknown }).paidKes ?? 0),
+          paymentRows.reduce((s, p) => s + p.amountKes, 0)
+        ).toFixed(2)
+      );
+      const activeOrPaidVouchersKes = Number(
+        voucherRows
+          .filter((v) => v.status !== PaymentVoucherStatus.REJECTED)
+          .reduce((s, v) => s + v.amountKes, 0)
+          .toFixed(2)
+      );
+      const balanceOnDeliveredKes = Number((deliveredValueKes - paidKes).toFixed(2));
+      const balanceOnOrderedKes = Number((orderedTotalKes - paidKes).toFixed(2));
+      const totalBoughtKes = grnRows.length > 0 ? deliveredValueKes : orderedTotalKes;
+
+      res.json({
+        generatedAt: new Date().toISOString(),
+        purchaseOrder: {
+          id: po.id,
+          poNumber: po.poNumber,
+          createdAt: new Date(po.createdAt).toISOString(),
+          expectedDate: new Date(po.expectedDate).toISOString().slice(0, 10),
+          workflowStatus: poWf,
+          stageLabel: LPO_STATUS_PLAIN_LABELS[poWf],
+          createdByName: po.createdByName,
+          financeApprovedByName: po.financeApprovedByName ?? null,
+          managerApprovedByName: po.managerApprovedByName ?? null,
+          directorApprovedByName: po.directorApprovedByName ?? null,
+          releasedToProcurementByName: po.releasedToProcurementByName ?? null,
+          sentToSupplierAt: po.sentToSupplierAt ? new Date(po.sentToSupplierAt).toISOString() : null,
+          supplierDispatchChannel: po.supplierDispatchChannel ?? null,
+          shortClosedAt: po.shortClosedAt ? new Date(po.shortClosedAt).toISOString() : null,
+          shortCloseReason: po.shortCloseReason ?? null,
+          notes: po.notes ?? null,
+          branchName: po.destinationBranch?.name ?? 'Gilgil Main Cold Room',
+          requisitionNumber: requisition?.reqNumber ?? null,
+        },
+        supplier: {
+          id: po.supplier.id,
+          code: po.supplier.code,
+          name: po.supplier.name,
+          region: po.supplier.region,
+          phone: po.supplier.phone,
+          kraPin: po.supplier.kraPin ?? null,
+        },
+        summary: {
+          orderedKg: Number(itemLines.reduce((s, i) => s + i.orderedKg, 0).toFixed(3)),
+          acceptedKg: Number(grnRows.reduce((s, g) => s + g.acceptedKg, 0).toFixed(3)),
+          rejectedKg: Number(grnRows.reduce((s, g) => s + g.rejectedKg, 0).toFixed(3)),
+          orderedTotalKes,
+          deliveredValueKes,
+          totalBoughtKes,
+          voucheredKes: activeOrPaidVouchersKes,
+          paidKes,
+          balanceOnDeliveredKes,
+          balanceOnOrderedKes,
+          balanceKes: grnRows.length > 0 ? balanceOnDeliveredKes : balanceOnOrderedKes,
+          grnCount: grnRows.length,
+          voucherCount: voucherRows.length,
+          paymentCount: paymentRows.length,
+        },
+        items: itemLines,
+        grns: grnRows,
+        vouchers: voucherRows,
+        invoices,
+        payments: paymentRows,
       });
     } catch (err) {
       next(err);

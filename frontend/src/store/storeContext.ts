@@ -47,6 +47,7 @@ import type {
   ProductionReturnReason,
   ProductionStockRequest,
   PurchaseOrder,
+  PurchaseStatementReport,
   ReturnInspectionOutcome,
   NotificationCategory,
   RoleDefinition,
@@ -816,6 +817,7 @@ export interface VictoriaStoreContextValue {
   ) => Promise<ActionResult & { isCopy?: boolean; printCount?: number }>;
   payPaymentVoucher: (input: PayPaymentVoucherInput) => Promise<ActionResult>;
   getSupplierStatement: (supplierId: string) => Promise<SupplierStatementReport>;
+  getPurchaseStatement: (poId: string) => Promise<PurchaseStatementReport>;
   recordCashTransaction: (input: CreateCashTxInput) => Promise<ActionResult>;
   submitCashTransaction: (
     id: string,
