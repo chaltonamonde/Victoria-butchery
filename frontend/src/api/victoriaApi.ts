@@ -748,7 +748,12 @@ export function mapBootstrapResponse(raw: Record<string, any>): ApiBootstrapStat
     linkedSupplierInvoiceRef: g.linkedSupplierInvoiceRef ?? null,
     linkedSupplierInvoiceDate: g.linkedSupplierInvoiceDate ? String(g.linkedSupplierInvoiceDate).slice(0, 10) : null,
     linkedSupplierInvoiceId: g.linkedSupplierInvoiceId ?? null,
-    linkedInvoiceAmountKes: g.linkedInvoiceAmountKes != null ? Number(g.linkedInvoiceAmountKes) : null,
+    linkedInvoiceAmountKes:
+      g.linkedSupplierInvoiceKes != null
+        ? Number(g.linkedSupplierInvoiceKes)
+        : g.linkedInvoiceAmountKes != null
+          ? Number(g.linkedInvoiceAmountKes)
+          : null,
     printCount: Number(g.printCount ?? 0),
     lastPrintedAt: g.lastPrintedAt ?? null,
     lastPrintedByName: g.lastPrintedByName ?? null,

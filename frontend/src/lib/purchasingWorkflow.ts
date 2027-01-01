@@ -100,7 +100,7 @@ export const LPO_PLAIN_LABELS: Record<LpoWorkflowStatus, string> = {
   PENDING_FINANCE_RELEASE: 'Director approved — Waiting Finance release',
   READY_TO_SEND_SUPPLIER: 'Released by Finance — Print & send to supplier',
   SENT_TO_SUPPLIER: 'Awaiting delivery (Sent to supplier)',
-  PARTIALLY_RECEIVED: 'Partially received at Store — Remaining qty awaiting delivery',
+  PARTIALLY_RECEIVED: 'Partially received at Store — Check GRN(s) for payment',
   GOODS_RECEIVED: 'Meat received at Store — Follow GRN → Procurement → Voucher → Admin → Paid',
   CLOSED_PAID: 'Paid & Closed in Full',
   SENT_BACK_TO_PROCUREMENT: 'Sent back — Fix & resend to Finance',
@@ -109,9 +109,9 @@ export const LPO_PLAIN_LABELS: Record<LpoWorkflowStatus, string> = {
 
 export const GRN_STATUS_PLAIN_LABELS: Record<GrnWorkflowStatus, string> = {
   RECORDED: 'Recorded at Store (Stock added) — Print & send GRN to Procurement',
-  SENT_TO_PROCUREMENT: 'Sent to Procurement — Waiting 3-way check (LPO vs GRN vs Invoice)',
+  SENT_TO_PROCUREMENT: 'GRN Waiting Procurement Review (LPO vs GRN vs Invoice)',
   RETURNED_TO_STORE: 'Returned to Store by Procurement — Fix details & resend',
-  PROCUREMENT_APPROVED: 'Checked & Approved by Procurement — Waiting Finance Payment Voucher',
+  PROCUREMENT_APPROVED: 'GRN Approved by Procurement — Waiting Finance Payment Voucher',
 };
 
 export const VOUCHER_STATUS_PLAIN_LABELS: Record<PaymentVoucherStatus, string> = {
@@ -219,6 +219,10 @@ export function getLposReadyForInvoiceUpload(
   invoices: SupplierInvoice[]
 ): PurchaseOrder[] {
   return pos.filter((po) => {
+    // Once a Store GRN exists for the LPO, all post-delivery review & payment follows
+    // Store GRN -> Procurement 3-Way Check -> Payment Voucher (never LPO bill upload).
+    const hasGrn = grns.some((g) => g.poId === po.id);
+    if (hasGrn) return false;
     if (!canLpoUploadInvoice(po, grns)) return false;
     const hasActiveOrPaidInv = invoices.some(
       (inv) => inv.poId === po.id && resolveInvoiceStatus(inv) !== 'REJECTED'
@@ -483,12 +487,12 @@ export function buildLpoProgressSteps(
       : poPaidKes > 0
         ? `Part/Advance paid: KSh ${poPaidKes.toLocaleString()}`
         : approvedInv
-          ? 'Bill approved — ready to pay'
+          ? '3-way checked — awaiting Voucher / Pay'
           : pendingInv
-            ? 'Bill uploaded — awaiting Finance'
-            : wf === 'GOODS_RECEIVED'
-              ? 'Ready for Finance payment'
-              : wf === 'SENT_TO_SUPPLIER' || wf === 'PARTIALLY_RECEIVED'
+            ? 'Invoice waiting Finance'
+            : wf === 'GOODS_RECEIVED' || wf === 'PARTIALLY_RECEIVED'
+              ? 'Follow GRN → Voucher → Paid'
+              : wf === 'SENT_TO_SUPPLIER'
                 ? 'Optional advance payment allowed'
                 : 'Locked until LPO sent';
 

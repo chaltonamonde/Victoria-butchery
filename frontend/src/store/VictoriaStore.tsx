@@ -6329,6 +6329,10 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
     const sendGrnToProcurementDemo = useCallback(
         (grnId: string): ActionResult => {
             if (role !== 'store') return { ok: false, message: 'Only Store can send GRNs to Procurement.' };
+            const target = grns.find((g) => g.id === grnId);
+            if (!target) return { ok: false, message: 'GRN not found.' };
+            const po = purchaseOrders.find((p) => p.id === target.poId);
+            const sup = suppliers.find((s) => s.id === target.supplierId);
             const now = new Date().toISOString();
             setGrns((prev) =>
                 prev.map((g) =>
@@ -6343,14 +6347,34 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                         : g
                 )
             );
+            setNotifications((prev) => [
+                {
+                    id: makeId('ntf'),
+                    targetRole: 'procurement',
+                    severity: 'ACTION_REQUIRED',
+                    category: 'PURCHASING',
+                    actionLabel: 'Check LPO, GRN & Invoice',
+                    title: `Step 5: Check GRN ${target.grnNumber} (${po?.poNumber ?? target.poId})`,
+                    message: `${roleMeta.userName} (Store) sent ${target.grnNumber} (${formatKg(target.acceptedKg ?? target.totalWeightKg)} accepted, DN #${target.deliveryNoteNumber || '—'}) for ${sup?.name ?? 'Supplier'}. Check LPO, GRN & supplier invoice, then approve or return.`,
+                    module: 'purchases',
+                    referenceType: 'grn',
+                    referenceId: target.id,
+                    isRead: false,
+                    createdAt: now,
+                },
+                ...prev,
+            ]);
             return { ok: true, message: 'GRN sent to Procurement.' };
         },
-        [role, roleMeta.userName]
+        [grns, purchaseOrders, role, roleMeta.userName, suppliers]
     );
 
     const decideGrnProcurementDemo = useCallback(
         (input: DecideGrnProcurementInput): ActionResult => {
             if (role !== 'procurement') return { ok: false, message: 'Only Procurement can check GRNs.' };
+            const target = grns.find((g) => g.id === input.grnId);
+            if (!target) return { ok: false, message: 'GRN not found.' };
+            const po = purchaseOrders.find((p) => p.id === target.poId);
             const now = new Date().toISOString();
             setGrns((prev) =>
                 prev.map((g) =>
@@ -6369,9 +6393,41 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                         : g
                 )
             );
+            setNotifications((prev) => [
+                input.decision === 'RETURNED'
+                    ? {
+                        id: makeId('ntf'),
+                        targetRole: 'store',
+                        severity: 'WARNING',
+                        category: 'PURCHASING',
+                        actionLabel: 'Fix & Resend GRN',
+                        title: `GRN ${target.grnNumber} Returned by Procurement`,
+                        message: `${roleMeta.userName} (Procurement) returned ${target.grnNumber}: "${input.reason ?? ''}".`,
+                        module: 'stock',
+                        referenceType: 'grn',
+                        referenceId: target.id,
+                        isRead: false,
+                        createdAt: now,
+                    }
+                    : {
+                        id: makeId('ntf'),
+                        targetRole: 'finance',
+                        severity: 'ACTION_REQUIRED',
+                        category: 'FINANCE',
+                        actionLabel: 'Create Payment Voucher',
+                        title: `Step 6: Create Payment Voucher for ${target.grnNumber}`,
+                        message: `Procurement (${roleMeta.userName}) checked LPO ${po?.poNumber ?? ''}, GRN ${target.grnNumber}, and Invoice ${input.supplierInvoiceRef ?? ''}. Create a Payment Voucher for accepted goods and send to Admin.`,
+                        module: 'purchases',
+                        referenceType: 'grn',
+                        referenceId: target.id,
+                        isRead: false,
+                        createdAt: now,
+                    },
+                ...prev,
+            ]);
             return { ok: true, message: input.decision === 'APPROVED' ? 'GRN approved.' : 'GRN returned to Store.' };
         },
-        [role, roleMeta.userName]
+        [grns, purchaseOrders, role, roleMeta.userName]
     );
 
     const createPaymentVoucherDemo = useCallback(
@@ -6379,6 +6435,8 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
             if (role !== 'finance') return { ok: false, message: 'Only Finance can prepare Payment Vouchers.' };
             const grn = grns.find((g) => g.id === input.grnId);
             if (!grn) return { ok: false, message: 'GRN not found.' };
+            const po = purchaseOrders.find((p) => p.id === grn.poId);
+            const sup = suppliers.find((s) => s.id === grn.supplierId);
             const now = new Date().toISOString();
             const voucherNumber = `PV-2027-${String(paymentVouchers.length + 1).padStart(4, '0')}`;
             const nextVoucher: PaymentVoucher = {
@@ -6401,14 +6459,33 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                 createdAt: now,
             };
             setPaymentVouchers((prev) => [nextVoucher, ...prev]);
+            setNotifications((prev) => [
+                {
+                    id: makeId('ntf'),
+                    targetRole: 'admin',
+                    severity: 'ACTION_REQUIRED',
+                    category: 'FINANCE',
+                    actionLabel: 'Approve Payment Voucher',
+                    title: `Step 7: Approve Payment Voucher ${voucherNumber}`,
+                    message: `Finance (${roleMeta.userName}) created Payment Voucher ${voucherNumber} for ${sup?.name ?? 'Supplier'} (${grn.grnNumber} · ${po?.poNumber ?? ''}) for ${formatKes(nextVoucher.amountKes)}.`,
+                    module: 'approvals',
+                    referenceType: 'payment_voucher',
+                    referenceId: nextVoucher.id,
+                    isRead: false,
+                    createdAt: now,
+                },
+                ...prev,
+            ]);
             return { ok: true, message: `${voucherNumber} sent to Admin.` };
         },
-        [grns, paymentVouchers.length, role, roleMeta.userName]
+        [grns, paymentVouchers.length, purchaseOrders, role, roleMeta.userName, suppliers]
     );
 
     const decidePaymentVoucherDemo = useCallback(
         (voucherId: string, decision: 'APPROVED' | 'REJECTED', reason?: string): ActionResult => {
             if (role !== 'admin') return { ok: false, message: 'Only Admin / Director can approve or reject vouchers.' };
+            const voucher = paymentVouchers.find((v) => v.id === voucherId);
+            if (!voucher) return { ok: false, message: 'Voucher not found.' };
             const now = new Date().toISOString();
             setPaymentVouchers((prev) =>
                 prev.map((v) =>
@@ -6425,9 +6502,32 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                         : v
                 )
             );
+            setNotifications((prev) => [
+                {
+                    id: makeId('ntf'),
+                    targetRole: 'finance',
+                    severity: decision === 'APPROVED' ? 'SUCCESS' : 'WARNING',
+                    category: 'FINANCE',
+                    actionLabel: decision === 'APPROVED' ? 'Print & Pay Voucher' : 'Create Corrected Voucher',
+                    title:
+                        decision === 'APPROVED'
+                            ? `Step 8: Payment Voucher ${voucher.voucherNumber} Approved by Admin`
+                            : `Payment Voucher ${voucher.voucherNumber} Rejected by Admin`,
+                    message:
+                        decision === 'APPROVED'
+                            ? `Admin (${roleMeta.userName}) approved ${voucher.voucherNumber}. Print, stamp, pay outside the system, and record reference.`
+                            : `Admin (${roleMeta.userName}) rejected ${voucher.voucherNumber}: "${reason ?? ''}".`,
+                    module: 'purchases',
+                    referenceType: 'payment_voucher',
+                    referenceId: voucher.id,
+                    isRead: false,
+                    createdAt: now,
+                },
+                ...prev,
+            ]);
             return { ok: true, message: decision === 'APPROVED' ? 'Voucher approved.' : 'Voucher rejected.' };
         },
-        [role, roleMeta.userName]
+        [paymentVouchers, role, roleMeta.userName]
     );
 
     const payPaymentVoucherDemo = useCallback(
@@ -6438,6 +6538,17 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
             if (voucher.status !== 'ADMIN_APPROVED') return { ok: false, message: 'Voucher must be Admin approved first.' };
             if (voucher.printCount < 1) return { ok: false, message: 'Print the approved voucher before marking it Paid.' };
             const now = new Date().toISOString();
+            const po = purchaseOrders.find((p) => p.id === voucher.poId);
+            const poDeliveredKes = grns
+                .filter((g) => g.poId === voucher.poId)
+                .reduce((s, g) => s + g.totalValueKes, 0);
+            const newPaidKes = Number(((po?.paidKes ?? 0) + input.amountKes).toFixed(2));
+            const shouldClosePaid =
+                po &&
+                (resolveLpoStatus(po) === 'GOODS_RECEIVED' || Boolean(po.shortClosedAt)) &&
+                poDeliveredKes > 0 &&
+                newPaidKes + 0.01 >= poDeliveredKes;
+
             setPaymentVouchers((prev) =>
                 prev.map((v) =>
                     v.id === input.voucherId
@@ -6453,9 +6564,39 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                         : v
                 )
             );
+            setPurchaseOrders((prev) =>
+                prev.map((p) =>
+                    p.id === voucher.poId
+                        ? {
+                            ...p,
+                            paidKes: newPaidKes,
+                            ...(shouldClosePaid
+                                ? { workflowStatus: 'CLOSED_PAID', status: 'received', docStatus: 'completed' }
+                                : {}),
+                        }
+                        : p
+                )
+            );
+            setNotifications((prev) => [
+                {
+                    id: makeId('ntf'),
+                    targetRole: 'procurement',
+                    severity: 'SUCCESS',
+                    category: 'PURCHASING',
+                    actionLabel: 'View Paid Voucher',
+                    title: `Payment Voucher ${voucher.voucherNumber} Paid`,
+                    message: `Finance (${roleMeta.userName}) paid ${formatKes(input.amountKes)} (${input.paymentMethod} Ref: ${input.paymentReference}) under ${voucher.voucherNumber}.`,
+                    module: 'purchases',
+                    referenceType: 'payment_voucher',
+                    referenceId: voucher.id,
+                    isRead: false,
+                    createdAt: now,
+                },
+                ...prev,
+            ]);
             return { ok: true, message: `${voucher.voucherNumber} marked Paid.` };
         },
-        [paymentVouchers, role, roleMeta.userName]
+        [grns, paymentVouchers, purchaseOrders, role, roleMeta.userName]
     );
 
     const getSupplierStatement = useCallback(

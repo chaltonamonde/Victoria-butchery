@@ -751,15 +751,26 @@ describe('Part 4 Strict Flow — LPO Sent (Awaiting delivery) -> Store GRN -> Pr
       });
     expect(skipDirectPay.status).toBe(409);
 
-    // Store sends GRN to Procurement -> Procurement is notified
+    // Store sends GRN to Procurement -> Procurement is notified with referenceType 'grn' (never 'purchase_order') and PO stays in PARTIALLY_RECEIVED
     const sendGrnRes = await request(app)
       .post(`/api/purchases/grns/${grnId}/send-to-procurement`)
       .set('Cookie', storeAuth.cookieHeader)
       .set('x-csrf-token', storeAuth.csrfToken)
       .send({});
+    expect(sendRes.body.purchaseOrder.workflowStatus).toBe(LpoWorkflowStatus.SENT_TO_SUPPLIER);
     expect(sendGrnRes.status).toBe(200);
     expect(sendGrnRes.body.grn.grnStatus).toBe(GrnWorkflowStatus.SENT_TO_PROCUREMENT);
-    expect(state.notifs.some((n) => n.targetRole === Role.PROCUREMENT && n.referenceId === grnId)).toBe(true);
+    expect(state.purchaseOrders).toHaveLength(1);
+    expect(state.purchaseOrders[0].workflowStatus).toBe(LpoWorkflowStatus.PARTIALLY_RECEIVED);
+    expect(
+      state.notifs.some(
+        (n) =>
+          n.targetRole === Role.PROCUREMENT &&
+          n.referenceType === 'grn' &&
+          n.referenceId === grnId &&
+          n.module === 'purchases'
+      )
+    ).toBe(true);
 
     // Finance cannot create Payment Voucher before Procurement approves GRN (409)
     const skipFinVoucher = await request(app)
@@ -814,7 +825,18 @@ describe('Part 4 Strict Flow — LPO Sent (Awaiting delivery) -> Store GRN -> Pr
       });
     expect(procApproveGrn.status).toBe(200);
     expect(procApproveGrn.body.grn.grnStatus).toBe(GrnWorkflowStatus.PROCUREMENT_APPROVED);
-    expect(state.notifs.some((n) => n.targetRole === Role.FINANCE && n.referenceId === grnId)).toBe(true);
+    expect(
+      state.notifs.some(
+        (n) =>
+          n.targetRole === Role.FINANCE &&
+          n.referenceType === 'grn' &&
+          n.referenceId === grnId &&
+          n.module === 'purchases'
+      )
+    ).toBe(true);
+    // Sending GRN & Procurement review must never create a duplicate PO or restart PO approvals
+    expect(state.purchaseOrders).toHaveLength(1);
+    expect(state.purchaseOrders[0].workflowStatus).toBe(LpoWorkflowStatus.PARTIALLY_RECEIVED);
 
     // Step 6: Finance tries voucher exceeding accepted goods (25,000 ordered > 15,000 accepted) -> blocked 422
     const overVoucherRes = await request(app)

@@ -9,6 +9,7 @@ import {
   CalendarCheck2,
   Check,
   CheckCheck,
+  ClipboardCheck,
   ClipboardList,
   CreditCard,
   Factory,
@@ -16,6 +17,7 @@ import {
   MonitorCheck,
   MonitorOff,
   PackageCheck,
+  Receipt,
   Search,
   ShieldAlert,
   ShoppingBag,
@@ -227,8 +229,11 @@ function getNotificationVisualMeta(n: RoleNotification): NotificationVisualMeta 
       case 'shift_handover':
         return { icon: CalendarCheck2, typeLabel: 'End of Day' };
       case 'grn':
+        return { icon: ClipboardCheck, typeLabel: 'GRN' };
       case 'delivery':
         return { icon: Truck, typeLabel: 'Delivery' };
+      case 'payment_voucher':
+        return { icon: Receipt, typeLabel: 'Payment Voucher' };
       default:
         return { icon: Bell, typeLabel: 'Alert' };
     }
@@ -315,6 +320,24 @@ function resolveNotificationTarget(
     }
     if (canOpen('purchases')) return { module: 'purchases', section: 'orders_list', itemId: n.referenceId };
     if (canOpen('stock')) return { module: 'stock', section: 'receive_meat', itemId: n.referenceId };
+  }
+
+  if (ref === 'grn') {
+    if (n.module === 'stock' && canOpen('stock')) {
+      return { module: 'stock', section: 'receive_meat', itemId: n.referenceId };
+    }
+    if (canOpen('purchases')) {
+      return { module: 'purchases', section: 'grn_flow', itemId: n.referenceId };
+    }
+  }
+
+  if (ref === 'payment_voucher') {
+    if (n.module === 'approvals' && canOpen('approvals')) {
+      return { module: 'approvals', section: 'pending', itemId: n.referenceId };
+    }
+    if (canOpen('purchases')) {
+      return { module: 'purchases', section: 'grn_flow', itemId: n.referenceId };
+    }
   }
 
   if (ref === 'supplier_invoice' && canOpen('purchases')) {

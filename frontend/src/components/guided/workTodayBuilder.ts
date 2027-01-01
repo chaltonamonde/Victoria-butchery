@@ -875,9 +875,28 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
       input.supplierInvoices
     );
     const grnsWaitingProcCheck = getGrnsWaitingProcurement(input.grns);
+    const returnedGrnsToStore = getGrnsReturnedToStore(input.grns);
+    const grnsWaitingFinanceVoucher = getGrnsApprovedForVoucher(
+      input.grns,
+      input.paymentVouchers ?? []
+    );
+    const vouchersWaitingAdmin = getVouchersPendingAdmin(input.paymentVouchers ?? []);
+    const vouchersWaitingPay = getVouchersReadyToPay(input.paymentVouchers ?? []);
 
     let doNow: DoNowTask;
-    if (sentBackPos.length > 0) {
+    if (grnsWaitingProcCheck.length > 0) {
+      const first = grnsWaitingProcCheck[0];
+      const linkedPo = input.purchaseOrders.find((p) => p.id === first.poId);
+      doNow = {
+        title: `GRN ${first.grnNumber} — Review & Send to Finance (${grnsWaitingProcCheck.length} waiting)`,
+        reason: `Store sent GRN ${first.grnNumber} (${formatKg(first.acceptedKg ?? first.totalWeightKg)} accepted${linkedPo ? ` · Linked LPO ${linkedPo.poNumber}` : ''}). Match GRN vs LPO & Supplier Invoice, then forward to Finance (or return to Store with a reason).`,
+        buttonLabel: 'Open GRN Review',
+        targetModule: 'purchases',
+        targetSection: 'grn_flow',
+        referenceId: first.id,
+        urgency: 'urgent',
+      };
+    } else if (sentBackPos.length > 0) {
       const first = sentBackPos[0];
       doNow = {
         title: `Fix Supplier Order ${first.poNumber} and send to Finance again`,
@@ -932,22 +951,11 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
         referenceId: first.id,
         urgency: 'normal',
       };
-    } else if (grnsWaitingProcCheck.length > 0) {
-      const first = grnsWaitingProcCheck[0];
-      doNow = {
-        title: `3-Way Check GRN ${first.grnNumber} (${grnsWaitingProcCheck.length} waiting)`,
-        reason: 'Store sent this GRN. Match LPO vs GRN vs Supplier Invoice and approve or return to Store.',
-        buttonLabel: 'Check GRN now',
-        targetModule: 'purchases',
-        targetSection: 'invoices_list',
-        referenceId: first.id,
-        urgency: 'urgent',
-      };
     } else if (posNeedingInvoice.length > 0) {
       const first = posNeedingInvoice[0];
       doNow = {
         title: `Upload Supplier Bill for Received LPO ${first.poNumber}`,
-        reason: 'Store received the meat (GRN). Upload the supplier bill and send it to Finance for payment.',
+        reason: 'Store received the meat. Upload the supplier bill and send it to Finance for payment.',
         buttonLabel: 'Upload supplier bill',
         targetModule: 'purchases',
         targetSection: 'orders_list',
@@ -975,6 +983,18 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
     }
 
     const checklist: ChecklistTask[] = [
+      {
+        id: 'proc_review_grns',
+        label: 'Review incoming Store GRNs & send to Finance',
+        detail:
+          grnsWaitingProcCheck.length === 0
+            ? 'All incoming Store GRNs reviewed'
+            : `${grnsWaitingProcCheck.length} GRN (${grnsWaitingProcCheck.map((g) => g.grnNumber).join(', ')}) waiting your 3-way check`,
+        done: grnsWaitingProcCheck.length === 0,
+        targetModule: 'purchases',
+        targetSection: 'grn_flow',
+        actionLabel: 'Open GRNs',
+      },
       {
         id: 'proc_review_reqs',
         label: 'Review waiting Store Requests to buy (Step 2)',
@@ -1014,20 +1034,6 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
         actionLabel: 'Send to supplier',
       },
       {
-        id: 'proc_upload_bills',
-        label: 'Upload supplier bills for received meat (after GRN)',
-        detail:
-          posNeedingInvoice.length === 0 && sentBackInvoices.length === 0
-            ? 'All supplier bills up to date'
-            : sentBackInvoices.length > 0
-              ? `${sentBackInvoices.length} sent-back bill needs fixing`
-              : `${posNeedingInvoice.length} received order waiting for supplier bill`,
-        done: posNeedingInvoice.length === 0 && sentBackInvoices.length === 0,
-        targetModule: 'purchases',
-        targetSection: 'invoices_list',
-        actionLabel: 'Upload bill',
-      },
-      {
         id: 'proc_finish_day',
         label: 'Send End-of-Day summary to Manager',
         detail: hasHandoverToday ? 'Sent to Manager today' : 'Tap "Finish my day" before you leave',
@@ -1061,6 +1067,58 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
         referenceId: po.id,
       });
     }
+    for (const g of returnedGrnsToStore) {
+      waiting.push({
+        id: `grn-ret-${g.id}`,
+        title: `GRN ${g.grnNumber} (Returned to Store)`,
+        waitingOn: 'Store Manager',
+        message: `Returned to Store: "${g.procurementReturnReason ?? 'Fix details and resend'}".`,
+        waitedText: formatWaitDuration(g.procurementCheckedAt ?? g.receivedAt, nowMs),
+        tone: 'warning',
+        targetModule: 'purchases',
+        targetSection: 'grn_flow',
+        referenceId: g.id,
+      });
+    }
+    for (const g of grnsWaitingFinanceVoucher) {
+      waiting.push({
+        id: `grn-fin-pv-${g.id}`,
+        title: `GRN ${g.grnNumber} (${formatKes(g.totalValueKes)})`,
+        waitingOn: 'Finance (Create Payment Voucher)',
+        message: '3-way checked. Waiting for Finance to prepare a Payment Voucher for Admin approval.',
+        waitedText: formatWaitDuration(g.procurementCheckedAt ?? g.receivedAt, nowMs),
+        tone: 'info',
+        targetModule: 'purchases',
+        targetSection: 'grn_flow',
+        referenceId: g.id,
+      });
+    }
+    for (const v of vouchersWaitingAdmin) {
+      waiting.push({
+        id: `pv-adm-${v.id}`,
+        title: `Payment Voucher ${v.voucherNumber} (${formatKes(v.amountKes)})`,
+        waitingOn: 'Admin / Director',
+        message: 'Finance prepared the Payment Voucher. Waiting for Admin approval before printing & payment.',
+        waitedText: formatWaitDuration(v.preparedAt, nowMs),
+        tone: 'warning',
+        targetModule: 'purchases',
+        targetSection: 'vouchers_pending',
+        referenceId: v.id,
+      });
+    }
+    for (const v of vouchersWaitingPay) {
+      waiting.push({
+        id: `pv-pay-${v.id}`,
+        title: `Approved Voucher ${v.voucherNumber} (${formatKes(v.amountKes)})`,
+        waitingOn: 'Finance (Print, Stamp & Pay)',
+        message: 'Approved by Admin! Waiting for Finance to print, stamp, and record external payment.',
+        waitedText: formatWaitDuration(v.approvedAt ?? v.preparedAt, nowMs),
+        tone: 'info',
+        targetModule: 'purchases',
+        targetSection: 'vouchers_pay',
+        referenceId: v.id,
+      });
+    }
     for (const inv of pendingInvoices) {
       waiting.push({
         id: `inv-wait-${inv.id}`,
@@ -1089,10 +1147,10 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
     }
 
     const carryToTomorrow: string[] = [];
+    if (grnsWaitingProcCheck.length > 0) carryToTomorrow.push(`${grnsWaitingProcCheck.length} GRN waiting Procurement review`);
     if (pendingReqs.length > 0) carryToTomorrow.push(`${pendingReqs.length} Store request waiting review`);
     if (pendingPos.length > 0) carryToTomorrow.push(`${pendingPos.length} LPO moving through approvals`);
     if (approvedNotSentPos.length > 0) carryToTomorrow.push(`${approvedNotSentPos.length} released LPO to send to supplier`);
-    if (pendingInvoices.length > 0) carryToTomorrow.push(`${pendingInvoices.length} supplier bill waiting Finance approval`);
 
     const doneCount = checklist.filter((c) => c.done).length;
     return {
@@ -1162,10 +1220,10 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
       const first = grnsNeedingVoucher[0];
       doNow = {
         title: `Create Payment Voucher for GRN ${first.grnNumber} (${formatKes(first.totalValueKes)})`,
-        reason: 'Procurement completed 3-way check. Prepare Payment Voucher for accepted goods and send to Admin.',
+        reason: 'Procurement reviewed this GRN (LPO vs GRN vs Invoice). Prepare Payment Voucher for accepted goods and send to Admin.',
         buttonLabel: 'Prepare Payment Voucher',
         targetModule: 'purchases',
-        targetSection: 'invoices_list',
+        targetSection: 'grn_flow',
         referenceId: first.id,
         urgency: 'urgent',
       };
@@ -1176,7 +1234,7 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
         reason: 'Admin approved this Payment Voucher. Print/stamp it, pay outside the system, and record reference.',
         buttonLabel: 'Print & Record Paid',
         targetModule: 'purchases',
-        targetSection: 'invoices_list',
+        targetSection: 'vouchers_pay',
         referenceId: first.id,
         urgency: 'urgent',
       };
@@ -1279,15 +1337,24 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
       },
       {
         id: 'fin_bill_approvals',
-        label: 'Approve & pay Supplier Bills (Step 8)',
+        label: 'Prepare & pay GRN Payment Vouchers',
         detail:
-          pendingInvoices.length === 0 && approvedUnpaidInvoices.length === 0
-            ? 'All supplier bills handled'
-            : `${pendingInvoices.length} to approve · ${approvedUnpaidInvoices.length} ready to pay`,
-        done: pendingInvoices.length === 0 && approvedUnpaidInvoices.length === 0,
+          grnsNeedingVoucher.length === 0 && vouchersReadyPay.length === 0 && pendingInvoices.length === 0 && approvedUnpaidInvoices.length === 0
+            ? 'All GRN vouchers & supplier bills handled'
+            : `${grnsNeedingVoucher.length} GRN ready for voucher · ${vouchersReadyPay.length} approved to pay`,
+        done:
+          grnsNeedingVoucher.length === 0 &&
+          vouchersReadyPay.length === 0 &&
+          pendingInvoices.length === 0 &&
+          approvedUnpaidInvoices.length === 0,
         targetModule: 'purchases',
-        targetSection: 'invoices_list',
-        actionLabel: 'Open bills',
+        targetSection:
+          vouchersReadyPay.length > 0 && grnsNeedingVoucher.length === 0
+            ? 'vouchers_pay'
+            : grnsNeedingVoucher.length > 0
+              ? 'grn_flow'
+              : 'invoices_list',
+        actionLabel: 'Open Vouchers',
       },
       {
         id: 'fin_cashier_approvals',
@@ -1334,7 +1401,7 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
         waitedText: formatWaitDuration(v.preparedAt, nowMs),
         tone: 'warning',
         targetModule: 'purchases',
-        targetSection: 'invoices_list',
+        targetSection: 'vouchers_pending',
         referenceId: v.id,
       });
     }
@@ -1731,7 +1798,7 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
       reason: `Finance prepared this voucher after Procurement 3-way GRN check. Review and approve (or reject with reason).`,
       buttonLabel: 'Approve Payment Voucher',
       targetModule: 'purchases',
-      targetSection: 'invoices_list',
+      targetSection: 'vouchers_pending',
       referenceId: first.id,
       urgency: 'urgent',
     };
@@ -1821,6 +1888,18 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
 
   const checklist: ChecklistTask[] = isAdmin
     ? [
+      {
+        id: 'adm_payment_vouchers',
+        label: 'Approve Payment Vouchers from Finance',
+        detail:
+          vouchersPendingDirector.length === 0
+            ? 'No Payment Voucher waiting Admin approval'
+            : `${vouchersPendingDirector.length} Payment Voucher waiting your approval`,
+        done: vouchersPendingDirector.length === 0,
+        targetModule: 'purchases',
+        targetSection: 'vouchers_pending',
+        actionLabel: 'Review Vouchers',
+      },
       {
         id: 'adm_director_lpos',
         label: 'Give Director approval on LPOs (Step 6)',

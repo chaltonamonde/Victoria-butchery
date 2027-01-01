@@ -2833,7 +2833,7 @@ purchasesRouter.post(
             category: 'PURCHASING',
             actorId: actor.sub,
             actorName: actor.name,
-            actionLabel: 'View LPO',
+            actionLabel: 'View Paid Voucher',
             title: `Payment Voucher ${existing.voucherNumber} Paid`,
             message: `Finance (${actor.name}) paid ${po.supplier.name} KSh ${paidAmountKes.toLocaleString()} (${input.paymentMethod} Ref: ${cleanRef}) under ${existing.voucherNumber}.`,
             module: 'purchases',
