@@ -27,6 +27,10 @@ const toggleStatusSchema = z.object({
   active: z.boolean(),
 });
 
+const updateNameSchema = z.object({
+  name: z.string().trim().min(2, 'User name must be at least 2 characters.').max(120),
+});
+
 const updateRoleSchema = z.object({
   role: z.nativeEnum(Role),
   customerId: z.string().min(1).nullable().optional(),
@@ -232,6 +236,61 @@ usersRouter.patch('/:id/status', validateBody(toggleStatusSchema), async (req, r
     });
 
     res.json({ user: updated });
+  } catch (err) {
+    next(err);
+  }
+});
+
+usersRouter.patch('/:id/name', validateBody(updateNameSchema), async (req, res, next) => {
+  try {
+    const id = String(req.params.id);
+    const { name } = req.body as z.infer<typeof updateNameSchema>;
+    const actor = req.user!;
+    const meta = extractRequestMeta(req);
+    const nextName = name.trim();
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const prev = await tx.staffUser.findUniqueOrThrow({ where: { id } });
+      const previousName = prev.name;
+      const user = await tx.staffUser.update({
+        where: { id },
+        data: { name: nextName },
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          phone: true,
+          role: true,
+          active: true,
+          branchId: true,
+          customerId: true,
+        },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          actorId: actor.sub,
+          actorRole: actor.role,
+          actorName: actor.name,
+          module: 'users',
+          action: 'USER_NAME_CHANGED',
+          summary: `Admin ${actor.name} renamed user ${previousName} to ${user.name} (${user.email}).`,
+          oldValue: previousName,
+          newValue: user.name,
+          ipAddress: meta.ipAddress,
+          userAgent: meta.userAgent,
+          sessionId: req.authSession?.id,
+        },
+      });
+
+      return user;
+    });
+
+    res.json({
+      ok: true,
+      user: updated,
+      message: `Updated user name to ${updated.name}.`,
+    });
   } catch (err) {
     next(err);
   }

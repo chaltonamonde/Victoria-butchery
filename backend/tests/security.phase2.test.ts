@@ -574,6 +574,36 @@ describe('Phase 2 Security Hardening — Headers, RBAC, Lockouts, Passwords, Aud
     expect(roleChange.body.user.role).toBe(Role.PRODUCTION);
     expect(state.audits.some((a) => a.action === 'USER_ROLE_CHANGED' && a.ipAddress === '102.5.5.5')).toBe(true);
 
+    // Admin can rename any user freely and audit log records old -> new name; blank/short names reject 400
+    const badRename = await admin.agent
+      .patch(`/api/users/${clerkId}/name`)
+      .set('X-CSRF-Token', admin.csrfToken)
+      .send({ name: 'A' });
+    expect(badRename.status).toBe(400);
+
+    const renameRes = await admin.agent
+      .patch(`/api/users/${clerkId}/name`)
+      .set('X-CSRF-Token', admin.csrfToken)
+      .send({ name: 'Grace Wanjiku Lead' });
+    expect(renameRes.status).toBe(200);
+    expect(renameRes.body.user.name).toBe('Grace Wanjiku Lead');
+    expect(
+      state.audits.some(
+        (a) =>
+          a.action === 'USER_NAME_CHANGED' &&
+          a.oldValue === 'New Clerk' &&
+          a.newValue === 'Grace Wanjiku Lead'
+      )
+    ).toBe(true);
+
+    // Non-Admin (Ops) cannot rename users (403)
+    const opsUser = await signInNoMfa(Role.OPS);
+    const opsRenameBlocked = await opsUser.agent
+      .patch(`/api/users/${clerkId}/name`)
+      .set('X-CSRF-Token', opsUser.csrfToken)
+      .send({ name: 'Unauthorized Rename' });
+    expect(opsRenameBlocked.status).toBe(403);
+
     // Security-only audit filter works for Admin
     const secAudit = await admin.agent.get('/api/reports/audit?securityOnly=true');
     expect(secAudit.status).toBe(200);

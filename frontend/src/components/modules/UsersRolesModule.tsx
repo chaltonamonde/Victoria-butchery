@@ -1,4 +1,4 @@
-import { Check, KeyRound, Plus, ShieldCheck, UserCheck, Users, X } from 'lucide-react';
+import { Check, Edit3, KeyRound, Plus, ShieldCheck, UserCheck, Users, X } from 'lucide-react';
 import { useState } from 'react';
 import { ROLE_DEFINITIONS } from '../../data/seedData';
 import { useVictoriaStore } from '../../store/storeContext';
@@ -15,6 +15,7 @@ export function UsersRolesModule() {
         customers,
         getBranch,
         addStaffUser,
+        updateStaffName,
         toggleStaffActive,
         resetUserPassword,
         adminResetUserPin,
@@ -39,7 +40,34 @@ export function UsersRolesModule() {
     const [resetPwd, setResetPwd] = useState('');
     const [resetError, setResetError] = useState<string | null>(null);
     const [resetBusy, setResetBusy] = useState(false);
+    const [renameTarget, setRenameTarget] = useState<StaffUser | null>(null);
+    const [renameInput, setRenameInput] = useState('');
+    const [renameError, setRenameError] = useState<string | null>(null);
+    const [renameBusy, setRenameBusy] = useState(false);
     const [rowBusyId, setRowBusyId] = useState<string | null>(null);
+
+    const handleRenameSubmit = async (e: React.FormEvent) => {
+        e.preventDefault();
+        if (!renameTarget || renameBusy) return;
+        setRenameError(null);
+        const trimmed = renameInput.trim();
+        if (trimmed.length < 2) {
+            setRenameError('User Name: Enter a name of at least 2 characters.');
+            return;
+        }
+        setRenameBusy(true);
+        try {
+            const res = await updateStaffName(renameTarget.id, trimmed);
+            if (!res.ok) {
+                setRenameError(res.message);
+                return;
+            }
+            setRenameTarget(null);
+            setRenameInput('');
+        } finally {
+            setRenameBusy(false);
+        }
+    };
 
     const handleResetSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -184,7 +212,22 @@ export function UsersRolesModule() {
                                         />
                                     </td>
                                     <td className="py-3 px-4 text-right">
-                                        <div className="inline-flex items-center gap-2">
+                                        <div className="inline-flex flex-wrap justify-end items-center gap-2">
+                                            {role === 'admin' && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        setRenameError(null);
+                                                        setRenameInput(u.name);
+                                                        setRenameTarget(u);
+                                                    }}
+                                                    className="px-3 py-1 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                                    style={{ borderColor: 'var(--vb-line-gold)', color: 'var(--vb-gold)' }}
+                                                >
+                                                    <Edit3 className="w-3 h-3" />
+                                                    Edit Name
+                                                </button>
+                                            )}
                                             {sessionMode === 'live' && role === 'admin' && (
                                                 <>
                                                     <button
@@ -560,6 +603,73 @@ export function UsersRolesModule() {
                         >
                             <KeyRound className="w-3.5 h-3.5" />
                             {resetBusy ? 'Resetting...' : 'Save New Password'}
+                        </button>
+                    </div>
+                </form>
+            </ModalShell>
+
+            {/* Admin Edit User Name Modal */}
+            <ModalShell
+                open={Boolean(renameTarget)}
+                onClose={() => setRenameTarget(null)}
+                title="Change User Name"
+                subtitle={
+                    renameTarget
+                        ? `${renameTarget.email} · ${ROLE_DEFINITIONS[renameTarget.role].label}`
+                        : ''
+                }
+                maxWidthClass="max-w-md"
+            >
+                <form onSubmit={handleRenameSubmit} noValidate className="space-y-4">
+                    {renameError && (
+                        <div
+                            className="p-3 rounded-xl border text-xs"
+                            style={{
+                                backgroundColor: 'var(--vb-danger-soft)',
+                                borderColor: 'var(--vb-danger)',
+                                color: 'var(--vb-danger)',
+                            }}
+                        >
+                            {renameError}
+                        </div>
+                    )}
+
+                    <div>
+                        <label className="block text-xs font-semibold mb-1">
+                            Display / Staff Name
+                        </label>
+                        <input
+                            type="text"
+                            required
+                            minLength={2}
+                            maxLength={120}
+                            value={renameInput}
+                            onChange={(e) => setRenameInput(e.target.value)}
+                            placeholder="Enter new user name"
+                            className="w-full px-3 py-2 rounded-xl border text-sm"
+                            style={{
+                                backgroundColor: 'var(--vb-bg-elevated)',
+                                borderColor: 'var(--vb-line)',
+                                color: 'var(--vb-text)',
+                            }}
+                        />
+                    </div>
+
+                    <div className="flex justify-end gap-2 pt-2">
+                        <button
+                            type="button"
+                            onClick={() => setRenameTarget(null)}
+                            className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer"
+                        >
+                            Cancel
+                        </button>
+                        <button
+                            type="submit"
+                            disabled={renameBusy}
+                            className="px-5 py-2 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        >
+                            <Edit3 className="w-3.5 h-3.5" />
+                            {renameBusy ? 'Saving...' : 'Save Name'}
                         </button>
                     </div>
                 </form>

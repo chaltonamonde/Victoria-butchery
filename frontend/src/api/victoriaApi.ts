@@ -1623,6 +1623,14 @@ export const victoriaApi = {
     apiRequest('/reports/expenses', { method: 'POST', body: JSON.stringify(body) }),
   addStaffUser: (body: unknown) =>
     apiRequest('/users', { method: 'POST', body: JSON.stringify(body) }),
+  updateStaffName: (userId: string, name: string) =>
+    apiRequest<{ ok: boolean; user: { id: string; name: string; email: string; role: string }; message: string }>(
+      `/users/${userId}/name`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ name }),
+      }
+    ),
   toggleStaffStatus: (userId: string, active: boolean) =>
     apiRequest(`/users/${userId}/status`, {
       method: 'PATCH',

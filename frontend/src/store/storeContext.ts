@@ -685,6 +685,7 @@ export interface VictoriaStoreContextValue {
   reconcileStockBatch: (input: ReconcileBatchInput) => Promise<ActionResult>;
   recordExpense: (input: RecordExpenseInput) => Promise<ActionResult>;
   addStaffUser: (input: AddStaffUserInput) => Promise<ActionResult>;
+  updateStaffName: (userId: string, name: string) => Promise<ActionResult>;
   toggleStaffActive: (userId: string) => Promise<ActionResult>;
   resolveApproval: (
     approvalId: string,

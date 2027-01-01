@@ -104,52 +104,52 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
         ? prisma.stockBatch.findMany({ orderBy: { expiryDate: 'asc' } })
         : canSeeProductionFloor
           ? prisma.stockBatch.findMany({
-              where: { locationStage: 'PRODUCTION' },
-              orderBy: { expiryDate: 'asc' },
-            })
+            where: { locationStage: 'PRODUCTION' },
+            orderBy: { expiryDate: 'asc' },
+          })
           : Promise.resolve([]),
       canSeeOrdersAndCustomers
         ? prisma.customer.findMany({
-            where: isClientPortal
-              ? { id: actor.customerId!, active: true }
-              : { active: true },
-            orderBy: { name: 'asc' },
-          })
+          where: isClientPortal
+            ? { id: actor.customerId!, active: true }
+            : { active: true },
+          orderBy: { name: 'asc' },
+        })
         : Promise.resolve([]),
       isAdmin && typeof prisma.customer?.findMany === 'function'
         ? prisma.customer.findMany({
-            where: { active: false },
-            orderBy: { name: 'asc' },
-          })
+          where: { active: false },
+          orderBy: { name: 'asc' },
+        })
         : Promise.resolve([]),
       canSeeOrdersAndCustomers
         ? prisma.order.findMany({
-            ...(isClientPortal
-              ? { where: { customerId: actor.customerId! } }
-              : actor.role === Role.PRODUCTION || actor.role === Role.STORE
-                ? { where: { status: { in: ['APPROVED', 'PACKING', 'DISPATCHED'] } } }
-                : {}),
-            orderBy: { createdAt: 'desc' },
-            include: { items: true, createdBy: { select: { name: true, role: true } } },
-          })
+          ...(isClientPortal
+            ? { where: { customerId: actor.customerId! } }
+            : actor.role === Role.PRODUCTION || actor.role === Role.STORE
+              ? { where: { status: { in: ['APPROVED', 'PACKING', 'DISPATCHED'] } } }
+              : {}),
+          orderBy: { createdAt: 'desc' },
+          include: { items: true, createdBy: { select: { name: true, role: true } } },
+        })
         : Promise.resolve([]),
     ]);
 
     const [processingRuns, suppliers, purchaseOrders] = await Promise.all([
       canSeeProductionFloor
         ? prisma.processingRun.findMany({
-            orderBy: { createdAt: 'desc' },
-            include: { outputs: true },
-          })
+          orderBy: { createdAt: 'desc' },
+          include: { outputs: true },
+        })
         : Promise.resolve([]),
       canSeeStockAndPurchases
         ? prisma.supplier.findMany({ orderBy: { name: 'asc' } })
         : Promise.resolve([]),
       canSeeStockAndPurchases
         ? prisma.purchaseOrder.findMany({
-            orderBy: { createdAt: 'desc' },
-            include: { items: true },
-          })
+          orderBy: { createdAt: 'desc' },
+          include: { items: true },
+        })
         : Promise.resolve([]),
     ]);
 
@@ -158,9 +158,9 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
         ? prisma.goodsReceivedNote.findMany({ orderBy: { receivedAt: 'desc' } })
         : Promise.resolve([]),
       actor.role === Role.ADMIN ||
-      actor.role === Role.OPS ||
-      actor.role === Role.FINANCE ||
-      actor.role === Role.STORE
+        actor.role === Role.OPS ||
+        actor.role === Role.FINANCE ||
+        actor.role === Role.STORE
         ? prisma.wastageAdjustment.findMany({ orderBy: { createdAt: 'desc' } })
         : Promise.resolve([]),
       canSeeDeliveries
@@ -171,23 +171,23 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
     const [payments, mpesaRequests, approvals] = await Promise.all([
       canSeePayments
         ? prisma.paymentRecord.findMany({
-            ...(isClientPortal ? { where: { customerId: actor.customerId! } } : {}),
-            orderBy: { recordedAt: 'desc' },
-            include: { recordedBy: { select: { name: true } } },
-          })
+          ...(isClientPortal ? { where: { customerId: actor.customerId! } } : {}),
+          orderBy: { recordedAt: 'desc' },
+          include: { recordedBy: { select: { name: true } } },
+        })
         : Promise.resolve([]),
       canSeePayments
         ? prisma.mpesaStkRequest.findMany({
-            ...(isClientPortal ? { where: { customerId: actor.customerId! } } : {}),
-            orderBy: { createdAt: 'desc' },
-            take: 25,
-          })
+          ...(isClientPortal ? { where: { customerId: actor.customerId! } } : {}),
+          orderBy: { createdAt: 'desc' },
+          take: 25,
+        })
         : Promise.resolve([]),
       canSeeApprovals
         ? prisma.approvalRequest.findMany({
-            ...(approvalWhere ? { where: approvalWhere } : {}),
-            orderBy: { createdAt: 'desc' },
-          })
+          ...(approvalWhere ? { where: approvalWhere } : {}),
+          orderBy: { createdAt: 'desc' },
+        })
         : Promise.resolve([]),
     ]);
 
@@ -197,18 +197,18 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
         : Promise.resolve([]),
       isAdmin
         ? prisma.staffUser.findMany({
-            select: {
-              id: true,
-              name: true,
-              email: true,
-              phone: true,
-              role: true,
-              branchId: true,
-              active: true,
-              totpEnabled: true,
-              lastLoginAt: true,
-            },
-          })
+          select: {
+            id: true,
+            name: true,
+            email: true,
+            phone: true,
+            role: true,
+            branchId: true,
+            active: true,
+            totpEnabled: true,
+            lastLoginAt: true,
+          },
+        })
         : Promise.resolve([]),
       canSeeAudit
         ? prisma.auditLog.findMany({ orderBy: { createdAt: 'desc' }, take: 150 })
@@ -232,9 +232,9 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
     ] = await Promise.all([
       canSeeCustomerFinancials && actor.role !== Role.PRODUCTION
         ? prisma.customerOrderGuideItem.findMany({
-            ...(isClientPortal ? { where: { customerId: actor.customerId! } } : {}),
-            orderBy: { updatedAt: 'desc' },
-          })
+          ...(isClientPortal ? { where: { customerId: actor.customerId! } } : {}),
+          orderBy: { updatedAt: 'desc' },
+        })
         : Promise.resolve([]),
       canSeeStockAndPurchases
         ? prisma.coldRoomReading.findMany({ orderBy: { recordedAt: 'desc' }, take: 150 })
@@ -244,18 +244,18 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
         : Promise.resolve([]),
       canSeeStockAndPurchases && typeof prisma.stockRequisition?.findMany === 'function'
         ? prisma.stockRequisition.findMany({
-            orderBy: { createdAt: 'desc' },
-            include: { items: true },
-          })
+          orderBy: { createdAt: 'desc' },
+          include: { items: true },
+        })
         : Promise.resolve([]),
       canSeeStoreMovements && typeof prisma.storeMovement?.findMany === 'function'
         ? prisma.storeMovement.findMany({
-            ...(isButcherySalesperson
-              ? { where: { targetBranchId: actor.branchId } }
-              : {}),
-            orderBy: { createdAt: 'desc' },
-            take: 100,
-          })
+          ...(isButcherySalesperson
+            ? { where: { targetBranchId: actor.branchId } }
+            : {}),
+          orderBy: { createdAt: 'desc' },
+          take: 100,
+        })
         : Promise.resolve([]),
       fetchNotificationsForActor(
         prisma,
@@ -267,90 +267,90 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
         : Promise.resolve(null),
       actor.role === Role.CASHIER && typeof prisma.cashAccount?.findMany === 'function'
         ? prisma.cashAccount.findMany({
-            where: { active: true },
-            orderBy: { accountType: 'asc' },
-            select: { id: true, code: true, name: true, accountType: true, active: true },
-          })
+          where: { active: true },
+          orderBy: { accountType: 'asc' },
+          select: { id: true, code: true, name: true, accountType: true, active: true },
+        })
         : Promise.resolve([]),
       canSeeStockAndPurchases &&
-      actor.role !== Role.STORE &&
-      typeof prisma.supplierInvoice?.findMany === 'function'
+        actor.role !== Role.STORE &&
+        typeof prisma.supplierInvoice?.findMany === 'function'
         ? prisma.supplierInvoice.findMany({
-            orderBy: { createdAt: 'desc' },
-            select: {
-              id: true,
-              voucherNumber: true,
-              supplierInvoiceRef: true,
-              amountKes: true,
-              invoiceDate: true,
-              dueDate: true,
-              status: true,
-              workflowStatus: true,
-              notes: true,
-              rejectionReason: true,
-              reviewComment: true,
-              sentBackByName: true,
-              sentBackAt: true,
-              fileName: true,
-              mimeType: true,
-              fileSizeBytes: true,
-              uploadedById: true,
-              uploadedByName: true,
-              submittedAt: true,
-              reviewedById: true,
-              reviewedByName: true,
-              reviewedAt: true,
-              paidFromAccountId: true,
-              paidByName: true,
-              paidAt: true,
-              paymentMethod: true,
-              paymentReference: true,
-              paidKes: true,
-              createdAt: true,
-              poId: true,
-              supplierId: true,
-            },
-          })
+          orderBy: { createdAt: 'desc' },
+          select: {
+            id: true,
+            voucherNumber: true,
+            supplierInvoiceRef: true,
+            amountKes: true,
+            invoiceDate: true,
+            dueDate: true,
+            status: true,
+            workflowStatus: true,
+            notes: true,
+            rejectionReason: true,
+            reviewComment: true,
+            sentBackByName: true,
+            sentBackAt: true,
+            fileName: true,
+            mimeType: true,
+            fileSizeBytes: true,
+            uploadedById: true,
+            uploadedByName: true,
+            submittedAt: true,
+            reviewedById: true,
+            reviewedByName: true,
+            reviewedAt: true,
+            paidFromAccountId: true,
+            paidByName: true,
+            paidAt: true,
+            paymentMethod: true,
+            paymentReference: true,
+            paidKes: true,
+            createdAt: true,
+            poId: true,
+            supplierId: true,
+          },
+        })
         : Promise.resolve([]),
       canSeeStockAndPurchases &&
-      actor.role !== Role.STORE &&
-      typeof prisma.supplierPayment?.findMany === 'function'
+        actor.role !== Role.STORE &&
+        typeof prisma.supplierPayment?.findMany === 'function'
         ? prisma.supplierPayment.findMany({
-            orderBy: [{ paymentDate: 'desc' }, { createdAt: 'desc' }],
-          })
+          orderBy: [{ paymentDate: 'desc' }, { createdAt: 'desc' }],
+        })
         : Promise.resolve([]),
       (actor.role === Role.FINANCE ||
         actor.role === Role.ADMIN ||
         actor.role === Role.OPS ||
         actor.role === Role.CASHIER) &&
-      typeof prisma.cashTransaction?.findMany === 'function'
+        typeof prisma.cashTransaction?.findMany === 'function'
         ? prisma.cashTransaction.findMany({
-            where:
-              actor.role === Role.CASHIER
-                ? { OR: [{ submittedById: actor.sub }, { branchId: actor.branchId }] }
-                : undefined,
-            orderBy: { createdAt: 'desc' },
-            take: 150,
-          })
+          where:
+            actor.role === Role.CASHIER
+              ? { OR: [{ submittedById: actor.sub }, { branchId: actor.branchId }] }
+              : undefined,
+          orderBy: { createdAt: 'desc' },
+          take: 150,
+        })
         : Promise.resolve([]),
       (actor.role === Role.FINANCE || actor.role === Role.ADMIN) &&
-      typeof prisma.clientDebt?.findMany === 'function'
+        typeof prisma.clientDebt?.findMany === 'function'
         ? prisma.clientDebt.findMany({
-            orderBy: [{ status: 'asc' }, { dueDate: 'asc' }],
-          })
+          orderBy: [{ status: 'asc' }, { dueDate: 'asc' }],
+        })
         : Promise.resolve([]),
       (actor.role === Role.FINANCE ||
         actor.role === Role.ADMIN ||
         actor.role === Role.CASHIER) &&
-      typeof prisma.butcheryDailySale?.findMany === 'function'
+        typeof prisma.butcheryDailySale?.findMany === 'function'
         ? prisma.butcheryDailySale.findMany({
-            where:
-              actor.role === Role.CASHIER
-                ? { OR: [{ recordedById: actor.sub }, { branchId: actor.branchId }] }
-                : undefined,
-            orderBy: [{ saleDate: 'desc' }, { createdAt: 'desc' }],
-            take: 150,
-          })
+          where:
+            actor.role === Role.CASHIER
+              ? { OR: [{ recordedById: actor.sub }, { branchId: actor.branchId }] }
+              : undefined,
+          orderBy: [{ saleDate: 'desc' }, { createdAt: 'desc' }],
+          take: 150,
+        })
         : Promise.resolve([]),
     ]);
 
@@ -383,23 +383,23 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
     const productionRequests =
       canSeeProductionRequests && typeof prisma.productionStockRequest?.findMany === 'function'
         ? await prisma.productionStockRequest.findMany({
-            orderBy: { createdAt: 'desc' },
-            take: 100,
-          })
+          orderBy: { createdAt: 'desc' },
+          take: 100,
+        })
         : [];
 
     const sanitizedCustomers = customers.map((c) =>
       canSeeCustomerFinancials
         ? c
         : {
-            ...c,
-            phone: '',
-            email: null,
-            kraPin: null,
-            creditLimitKes: 0,
-            currentBalanceKes: 0,
-            overdueDays: 0,
-          }
+          ...c,
+          phone: '',
+          email: null,
+          kraPin: null,
+          creditLimitKes: 0,
+          currentBalanceKes: 0,
+          overdueDays: 0,
+        }
     );
 
     const sanitizedOrders = orders.map((o) => ({
@@ -418,19 +418,19 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
     const sanitizedPurchaseOrders =
       actor.role === Role.STORE
         ? purchaseOrders
-            .filter((p) => LPO_STORE_VISIBLE_STATUSES.includes(resolveLpoWorkflowStatus(p)))
-            .map((p) => ({
-              ...p,
-              totalKes: 0,
-              paidKes: 0,
-              receivedValueKes: 0,
-              items: p.items.map((i) => ({ ...i, unitCostPerKg: 0, lineTotalKes: 0 })),
-            }))
-        : purchaseOrders.map((p) => ({
+          .filter((p) => LPO_STORE_VISIBLE_STATUSES.includes(resolveLpoWorkflowStatus(p)))
+          .map((p) => ({
             ...p,
-            paidKes: Number((p as { paidKes?: unknown }).paidKes ?? 0),
-            receivedValueKes: grnValueByPo.get(p.id) ?? 0,
-          }));
+            totalKes: 0,
+            paidKes: 0,
+            receivedValueKes: 0,
+            items: p.items.map((i) => ({ ...i, unitCostPerKg: 0, lineTotalKes: 0 })),
+          }))
+        : purchaseOrders.map((p) => ({
+          ...p,
+          paidKes: Number((p as { paidKes?: unknown }).paidKes ?? 0),
+          receivedValueKes: grnValueByPo.get(p.id) ?? 0,
+        }));
 
     const sanitizedProcessingRuns = processingRuns.map((r) => ({
       ...r,
@@ -480,24 +480,24 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
     const [todayHandoverRow, teamHandoverRows] = await Promise.all([
       typeof prisma.auditLog?.findFirst === 'function'
         ? prisma.auditLog.findFirst({
-            where: {
-              actorId: actor.sub,
-              action: 'SHIFT_HANDOVER',
-              createdAt: { gte: todayStart },
-            },
-            orderBy: { createdAt: 'desc' },
-          })
+          where: {
+            actorId: actor.sub,
+            action: 'SHIFT_HANDOVER',
+            createdAt: { gte: todayStart },
+          },
+          orderBy: { createdAt: 'desc' },
+        })
         : Promise.resolve(null),
       (actor.role === Role.OPS || actor.role === Role.ADMIN) &&
-      typeof prisma.auditLog?.findMany === 'function'
+        typeof prisma.auditLog?.findMany === 'function'
         ? prisma.auditLog.findMany({
-            where: {
-              action: 'SHIFT_HANDOVER',
-              createdAt: { gte: todayStart },
-            },
-            orderBy: { createdAt: 'desc' },
-            take: 30,
-          })
+          where: {
+            action: 'SHIFT_HANDOVER',
+            createdAt: { gte: todayStart },
+          },
+          orderBy: { createdAt: 'desc' },
+          take: 30,
+        })
         : Promise.resolve([]),
     ]);
 
@@ -524,35 +524,35 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
     const [customerSpecialPrices, invoices, creditNotes, moneyRequests] = await Promise.all([
       canSeeInvoicesAndPricing && typeof prisma.customerProductPrice?.findMany === 'function'
         ? prisma.customerProductPrice.findMany({
-            where: isClientPortal ? { customerId: actor.customerId!, active: true } : { active: true },
-            orderBy: { updatedAt: 'desc' },
-          })
+          where: isClientPortal ? { customerId: actor.customerId!, active: true } : { active: true },
+          orderBy: { updatedAt: 'desc' },
+        })
         : Promise.resolve([]),
       canSeeInvoicesAndPricing && typeof prisma.invoice?.findMany === 'function'
         ? prisma.invoice.findMany({
-            where: isClientPortal ? { customerId: actor.customerId! } : undefined,
-            orderBy: { createdAt: 'desc' },
-            include: { lines: true, creditNotes: true, allocations: true },
-            take: 150,
-          })
+          where: isClientPortal ? { customerId: actor.customerId! } : undefined,
+          orderBy: { createdAt: 'desc' },
+          include: { lines: true, creditNotes: true, allocations: true },
+          take: 150,
+        })
         : Promise.resolve([]),
       canSeeInvoicesAndPricing && typeof prisma.creditNote?.findMany === 'function'
         ? prisma.creditNote.findMany({
-            where: isClientPortal ? { customerId: actor.customerId! } : undefined,
-            orderBy: { issuedAt: 'desc' },
-            take: 100,
-          })
+          where: isClientPortal ? { customerId: actor.customerId! } : undefined,
+          orderBy: { issuedAt: 'desc' },
+          take: 100,
+        })
         : Promise.resolve([]),
       (actor.role === Role.ADMIN || actor.role === Role.FINANCE) &&
-      typeof prisma.moneyRequest?.findMany === 'function'
+        typeof prisma.moneyRequest?.findMany === 'function'
         ? prisma.moneyRequest.findMany({
-            orderBy: { createdAt: 'desc' },
-            include: {
-              sourceAccount: { select: { id: true, code: true, name: true, accountType: true } },
-              targetAccount: { select: { id: true, code: true, name: true, accountType: true } },
-            },
-            take: 150,
-          })
+          orderBy: { createdAt: 'desc' },
+          include: {
+            sourceAccount: { select: { id: true, code: true, name: true, accountType: true } },
+            targetAccount: { select: { id: true, code: true, name: true, accountType: true } },
+          },
+          take: 150,
+        })
         : Promise.resolve([]),
     ]);
     const pendingDirectorApprovalCount = moneyRequests.filter(
@@ -620,12 +620,12 @@ bootstrapRouter.get('/notifications/feed', requireAuthPassive, async (req, res, 
 
     const rawCategory =
       typeof req.query.category === 'string' &&
-      Object.values(NotificationCategory).includes(req.query.category as NotificationCategory)
+        Object.values(NotificationCategory).includes(req.query.category as NotificationCategory)
         ? (req.query.category as NotificationCategory)
         : undefined;
     const rawSeverity =
       typeof req.query.severity === 'string' &&
-      Object.values(NotificationSeverity).includes(req.query.severity as NotificationSeverity)
+        Object.values(NotificationSeverity).includes(req.query.severity as NotificationSeverity)
         ? (req.query.severity as NotificationSeverity)
         : undefined;
     const unreadOnly = req.query.unreadOnly === '1' || req.query.unreadOnly === 'true';
@@ -656,4 +656,3 @@ bootstrapRouter.get('/notifications/feed', requireAuthPassive, async (req, res, 
     next(err);
   }
 });
-

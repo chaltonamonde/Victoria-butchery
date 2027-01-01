@@ -2679,6 +2679,37 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         [appendAudit, pushToast, role]
     );
 
+    const updateStaffNameDemo = useCallback(
+        (userId: string, nextName: string): ActionResult => {
+            if (role !== 'admin') {
+                return { ok: false, message: 'Only Owner / Admin can rename user accounts.' };
+            }
+            const trimmed = nextName.trim();
+            if (trimmed.length < 2) {
+                return { ok: false, message: 'User name must be at least 2 characters.' };
+            }
+            const target = staffUsers.find((u) => u.id === userId);
+            if (!target) return { ok: false, message: 'User not found.' };
+            setStaffUsers((prev) =>
+                prev.map((u) => (u.id === userId ? { ...u, name: trimmed } : u))
+            );
+            appendAudit({
+                module: 'users',
+                action: 'USER_NAME_CHANGED',
+                summary: `Renamed user ${target.name} to ${trimmed}.`,
+                oldValue: target.name,
+                newValue: trimmed,
+            });
+            pushToast({
+                tone: 'success',
+                title: 'User Name Updated',
+                description: `${target.name} is now ${trimmed}.`,
+            });
+            return { ok: true, message: `Updated user name to ${trimmed}.` };
+        },
+        [appendAudit, pushToast, role, staffUsers]
+    );
+
     const toggleStaffActive = useCallback(
         (userId: string): ActionResult => {
             if (role !== 'admin') {
@@ -7140,6 +7171,36 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                         }),
                     'Staff Account Created'
                 ),
+                updateStaffName: async (userId: string, nextName: string) => {
+                    if (sessionMode !== 'live') {
+                        return updateStaffNameDemo(userId, nextName);
+                    }
+                    setIsSyncingApi(true);
+                    try {
+                        const res = await victoriaApi.updateStaffName(userId, nextName.trim());
+                        const fresh = await victoriaApi.fetchBootstrap();
+                        applyBootstrapState(fresh);
+                        if (liveUser && liveUser.id === userId) {
+                            setLiveUser((prev) => (prev ? { ...prev, name: res.user.name } : prev));
+                        }
+                        pushToast({
+                            tone: 'success',
+                            title: 'User Name Updated',
+                            description: res.message,
+                        });
+                        return { ok: true, message: res.message };
+                    } catch (err) {
+                        const errMsg = err instanceof Error ? err.message : 'Unable to update user name.';
+                        pushToast({
+                            tone: 'danger',
+                            title: 'Could Not Update Name',
+                            description: errMsg,
+                        });
+                        return { ok: false, message: errMsg };
+                    } finally {
+                        setIsSyncingApi(false);
+                    }
+                },
                 toggleStaffActive: liveWrap(
                     toggleStaffActive,
                     (userId) => {
@@ -7613,6 +7674,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
             toggleSupplierStatusDemo,
             toggleTheme,
             unlockScreen,
+            updateStaffNameDemo,
             updateColdRoomTelemetry,
             updateCustomerCreditLimit,
             updateDeliveryStatus,
