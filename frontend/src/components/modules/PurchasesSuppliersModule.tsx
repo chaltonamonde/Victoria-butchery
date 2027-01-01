@@ -2728,11 +2728,10 @@ export function PurchasesSuppliersModule() {
                     key={t.id}
                     type="button"
                     onClick={() => setPvTabOverride(t.id)}
-                    className={`px-3.5 py-1.5 rounded-full text-xs font-bold border cursor-pointer transition-colors ${
-                      active
+                    className={`px-3.5 py-1.5 rounded-full text-xs font-bold border cursor-pointer transition-colors ${active
                         ? 'bg-[var(--vb-charcoal)] text-white border-transparent'
                         : 'bg-[var(--vb-panel-solid)] border-[var(--vb-line-strong)]'
-                    }`}
+                      }`}
                   >
                     {t.label}
                   </button>
@@ -5068,10 +5067,10 @@ export function PurchasesSuppliersModule() {
                 supManageTarget.mode === 'remove'
                   ? await removeSupplier(supManageTarget.supplier.id, supManageReason)
                   : await toggleSupplierStatus(
-                      supManageTarget.supplier.id,
-                      supManageTarget.mode === 'reactivate',
-                      supManageReason
-                    );
+                    supManageTarget.supplier.id,
+                    supManageTarget.mode === 'reactivate',
+                    supManageReason
+                  );
               if (!res.ok) {
                 setSupManageError(res.message);
                 return;
@@ -5159,8 +5158,8 @@ export function PurchasesSuppliersModule() {
             recordPayPoTarget.receivedValueKes && recordPayPoTarget.receivedValueKes > 0
               ? recordPayPoTarget.receivedValueKes
               : grns
-                  .filter((g) => g.poId === recordPayPoTarget.id)
-                  .reduce((s, g) => s + g.totalValueKes, 0);
+                .filter((g) => g.poId === recordPayPoTarget.id)
+                .reduce((s, g) => s + g.totalValueKes, 0);
           const alreadyPaid = Math.max(
             recordPayPoTarget.paidKes ?? 0,
             supplierPayments
@@ -5169,7 +5168,7 @@ export function PurchasesSuppliersModule() {
           );
           const capKes =
             resolveLpoStatus(recordPayPoTarget) === 'GOODS_RECEIVED' ||
-            Boolean(recordPayPoTarget.shortClosedAt)
+              Boolean(recordPayPoTarget.shortClosedAt)
               ? recVal > 0
                 ? recVal
                 : recordPayPoTarget.totalKes
@@ -5476,9 +5475,9 @@ export function PurchasesSuppliersModule() {
                 <strong style={{ color: 'var(--vb-gold)' }}>
                   {formatKes(
                     shortClosePoTarget.receivedValueKes ||
-                      grns
-                        .filter((g) => g.poId === shortClosePoTarget.id)
-                        .reduce((s, g) => s + g.totalValueKes, 0)
+                    grns
+                      .filter((g) => g.poId === shortClosePoTarget.id)
+                      .reduce((s, g) => s + g.totalValueKes, 0)
                   )}
                 </strong>
               </p>
@@ -5739,11 +5738,11 @@ export function PurchasesSuppliersModule() {
                     ...(checkDecision === 'RETURNED'
                       ? { reason: checkReason.trim() }
                       : {
-                          comment: checkComment.trim() || undefined,
-                          supplierInvoiceRef: checkInvRef.trim(),
-                          invoiceDate: checkInvDate,
-                          invoiceAmountKes: checkInvAmt,
-                        }),
+                        comment: checkComment.trim() || undefined,
+                        supplierInvoiceRef: checkInvRef.trim(),
+                        invoiceDate: checkInvDate,
+                        invoiceAmountKes: checkInvAmt,
+                      }),
                   });
                   if (!res.ok) {
                     setCheckError(res.message);
@@ -5786,13 +5785,12 @@ export function PurchasesSuppliersModule() {
                     key={dec}
                     type="button"
                     onClick={() => setCheckDecision(dec)}
-                    className={`flex-1 py-2 px-3 rounded-xl border font-bold cursor-pointer ${
-                      checkDecision === dec
+                    className={`flex-1 py-2 px-3 rounded-xl border font-bold cursor-pointer ${checkDecision === dec
                         ? dec === 'APPROVED'
                           ? 'bg-[var(--vb-success)] text-white border-transparent'
                           : 'bg-[var(--vb-danger)] text-white border-transparent'
                         : ''
-                    }`}
+                      }`}
                   >
                     {dec === 'APPROVED' ? 'Approve 3-Way Match → Finance' : 'Return to Store with Reason'}
                   </button>

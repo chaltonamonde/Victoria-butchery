@@ -167,10 +167,12 @@ export const DELIVERY_STATUS_META: Record<
 
 export const EXPENSE_CATEGORY_LABELS: Record<ExpenseCategory, string> = {
   cold_room_power: 'Cold-Room Power',
-  reefer_fuel: 'Reefer Fleet Fuel',
+  reefer_fuel: 'Fuel & Reefer Fleet',
   packaging: 'Packaging & Labels',
   veterinary_levy: 'Veterinary & Hygiene',
   branch_ops: 'Branch Operations',
+  company_supplies: 'Company Supplies & Services',
+  maintenance_repairs: 'Equipment Maintenance & Repairs',
 };
 
 export function resolveOptionId<T extends { id: string }>(

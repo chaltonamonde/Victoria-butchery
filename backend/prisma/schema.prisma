@@ -369,6 +369,13 @@ model Branch {
   butcheryMpesaPrompts ButcheryMpesaPrompt[]
   invoices             Invoice[]
   creditNotes          CreditNote[]
+  supplyMovements      SupplyStockMovement[]
+  supplyEquipments     SupplyEquipment[]
+  supplyRequisitions   SupplyRequisition[]
+  supplyLpos           SupplyLpo[]
+  supplyFuelLogs       SupplyFuelLog[]
+  supplyRepairJobs     SupplyRepairJob[]
+  supplyVouchers       SupplyPaymentVoucher[]
 }
 
 model StaffUser {
@@ -888,13 +895,15 @@ model FinancialLedgerEntry {
 }
 
 model ExpenseRecord {
-  id             String   @id @default(cuid())
-  code           String   @unique
-  category       String
-  description    String
-  amountKes      Decimal  @db.Decimal(14, 2)
-  recordedByName String
-  expenseDate    DateTime @default(now())
+  id                    String                @id @default(cuid())
+  code                  String                @unique
+  category              String
+  description           String
+  amountKes             Decimal               @db.Decimal(14, 2)
+  recordedByName        String
+  expenseDate           DateTime              @default(now())
+  sourceSupplyVoucherId String?               @unique
+  supplyPaymentVoucher  SupplyPaymentVoucher? @relation("SupplyVoucherExpense", fields: [sourceSupplyVoucherId], references: [id], onDelete: SetNull)
 
   branchId       String
   branch         Branch   @relation(fields: [branchId], references: [id])
@@ -1237,8 +1246,9 @@ model CashAccount {
   createdAt             DateTime          @default(now())
   updatedAt             DateTime          @updatedAt
   cashTransactions      CashTransaction[]
-  outgoingMoneyRequests MoneyRequest[]    @relation("MoneyReqSource")
-  incomingMoneyRequests MoneyRequest[]    @relation("MoneyReqTarget")
+  outgoingMoneyRequests MoneyRequest[]         @relation("MoneyReqSource")
+  incomingMoneyRequests MoneyRequest[]         @relation("MoneyReqTarget")
+  supplyVouchers        SupplyPaymentVoucher[]
 }
 
 model CashTransaction {
@@ -1939,6 +1949,519 @@ model PaymentVoucher {
   @@index([poId, status])
   @@index([grnId, status])
   @@index([supplierId, createdAt])
+}
+
+// ============================================================================
+// COMPANY SUPPLIES & SERVICES SUBSYSTEM (Completely separate from Meat Flow)
+// ============================================================================
+
+enum SupplyRecordType {
+  ITEM_PURCHASE
+  FUEL
+  EQUIPMENT_REPAIR
+  SERVICE
+}
+
+enum SupplyMovementType {
+  OPENING
+  RECEIPT_GRN
+  ISSUE_RELEASED
+  ADJUSTMENT
+}
+
+enum SupplyReqStatus {
+  DRAFT
+  PENDING_PROCUREMENT
+  SENT_BACK_TO_STORE
+  APPROVED_FOR_LPO
+  LPO_CREATED
+  FULFILLED
+  REJECTED
+}
+
+enum SupplyLpoStatus {
+  DRAFT
+  PENDING_FINANCE_APPROVAL
+  PENDING_MANAGER_APPROVAL
+  PENDING_DIRECTOR_APPROVAL
+  PENDING_FINANCE_RELEASE
+  READY_TO_SEND_SUPPLIER
+  SENT_TO_SUPPLIER
+  PARTIALLY_RECEIVED
+  GOODS_RECEIVED
+  SERVICE_CONFIRMED
+  CLOSED_PAID
+  SENT_BACK_TO_PROCUREMENT
+  REJECTED
+}
+
+enum SupplyGrnStatus {
+  RECORDED
+  SENT_TO_PROCUREMENT
+  RETURNED_TO_STORE
+  PROCUREMENT_APPROVED
+}
+
+enum SupplyVoucherStatus {
+  PENDING_ADMIN_APPROVAL
+  ADMIN_APPROVED
+  REJECTED
+  PAID
+}
+
+model SupplyCategory {
+  id            String       @id @default(cuid())
+  name          String       @unique
+  codePrefix    String       @unique
+  description   String?
+  nextSeq       Int          @default(1)
+  isDefault     Boolean      @default(false)
+  active        Boolean      @default(true)
+  createdById   String?
+  createdByName String?
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  items         SupplyItem[]
+
+  @@index([active, name])
+}
+
+model SupplyItem {
+  id                 String                @id @default(cuid())
+  code               String                @unique
+  name               String
+  unit               String                @default("piece")
+  reorderLevel       Decimal               @db.Decimal(12, 3) @default(0)
+  currentQty         Decimal               @db.Decimal(12, 3) @default(0)
+  defaultUnitCostKes Decimal               @db.Decimal(14, 2) @default(0)
+  departmentDefault  String?
+  notes              String?
+  active             Boolean               @default(true)
+  createdById        String?
+  createdByName      String?
+  createdAt          DateTime              @default(now())
+  updatedAt          DateTime              @updatedAt
+
+  categoryId         String
+  category           SupplyCategory        @relation(fields: [categoryId], references: [id])
+  movements          SupplyStockMovement[]
+  requisitionItems   SupplyRequisitionItem[]
+  lpoItems           SupplyLpoItem[]
+  grnLines           SupplyGrnLine[]
+
+  @@index([categoryId, active])
+  @@index([name])
+}
+
+model SupplyVendor {
+  id                String          @id @default(cuid())
+  code              String          @unique
+  name              String
+  branch            String          @default("")
+  exactLocation     String
+  phone             String          @default("")
+  suppliesWhat      String
+  notes             String?
+  active            Boolean         @default(true)
+  payableBalanceKes Decimal         @db.Decimal(14, 2) @default(0)
+  createdById       String?
+  createdByName     String?
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+
+  requisitions      SupplyRequisition[]
+  lpos              SupplyLpo[]
+  grns              SupplyGrn[]
+  fuelLogs          SupplyFuelLog[]
+  repairJobs        SupplyRepairJob[]
+  vouchers          SupplyPaymentVoucher[]
+
+  @@index([active, name])
+}
+
+model SupplyStockMovement {
+  id            String             @id @default(cuid())
+  movementCode  String             @unique
+  movementType  SupplyMovementType
+  status        String             @default("RELEASED")
+  qtyDelta      Decimal            @db.Decimal(12, 3)
+  qtyBefore     Decimal            @db.Decimal(12, 3)
+  qtyAfter      Decimal            @db.Decimal(12, 3)
+  unitCostKes   Decimal            @db.Decimal(14, 2) @default(0)
+  recipientName String?
+  department    String?
+  movementDate  DateTime           @default(now())
+  reason        String?
+  notes         String?
+  referenceCode String?
+  actorId       String?
+  actorName     String
+  createdAt     DateTime           @default(now())
+
+  itemId        String
+  item          SupplyItem         @relation(fields: [itemId], references: [id])
+  branchId      String?
+  branch        Branch?            @relation(fields: [branchId], references: [id])
+  grnId         String?
+  grn           SupplyGrn?         @relation(fields: [grnId], references: [id], onDelete: SetNull)
+
+  @@index([itemId, movementDate])
+  @@index([movementType, movementDate])
+  @@index([department, movementDate])
+}
+
+model SupplyEquipment {
+  id              String              @id @default(cuid())
+  equipmentCode   String              @unique
+  name            String
+  categoryName    String              @default("Equipment")
+  serialOrReg     String?
+  location        String
+  department      String?
+  status          String              @default("ACTIVE")
+  notes           String?
+  active          Boolean             @default(true)
+  createdById     String?
+  createdByName   String?
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
+
+  branchId        String?
+  branch          Branch?             @relation(fields: [branchId], references: [id])
+  requisitions    SupplyRequisition[]
+  lpos            SupplyLpo[]
+  fuelLogs        SupplyFuelLog[]
+  repairJobs      SupplyRepairJob[]
+
+  @@index([active, name])
+}
+
+model SupplyRequisition {
+  id              String                  @id @default(cuid())
+  reqNumber       String                  @unique
+  requestType     SupplyRecordType        @default(ITEM_PURCHASE)
+  title           String
+  department      String                  @default("Administration")
+  workflowStatus  SupplyReqStatus         @default(PENDING_PROCUREMENT)
+  notes           String?
+  rejectionReason String?
+  comment         String?
+  requestedById   String
+  requestedByName String
+  requestedAt     DateTime                @default(now())
+  reviewedById    String?
+  reviewedByName  String?
+  reviewedAt      DateTime?
+  sentBackAt      DateTime?
+  createdAt       DateTime                @default(now())
+  updatedAt       DateTime                @updatedAt
+
+  vendorId        String?
+  vendor          SupplyVendor?           @relation(fields: [vendorId], references: [id])
+  branchId        String?
+  branch          Branch?                 @relation(fields: [branchId], references: [id])
+  equipmentId     String?
+  equipment       SupplyEquipment?        @relation(fields: [equipmentId], references: [id])
+  items           SupplyRequisitionItem[]
+  lpos            SupplyLpo[]
+  fuelLogs        SupplyFuelLog[]
+  repairJobs      SupplyRepairJob[]
+
+  @@index([workflowStatus, createdAt])
+  @@index([requestType, createdAt])
+}
+
+model SupplyRequisitionItem {
+  id                   String            @id @default(cuid())
+  description          String
+  unit                 String            @default("piece")
+  requestedQty         Decimal           @db.Decimal(12, 3)
+  estimatedUnitCostKes Decimal           @db.Decimal(14, 2) @default(0)
+
+  requisitionId        String
+  requisition          SupplyRequisition @relation(fields: [requisitionId], references: [id], onDelete: Cascade)
+  supplyItemId         String?
+  supplyItem           SupplyItem?       @relation(fields: [supplyItemId], references: [id])
+}
+
+model SupplyLpo {
+  id                          String                 @id @default(cuid())
+  poNumber                    String                 @unique
+  requestType                 SupplyRecordType       @default(ITEM_PURCHASE)
+  workflowStatus              SupplyLpoStatus        @default(PENDING_FINANCE_APPROVAL)
+  expectedDate                DateTime               @default(now())
+  department                  String                 @default("Administration")
+  location                    String?
+  description                 String?
+  totalKes                    Decimal                @db.Decimal(14, 2)
+  paidKes                     Decimal                @db.Decimal(14, 2) @default(0)
+  financeApprovedById         String?
+  financeApprovedByName       String?
+  financeApprovedAt           DateTime?
+  financeComment              String?
+  managerApprovedById         String?
+  managerApprovedByName       String?
+  managerApprovedAt           DateTime?
+  managerComment              String?
+  directorApprovedById        String?
+  directorApprovedByName      String?
+  directorApprovedAt          DateTime?
+  directorComment             String?
+  releasedToProcurementById   String?
+  releasedToProcurementByName String?
+  releasedToProcurementAt     DateTime?
+  sentToVendorAt              DateTime?
+  sentToVendorByName          String?
+  dispatchChannel             String?
+  sentBackByName              String?
+  sentBackByRole              Role?
+  sentBackAt                  DateTime?
+  rejectionReason             String?
+  rejectedByName              String?
+  rejectedByRole              Role?
+  rejectedAt                  DateTime?
+  serviceDoneConfirmedAt      DateTime?
+  serviceDoneById             String?
+  serviceDoneByName           String?
+  serviceReceiptRef           String?
+  serviceCompletionNote       String?
+  finalCostKes                Decimal?               @db.Decimal(14, 2)
+  createdById                 String
+  createdByName               String
+  submittedAt                 DateTime?              @default(now())
+  createdAt                   DateTime               @default(now())
+  updatedAt                   DateTime               @updatedAt
+
+  vendorId                    String
+  vendor                      SupplyVendor           @relation(fields: [vendorId], references: [id])
+  requisitionId               String?
+  requisition                 SupplyRequisition?     @relation(fields: [requisitionId], references: [id])
+  branchId                    String?
+  branch                      Branch?                @relation(fields: [branchId], references: [id])
+  equipmentId                 String?
+  equipment                   SupplyEquipment?       @relation(fields: [equipmentId], references: [id])
+  items                       SupplyLpoItem[]
+  grns                        SupplyGrn[]
+  fuelLogs                    SupplyFuelLog[]
+  repairJobs                  SupplyRepairJob[]
+  vouchers                    SupplyPaymentVoucher[]
+
+  @@index([workflowStatus, createdAt])
+  @@index([vendorId, createdAt])
+  @@index([requestType, createdAt])
+}
+
+model SupplyLpoItem {
+  id           String          @id @default(cuid())
+  description  String
+  unit         String          @default("piece")
+  orderedQty   Decimal         @db.Decimal(12, 3)
+  receivedQty  Decimal         @db.Decimal(12, 3) @default(0)
+  unitCostKes  Decimal         @db.Decimal(14, 2)
+  lineTotalKes Decimal         @db.Decimal(14, 2)
+
+  poId         String
+  po           SupplyLpo       @relation(fields: [poId], references: [id], onDelete: Cascade)
+  supplyItemId String?
+  supplyItem   SupplyItem?     @relation(fields: [supplyItemId], references: [id])
+  grnLines     SupplyGrnLine[]
+}
+
+model SupplyGrn {
+  id                       String                 @id @default(cuid())
+  grnNumber                String                 @unique
+  receivedById             String?
+  receivedByName           String
+  receivedDate             DateTime               @default(now())
+  deliveryNoteNumber       String
+  condition                String                 @default("Good")
+  conditionNotes           String?
+  orderedQtySnapshot       Decimal                @db.Decimal(12, 3)
+  receivedQty              Decimal                @db.Decimal(12, 3)
+  acceptedQty              Decimal                @db.Decimal(12, 3)
+  rejectedQty              Decimal                @db.Decimal(12, 3) @default(0)
+  acceptedValueKes         Decimal                @db.Decimal(14, 2)
+  grnStatus                SupplyGrnStatus        @default(RECORDED)
+  sentToProcurementAt      DateTime?
+  sentToProcurementByName  String?
+  procurementCheckedById   String?
+  procurementCheckedByName String?
+  procurementCheckedAt     DateTime?
+  procurementReturnReason  String?
+  procurementApprovalNote  String?
+  supplierInvoiceRef       String?
+  supplierInvoiceDate      DateTime?
+  supplierInvoiceKes       Decimal?               @db.Decimal(14, 2)
+  stockPostedAt            DateTime?              @default(now())
+  printCount               Int                    @default(0)
+  lastPrintedAt            DateTime?
+  lastPrintedByName        String?
+  createdAt                DateTime               @default(now())
+  updatedAt                DateTime               @updatedAt
+
+  poId                     String
+  po                       SupplyLpo              @relation(fields: [poId], references: [id], onDelete: Cascade)
+  vendorId                 String
+  vendor                   SupplyVendor           @relation(fields: [vendorId], references: [id])
+  lines                    SupplyGrnLine[]
+  movements                SupplyStockMovement[]
+  vouchers                 SupplyPaymentVoucher[]
+
+  @@index([grnStatus, receivedDate])
+  @@index([poId, deliveryNoteNumber])
+}
+
+model SupplyGrnLine {
+  id               String        @id @default(cuid())
+  description      String
+  unit             String        @default("piece")
+  orderedQty       Decimal       @db.Decimal(12, 3)
+  receivedQty      Decimal       @db.Decimal(12, 3)
+  acceptedQty      Decimal       @db.Decimal(12, 3)
+  rejectedQty      Decimal       @db.Decimal(12, 3) @default(0)
+  unitCostKes      Decimal       @db.Decimal(14, 2)
+  acceptedValueKes Decimal       @db.Decimal(14, 2)
+
+  grnId            String
+  grn              SupplyGrn     @relation(fields: [grnId], references: [id], onDelete: Cascade)
+  poItemId         String
+  poItem           SupplyLpoItem @relation(fields: [poItemId], references: [id])
+  supplyItemId     String?
+  supplyItem       SupplyItem?   @relation(fields: [supplyItemId], references: [id])
+}
+
+model SupplyFuelLog {
+  id               String                 @id @default(cuid())
+  fuelCode         String                 @unique
+  stationName      String
+  location         String
+  vehicleOrMachine String
+  litres           Decimal                @db.Decimal(12, 3)
+  pricePerLitreKes Decimal                @db.Decimal(12, 2)
+  totalKes         Decimal                @db.Decimal(14, 2)
+  receiptNumber    String
+  fuelledByName    String
+  fuelDate         DateTime               @default(now())
+  department       String                 @default("Fleet & Transport")
+  notes            String?
+  serviceDone      Boolean                @default(false)
+  confirmedAt      DateTime?
+  confirmedByName  String?
+  createdById      String
+  createdByName    String
+  createdAt        DateTime               @default(now())
+  updatedAt        DateTime               @updatedAt
+
+  vendorId         String
+  vendor           SupplyVendor           @relation(fields: [vendorId], references: [id])
+  branchId         String?
+  branch           Branch?                @relation(fields: [branchId], references: [id])
+  equipmentId      String?
+  equipment        SupplyEquipment?       @relation(fields: [equipmentId], references: [id])
+  requisitionId    String?
+  requisition      SupplyRequisition?     @relation(fields: [requisitionId], references: [id])
+  lpoId            String?
+  lpo              SupplyLpo?             @relation(fields: [lpoId], references: [id])
+  vouchers         SupplyPaymentVoucher[]
+
+  @@index([fuelDate, vendorId])
+  @@index([department, fuelDate])
+}
+
+model SupplyRepairJob {
+  id               String                 @id @default(cuid())
+  repairCode       String                 @unique
+  faultDescription String
+  location         String
+  costKes          Decimal                @db.Decimal(14, 2)
+  receiptNumber    String?
+  department       String                 @default("Administration")
+  serviceDone      Boolean                @default(false)
+  completedAt      DateTime?
+  completedByName  String?
+  completionNotes  String?
+  repairDate       DateTime               @default(now())
+  createdById      String
+  createdByName    String
+  createdAt        DateTime               @default(now())
+  updatedAt        DateTime               @updatedAt
+
+  equipmentId      String
+  equipment        SupplyEquipment        @relation(fields: [equipmentId], references: [id])
+  vendorId         String
+  vendor           SupplyVendor           @relation(fields: [vendorId], references: [id])
+  branchId         String?
+  branch           Branch?                @relation(fields: [branchId], references: [id])
+  requisitionId    String?
+  requisition      SupplyRequisition?     @relation(fields: [requisitionId], references: [id])
+  lpoId            String?
+  lpo              SupplyLpo?             @relation(fields: [lpoId], references: [id])
+  vouchers         SupplyPaymentVoucher[]
+
+  @@index([equipmentId, repairDate])
+  @@index([vendorId, repairDate])
+}
+
+model SupplyPaymentVoucher {
+  id                  String              @id @default(cuid())
+  voucherNumber       String              @unique
+  receiptNumber       String?             @unique
+  voucherType         SupplyRecordType    @default(ITEM_PURCHASE)
+  status              SupplyVoucherStatus @default(PENDING_ADMIN_APPROVAL)
+  voucherDate         DateTime            @default(now())
+  department          String              @default("Administration")
+  supplierInvoiceRef  String?
+  supplierInvoiceDate DateTime?
+  amountKes           Decimal             @db.Decimal(14, 2)
+  amountInWords       String
+  paymentMethod       String              @default("BANK")
+  paymentMode         String              @default("ACCOUNT")
+  sourceAccountName   String?
+  paymentReference    String?
+  notes               String?
+  preparedById        String
+  preparedByName      String
+  preparedAt          DateTime            @default(now())
+  approvedById        String?
+  approvedByName      String?
+  approvedAt          DateTime?
+  rejectedById        String?
+  rejectedByName      String?
+  rejectedAt          DateTime?
+  rejectionReason     String?
+  printCount          Int                 @default(0)
+  firstPrintedAt      DateTime?
+  lastPrintedAt       DateTime?
+  paidAmountKes       Decimal?            @db.Decimal(14, 2)
+  paymentDate         DateTime?
+  paidById            String?
+  paidByName          String?
+  paidAt              DateTime?
+  cashTransactionId   String?
+  createdAt           DateTime            @default(now())
+  updatedAt           DateTime            @updatedAt
+
+  poId                String
+  po                  SupplyLpo           @relation(fields: [poId], references: [id], onDelete: Cascade)
+  grnId               String?
+  grn                 SupplyGrn?          @relation(fields: [grnId], references: [id], onDelete: SetNull)
+  fuelLogId           String?
+  fuelLog             SupplyFuelLog?      @relation(fields: [fuelLogId], references: [id], onDelete: SetNull)
+  repairJobId         String?
+  repairJob           SupplyRepairJob?    @relation(fields: [repairJobId], references: [id], onDelete: SetNull)
+  vendorId            String
+  vendor              SupplyVendor        @relation(fields: [vendorId], references: [id])
+  branchId            String?
+  branch              Branch?             @relation(fields: [branchId], references: [id])
+  sourceAccountId     String?
+  sourceAccount       CashAccount?        @relation(fields: [sourceAccountId], references: [id])
+  expenseRecord       ExpenseRecord?      @relation("SupplyVoucherExpense")
+
+  @@index([status, createdAt])
+  @@index([voucherType, voucherDate])
+  @@index([vendorId, voucherDate])
+  @@index([department, voucherDate])
 }
 
 

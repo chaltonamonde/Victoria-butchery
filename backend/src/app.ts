@@ -23,6 +23,8 @@ import { purchasesRouter } from './routes/purchases.routes.js';
 import { reportsRouter } from './routes/reports.routes.js';
 import { stockRouter } from './routes/stock.routes.js';
 import { storeRouter } from './routes/store.routes.js';
+import { suppliesCatalogRouter } from './routes/supplies.catalog.routes.js';
+import { suppliesWorkflowRouter } from './routes/supplies.workflow.routes.js';
 import { usersRouter } from './routes/users.routes.js';
 
 export function createApp() {
@@ -99,6 +101,8 @@ export function createApp() {
   mountSecuredRouter(app, '/api/finance', financeRouter);
   mountSecuredRouter(app, '/api/approvals', approvalsRouter);
   mountSecuredRouter(app, '/api/reports', reportsRouter);
+  mountSecuredRouter(app, '/api/supplies', suppliesCatalogRouter);
+  mountSecuredRouter(app, '/api/supplies', suppliesWorkflowRouter);
   mountSecuredRouter(app, '/api/butchery', butcheryRouter);
 
   app.use(notFoundHandler);

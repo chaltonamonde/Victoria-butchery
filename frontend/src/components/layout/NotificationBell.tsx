@@ -108,8 +108,8 @@ function getEffectiveSeverity(n: RoleNotification): NotificationSeverity {
 function getEffectiveCategory(n: RoleNotification): NotificationCategory {
   if (n.category) return n.category;
   const ref = (n.referenceType || '').toLowerCase();
-  if (['requisition', 'purchase_order', 'supplier_invoice', 'grn'].includes(ref)) return 'PURCHASING';
-  if (['movement', 'low_stock', 'wastage', 'cold_room', 'stock_audit'].includes(ref)) return 'STOCK';
+  if (['requisition', 'purchase_order', 'supplier_invoice', 'grn', 'supply_requisition', 'supply_lpo', 'supply_grn'].includes(ref)) return 'PURCHASING';
+  if (['movement', 'low_stock', 'wastage', 'cold_room', 'stock_audit', 'supply_item', 'supply_issue'].includes(ref)) return 'STOCK';
   if (['production_request', 'processing_run'].includes(ref)) return 'PRODUCTION';
   if (['order', 'carcass_order'].includes(ref)) return 'ORDERS';
   if (['delivery', 'dispatch_confirmed'].includes(ref)) return 'DELIVERIES';
@@ -117,7 +117,7 @@ function getEffectiveCategory(n: RoleNotification): NotificationCategory {
   if (['butchery_sale', 'butchery_loss', 'butchery_eod'].includes(ref)) return 'BUTCHERY';
   if (['price_change'].includes(ref)) return 'PRICING';
   if (['staff_user', 'security'].includes(ref)) return 'SECURITY';
-  if (['cash_transaction', 'client_debt', 'financial_period', 'expense', 'approval', 'petty_cash'].includes(ref)) {
+  if (['cash_transaction', 'client_debt', 'financial_period', 'expense', 'approval', 'petty_cash', 'supply_payment_voucher', 'supply_voucher'].includes(ref)) {
     return 'FINANCE';
   }
   return 'GENERAL';
@@ -272,6 +272,20 @@ function resolveNotificationTarget(
 ): { module: ModuleId; section?: string; itemId?: string } {
   const canOpen = (m: ModuleId) => allowedModules.includes(m);
   const ref = (n.referenceType || '').toLowerCase();
+
+  if (n.module === 'supplies' || ref.startsWith('supply_')) {
+    if (canOpen('supplies')) {
+      const section =
+        ref.includes('item')
+          ? 'items'
+          : ref.includes('issue')
+            ? 'issuing'
+            : ref.includes('fuel') || ref.includes('repair')
+              ? 'fuel_repairs'
+              : 'buying';
+      return { module: 'supplies', section, itemId: n.referenceId };
+    }
+  }
 
   if (ref === 'shift_handover' || ref === 'approval') {
     if (n.module === 'orders' && canOpen('orders')) {

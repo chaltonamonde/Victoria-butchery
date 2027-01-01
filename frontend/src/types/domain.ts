@@ -16,6 +16,7 @@ export type ModuleId =
   | 'stock'
   | 'processing'
   | 'purchases'
+  | 'supplies'
   | 'deliveries'
   | 'customers'
   | 'payments'
@@ -855,7 +856,9 @@ export type ExpenseCategory =
   | 'reefer_fuel'
   | 'packaging'
   | 'veterinary_levy'
-  | 'branch_ops';
+  | 'branch_ops'
+  | 'company_supplies'
+  | 'maintenance_repairs';
 
 export interface ExpenseRecord {
   id: string;
@@ -901,7 +904,13 @@ export type PrintableDocument =
   | { kind: 'store_dispatch_note'; movementId: string }
   | { kind: 'production_return_note'; movementId: string }
   | { kind: 'grn'; grnId: string; isCopy?: boolean }
-  | { kind: 'payment_voucher'; voucherId: string; isCopy?: boolean };
+  | { kind: 'payment_voucher'; voucherId: string; isCopy?: boolean }
+  | { kind: 'supply_grn'; grn: SupplyGrn; po?: SupplyLpo; isCopy?: boolean }
+  | { kind: 'supply_issue'; movement: SupplyStockMovement; item?: SupplyItem }
+  | { kind: 'supply_voucher'; voucher: SupplyPaymentVoucher; isCopy?: boolean }
+  | { kind: 'supply_invoice'; voucher?: SupplyPaymentVoucher; lpo?: SupplyLpo; grn?: SupplyGrn; fuelLog?: SupplyFuelLog; repairJob?: SupplyRepairJob }
+  | { kind: 'supply_receipt'; voucher: SupplyPaymentVoucher }
+  | { kind: 'supply_spend_report'; report: SupplySpendReport; filterLabel?: string };
 
 export type DocumentStatus = 'draft' | 'pending' | 'approved' | 'rejected' | 'completed';
 
@@ -1309,6 +1318,319 @@ export interface GuidedFocusTarget {
   section: string;
   referenceId?: string;
   nonce: number;
+}
+
+// ============================================================================
+// COMPANY SUPPLIES & SERVICES TYPES (Separate from Meat Flow)
+// ============================================================================
+
+export type SupplyRecordType = 'ITEM_PURCHASE' | 'FUEL' | 'EQUIPMENT_REPAIR' | 'SERVICE';
+export type SupplyStockState = 'IN_STOCK' | 'LOW_STOCK' | 'OUT_OF_STOCK';
+
+export interface SupplyCategory {
+  id: string;
+  name: string;
+  codePrefix: string;
+  description?: string | null;
+  nextSeq: number;
+  isDefault: boolean;
+  active: boolean;
+}
+
+export interface SupplyItem {
+  id: string;
+  code: string;
+  name: string;
+  unit: string;
+  reorderLevel: number;
+  currentQty: number;
+  defaultUnitCostKes: number;
+  departmentDefault?: string | null;
+  notes?: string | null;
+  active: boolean;
+  categoryId: string;
+  category: SupplyCategory;
+  stockState: SupplyStockState;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SupplyVendor {
+  id: string;
+  code: string;
+  name: string;
+  branch: string;
+  exactLocation: string;
+  phone: string;
+  suppliesWhat: string;
+  notes?: string | null;
+  active: boolean;
+  payableBalanceKes: number;
+}
+
+export interface SupplyStockMovement {
+  id: string;
+  movementCode: string;
+  movementType: 'OPENING' | 'RECEIPT_GRN' | 'ISSUE_RELEASED' | 'ADJUSTMENT';
+  status: string;
+  qtyDelta: number;
+  qtyBefore: number;
+  qtyAfter: number;
+  unitCostKes: number;
+  recipientName?: string | null;
+  department?: string | null;
+  movementDate: string;
+  reason?: string | null;
+  notes?: string | null;
+  referenceCode?: string | null;
+  actorName: string;
+  itemId: string;
+  item?: { id: string; code: string; name: string; unit: string; categoryId: string };
+}
+
+export interface SupplyEquipment {
+  id: string;
+  equipmentCode: string;
+  name: string;
+  categoryName: string;
+  serialOrReg?: string | null;
+  location: string;
+  department?: string | null;
+  status: string;
+  notes?: string | null;
+  active: boolean;
+  createdAt: string;
+}
+
+export interface SupplyRequisition {
+  id: string;
+  reqNumber: string;
+  requestType: SupplyRecordType;
+  title: string;
+  department: string;
+  workflowStatus: string;
+  notes?: string | null;
+  rejectionReason?: string | null;
+  comment?: string | null;
+  requestedById: string;
+  requestedByName: string;
+  requestedAt: string;
+  reviewedByName?: string | null;
+  reviewedAt?: string | null;
+  vendorId?: string | null;
+  vendor?: SupplyVendor | null;
+  equipmentId?: string | null;
+  equipment?: SupplyEquipment | null;
+  items: Array<{
+    id: string;
+    supplyItemId?: string | null;
+    description: string;
+    unit: string;
+    requestedQty: number | string;
+    estimatedUnitCostKes: number | string;
+    supplyItem?: { id: string; code: string; name: string; unit: string } | null;
+  }>;
+}
+
+export interface SupplyLpo {
+  id: string;
+  poNumber: string;
+  requestType: SupplyRecordType;
+  workflowStatus: string;
+  expectedDate: string;
+  department: string;
+  location?: string | null;
+  description?: string | null;
+  totalKes: number | string;
+  paidKes: number | string;
+  finalCostKes?: number | string | null;
+  financeApprovedByName?: string | null;
+  financeApprovedAt?: string | null;
+  managerApprovedByName?: string | null;
+  managerApprovedAt?: string | null;
+  directorApprovedByName?: string | null;
+  directorApprovedAt?: string | null;
+  releasedToProcurementByName?: string | null;
+  releasedToProcurementAt?: string | null;
+  sentToVendorByName?: string | null;
+  sentToVendorAt?: string | null;
+  dispatchChannel?: string | null;
+  rejectionReason?: string | null;
+  serviceDoneConfirmedAt?: string | null;
+  serviceDoneByName?: string | null;
+  serviceReceiptRef?: string | null;
+  serviceCompletionNote?: string | null;
+  createdByName: string;
+  createdAt: string;
+  vendorId: string;
+  vendor: SupplyVendor;
+  equipmentId?: string | null;
+  equipment?: SupplyEquipment | null;
+  items: Array<{
+    id: string;
+    supplyItemId?: string | null;
+    description: string;
+    unit: string;
+    orderedQty: number | string;
+    receivedQty: number | string;
+    unitCostKes: number | string;
+    lineTotalKes: number | string;
+    supplyItem?: { id: string; code: string; name: string; unit: string } | null;
+  }>;
+}
+
+export interface SupplyGrn {
+  id: string;
+  grnNumber: string;
+  poId: string;
+  vendorId: string;
+  vendor: SupplyVendor;
+  po?: { id: string; poNumber: string; department: string };
+  receivedByName: string;
+  receivedDate: string;
+  deliveryNoteNumber: string;
+  condition: string;
+  conditionNotes?: string | null;
+  orderedQtySnapshot: number | string;
+  receivedQty: number | string;
+  acceptedQty: number | string;
+  rejectedQty: number | string;
+  acceptedValueKes: number | string;
+  grnStatus: 'RECORDED' | 'SENT_TO_PROCUREMENT' | 'RETURNED_TO_STORE' | 'PROCUREMENT_APPROVED';
+  procurementCheckedByName?: string | null;
+  procurementReturnReason?: string | null;
+  supplierInvoiceRef?: string | null;
+  supplierInvoiceDate?: string | null;
+  printCount: number;
+  lines: Array<{
+    id: string;
+    poItemId: string;
+    supplyItemId?: string | null;
+    description: string;
+    unit: string;
+    orderedQty: number | string;
+    receivedQty: number | string;
+    acceptedQty: number | string;
+    rejectedQty: number | string;
+    unitCostKes: number | string;
+    acceptedValueKes: number | string;
+  }>;
+}
+
+export interface SupplyFuelLog {
+  id: string;
+  fuelCode: string;
+  stationName: string;
+  location: string;
+  vehicleOrMachine: string;
+  litres: number | string;
+  pricePerLitreKes: number | string;
+  totalKes: number | string;
+  receiptNumber: string;
+  fuelledByName: string;
+  fuelDate: string;
+  department: string;
+  notes?: string | null;
+  serviceDone: boolean;
+  confirmedByName?: string | null;
+  vendorId: string;
+  vendor: SupplyVendor;
+  equipmentId?: string | null;
+  equipment?: SupplyEquipment | null;
+  requisitionId?: string | null;
+  lpoId?: string | null;
+}
+
+export interface SupplyRepairJob {
+  id: string;
+  repairCode: string;
+  faultDescription: string;
+  location: string;
+  costKes: number | string;
+  receiptNumber?: string | null;
+  department: string;
+  serviceDone: boolean;
+  completedAt?: string | null;
+  completedByName?: string | null;
+  completionNotes?: string | null;
+  repairDate: string;
+  equipmentId: string;
+  equipment: SupplyEquipment;
+  vendorId: string;
+  vendor: SupplyVendor;
+  requisitionId?: string | null;
+  lpoId?: string | null;
+}
+
+export interface SupplyPaymentVoucher {
+  id: string;
+  voucherNumber: string;
+  receiptNumber?: string | null;
+  voucherType: SupplyRecordType;
+  status: 'PENDING_ADMIN_APPROVAL' | 'ADMIN_APPROVED' | 'REJECTED' | 'PAID';
+  voucherDate: string;
+  department: string;
+  supplierInvoiceRef?: string | null;
+  supplierInvoiceDate?: string | null;
+  amountKes: number | string;
+  amountInWords: string;
+  paymentMethod: string;
+  paymentMode: string;
+  sourceAccountId?: string | null;
+  sourceAccountName?: string | null;
+  paymentReference?: string | null;
+  notes?: string | null;
+  preparedById: string;
+  preparedByName: string;
+  preparedAt: string;
+  approvedByName?: string | null;
+  approvedAt?: string | null;
+  rejectedByName?: string | null;
+  rejectionReason?: string | null;
+  printCount: number;
+  paidAmountKes?: number | string | null;
+  paymentDate?: string | null;
+  paidByName?: string | null;
+  paidAt?: string | null;
+  poId: string;
+  po?: { id: string; poNumber: string; requestType: SupplyRecordType };
+  grnId?: string | null;
+  grn?: { id: string; grnNumber: string; deliveryNoteNumber: string } | null;
+  fuelLogId?: string | null;
+  fuelLog?: { id: string; fuelCode: string; vehicleOrMachine: string; litres: number | string } | null;
+  repairJobId?: string | null;
+  repairJob?: { id: string; repairCode: string; faultDescription: string; equipmentId: string } | null;
+  vendorId: string;
+  vendor: SupplyVendor;
+}
+
+export interface SupplyOverviewResponse {
+  categories: SupplyCategory[];
+  items: SupplyItem[];
+  lowStockAlerts: SupplyItem[];
+  vendors: SupplyVendor[];
+  movements: SupplyStockMovement[];
+  equipment: SupplyEquipment[];
+  requisitions: SupplyRequisition[];
+  lpos: SupplyLpo[];
+  grns: SupplyGrn[];
+  fuelLogs: SupplyFuelLog[];
+  repairJobs: SupplyRepairJob[];
+  vouchers: SupplyPaymentVoucher[];
+  cashAccounts: Array<{ id: string; code: string; name: string; accountType: string; balanceKes: number | string }>;
+}
+
+export interface SupplySpendReport {
+  period: 'month' | 'year';
+  periodKey: string;
+  grandTotalKes: number;
+  voucherCount: number;
+  byCategory: Array<{ label: string; totalKes: number; count: number }>;
+  byVendor: Array<{ vendorId: string; label: string; totalKes: number; count: number }>;
+  byDepartment: Array<{ label: string; totalKes: number; count: number }>;
+  byItem: Array<{ code: string; label: string; qty: number; totalKes: number }>;
+  movements: SupplyStockMovement[];
+  vouchers: SupplyPaymentVoucher[];
 }
 
 

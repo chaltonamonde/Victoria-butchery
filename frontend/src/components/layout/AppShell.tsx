@@ -5,6 +5,7 @@ import {
   Building2,
   ChevronRight,
   ClipboardCheck,
+  ClipboardList,
   Compass,
   CreditCard,
   Factory,
@@ -102,6 +103,14 @@ const NAV_ITEMS: NavItem[] = [
     stepsHint: '1. Click "Order From Supplier" → 2. When truck arrives click "Receive Stock (GRN)" → 3. Settle unpaid bills',
     nextAction: { label: 'Check Stock', module: 'stock' },
     icon: PackageCheck,
+  },
+  {
+    id: 'supplies',
+    label: 'Company Supplies & Services',
+    shortHint: 'Non-meat stock, fuel & repairs',
+    summary: 'Manage stationery, electronics, equipment, fuel, repairs, non-meat vendors, requisitions, GRNs & vouchers',
+    stepsHint: 'Add items & places/vendors → Approve buying/fuel/repairs → Issue stock or pay approved vouchers from accounts',
+    icon: ClipboardList,
   },
   {
     id: 'deliveries',

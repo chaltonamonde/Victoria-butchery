@@ -41,6 +41,11 @@ const PurchasesSuppliersModule = lazy(() =>
     default: m.PurchasesSuppliersModule,
   }))
 );
+const SuppliesServicesModule = lazy(() =>
+  import('./components/modules/SuppliesServicesModule').then((m) => ({
+    default: m.SuppliesServicesModule,
+  }))
+);
 const DeliveriesModule = lazy(() =>
   import('./components/modules/DeliveriesModule').then((m) => ({ default: m.DeliveriesModule }))
 );
@@ -88,6 +93,8 @@ function ActiveModuleView() {
       return <ProcessingPackagingModule />;
     case 'purchases':
       return <PurchasesSuppliersModule />;
+    case 'supplies':
+      return <SuppliesServicesModule />;
     case 'deliveries':
       return <DeliveriesModule />;
     case 'customers':

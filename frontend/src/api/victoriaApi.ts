@@ -60,6 +60,19 @@ import type {
   SupplierInvoice,
   SupplierPayment,
   SupplierStatementReport,
+  SupplyCategory,
+  SupplyEquipment,
+  SupplyFuelLog,
+  SupplyGrn,
+  SupplyItem,
+  SupplyLpo,
+  SupplyOverviewResponse,
+  SupplyPaymentVoucher,
+  SupplyRecordType,
+  SupplyRepairJob,
+  SupplyRequisition,
+  SupplySpendReport,
+  SupplyVendor,
   WastageAdjustment,
 } from '../types/domain';
 
@@ -336,6 +349,21 @@ export async function apiRequest<T>(
         paymentDate: 'Payment Date',
         paymentMethod: 'Payment Method',
         reason: 'Reason',
+        categoryId: 'Category',
+        reorderLevel: 'Reorder Level',
+        openingQty: 'Opening Quantity',
+        exactLocation: 'Exact Location',
+        suppliesWhat: 'What They Supply',
+        recipientName: 'Issued To (Recipient)',
+        department: 'Department',
+        litres: 'Litres',
+        pricePerLitreKes: 'Price per Litre (KSh)',
+        vehicleOrMachine: 'Vehicle or Machine',
+        faultDescription: 'Fault Description',
+        equipmentId: 'Equipment',
+        vendorId: 'Supplier / Place',
+        receiptNumber: 'Receipt Number',
+        sourceAccountId: 'Company Account',
       };
       const fieldHints = Object.entries(errObj.details as Record<string, unknown>)
         .flatMap(([field, issues]) => {
@@ -2362,6 +2390,322 @@ export const victoriaApi = {
       method: 'POST',
       body: JSON.stringify({ checkoutRequestId, succeed }),
     }),
+  fetchSuppliesOverview: () => apiRequest<SupplyOverviewResponse>('/supplies/overview'),
+  checkSimilarSupplyItems: (name: string, excludeId?: string) => {
+    const qs = new URLSearchParams({ name });
+    if (excludeId) qs.set('excludeId', excludeId);
+    return apiRequest<{ matches: SupplyItem[] }>(`/supplies/items/similar?${qs.toString()}`);
+  },
+  createSupplyCategory: (body: { name: string; codePrefix?: string; description?: string }) =>
+    apiRequest<{ category: SupplyCategory }>('/supplies/categories', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  createSupplyItem: (body: {
+    name: string;
+    categoryId: string;
+    unit: string;
+    reorderLevel: number;
+    openingQty?: number;
+    defaultUnitCostKes?: number;
+    departmentDefault?: string;
+    notes?: string;
+    allowSimilar?: boolean;
+  }) =>
+    apiRequest<{ item: SupplyItem; similarWarningCount?: number }>('/supplies/items', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateSupplyItem: (
+    id: string,
+    body: {
+      name?: string;
+      categoryId?: string;
+      unit?: string;
+      reorderLevel?: number;
+      defaultUnitCostKes?: number;
+      departmentDefault?: string | null;
+      notes?: string | null;
+      active?: boolean;
+    }
+  ) =>
+    apiRequest<{ item: SupplyItem }>(`/supplies/items/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  adjustSupplyItemStock: (
+    id: string,
+    body: { deltaQty: number; reason: string; department?: string; referenceCode?: string }
+  ) =>
+    apiRequest<{ item: SupplyItem; movement: unknown }>(`/supplies/items/${id}/adjust`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  issueSupplyItem: (
+    id: string,
+    body: { quantity: number; recipientName: string; department: string; issueDate?: string; notes?: string }
+  ) =>
+    apiRequest<{ item: SupplyItem; movement: unknown }>(`/supplies/items/${id}/issue`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  createSupplyVendor: (body: {
+    name: string;
+    branch: string;
+    exactLocation: string;
+    phone: string;
+    suppliesWhat: string;
+    notes?: string;
+  }) =>
+    apiRequest<{ vendor: SupplyVendor }>('/supplies/vendors', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateSupplyVendor: (
+    id: string,
+    body: {
+      name?: string;
+      branch?: string;
+      exactLocation?: string;
+      phone?: string;
+      suppliesWhat?: string;
+      notes?: string | null;
+      active?: boolean;
+    }
+  ) =>
+    apiRequest<{ vendor: SupplyVendor }>(`/supplies/vendors/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  createSupplyEquipment: (body: {
+    name: string;
+    categoryName: string;
+    serialOrReg?: string;
+    location: string;
+    department?: string;
+    notes?: string;
+  }) =>
+    apiRequest<{ equipment: SupplyEquipment }>('/supplies/equipment', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  createSupplyFuelLog: (body: {
+    vendorId: string;
+    equipmentId?: string;
+    stationName?: string;
+    location: string;
+    vehicleOrMachine: string;
+    litres: number;
+    pricePerLitreKes: number;
+    receiptNumber: string;
+    fuelledByName: string;
+    fuelDate?: string;
+    department: string;
+    notes?: string;
+  }) =>
+    apiRequest<{ fuelLog: SupplyFuelLog; requisition: SupplyRequisition }>('/supplies/fuel', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  createSupplyRepairJob: (body: {
+    equipmentId: string;
+    vendorId: string;
+    faultDescription: string;
+    location: string;
+    costKes: number;
+    receiptNumber?: string;
+    repairDate?: string;
+    department: string;
+  }) =>
+    apiRequest<{ repairJob: SupplyRepairJob; requisition: SupplyRequisition }>('/supplies/repairs', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  createSupplyRequisition: (body: {
+    title: string;
+    requestType?: SupplyRecordType;
+    department: string;
+    vendorId?: string;
+    equipmentId?: string;
+    notes?: string;
+    submitNow?: boolean;
+    items: Array<{
+      supplyItemId?: string;
+      description: string;
+      unit: string;
+      requestedQty: number;
+      estimatedUnitCostKes: number;
+    }>;
+  }) =>
+    apiRequest<{ requisition: SupplyRequisition }>('/supplies/requisitions', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  decideSupplyRequisition: (
+    id: string,
+    body: { decision: 'APPROVED' | 'SENT_BACK' | 'REJECTED'; reason?: string; comment?: string }
+  ) =>
+    apiRequest<{ requisition: SupplyRequisition }>(`/supplies/requisitions/${id}/decision`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  createSupplyLpo: (body: {
+    requisitionId: string;
+    vendorId: string;
+    expectedDate: string;
+    department?: string;
+    location?: string;
+    description?: string;
+    items: Array<{
+      supplyItemId?: string;
+      description: string;
+      unit: string;
+      orderedQty: number;
+      unitCostKes: number;
+    }>;
+  }) =>
+    apiRequest<{ lpo: SupplyLpo }>('/supplies/lpos', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  decideSupplyLpo: (
+    id: string,
+    body: { decision: 'APPROVED' | 'SENT_BACK' | 'REJECTED'; rejectionReason?: string; comment?: string }
+  ) =>
+    apiRequest<{ lpo: SupplyLpo }>(`/supplies/lpos/${id}/decision`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  releaseSupplyLpo: (id: string) =>
+    apiRequest<{ lpo: SupplyLpo }>(`/supplies/lpos/${id}/release`, { method: 'POST', body: '{}' }),
+  sendSupplyLpoToVendor: (id: string, channel: 'WhatsApp' | 'Email' | 'Printed Hand-off') =>
+    apiRequest<{ lpo: SupplyLpo }>(`/supplies/lpos/${id}/send-to-vendor`, {
+      method: 'POST',
+      body: JSON.stringify({ channel }),
+    }),
+  createSupplyGrn: (body: {
+    poId: string;
+    receivedDate: string;
+    deliveryNoteNumber: string;
+    condition: string;
+    conditionNotes?: string;
+    lines: Array<{ poItemId: string; receivedQty: number; acceptedQty: number; rejectedQty: number }>;
+  }) =>
+    apiRequest<{ grn: SupplyGrn; workflowStatus: string }>('/supplies/grns', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateSupplyGrn: (
+    id: string,
+    body: { receivedDate?: string; deliveryNoteNumber?: string; condition?: string; conditionNotes?: string }
+  ) =>
+    apiRequest<{ grn: SupplyGrn }>(`/supplies/grns/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  printSupplyGrn: (id: string) =>
+    apiRequest<{ grn: SupplyGrn; isCopy: boolean; printCount: number }>(`/supplies/grns/${id}/print`, {
+      method: 'POST',
+    }),
+  sendSupplyGrnToProcurement: (id: string) =>
+    apiRequest<{ grn: SupplyGrn }>(`/supplies/grns/${id}/send-to-procurement`, { method: 'POST' }),
+  decideSupplyGrnProcurement: (
+    id: string,
+    body: {
+      decision: 'APPROVED' | 'RETURNED';
+      reason?: string;
+      comment?: string;
+      supplierInvoiceRef?: string;
+      supplierInvoiceDate?: string;
+      supplierInvoiceKes?: number;
+    }
+  ) =>
+    apiRequest<{ grn: SupplyGrn }>(`/supplies/grns/${id}/procurement-decision`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  confirmSupplyServiceDone: (
+    lpoId: string,
+    body: { receiptNumber: string; completionDate?: string; finalCostKes?: number; completionNote?: string }
+  ) =>
+    apiRequest<{ lpo: SupplyLpo }>(`/supplies/lpos/${lpoId}/confirm-service`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  reviewSupplyServiceProcurement: (
+    lpoId: string,
+    body: {
+      supplierInvoiceRef: string;
+      supplierInvoiceDate?: string;
+      finalAmountKes: number;
+      comment?: string;
+    }
+  ) =>
+    apiRequest<{ lpo: SupplyLpo }>(`/supplies/lpos/${lpoId}/procurement-review-service`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  createSupplyPaymentVoucher: (body: {
+    poId: string;
+    grnId?: string;
+    fuelLogId?: string;
+    repairJobId?: string;
+    supplierInvoiceRef: string;
+    supplierInvoiceDate?: string;
+    voucherDate?: string;
+    amountKes: number;
+    paymentMethod: 'MPESA' | 'BANK' | 'CASH';
+    paymentMode: 'ACCOUNT' | 'EXTERNAL';
+    sourceAccountId?: string;
+    notes?: string;
+  }) =>
+    apiRequest<{ voucher: SupplyPaymentVoucher }>('/supplies/vouchers', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  decideSupplyPaymentVoucher: (id: string, decision: 'APPROVED' | 'REJECTED', reason?: string) =>
+    apiRequest<{ voucher: SupplyPaymentVoucher }>(`/supplies/vouchers/${id}/decision`, {
+      method: 'POST',
+      body: JSON.stringify({ decision, ...(reason ? { reason } : {}) }),
+    }),
+  printSupplyPaymentVoucher: (id: string) =>
+    apiRequest<{ voucher: SupplyPaymentVoucher; isCopy: boolean; printCount: number }>(
+      `/supplies/vouchers/${id}/print`,
+      { method: 'POST' }
+    ),
+  paySupplyPaymentVoucher: (
+    id: string,
+    body: {
+      amountKes: number;
+      paymentDate: string;
+      paymentMethod: 'MPESA' | 'BANK' | 'CASH';
+      paymentMode: 'ACCOUNT' | 'EXTERNAL';
+      sourceAccountId?: string;
+      paymentReference: string;
+      supplierInvoiceRef?: string;
+      notes?: string;
+    }
+  ) =>
+    apiRequest<{ voucher: SupplyPaymentVoucher; receiptNumber: string }>(`/supplies/vouchers/${id}/pay`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  fetchSupplySpendReport: (params: {
+    period: 'month' | 'year';
+    year?: string;
+    month?: string;
+    department?: string;
+    categoryId?: string;
+    vendorId?: string;
+  }) => {
+    const qs = new URLSearchParams({ period: params.period });
+    if (params.year) qs.set('year', params.year);
+    if (params.month) qs.set('month', params.month);
+    if (params.department) qs.set('department', params.department);
+    if (params.categoryId) qs.set('categoryId', params.categoryId);
+    if (params.vendorId) qs.set('vendorId', params.vendorId);
+    return apiRequest<SupplySpendReport>(`/supplies/reports/spend?${qs.toString()}`);
+  },
 };
 
 export type RetailButcheryStatusApi = 'ACTIVE' | 'COMING_SOON' | 'PAUSED' | 'PLANT_ONLY';

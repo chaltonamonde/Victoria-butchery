@@ -148,14 +148,20 @@ function BrandedDocumentSheet() {
   const isVoucherPrintBlocked =
     activeDocument.kind === 'payment_voucher' &&
     (!activeVoucher || (activeVoucher.status !== 'ADMIN_APPROVED' && activeVoucher.status !== 'PAID'));
+  const isSupplyVoucherPrintBlocked =
+    activeDocument.kind === 'supply_voucher' &&
+    activeDocument.voucher.status !== 'ADMIN_APPROVED' &&
+    activeDocument.voucher.status !== 'PAID';
 
-  const isDocPrintBlocked = isPoPrintBlocked || isVoucherPrintBlocked;
+  const isDocPrintBlocked = isPoPrintBlocked || isVoucherPrintBlocked || isSupplyVoucherPrintBlocked;
 
   const isCopyDocument =
     liveIsCopy ||
     Boolean((activeDocument as { isCopy?: boolean }).isCopy) ||
     (activeDocument.kind === 'payment_voucher' && (activeVoucher?.printCount ?? 0) > 1) ||
-    (activeDocument.kind === 'grn' && (activeGrnDoc?.printCount ?? 0) > 1);
+    (activeDocument.kind === 'grn' && (activeGrnDoc?.printCount ?? 0) > 1) ||
+    (activeDocument.kind === 'supply_voucher' && (activeDocument.voucher.printCount ?? 0) > 1) ||
+    (activeDocument.kind === 'supply_grn' && (activeDocument.grn.printCount ?? 0) > 1);
 
   const handlePrint = async () => {
     if (isDocPrintBlocked) return;
@@ -169,6 +175,22 @@ function BrandedDocumentSheet() {
       const res = await printGrn(activeGrnDoc.id);
       if (!res.ok) return;
       setLiveIsCopy(Boolean(res.isCopy || (res.printCount ?? 0) > 1));
+    } else if (activeDocument.kind === 'supply_voucher') {
+      try {
+        const res = await victoriaApi.printSupplyPaymentVoucher(activeDocument.voucher.id);
+        setLiveIsCopy(Boolean(res.isCopy || (res.printCount ?? 0) > 1));
+        window.dispatchEvent(new CustomEvent('vb:supplies-updated'));
+      } catch {
+        return;
+      }
+    } else if (activeDocument.kind === 'supply_grn') {
+      try {
+        const res = await victoriaApi.printSupplyGrn(activeDocument.grn.id);
+        setLiveIsCopy(Boolean(res.isCopy || (res.printCount ?? 0) > 1));
+        window.dispatchEvent(new CustomEvent('vb:supplies-updated'));
+      } catch {
+        return;
+      }
     }
     setPrintedAtLabel(formatNairobiTime(new Date().toISOString()));
     window.setTimeout(() => window.print(), 40);
@@ -243,7 +265,9 @@ function BrandedDocumentSheet() {
           {/* Printable Paper Canvas */}
           <div
             className={`p-4 sm:p-8 space-y-6 text-xs overflow-x-auto relative ${
-              activeDocument.kind === 'payment_voucher' ? 'vb-a4-single-page space-y-3 sm:p-6' : ''
+              activeDocument.kind === 'payment_voucher' || activeDocument.kind === 'supply_voucher'
+                ? 'vb-a4-single-page space-y-3 sm:p-6'
+                : ''
             }`}
           >
             {isCopyDocument && (
@@ -310,6 +334,14 @@ function BrandedDocumentSheet() {
                     `Goods Received Note${isCopyDocument ? ' (COPY)' : ''}`}
                   {activeDocument.kind === 'payment_voucher' &&
                     `Supplier Payment Voucher${isCopyDocument ? ' (COPY)' : ''}`}
+                  {activeDocument.kind === 'supply_grn' &&
+                    `Supplies GRN${isCopyDocument ? ' (COPY)' : ''}`}
+                  {activeDocument.kind === 'supply_issue' && 'Supply Issue Release Slip'}
+                  {activeDocument.kind === 'supply_voucher' &&
+                    `Supplies Payment Voucher${isCopyDocument ? ' (COPY)' : ''}`}
+                  {activeDocument.kind === 'supply_invoice' && 'Supplies & Services Invoice'}
+                  {activeDocument.kind === 'supply_receipt' && 'Official Supplies Payment Receipt'}
+                  {activeDocument.kind === 'supply_spend_report' && 'Supplies & Services Spend Report'}
                 </span>
                 {isCopyDocument && (
                   <p className="text-xs font-black uppercase tracking-widest text-[#b30d15] mt-1">
@@ -2101,6 +2133,682 @@ function BrandedDocumentSheet() {
                       <div className="border-t border-[#8b7b7d] pt-1 mt-4">Signature</div>
                       <div className="border-t border-[#8b7b7d] pt-1 mt-4">Date</div>
                     </div>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* 19. COMPANY SUPPLIES GRN (NUMBERED, SEPARATE FROM MEAT) */}
+            {activeDocument.kind === 'supply_grn' && (() => {
+              const g = activeDocument.grn;
+              const po = activeDocument.po;
+              return (
+                <div className="space-y-4 relative z-10">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-4 rounded-xl border border-[#e6d6d7] bg-white">
+                    <div>
+                      <p className="text-[10px] uppercase tracking-wider text-[#b30d15] font-bold">
+                        Supplier / Store Place
+                      </p>
+                      <p className="text-base font-bold mt-0.5">{g.vendor.name}</p>
+                      <p className="text-[#5c4d4f]">
+                        {g.vendor.branch} · {g.vendor.exactLocation}
+                      </p>
+                      {g.vendor.phone && <p className="text-[#5c4d4f]">Tel: {g.vendor.phone}</p>}
+                      <p className="text-[#5c4d4f]">
+                        LPO No.: <strong className="font-mono">{po?.poNumber ?? g.po?.poNumber ?? g.poId}</strong>
+                      </p>
+                      <p className="text-[#5c4d4f]">
+                        Delivery Note: <strong className="font-mono">{g.deliveryNoteNumber || '—'}</strong>
+                      </p>
+                    </div>
+                    <div className="sm:text-right">
+                      <p className="text-[10px] uppercase tracking-wider text-[#b30d15] font-bold">
+                        Supply GRN Number
+                      </p>
+                      <p className="text-lg font-extrabold font-mono text-[#b30d15] mt-0.5">{g.grnNumber}</p>
+                      <p className="text-[#5c4d4f]">Delivery Date: <strong>{g.receivedDate}</strong></p>
+                      <p className="text-[#5c4d4f]">Department: <strong>{g.po?.department ?? po?.department ?? '—'}</strong></p>
+                      <p className="text-[#5c4d4f]">Stage: <strong>{g.grnStatus.replace(/_/g, ' ')}</strong></p>
+                    </div>
+                  </div>
+
+                  <table className="w-full border-collapse border border-[#e6d6d7] bg-white">
+                    <thead>
+                      <tr className="bg-[#f9efef] text-[10px] uppercase tracking-wider">
+                        <th className="py-2 px-3 text-left border-b border-[#e6d6d7]">Item</th>
+                        <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Ordered</th>
+                        <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Received</th>
+                        <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Accepted</th>
+                        <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Rejected</th>
+                        <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Accepted Value</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {g.lines.map((ln) => (
+                        <tr key={ln.id} className="border-b border-[#f0e4e5]">
+                          <td className="py-2 px-3 font-semibold">
+                            {ln.description} <span className="text-[#5c4d4f] font-normal">({ln.unit})</span>
+                          </td>
+                          <td className="py-2 px-3 text-right tabular-nums">{Number(ln.orderedQty)}</td>
+                          <td className="py-2 px-3 text-right tabular-nums">{Number(ln.receivedQty)}</td>
+                          <td className="py-2 px-3 text-right tabular-nums font-bold text-[#147a50]">
+                            {Number(ln.acceptedQty)}
+                          </td>
+                          <td className="py-2 px-3 text-right tabular-nums text-[#b30d15]">
+                            {Number(ln.rejectedQty)}
+                          </td>
+                          <td className="py-2 px-3 text-right tabular-nums font-bold">
+                            {formatKes(Number(ln.acceptedValueKes))}
+                          </td>
+                        </tr>
+                      ))}
+                      <tr className="bg-[#fcf8f8] font-extrabold">
+                        <td colSpan={5} className="py-2.5 px-3 text-right">Total Accepted Goods Value</td>
+                        <td className="py-2.5 px-3 text-right tabular-nums text-[#b30d15]">
+                          {formatKes(Number(g.acceptedValueKes))}
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+
+                  <div className="p-3 rounded-xl border border-[#e6d6d7] bg-[#fcf8f8] space-y-1">
+                    <p><strong>Condition on Arrival:</strong> {g.condition} {g.conditionNotes ? `— ${g.conditionNotes}` : ''}</p>
+                    {g.supplierInvoiceRef && (
+                      <p>
+                        <strong>Verified Supplier Invoice:</strong>{' '}
+                        <span className="font-mono">{g.supplierInvoiceRef}</span>{' '}
+                        {g.supplierInvoiceDate ? `(${g.supplierInvoiceDate})` : ''}
+                      </p>
+                    )}
+                    <p className="text-[#147a50] font-semibold">
+                      Company Supplies Stock Updated Once Only Upon Receipt
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-4 pt-5 text-[11px]">
+                    <div className="border-t border-[#8b7b7d] pt-2">
+                      <p className="font-bold">Store Manager (Received)</p>
+                      <p className="text-[#5c4d4f]">{g.receivedByName}</p>
+                    </div>
+                    <div className="border-t border-[#8b7b7d] pt-2">
+                      <p className="font-bold">Procurement 3-Way Check</p>
+                      <p className="text-[#5c4d4f]">{g.procurementCheckedByName ?? 'Pending'}</p>
+                    </div>
+                    <div className="border-t border-[#8b7b7d] pt-2">
+                      <p className="font-bold">Verified By (Stamp)</p>
+                      <p className="text-[#5c4d4f]">Signature &amp; Date</p>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* 20. SUPPLY ISSUE RELEASE SLIP */}
+            {activeDocument.kind === 'supply_issue' && (() => {
+              const mv = activeDocument.movement;
+              const it = activeDocument.item;
+              const qtyReleased = Math.abs(mv.qtyDelta);
+              return (
+                <div className="space-y-4 relative z-10">
+                  <div className="grid grid-cols-2 gap-4 p-4 rounded-xl border border-[#e6d6d7] bg-white">
+                    <div>
+                      <p className="text-[10px] uppercase tracking-wider text-[#b30d15] font-bold">Issued To</p>
+                      <p className="text-base font-bold mt-0.5">{mv.recipientName || 'Staff Member'}</p>
+                      <p className="text-[#5c4d4f]">Department: <strong>{mv.department || 'General'}</strong></p>
+                      <p className="text-[#5c4d4f]">Released By: <strong>{mv.actorName}</strong></p>
+                    </div>
+                    <div className="text-right">
+                      <span className="inline-block px-2.5 py-0.5 rounded-full bg-[#eefaf3] text-[#147a50] border border-[#147a50] font-black text-[10px] uppercase">
+                        {mv.status || 'RELEASED'}
+                      </span>
+                      <p className="text-lg font-extrabold font-mono text-[#b30d15] mt-1">{mv.movementCode}</p>
+                      <p className="text-[#5c4d4f]">Date: <strong>{mv.movementDate.slice(0, 10)}</strong></p>
+                    </div>
+                  </div>
+
+                  <table className="w-full border-collapse border border-[#e6d6d7] bg-white">
+                    <thead>
+                      <tr className="bg-[#f9efef] text-[10px] uppercase tracking-wider">
+                        <th className="py-2 px-3 text-left border-b border-[#e6d6d7]">Item Code &amp; Name</th>
+                        <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Qty Before</th>
+                        <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Released Qty</th>
+                        <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Remaining Balance</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr>
+                        <td className="py-2.5 px-3 font-semibold">
+                          <span className="font-mono text-[#b30d15]">{it?.code ?? mv.item?.code}</span> ·{' '}
+                          {it?.name ?? mv.item?.name} ({it?.unit ?? mv.item?.unit ?? 'pcs'})
+                        </td>
+                        <td className="py-2.5 px-3 text-right tabular-nums">{mv.qtyBefore}</td>
+                        <td className="py-2.5 px-3 text-right tabular-nums font-extrabold text-[#b30d15]">
+                          {qtyReleased}
+                        </td>
+                        <td className="py-2.5 px-3 text-right tabular-nums font-bold">{mv.qtyAfter}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+
+                  {mv.notes && (
+                    <div className="p-3 rounded-xl border border-[#e6d6d7] bg-[#fcf8f8]">
+                      <strong>Notes:</strong> {mv.notes}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-2 gap-6 pt-6 text-[11px]">
+                    <div className="border-t border-[#8b7b7d] pt-2">
+                      <p className="font-bold">Store Issuer Signature</p>
+                      <p className="text-[#5c4d4f]">{mv.actorName}</p>
+                    </div>
+                    <div className="border-t border-[#8b7b7d] pt-2">
+                      <p className="font-bold">Received By Signature</p>
+                      <p className="text-[#5c4d4f]">{mv.recipientName || '____________________'}</p>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* 21. ONE-PAGE A4 SUPPLIES PAYMENT VOUCHER */}
+            {activeDocument.kind === 'supply_voucher' && (() => {
+              const v = activeDocument.voucher;
+              const words = v.amountInWords || formatKesAmountInWords(Number(v.amountKes));
+              const sourceSummary = v.grn
+                ? `${v.grn.grnNumber}${v.grn.deliveryNoteNumber ? ` (DN ${v.grn.deliveryNoteNumber})` : ''}`
+                : v.fuelLog
+                  ? `${v.fuelLog.fuelCode} · ${v.fuelLog.vehicleOrMachine} (${Number(v.fuelLog.litres)} L)`
+                  : v.repairJob
+                    ? `${v.repairJob.repairCode} · ${v.repairJob.faultDescription}`
+                    : 'Confirmed Service / Purchase';
+              return (
+                <div className="space-y-3 relative z-10 text-[11px]">
+                  <div className="grid grid-cols-2 gap-3 p-3 rounded-xl border border-[#e6d6d7] bg-white">
+                    <div className="space-y-0.5">
+                      <p className="text-[10px] uppercase tracking-wider text-[#b30d15] font-bold">
+                        Pay To (Supplier / Service Provider)
+                      </p>
+                      <p className="text-sm font-extrabold text-[#141214]">{v.vendor.name}</p>
+                      <p className="text-[#5c4d4f]">
+                        Code: <strong className="font-mono">{v.vendor.code}</strong> · {v.vendor.branch}
+                      </p>
+                      <p className="text-[#5c4d4f]">{v.vendor.exactLocation}</p>
+                      {v.vendor.phone && <p className="text-[#5c4d4f]">Tel: {v.vendor.phone}</p>}
+                    </div>
+                    <div className="text-right space-y-0.5">
+                      <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border border-[#b30d15] text-[#b30d15] font-black text-[10px] uppercase">
+                        {isCopyDocument ? 'COPY VOUCHER' : v.status === 'PAID' ? 'PAID VOUCHER' : 'ORIGINAL VOUCHER'}
+                      </div>
+                      <p className="text-base font-extrabold font-mono text-[#b30d15]">{v.voucherNumber}</p>
+                      <p className="text-[#5c4d4f]">Date: <strong>{v.voucherDate}</strong> · Dept: <strong>{v.department}</strong></p>
+                      <p className="text-[#5c4d4f]">
+                        Method: <strong>{v.paymentMethod}</strong>{' '}
+                        {v.sourceAccountName ? `(${v.sourceAccountName})` : `(${v.paymentMode})`}
+                      </p>
+                      <p className="text-[#5c4d4f]">Status: <strong>{v.status.replace(/_/g, ' ')}</strong></p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2 p-2.5 rounded-xl border border-[#e6d6d7] bg-[#fcf8f8]">
+                    <div>
+                      <p className="text-[9px] uppercase font-bold text-[#5c4d4f]">Supply LPO Number</p>
+                      <p className="font-mono font-bold">{v.po?.poNumber ?? v.poId}</p>
+                    </div>
+                    <div>
+                      <p className="text-[9px] uppercase font-bold text-[#5c4d4f]">GRN / Fuel / Repair Ref</p>
+                      <p className="font-mono font-bold truncate">{sourceSummary}</p>
+                    </div>
+                    <div>
+                      <p className="text-[9px] uppercase font-bold text-[#5c4d4f]">Invoice / Receipt Ref</p>
+                      <p className="font-mono font-bold">{v.supplierInvoiceRef || '—'}</p>
+                    </div>
+                  </div>
+
+                  <table className="w-full border-collapse border border-[#e6d6d7] bg-white">
+                    <thead>
+                      <tr className="bg-[#f9efef] text-[10px] uppercase tracking-wider">
+                        <th className="py-2 px-3 text-left border-b border-[#e6d6d7]">Particulars</th>
+                        <th className="py-2 px-3 text-left border-b border-[#e6d6d7]">Type</th>
+                        <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Amount (KSh)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr>
+                        <td className="py-2 px-3">
+                          <p className="font-bold">
+                            Payment for {sourceSummary} ({v.po?.poNumber ?? 'LPO'})
+                          </p>
+                          {v.notes && <p className="text-[#5c4d4f] text-[10px] mt-0.5">{v.notes}</p>}
+                        </td>
+                        <td className="py-2 px-3">{v.voucherType.replace(/_/g, ' ')}</td>
+                        <td className="py-2 px-3 text-right text-sm font-extrabold text-[#b30d15] tabular-nums">
+                          {formatKes(Number(v.amountKes))}
+                        </td>
+                      </tr>
+                      <tr className="bg-[#fcf8f8] border-t border-[#e6d6d7]">
+                        <td colSpan={3} className="py-2 px-3">
+                          <span className="text-[10px] uppercase font-bold text-[#5c4d4f]">Amount in Words: </span>
+                          <strong className="text-[#141214]">{words}</strong>
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+
+                  {v.status === 'PAID' && (
+                    <div className="p-2.5 rounded-xl border border-[#147a50] bg-[#eefaf3] text-[#147a50] flex flex-wrap justify-between gap-2">
+                      <span>
+                        <strong>PAID:</strong> {formatKes(Number(v.paidAmountKes ?? v.amountKes))} via{' '}
+                        <strong>{v.paymentMethod}</strong> ·{' '}
+                        <strong>{v.sourceAccountName ? `Account Deducted: ${v.sourceAccountName}` : 'Outside System'}</strong> ·{' '}
+                        Receipt: <strong className="font-mono">{v.receiptNumber || '—'}</strong> · Ref:{' '}
+                        <strong className="font-mono">{v.paymentReference || '—'}</strong>
+                      </span>
+                      <span>By {v.paidByName} on {v.paidAt ? formatNairobiTime(v.paidAt) : v.paymentDate}</span>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-12 gap-3 pt-2">
+                    <div className="col-span-8 grid grid-cols-2 gap-3">
+                      <div className="p-2.5 rounded-lg border border-[#e6d6d7] space-y-3">
+                        <div>
+                          <p className="text-[10px] font-bold uppercase text-[#5c4d4f]">Prepared By (Finance)</p>
+                          <p className="font-bold">{v.preparedByName}</p>
+                          <p className="text-[10px] text-[#5c4d4f]">{formatNairobiTime(v.preparedAt)}</p>
+                        </div>
+                        <div className="border-t border-dashed border-[#8b7b7d] pt-1 text-[10px] text-[#5c4d4f]">
+                          Signature: ______________________
+                        </div>
+                      </div>
+                      <div className="p-2.5 rounded-lg border border-[#e6d6d7] space-y-3">
+                        <div>
+                          <p className="text-[10px] font-bold uppercase text-[#5c4d4f]">Approved By (Director / Admin)</p>
+                          <p className="font-bold">{v.approvedByName ?? 'Pending Approval'}</p>
+                          <p className="text-[10px] text-[#5c4d4f]">
+                            {v.approvedAt ? formatNairobiTime(v.approvedAt) : '—'}
+                          </p>
+                        </div>
+                        <div className="border-t border-dashed border-[#8b7b7d] pt-1 text-[10px] text-[#5c4d4f]">
+                          Signature: ______________________
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="col-span-4 rounded-lg border-2 border-dashed border-[#b30d15]/60 p-2.5 flex flex-col items-center justify-center text-center min-h-[92px]">
+                      <p className="text-[10px] font-bold uppercase text-[#b30d15]">Official Company Stamp</p>
+                      <p className="text-[9px] text-[#5c4d4f] mt-1">{VICTORIA_BRAND.legalName}</p>
+                    </div>
+                  </div>
+
+                  <div className="p-2.5 rounded-lg border border-[#e6d6d7] bg-white">
+                    <p className="text-[10px] font-bold uppercase text-[#b30d15] mb-2">
+                      Received By (Vendor / Provider Acknowledgement)
+                    </p>
+                    <div className="grid grid-cols-4 gap-3 text-[10px]">
+                      <div className="border-t border-[#8b7b7d] pt-1 mt-4">Full Name</div>
+                      <div className="border-t border-[#8b7b7d] pt-1 mt-4">ID / Phone No.</div>
+                      <div className="border-t border-[#8b7b7d] pt-1 mt-4">Signature</div>
+                      <div className="border-t border-[#8b7b7d] pt-1 mt-4">Date</div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* 22. SUPPLIES / FUEL / REPAIR INVOICE */}
+            {activeDocument.kind === 'supply_invoice' && (() => {
+              const { voucher: v, lpo, grn, fuelLog, repairJob } = activeDocument;
+              const vendor = v?.vendor ?? lpo?.vendor ?? grn?.vendor ?? fuelLog?.vendor ?? repairJob?.vendor;
+              const invRef =
+                v?.supplierInvoiceRef ||
+                grn?.supplierInvoiceRef ||
+                fuelLog?.receiptNumber ||
+                repairJob?.receiptNumber ||
+                lpo?.poNumber ||
+                'INV-SUPPLY';
+              const invDate =
+                v?.supplierInvoiceDate ||
+                v?.voucherDate ||
+                fuelLog?.fuelDate ||
+                repairJob?.repairDate ||
+                lpo?.expectedDate ||
+                new Date().toISOString().slice(0, 10);
+              const totalKes = Number(
+                v?.amountKes ?? grn?.acceptedValueKes ?? fuelLog?.totalKes ?? repairJob?.costKes ?? lpo?.totalKes ?? 0
+              );
+
+              return (
+                <div className="space-y-4 relative z-10">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-4 rounded-xl border border-[#e6d6d7] bg-white">
+                    <div>
+                      <p className="text-[10px] uppercase tracking-wider text-[#b30d15] font-bold">
+                        Supplier / Station / Provider
+                      </p>
+                      <p className="text-base font-bold mt-0.5">{vendor?.name ?? 'Vendor'}</p>
+                      {vendor && (
+                        <p className="text-[#5c4d4f]">
+                          {vendor.branch} · {vendor.exactLocation}
+                        </p>
+                      )}
+                      {vendor?.phone && <p className="text-[#5c4d4f]">Tel: {vendor.phone}</p>}
+                      {vendor?.suppliesWhat && <p className="text-[#5c4d4f]">Supplies: {vendor.suppliesWhat}</p>}
+                    </div>
+                    <div className="sm:text-right">
+                      <p className="text-[10px] uppercase tracking-wider text-[#b30d15] font-bold">Invoice Ref</p>
+                      <p className="text-lg font-extrabold font-mono text-[#b30d15] mt-0.5">{invRef}</p>
+                      <p className="text-[#5c4d4f]">Invoice Date: <strong>{invDate}</strong></p>
+                      {(lpo?.poNumber || v?.po?.poNumber) && (
+                        <p className="text-[#5c4d4f]">
+                          LPO: <strong className="font-mono">{lpo?.poNumber ?? v?.po?.poNumber}</strong>
+                        </p>
+                      )}
+                      {v && (
+                        <p className="text-[#5c4d4f]">
+                          Voucher: <strong className="font-mono">{v.voucherNumber}</strong> ({v.status})
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  <table className="w-full border-collapse border border-[#e6d6d7] bg-white">
+                    <thead>
+                      <tr className="bg-[#f9efef] text-[10px] uppercase tracking-wider">
+                        <th className="py-2 px-3 text-left border-b border-[#e6d6d7]">Item / Service Description</th>
+                        <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Qty</th>
+                        <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Unit Price</th>
+                        <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Line Total</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {grn?.lines?.length ? (
+                        grn.lines.map((ln) => (
+                          <tr key={ln.id} className="border-b border-[#f0e4e5]">
+                            <td className="py-2 px-3 font-semibold">{ln.description} ({ln.unit})</td>
+                            <td className="py-2 px-3 text-right tabular-nums">{Number(ln.acceptedQty)}</td>
+                            <td className="py-2 px-3 text-right tabular-nums">{formatKes(Number(ln.unitCostKes))}</td>
+                            <td className="py-2 px-3 text-right tabular-nums font-bold">{formatKes(Number(ln.acceptedValueKes))}</td>
+                          </tr>
+                        ))
+                      ) : fuelLog ? (
+                        <tr>
+                          <td className="py-2.5 px-3">
+                            <p className="font-bold">
+                              Fuel Entry ({fuelLog.fuelCode}) — {fuelLog.vehicleOrMachine}
+                            </p>
+                            <p className="text-[#5c4d4f] text-[10px]">
+                              Station: {fuelLog.stationName} ({fuelLog.location}) · Fuelled by {fuelLog.fuelledByName} · Receipt {fuelLog.receiptNumber}
+                            </p>
+                          </td>
+                          <td className="py-2.5 px-3 text-right tabular-nums">{Number(fuelLog.litres)} L</td>
+                          <td className="py-2.5 px-3 text-right tabular-nums">{formatKes(Number(fuelLog.pricePerLitreKes))}</td>
+                          <td className="py-2.5 px-3 text-right tabular-nums font-bold">{formatKes(Number(fuelLog.totalKes))}</td>
+                        </tr>
+                      ) : repairJob ? (
+                        <tr>
+                          <td className="py-2.5 px-3">
+                            <p className="font-bold">
+                              Equipment Repair ({repairJob.repairCode}) — {repairJob.equipment.equipmentCode} ({repairJob.equipment.name})
+                            </p>
+                            <p className="text-[#5c4d4f] text-[10px]">
+                              Fault: {repairJob.faultDescription} · Service Location: {repairJob.location}
+                            </p>
+                          </td>
+                          <td className="py-2.5 px-3 text-right tabular-nums">1 job</td>
+                          <td className="py-2.5 px-3 text-right tabular-nums">{formatKes(Number(repairJob.costKes))}</td>
+                          <td className="py-2.5 px-3 text-right tabular-nums font-bold">{formatKes(Number(repairJob.costKes))}</td>
+                        </tr>
+                      ) : lpo?.items?.length ? (
+                        lpo.items.map((ln) => (
+                          <tr key={ln.id} className="border-b border-[#f0e4e5]">
+                            <td className="py-2 px-3 font-semibold">{ln.description} ({ln.unit})</td>
+                            <td className="py-2 px-3 text-right tabular-nums">{Number(ln.orderedQty)}</td>
+                            <td className="py-2 px-3 text-right tabular-nums">{formatKes(Number(ln.unitCostKes))}</td>
+                            <td className="py-2 px-3 text-right tabular-nums font-bold">{formatKes(Number(ln.lineTotalKes))}</td>
+                          </tr>
+                        ))
+                      ) : (
+                        <tr>
+                          <td className="py-2.5 px-3 font-semibold">{v?.po?.poNumber ?? 'Company Supply / Service Invoice'}</td>
+                          <td className="py-2.5 px-3 text-right">1</td>
+                          <td className="py-2.5 px-3 text-right">{formatKes(totalKes)}</td>
+                          <td className="py-2.5 px-3 text-right font-bold">{formatKes(totalKes)}</td>
+                        </tr>
+                      )}
+                      <tr className="bg-[#f9efef] font-extrabold">
+                        <td colSpan={3} className="py-2.5 px-3 text-right uppercase text-[10px]">Total Invoice Amount</td>
+                        <td className="py-2.5 px-3 text-right tabular-nums text-sm text-[#b30d15]">{formatKes(totalKes)}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+
+                  <div className="p-3 rounded-xl border border-[#e6d6d7] bg-[#fcf8f8]">
+                    <p><strong>Amount in Words:</strong> {formatKesAmountInWords(totalKes)}</p>
+                    {v?.receiptNumber && (
+                      <p className="text-[#147a50] font-semibold mt-1">
+                        Settled · Official Receipt No.: <span className="font-mono">{v.receiptNumber}</span>
+                        {v.sourceAccountName ? ` · Deducted from ${v.sourceAccountName}` : ''}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* 23. OFFICIAL SUPPLIES / FUEL / REPAIR PAYMENT RECEIPT */}
+            {activeDocument.kind === 'supply_receipt' && (() => {
+              const v = activeDocument.voucher;
+              const paidAmt = Number(v.paidAmountKes ?? v.amountKes);
+              const detailText = v.fuelLog
+                ? `Fuel (${v.fuelLog.fuelCode}): ${v.fuelLog.vehicleOrMachine} (${Number(v.fuelLog.litres)} L)`
+                : v.repairJob
+                  ? `Repair (${v.repairJob.repairCode}): ${v.repairJob.faultDescription}`
+                  : v.grn
+                    ? `Received Supplies (${v.grn.grnNumber} / DN ${v.grn.deliveryNoteNumber})`
+                    : `Company Supply / Service (${v.po?.poNumber ?? v.poId})`;
+
+              return (
+                <div className="space-y-4 relative z-10">
+                  <div className="grid grid-cols-2 gap-4 p-4 rounded-xl border-2 border-[#147a50] bg-[#eefaf3]/60">
+                    <div>
+                      <p className="text-[10px] uppercase tracking-wider text-[#147a50] font-bold">Paid To</p>
+                      <p className="text-base font-extrabold mt-0.5 text-[#141214]">{v.vendor.name}</p>
+                      <p className="text-[#5c4d4f]">{v.vendor.branch} · {v.vendor.exactLocation}</p>
+                      {v.vendor.phone && <p className="text-[#5c4d4f]">Tel: {v.vendor.phone}</p>}
+                    </div>
+                    <div className="text-right">
+                      <span className="inline-block px-3 py-0.5 rounded-full bg-[#147a50] text-white font-black text-[10px] uppercase">
+                        {v.status === 'PAID' ? 'PAID & POSTED' : v.status}
+                      </span>
+                      <p className="text-lg font-extrabold font-mono text-[#b30d15] mt-1">
+                        {v.receiptNumber || v.voucherNumber}
+                      </p>
+                      <p className="text-[#5c4d4f]">Payment Date: <strong>{v.paymentDate || v.voucherDate}</strong></p>
+                      <p className="text-[#5c4d4f]">Voucher: <strong className="font-mono">{v.voucherNumber}</strong></p>
+                    </div>
+                  </div>
+
+                  <div className="p-4 rounded-xl border border-[#e6d6d7] bg-white space-y-2">
+                    <div className="flex justify-between items-center border-b border-[#f0e4e5] pb-2">
+                      <span className="text-[#5c4d4f] font-bold uppercase text-[10px]">Description / Service</span>
+                      <span className="font-bold text-right">{detailText}</span>
+                    </div>
+                    <div className="flex justify-between items-center border-b border-[#f0e4e5] pb-2">
+                      <span className="text-[#5c4d4f] font-bold uppercase text-[10px]">Department</span>
+                      <span className="font-semibold">{v.department}</span>
+                    </div>
+                    <div className="flex justify-between items-center border-b border-[#f0e4e5] pb-2">
+                      <span className="text-[#5c4d4f] font-bold uppercase text-[10px]">Account / Payment Mode</span>
+                      <span className="font-semibold">
+                        {v.paymentMethod} · {v.sourceAccountName ? `${v.sourceAccountName} (Deducted)` : 'Paid Outside System'}
+                      </span>
+                    </div>
+                    <div className="flex justify-between items-center border-b border-[#f0e4e5] pb-2">
+                      <span className="text-[#5c4d4f] font-bold uppercase text-[10px]">External / Bank / M-Pesa Ref</span>
+                      <span className="font-mono font-bold">{v.paymentReference || v.supplierInvoiceRef || '—'}</span>
+                    </div>
+                    <div className="flex justify-between items-center pt-1">
+                      <span className="text-[#b30d15] font-extrabold uppercase text-xs">Total Amount Paid</span>
+                      <span className="text-lg font-extrabold text-[#b30d15] tabular-nums">{formatKes(paidAmt)}</span>
+                    </div>
+                    <p className="text-[11px] bg-[#fcf8f8] p-2 rounded-lg border border-[#e6d6d7]">
+                      <strong>In Words:</strong> {formatKesAmountInWords(paidAmt)}
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-4 pt-4 text-[11px]">
+                    <div className="border-t border-[#8b7b7d] pt-2">
+                      <p className="font-bold">Released By (Finance)</p>
+                      <p className="text-[#5c4d4f]">{v.paidByName || v.preparedByName}</p>
+                    </div>
+                    <div className="border-t border-[#8b7b7d] pt-2">
+                      <p className="font-bold">Approved By (Admin / Director)</p>
+                      <p className="text-[#5c4d4f]">{v.approvedByName || '—'}</p>
+                    </div>
+                    <div className="rounded-lg border-2 border-dashed border-[#b30d15]/60 p-2 text-center">
+                      <p className="text-[10px] font-bold uppercase text-[#b30d15]">Paid Stamp</p>
+                      <p className="text-[9px] text-[#5c4d4f]">{VICTORIA_BRAND.legalName}</p>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* 24. SUPPLIES & SERVICES SPEND REPORT (PRINTABLE) */}
+            {activeDocument.kind === 'supply_spend_report' && (() => {
+              const rep = activeDocument.report;
+              return (
+                <div className="space-y-4 relative z-10">
+                  <div className="grid grid-cols-3 gap-3 p-4 rounded-xl border border-[#e6d6d7] bg-[#fcf8f8]">
+                    <div>
+                      <p className="text-[10px] uppercase font-bold text-[#5c4d4f]">Report Period</p>
+                      <p className="text-base font-extrabold text-[#141214]">
+                        {rep.period === 'month' ? 'Monthly' : 'Yearly'} ({rep.periodKey})
+                      </p>
+                      {activeDocument.filterLabel && (
+                        <p className="text-[10px] text-[#5c4d4f]">{activeDocument.filterLabel}</p>
+                      )}
+                    </div>
+                    <div>
+                      <p className="text-[10px] uppercase font-bold text-[#5c4d4f]">Paid Vouchers</p>
+                      <p className="text-base font-extrabold">{rep.voucherCount}</p>
+                    </div>
+                    <div className="text-right">
+                      <p className="text-[10px] uppercase font-bold text-[#b30d15]">Grand Total Spend</p>
+                      <p className="text-lg font-extrabold text-[#b30d15] tabular-nums">{formatKes(rep.grandTotalKes)}</p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <table className="w-full border-collapse border border-[#e6d6d7] bg-white">
+                      <thead>
+                        <tr className="bg-[#f9efef] text-[10px] uppercase">
+                          <th className="py-1.5 px-2.5 text-left border-b border-[#e6d6d7]">By Category</th>
+                          <th className="py-1.5 px-2.5 text-right border-b border-[#e6d6d7]">Count</th>
+                          <th className="py-1.5 px-2.5 text-right border-b border-[#e6d6d7]">Spend</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {rep.byCategory.map((row) => (
+                          <tr key={row.label} className="border-b border-[#f0e4e5]">
+                            <td className="py-1.5 px-2.5 font-semibold">{row.label}</td>
+                            <td className="py-1.5 px-2.5 text-right tabular-nums">{row.count}</td>
+                            <td className="py-1.5 px-2.5 text-right tabular-nums font-bold">{formatKes(row.totalKes)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+
+                    <table className="w-full border-collapse border border-[#e6d6d7] bg-white">
+                      <thead>
+                        <tr className="bg-[#f9efef] text-[10px] uppercase">
+                          <th className="py-1.5 px-2.5 text-left border-b border-[#e6d6d7]">By Department</th>
+                          <th className="py-1.5 px-2.5 text-right border-b border-[#e6d6d7]">Count</th>
+                          <th className="py-1.5 px-2.5 text-right border-b border-[#e6d6d7]">Spend</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {rep.byDepartment.map((row) => (
+                          <tr key={row.label} className="border-b border-[#f0e4e5]">
+                            <td className="py-1.5 px-2.5 font-semibold">{row.label}</td>
+                            <td className="py-1.5 px-2.5 text-right tabular-nums">{row.count}</td>
+                            <td className="py-1.5 px-2.5 text-right tabular-nums font-bold">{formatKes(row.totalKes)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <table className="w-full border-collapse border border-[#e6d6d7] bg-white">
+                      <thead>
+                        <tr className="bg-[#f9efef] text-[10px] uppercase">
+                          <th className="py-1.5 px-2.5 text-left border-b border-[#e6d6d7]">By Supplier / Place</th>
+                          <th className="py-1.5 px-2.5 text-right border-b border-[#e6d6d7]">Spend</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {rep.byVendor.map((row) => (
+                          <tr key={row.vendorId} className="border-b border-[#f0e4e5]">
+                            <td className="py-1.5 px-2.5 font-semibold">{row.label} ({row.count})</td>
+                            <td className="py-1.5 px-2.5 text-right tabular-nums font-bold">{formatKes(row.totalKes)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+
+                    <table className="w-full border-collapse border border-[#e6d6d7] bg-white">
+                      <thead>
+                        <tr className="bg-[#f9efef] text-[10px] uppercase">
+                          <th className="py-1.5 px-2.5 text-left border-b border-[#e6d6d7]">By Item / Service</th>
+                          <th className="py-1.5 px-2.5 text-right border-b border-[#e6d6d7]">Qty</th>
+                          <th className="py-1.5 px-2.5 text-right border-b border-[#e6d6d7]">Spend</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {rep.byItem.map((row) => (
+                          <tr key={`${row.code}-${row.label}`} className="border-b border-[#f0e4e5]">
+                            <td className="py-1.5 px-2.5 font-semibold">
+                              <span className="font-mono text-[#b30d15]">{row.code}</span> {row.label}
+                            </td>
+                            <td className="py-1.5 px-2.5 text-right tabular-nums">{row.qty}</td>
+                            <td className="py-1.5 px-2.5 text-right tabular-nums font-bold">{formatKes(row.totalKes)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <div>
+                    <p className="text-[10px] uppercase font-bold text-[#b30d15] mb-1.5">
+                      Stock Movements ({rep.movements.length})
+                    </p>
+                    <table className="w-full border-collapse border border-[#e6d6d7] bg-white text-[10px]">
+                      <thead>
+                        <tr className="bg-[#f9efef] uppercase">
+                          <th className="py-1.5 px-2 text-left border-b border-[#e6d6d7]">Code</th>
+                          <th className="py-1.5 px-2 text-left border-b border-[#e6d6d7]">Date</th>
+                          <th className="py-1.5 px-2 text-left border-b border-[#e6d6d7]">Item</th>
+                          <th className="py-1.5 px-2 text-left border-b border-[#e6d6d7]">Status / Type</th>
+                          <th className="py-1.5 px-2 text-right border-b border-[#e6d6d7]">Delta</th>
+                          <th className="py-1.5 px-2 text-right border-b border-[#e6d6d7]">After</th>
+                          <th className="py-1.5 px-2 text-left border-b border-[#e6d6d7]">Recipient / Dept</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {rep.movements.map((mv) => (
+                          <tr key={mv.id} className="border-b border-[#f0e4e5]">
+                            <td className="py-1.5 px-2 font-mono">{mv.movementCode}</td>
+                            <td className="py-1.5 px-2">{mv.movementDate.slice(0, 10)}</td>
+                            <td className="py-1.5 px-2 font-semibold">{mv.item?.code} · {mv.item?.name}</td>
+                            <td className="py-1.5 px-2">{mv.status} ({mv.movementType})</td>
+                            <td className="py-1.5 px-2 text-right tabular-nums font-bold">
+                              {mv.qtyDelta > 0 ? `+${mv.qtyDelta}` : mv.qtyDelta}
+                            </td>
+                            <td className="py-1.5 px-2 text-right tabular-nums">{mv.qtyAfter}</td>
+                            <td className="py-1.5 px-2">{mv.recipientName || mv.department || mv.actorName}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
                   </div>
                 </div>
               );

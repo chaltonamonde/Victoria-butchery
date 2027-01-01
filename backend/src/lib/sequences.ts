@@ -307,6 +307,136 @@ export async function nextPaymentVoucherNumber(tx: Prisma.TransactionClient): Pr
   return `PV-2027-${String(n).padStart(4, '0')}`;
 }
 
+export async function nextSupplyVendorCode(tx: Prisma.TransactionClient): Promise<string> {
+  const n = await nextSeqVal(
+    tx,
+    'seq_supply_vendor',
+    1,
+    () =>
+      typeof (tx as { supplyVendor?: { count?: () => Promise<number> } }).supplyVendor?.count === 'function'
+        ? (tx as { supplyVendor: { count: () => Promise<number> } }).supplyVendor.count()
+        : Promise.resolve(0)
+  );
+  return `SVND-${String(n).padStart(3, '0')}`;
+}
+
+export async function nextSupplyMovementCode(tx: Prisma.TransactionClient): Promise<string> {
+  const n = await nextSeqVal(
+    tx,
+    'seq_supply_movement',
+    1,
+    () =>
+      typeof (tx as { supplyStockMovement?: { count?: () => Promise<number> } }).supplyStockMovement?.count === 'function'
+        ? (tx as { supplyStockMovement: { count: () => Promise<number> } }).supplyStockMovement.count()
+        : Promise.resolve(0)
+  );
+  return `SMOV-2027-${String(n).padStart(4, '0')}`;
+}
+
+export async function nextSupplyEquipmentCode(tx: Prisma.TransactionClient): Promise<string> {
+  const n = await nextSeqVal(
+    tx,
+    'seq_supply_equipment',
+    1,
+    () =>
+      typeof (tx as { supplyEquipment?: { count?: () => Promise<number> } }).supplyEquipment?.count === 'function'
+        ? (tx as { supplyEquipment: { count: () => Promise<number> } }).supplyEquipment.count()
+        : Promise.resolve(0)
+  );
+  return `EQP-${String(n).padStart(3, '0')}`;
+}
+
+export async function nextSupplyReqNumber(tx: Prisma.TransactionClient): Promise<string> {
+  const n = await nextSeqVal(
+    tx,
+    'seq_supply_req',
+    1,
+    () =>
+      typeof (tx as { supplyRequisition?: { count?: () => Promise<number> } }).supplyRequisition?.count === 'function'
+        ? (tx as { supplyRequisition: { count: () => Promise<number> } }).supplyRequisition.count()
+        : Promise.resolve(0)
+  );
+  return `SREQ-2027-${String(n).padStart(4, '0')}`;
+}
+
+export async function nextSupplyLpoNumber(tx: Prisma.TransactionClient): Promise<string> {
+  const n = await nextSeqVal(
+    tx,
+    'seq_supply_lpo',
+    1,
+    () =>
+      typeof (tx as { supplyLpo?: { count?: () => Promise<number> } }).supplyLpo?.count === 'function'
+        ? (tx as { supplyLpo: { count: () => Promise<number> } }).supplyLpo.count()
+        : Promise.resolve(0)
+  );
+  return `SLPO-2027-${String(n).padStart(4, '0')}`;
+}
+
+export async function nextSupplyGrnNumber(tx: Prisma.TransactionClient): Promise<string> {
+  const n = await nextSeqVal(
+    tx,
+    'seq_supply_grn',
+    1,
+    () =>
+      typeof (tx as { supplyGrn?: { count?: () => Promise<number> } }).supplyGrn?.count === 'function'
+        ? (tx as { supplyGrn: { count: () => Promise<number> } }).supplyGrn.count()
+        : Promise.resolve(0)
+  );
+  return `SGRN-2027-${String(n).padStart(4, '0')}`;
+}
+
+export async function nextSupplyFuelCode(tx: Prisma.TransactionClient): Promise<string> {
+  const n = await nextSeqVal(
+    tx,
+    'seq_supply_fuel',
+    1,
+    () =>
+      typeof (tx as { supplyFuelLog?: { count?: () => Promise<number> } }).supplyFuelLog?.count === 'function'
+        ? (tx as { supplyFuelLog: { count: () => Promise<number> } }).supplyFuelLog.count()
+        : Promise.resolve(0)
+  );
+  return `FUEL-2027-${String(n).padStart(4, '0')}`;
+}
+
+export async function nextSupplyRepairCode(tx: Prisma.TransactionClient): Promise<string> {
+  const n = await nextSeqVal(
+    tx,
+    'seq_supply_repair',
+    1,
+    () =>
+      typeof (tx as { supplyRepairJob?: { count?: () => Promise<number> } }).supplyRepairJob?.count === 'function'
+        ? (tx as { supplyRepairJob: { count: () => Promise<number> } }).supplyRepairJob.count()
+        : Promise.resolve(0)
+  );
+  return `REP-2027-${String(n).padStart(4, '0')}`;
+}
+
+export async function nextSupplyVoucherNumber(tx: Prisma.TransactionClient): Promise<string> {
+  const n = await nextSeqVal(
+    tx,
+    'seq_supply_voucher',
+    1,
+    () =>
+      typeof (tx as { supplyPaymentVoucher?: { count?: () => Promise<number> } }).supplyPaymentVoucher?.count === 'function'
+        ? (tx as { supplyPaymentVoucher: { count: () => Promise<number> } }).supplyPaymentVoucher.count()
+        : Promise.resolve(0)
+  );
+  return `SPV-2027-${String(n).padStart(4, '0')}`;
+}
+
+export async function nextSupplyReceiptNumber(tx: Prisma.TransactionClient): Promise<string> {
+  const n = await nextSeqVal(
+    tx,
+    'seq_supply_receipt',
+    1,
+    () =>
+      typeof (tx as { supplyPaymentVoucher?: { count?: (args?: unknown) => Promise<number> } }).supplyPaymentVoucher?.count === 'function'
+        ? (tx as { supplyPaymentVoucher: { count: (args?: unknown) => Promise<number> } }).supplyPaymentVoucher.count({ where: { receiptNumber: { not: null } } })
+        : Promise.resolve(0)
+  );
+  return `SRCT-2027-${String(n).padStart(4, '0')}`;
+}
+
 /**
  * Locks relevant StockBatch rows FOR UPDATE in PostgreSQL transactions so
  * concurrent orders/wastage/processing cannot over-reserve or negative-deduct stock.
@@ -356,7 +486,14 @@ export type LockableTable =
   | 'ApprovalRequest'
   | 'ButcheryCarcassOrder'
   | 'Invoice'
-  | 'MoneyRequest';
+  | 'MoneyRequest'
+  | 'SupplyCategory'
+  | 'SupplyItem'
+  | 'SupplyVendor'
+  | 'SupplyRequisition'
+  | 'SupplyLpo'
+  | 'SupplyGrn'
+  | 'SupplyPaymentVoucher';
 
 /**
  * Locks a single business row FOR UPDATE inside a PostgreSQL transaction using an allowlisted table name.
