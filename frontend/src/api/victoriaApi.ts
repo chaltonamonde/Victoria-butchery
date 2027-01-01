@@ -204,6 +204,7 @@ export interface ApiBootstrapState {
   products: Product[];
   stockBatches: StockBatch[];
   customers: Customer[];
+  inactiveCustomers?: Customer[];
   orders: Order[];
   processingRuns: ProcessingRun[];
   suppliers: Supplier[];
@@ -390,6 +391,33 @@ export function mapDeliveryStatusToApi(status: DeliveryStatus): string {
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function mapApiCustomer(c: any): Customer {
+  return {
+    id: c.id,
+    code: c.code,
+    name: c.name,
+    customerType: c.customerType ?? undefined,
+    tier: String(c.tier ?? 'CORPORATE_HOTEL').toLowerCase() as CustomerTier,
+    city: c.city ?? '',
+    route: c.route ?? '',
+    contactPerson: c.contactPerson ?? null,
+    branchId: c.branchId,
+    phone: c.phone ?? '',
+    email: c.email ?? null,
+    deliveryAddress: c.deliveryAddress ?? null,
+    kraPin: c.kraPin || '',
+    paymentTermsDays:
+      c.paymentTermsDays !== null && c.paymentTermsDays !== undefined
+        ? Number(c.paymentTermsDays)
+        : null,
+    creditLimit: Number(c.creditLimitKes ?? 0),
+    currentBalance: Number(c.currentBalanceKes ?? 0),
+    overdueDays: Number(c.overdueDays ?? 0),
+    active: c.active !== false,
+  };
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function mapBootstrapResponse(raw: Record<string, any>): ApiBootstrapState {
   const branches: Branch[] = (raw.branches ?? []).map((b: any) => ({
     id: b.id,
@@ -469,22 +497,8 @@ export function mapBootstrapResponse(raw: Record<string, any>): ApiBootstrapStat
     qualityGrade: b.qualityGrade,
   }));
 
-  const customers: Customer[] = (raw.customers ?? []).map((c: any) => ({
-    id: c.id,
-    code: c.code,
-    name: c.name,
-    tier: String(c.tier).toLowerCase() as CustomerTier,
-    city: c.city,
-    route: c.route,
-    branchId: c.branchId,
-    phone: c.phone,
-    email: c.email ?? null,
-    kraPin: c.kraPin || 'PENDING-PIN',
-    paymentTermsDays: Number(c.paymentTermsDays ?? 30),
-    creditLimit: Number(c.creditLimitKes),
-    currentBalance: Number(c.currentBalanceKes),
-    overdueDays: Number(c.overdueDays),
-  }));
+  const customers: Customer[] = (raw.customers ?? []).map(mapApiCustomer);
+  const inactiveCustomers: Customer[] = (raw.inactiveCustomers ?? []).map(mapApiCustomer);
 
   const orders: Order[] = (raw.orders ?? []).map((o: any) => ({
     id: o.id,
@@ -827,6 +841,7 @@ export function mapBootstrapResponse(raw: Record<string, any>): ApiBootstrapStat
     products,
     stockBatches,
     customers,
+    inactiveCustomers,
     orders,
     processingRuns,
     suppliers,
@@ -1408,7 +1423,7 @@ export const victoriaApi = {
       }),
     }),
   addCustomer: (body: unknown) =>
-    apiRequest('/customers', { method: 'POST', body: JSON.stringify(body) }),
+    apiRequest<{ customer: any }>('/customers', { method: 'POST', body: JSON.stringify(body) }),
   createProduct: (body: unknown) =>
     apiRequest('/catalog/products', { method: 'POST', body: JSON.stringify(body) }),
   updateProductPrices: (productId: string, body: unknown) =>
@@ -1442,7 +1457,7 @@ export const victoriaApi = {
     }),
   addOrderItems: (
     orderId: string,
-    body: { lines: Array<{ productId: string; quantityUnits: number }>; notes?: string }
+    body: { lines: Array<{ productId: string; quantityUnits: number; unitPriceKes?: number }>; notes?: string }
   ) =>
     apiRequest<{
       order: unknown;

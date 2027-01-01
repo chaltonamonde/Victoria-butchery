@@ -114,10 +114,10 @@ const NAV_ITEMS: NavItem[] = [
   },
   {
     id: 'customers',
-    label: 'Customers & Credit',
-    shortHint: 'Balances & prices',
-    summary: 'View buyer balances, check overdue locks, edit meat price tiers, and save usual cuts',
-    stepsHint: 'Check who owes money, click "Edit Meat Prices" to update rates, or save "Usual Cuts" for 1-click reorders',
+    label: 'Customers',
+    shortHint: 'Accounts, credit & prices',
+    summary: 'List, search, add, edit, or deactivate customer accounts, view balances, and edit price tiers',
+    stepsHint: 'Search or add customers, update contact & delivery info, or click "Edit Meat Prices" to update rates',
     nextAction: { label: 'Take Payment', module: 'payments' },
     icon: Building2,
   },
@@ -877,17 +877,14 @@ export function AppShell({ children }: { children: ReactNode }) {
             {isSwitchingRole ? (
               <SkeletonDashboard />
             ) : (
-              <AnimatePresence mode="wait">
-                <motion.div
-                  key={`${role}-${activeModule}`}
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -4 }}
-                  transition={{ duration: 0.18 }}
-                >
-                  {children}
-                </motion.div>
-              </AnimatePresence>
+              <motion.div
+                key={`${role}-${activeModule}`}
+                initial={{ opacity: 0.94, y: 3 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.14 }}
+              >
+                {children}
+              </motion.div>
             )}
           </main>
         </div>

@@ -133,17 +133,21 @@ export interface Customer {
   id: string;
   code: string;
   name: string;
+  customerType?: string;
   tier: CustomerTier;
   city: string;
   route: string;
   branchId: string;
+  contactPerson?: string | null;
   phone: string;
   email?: string | null;
+  deliveryAddress?: string | null;
   kraPin: string;
-  paymentTermsDays?: number;
+  paymentTermsDays?: number | null;
   creditLimit: number;
   currentBalance: number;
   overdueDays: number;
+  active?: boolean;
 }
 
 export interface CustomerSpecialPrice {

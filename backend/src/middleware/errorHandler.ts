@@ -27,12 +27,20 @@ const VALIDATION_FIELD_LABELS: Record<string, string> = {
   lines: 'Order Items',
   productId: 'Product',
   quantityUnits: 'Quantity',
-  unitPriceKes: 'Selling Price',
+  unitPriceKes: 'Price per kg',
   standardCostPerKg: 'Standard Cost',
   tierPrices: 'Tier Prices',
   creditLimitKes: 'Credit Limit',
-  paymentTermsDays: 'Payment Terms',
+  paymentTermsDays: 'Credit Days',
   tier: 'Customer Tier',
+  customerType: 'Customer Type',
+  contactPerson: 'Contact Person',
+  deliveryAddress: 'Delivery Address',
+  city: 'Location',
+  location: 'Location',
+  phone: 'Phone',
+  email: 'Email',
+  name: 'Name',
   notes: 'Notes',
   reason: 'Reason',
 };
@@ -66,7 +74,13 @@ function formatZodValidationMessage(err: ZodError): string {
         ? 'is required (cannot be blank)'
         : issue.code === 'too_small' && 'origin' in issue && issue.origin === 'array'
           ? 'must contain at least 1 entry'
-          : issue.message;
+          : issue.code === 'too_small' &&
+              'origin' in issue &&
+              issue.origin === 'number' &&
+              'minimum' in issue &&
+              Number(issue.minimum) <= 0
+            ? 'must be greater than 0'
+            : issue.message;
     const entry = `${label}: ${reason}`;
     if (!seen.has(entry)) {
       seen.add(entry);

@@ -7,6 +7,7 @@ import {
   FileText,
   Lock,
   MessageCircle,
+  Power,
   Plus,
   Search,
   ShieldAlert,
@@ -16,12 +17,15 @@ import {
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useVictoriaStore } from '../../store/storeContext';
-import type { ClientDebt, Customer, CustomerTier, Product } from '../../types/domain';
+import type { ClientDebt, Customer, Product } from '../../types/domain';
 import {
+  CUSTOMER_TYPE_OPTIONS,
+  customerTypeToTier,
   DOC_STATUS_META,
   formatKes,
   formatKg,
   formatNairobiTime,
+  getCustomerTypeDisplay,
   getNairobiDateKey,
   resolveOptionId,
   TIER_LABELS,
@@ -41,6 +45,7 @@ export function CustomersCreditModule() {
     role,
     roleMeta,
     customers,
+    inactiveCustomers,
     customerSpecialPrices,
     clientDebts,
     cashAccounts,
@@ -61,7 +66,8 @@ export function CustomersCreditModule() {
     openDocument,
   } = useVictoriaStore();
 
-  const [tierFilter, setTierFilter] = useState<'all' | CustomerTier>('all');
+  const [statusFilter, setStatusFilter] = useState<'active' | 'inactive' | 'all'>('active');
+  const [typeFilter, setTypeFilter] = useState<string>('all');
   const [search, setSearch] = useState('');
   const [showPriceMatrix, setShowPriceMatrix] = useState(false);
 
@@ -93,13 +99,14 @@ export function CustomersCreditModule() {
   const [settleBusy, setSettleBusy] = useState(false);
   const [showAllDebts, setShowAllDebts] = useState(false);
 
-  const [addOpen, setAddOpen] = useState(false);
+  const [customerModalTarget, setCustomerModalTarget] = useState<'add' | Customer | null>(null);
   const [limitTarget, setLimitTarget] = useState<Customer | null>(null);
   const [newLimit, setNewLimit] = useState(0);
   const [clearOverdue, setClearOverdue] = useState(false);
   const [limitError, setLimitError] = useState<string | null>(null);
   const [limitBusy, setLimitBusy] = useState(false);
   const [catalogModal, setCatalogModal] = useState<{ product: Product | null } | null>(null);
+  const [statusBusyId, setStatusBusyId] = useState<string | null>(null);
 
   // Order Guide & PAR modal state
   const [guideTarget, setGuideTarget] = useState<Customer | null>(null);
@@ -109,25 +116,64 @@ export function CustomersCreditModule() {
   const [guideError, setGuideError] = useState<string | null>(null);
   const [guideBusy, setGuideBusy] = useState(false);
 
-  // Add Customer form state
+  // Add / Edit Customer form state
   const [name, setName] = useState('');
-  const [tier, setTier] = useState<CustomerTier>('small_butchery');
-  const [city, setCity] = useState('Nakuru');
-  const [route, setRoute] = useState('Nakuru Town Circuit');
+  const [customerType, setCustomerType] = useState<string>('Hotel');
+  const [location, setLocation] = useState('');
+  const [contactPerson, setContactPerson] = useState('');
+  const [deliveryAddress, setDeliveryAddress] = useState('');
   const [branchId, setBranchId] = useState('');
-  const effectiveBranchId = resolveOptionId(branchId, branches);
-  const [phone, setPhone] = useState('+254 7');
+  const preferredDefaultBranchId =
+    branches.find((b) => b.code === 'GLG-MAIN' || !b.isCentralPlant)?.id ?? '';
+  const effectiveBranchId = resolveOptionId(branchId || preferredDefaultBranchId, branches);
+  const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
   const [kraPin, setKraPin] = useState('');
-  const [paymentTermsDays, setPaymentTermsDays] = useState(30);
-  const [creditLimit, setCreditLimit] = useState(150000);
+  const [creditDaysInput, setCreditDaysInput] = useState<string>('');
+  const [creditLimitInput, setCreditLimitInput] = useState<string>('0');
   const [formError, setFormError] = useState<string | null>(null);
-  const [addBusy, setAddBusy] = useState(false);
+  const [saveBusy, setSaveBusy] = useState(false);
 
+  const isAdmin = role === 'admin';
   const canEditLimits = roleMeta.canEditFinance;
   const canEditGuides = roleMeta.canEditStockAndOrders || roleMeta.canEditFinance;
-  const canOnboard = role !== 'cashier' && role !== 'client';
   const sellableProducts = useMemo(() => products.filter((p) => !p.isRawInput), [products]);
+
+  const openAddCustomerModal = () => {
+    setFormError(null);
+    setName('');
+    setCustomerType('Hotel');
+    setLocation('');
+    setContactPerson('');
+    setPhone('');
+    setEmail('');
+    setDeliveryAddress('');
+    setKraPin('');
+    setCreditDaysInput('');
+    setCreditLimitInput('0');
+    setBranchId(preferredDefaultBranchId);
+    setCustomerModalTarget('add');
+  };
+
+  const openEditCustomerModal = (cust: Customer) => {
+    setFormError(null);
+    setName(cust.name);
+    setCustomerType(getCustomerTypeDisplay(cust));
+    setLocation(cust.city ?? '');
+    setContactPerson(cust.contactPerson ?? '');
+    setPhone(cust.phone ?? '');
+    setEmail(cust.email ?? '');
+    setDeliveryAddress(cust.deliveryAddress ?? cust.route ?? '');
+    setKraPin(cust.kraPin ?? '');
+    setCreditDaysInput(
+      cust.paymentTermsDays !== null && cust.paymentTermsDays !== undefined
+        ? String(cust.paymentTermsDays)
+        : ''
+    );
+    setCreditLimitInput(String(cust.creditLimit ?? 0));
+    setBranchId(cust.branchId || preferredDefaultBranchId);
+    setCustomerModalTarget(cust);
+  };
 
   const openGuideModal = (cust: Customer) => {
     setGuideError(null);
@@ -172,49 +218,104 @@ export function CustomersCreditModule() {
     }
   };
 
+  const allVisibleCustomers = useMemo(() => {
+    if (!isAdmin || statusFilter === 'active') return customers;
+    if (statusFilter === 'inactive') return inactiveCustomers;
+    return [...customers, ...inactiveCustomers];
+  }, [customers, inactiveCustomers, isAdmin, statusFilter]);
+
   const filteredCustomers = useMemo(() => {
-    return customers.filter((c) => {
-      if (tierFilter !== 'all' && c.tier !== tierFilter) return false;
+    return allVisibleCustomers.filter((c) => {
+      const displayType = getCustomerTypeDisplay(c);
+      if (typeFilter !== 'all' && displayType.toLowerCase() !== typeFilter.toLowerCase()) {
+        return false;
+      }
       if (!search.trim()) return true;
       const q = search.toLowerCase();
       return (
         c.name.toLowerCase().includes(q) ||
+        displayType.toLowerCase().includes(q) ||
         c.city.toLowerCase().includes(q) ||
+        (c.contactPerson ?? '').toLowerCase().includes(q) ||
+        c.phone.toLowerCase().includes(q) ||
+        (c.email ?? '').toLowerCase().includes(q) ||
+        (c.deliveryAddress ?? c.route ?? '').toLowerCase().includes(q) ||
         c.code.toLowerCase().includes(q) ||
         c.kraPin.toLowerCase().includes(q)
       );
     });
-  }, [customers, search, tierFilter]);
+  }, [allVisibleCustomers, search, typeFilter]);
 
-  const handleAddCustomer = async (e: React.FormEvent) => {
+  const handleSaveCustomer = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (addBusy) return;
+    if (saveBusy || !customerModalTarget) return;
     setFormError(null);
-    setAddBusy(true);
+    if (name.trim().length < 2) {
+      setFormError('Name: Enter a customer name of at least 2 characters.');
+      return;
+    }
+    if (!customerType.trim()) {
+      setFormError('Type: Select or enter a customer type.');
+      return;
+    }
+    const parsedCreditDays =
+      creditDaysInput.trim() === '' ? null : Number(creditDaysInput.trim());
+    if (
+      parsedCreditDays !== null &&
+      (!Number.isInteger(parsedCreditDays) || parsedCreditDays < 0 || parsedCreditDays > 365)
+    ) {
+      setFormError('Credit Days: Enter a whole number between 0 and 365 (or leave blank).');
+      return;
+    }
+    const parsedLimit = creditLimitInput.trim() === '' ? 0 : Number(creditLimitInput.trim());
+    if (!Number.isFinite(parsedLimit) || parsedLimit < 0) {
+      setFormError('Credit Limit: Enter 0 or a positive amount.');
+      return;
+    }
+
+    setSaveBusy(true);
     try {
-      const res = await addCustomer({
-        name,
-        tier,
-        city,
-        route,
-        branchId: effectiveBranchId,
-        phone,
-        email: email.trim() || undefined,
-        kraPin,
-        paymentTermsDays,
-        creditLimit,
-      });
+      const resolvedTier = customerTypeToTier(customerType);
+      const res =
+        customerModalTarget === 'add'
+          ? await addCustomer({
+              name: name.trim(),
+              customerType: customerType.trim(),
+              tier: resolvedTier,
+              location: location.trim(),
+              contactPerson: contactPerson.trim(),
+              phone: phone.trim(),
+              email: email.trim() || undefined,
+              deliveryAddress: deliveryAddress.trim(),
+              route: deliveryAddress.trim() || location.trim(),
+              branchId: effectiveBranchId,
+              kraPin: kraPin.trim() || undefined,
+              paymentTermsDays: parsedCreditDays,
+              creditLimit: parsedLimit,
+            })
+          : await updateCustomerProfile({
+              customerId: customerModalTarget.id,
+              name: name.trim(),
+              customerType: customerType.trim(),
+              tier: resolvedTier,
+              location: location.trim(),
+              contactPerson: contactPerson.trim() || null,
+              phone: phone.trim(),
+              email: email.trim() ? email.trim().toLowerCase() : null,
+              deliveryAddress: deliveryAddress.trim() || null,
+              route: (deliveryAddress.trim() || location.trim()),
+              branchId: effectiveBranchId,
+              kraPin: kraPin.trim() || null,
+              paymentTermsDays: parsedCreditDays,
+              creditLimitKes: parsedLimit,
+            });
       if (!res.ok) {
         setFormError(res.message);
         return;
       }
-      setAddOpen(false);
-      setName('');
-      setEmail('');
-      setKraPin('');
-      setPaymentTermsDays(30);
+      setCustomerModalTarget(null);
     } finally {
-      setAddBusy(false);
+      setSaveBusy(false);
     }
   };
 
@@ -253,7 +354,7 @@ export function CustomersCreditModule() {
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search Naivas, Quickmart, Nakuru, KRA PIN..."
+              placeholder="Search customer, location, contact, phone, email..."
               className="w-full pl-10 pr-4 py-2 rounded-xl border text-sm focus:outline-none"
               style={{
                 backgroundColor: 'var(--vb-bg-elevated)',
@@ -264,8 +365,8 @@ export function CustomersCreditModule() {
           </div>
 
           <select
-            value={tierFilter}
-            onChange={(e) => setTierFilter(e.target.value as 'all' | CustomerTier)}
+            value={typeFilter}
+            onChange={(e) => setTypeFilter(e.target.value)}
             className="px-3 py-2 rounded-xl border text-xs font-semibold cursor-pointer"
             style={{
               backgroundColor: 'var(--vb-bg-elevated)',
@@ -273,12 +374,30 @@ export function CustomersCreditModule() {
               color: 'var(--vb-text)',
             }}
           >
-            <option value="all">All 4 Pricing Tiers ({customers.length})</option>
-            <option value="internal_branch">Internal Branches</option>
-            <option value="key_supermarket">Key Supermarkets</option>
-            <option value="corporate_hotel">Corporate / Hotels</option>
-            <option value="small_butchery">Small Butcheries</option>
+            <option value="all">All Types ({allVisibleCustomers.length})</option>
+            {CUSTOMER_TYPE_OPTIONS.map((t) => (
+              <option key={t} value={t}>
+                {t}
+              </option>
+            ))}
           </select>
+
+          {isAdmin && (
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value as 'active' | 'inactive' | 'all')}
+              className="px-3 py-2 rounded-xl border text-xs font-semibold cursor-pointer"
+              style={{
+                backgroundColor: 'var(--vb-bg-elevated)',
+                borderColor: 'var(--vb-line)',
+                color: 'var(--vb-text)',
+              }}
+            >
+              <option value="active">Active ({customers.length})</option>
+              <option value="inactive">Deactivated ({inactiveCustomers.length})</option>
+              <option value="all">All ({customers.length + inactiveCustomers.length})</option>
+            </select>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
@@ -293,11 +412,11 @@ export function CustomersCreditModule() {
             }}
           >
             <Tag className="w-3.5 h-3.5" />
-            {showPriceMatrix ? 'Hide Price Table' : 'Edit Meat Prices'}
+            {showPriceMatrix ? 'Hide Price Table' : 'Standard Price List'}
           </button>
 
-          {!canEditLimits && (
-            <StatusPill label="Credit Edits: Finance/Admin Only" tone="info" />
+          {!isAdmin && (
+            <StatusPill label="Customer & Price Edits: Admin Controlled" tone="info" />
           )}
 
           {canEditLimits && (
@@ -319,18 +438,16 @@ export function CustomersCreditModule() {
             </button>
           )}
 
-          <button
-            type="button"
-            disabled={!canOnboard}
-            onClick={() => {
-              setFormError(null);
-              setAddOpen(true);
-            }}
-            className="px-4 py-2 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-          >
-            <Plus className="w-4 h-4" />
-            Add Customer
-          </button>
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={openAddCustomerModal}
+              className="px-4 py-2 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              Add Customer
+            </button>
+          )}
         </div>
       </section>
 
@@ -469,15 +586,31 @@ export function CustomersCreditModule() {
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-[10px] font-mono" style={{ color: 'var(--vb-gold)' }}>
-                        {c.code} · KRA {c.kraPin}
+                        {c.code}{c.kraPin ? ` · KRA ${c.kraPin}` : ''}
                       </span>
-                      <StatusPill label={TIER_LABELS[c.tier]} tone="gold" />
-                      <StatusPill label={`Net ${c.paymentTermsDays ?? 30}d`} tone="info" />
+                      <StatusPill label={getCustomerTypeDisplay(c)} tone="gold" />
+                      {c.paymentTermsDays !== null && c.paymentTermsDays !== undefined && (
+                        <StatusPill label={`${c.paymentTermsDays}d credit`} tone="info" />
+                      )}
+                      {c.active === false && (
+                        <StatusPill label="Deactivated" tone="danger" />
+                      )}
                     </div>
                     <h3 className="font-display text-lg font-semibold mt-1">{c.name}</h3>
-                    <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
-                      {c.route} · {c.phone}
-                    </p>
+                    <div className="text-xs space-y-0.5 mt-0.5" style={{ color: 'var(--vb-text-muted)' }}>
+                      {(c.city || c.contactPerson || c.phone) && (
+                        <p>
+                          {[c.city, c.contactPerson, c.phone].filter(Boolean).join(' · ')}
+                        </p>
+                      )}
+                      {(c.email || c.deliveryAddress || c.route) && (
+                        <p style={{ color: 'var(--vb-text-soft)' }}>
+                          {[c.email, c.deliveryAddress || (c.route && c.route !== c.city ? c.route : '')]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </p>
+                      )}
+                    </div>
                   </div>
 
                   {hardLocked ? (
@@ -668,6 +801,54 @@ export function CustomersCreditModule() {
                         </button>
                       </>
                     )}
+
+                    {isAdmin && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => openEditCustomerModal(c)}
+                          className="px-2.5 py-1 rounded-lg border font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-text)' }}
+                        >
+                          <Edit3 className="w-3 h-3" />
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          disabled={statusBusyId === c.id}
+                          onClick={async () => {
+                            const willActivate = c.active === false;
+                            if (
+                              !willActivate &&
+                              typeof window !== 'undefined' &&
+                              !window.confirm(
+                                `Deactivate ${c.name}? Existing orders and invoices will stay intact, and ${c.name} will be hidden from new orders until reactivated.`
+                              )
+                            ) {
+                              return;
+                            }
+                            setStatusBusyId(c.id);
+                            try {
+                              await updateCustomerProfile({
+                                customerId: c.id,
+                                active: willActivate,
+                              });
+                            } finally {
+                              setStatusBusyId(null);
+                            }
+                          }}
+                          className="px-2.5 py-1 rounded-lg border font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-45"
+                          style={{
+                            borderColor:
+                              c.active === false ? 'var(--vb-success)' : 'var(--vb-danger)',
+                            color: c.active === false ? 'var(--vb-success)' : 'var(--vb-danger)',
+                          }}
+                        >
+                          <Power className="w-3 h-3" />
+                          {c.active === false ? 'Reactivate' : 'Deactivate'}
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
               </div>
@@ -848,14 +1029,18 @@ export function CustomersCreditModule() {
         </form>
       </ModalShell>
 
-      {/* Onboard Customer Modal */}
+      {/* Add / Edit Customer Modal */}
       <ModalShell
-        open={addOpen}
-        onClose={() => setAddOpen(false)}
-        title="Onboard New Customer Account"
-        subtitle="Links customer to one of 4 pricing tiers and stores KRA PIN for future eTIMS invoices."
+        open={Boolean(customerModalTarget)}
+        onClose={() => setCustomerModalTarget(null)}
+        title={
+          customerModalTarget === 'add'
+            ? 'Add Customer'
+            : `Edit Customer — ${typeof customerModalTarget === 'object' && customerModalTarget ? customerModalTarget.name : ''}`
+        }
+        subtitle="Name and type are required. Location, contact person, phone, email, delivery address, and credit days are optional."
       >
-        <form onSubmit={handleAddCustomer} className="space-y-4">
+        <form onSubmit={handleSaveCustomer} noValidate className="space-y-4">
           {formError && (
             <div
               className="p-3 rounded-xl border text-xs"
@@ -870,14 +1055,16 @@ export function CustomersCreditModule() {
           )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="sm:col-span-2">
-              <label className="block text-xs font-semibold mb-1">Business / Client Name</label>
+            <div>
+              <label className="block text-xs font-semibold mb-1">
+                Name <span style={{ color: 'var(--vb-danger)' }}>*</span>
+              </label>
               <input
                 type="text"
                 required
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="e.g. Cleanshelf Supermarkets (Nakuru West)"
+                placeholder="e.g. Savannah Hotel or NYS Gilgil"
                 className="w-full px-3 py-2 rounded-xl border text-sm"
                 style={{
                   backgroundColor: 'var(--vb-bg-elevated)',
@@ -888,10 +1075,12 @@ export function CustomersCreditModule() {
             </div>
 
             <div>
-              <label className="block text-xs font-semibold mb-1">Pricing Tier</label>
+              <label className="block text-xs font-semibold mb-1">
+                Type <span style={{ color: 'var(--vb-danger)' }}>*</span>
+              </label>
               <select
-                value={tier}
-                onChange={(e) => setTier(e.target.value as CustomerTier)}
+                value={customerType}
+                onChange={(e) => setCustomerType(e.target.value)}
                 className="w-full px-3 py-2 rounded-xl border text-sm"
                 style={{
                   backgroundColor: 'var(--vb-bg-elevated)',
@@ -899,11 +1088,110 @@ export function CustomersCreditModule() {
                   color: 'var(--vb-text)',
                 }}
               >
-                <option value="key_supermarket">Key Supermarket</option>
-                <option value="corporate_hotel">Corporate / Hotel</option>
-                <option value="small_butchery">Small Butchery</option>
-                <option value="internal_branch">Internal Branch</option>
+                {CUSTOMER_TYPE_OPTIONS.map((t) => (
+                  <option key={t} value={t}>
+                    {t}
+                  </option>
+                ))}
               </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold mb-1">Location (Optional)</label>
+              <input
+                type="text"
+                value={location}
+                onChange={(e) => setLocation(e.target.value)}
+                placeholder="e.g. Nairobi, Gilgil, Nakuru"
+                className="w-full px-3 py-2 rounded-xl border text-sm"
+                style={{
+                  backgroundColor: 'var(--vb-bg-elevated)',
+                  borderColor: 'var(--vb-line)',
+                  color: 'var(--vb-text)',
+                }}
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold mb-1">Contact Person (Optional)</label>
+              <input
+                type="text"
+                value={contactPerson}
+                onChange={(e) => setContactPerson(e.target.value)}
+                placeholder="e.g. Procurement Manager"
+                className="w-full px-3 py-2 rounded-xl border text-sm"
+                style={{
+                  backgroundColor: 'var(--vb-bg-elevated)',
+                  borderColor: 'var(--vb-line)',
+                  color: 'var(--vb-text)',
+                }}
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold mb-1">Phone (Optional)</label>
+              <input
+                type="text"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                placeholder="e.g. +254 7..."
+                className="w-full px-3 py-2 rounded-xl border text-sm"
+                style={{
+                  backgroundColor: 'var(--vb-bg-elevated)',
+                  borderColor: 'var(--vb-line)',
+                  color: 'var(--vb-text)',
+                }}
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold mb-1">Email (Optional)</label>
+              <input
+                type="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="e.g. orders@example.co.ke"
+                className="w-full px-3 py-2 rounded-xl border text-sm"
+                style={{
+                  backgroundColor: 'var(--vb-bg-elevated)',
+                  borderColor: 'var(--vb-line)',
+                  color: 'var(--vb-text)',
+                }}
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold mb-1">Delivery Address (Optional)</label>
+              <input
+                type="text"
+                value={deliveryAddress}
+                onChange={(e) => setDeliveryAddress(e.target.value)}
+                placeholder="e.g. Kenyatta Avenue / Receiving Bay"
+                className="w-full px-3 py-2 rounded-xl border text-sm"
+                style={{
+                  backgroundColor: 'var(--vb-bg-elevated)',
+                  borderColor: 'var(--vb-line)',
+                  color: 'var(--vb-text)',
+                }}
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold mb-1">Credit Days (Optional)</label>
+              <input
+                type="number"
+                min={0}
+                max={365}
+                value={creditDaysInput}
+                onChange={(e) => setCreditDaysInput(e.target.value)}
+                placeholder="Leave blank or e.g. 30"
+                className="w-full px-3 py-2 rounded-xl border text-sm tabular-nums"
+                style={{
+                  backgroundColor: 'var(--vb-bg-elevated)',
+                  borderColor: 'var(--vb-line)',
+                  color: 'var(--vb-text)',
+                }}
+              />
             </div>
 
             <div>
@@ -928,80 +1216,16 @@ export function CustomersCreditModule() {
               </select>
             </div>
 
-            <div>
-              <label className="block text-xs font-semibold mb-1">City / Town</label>
-              <input
-                type="text"
-                required
-                value={city}
-                onChange={(e) => setCity(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border text-sm"
-                style={{
-                  backgroundColor: 'var(--vb-bg-elevated)',
-                  borderColor: 'var(--vb-line)',
-                  color: 'var(--vb-text)',
-                }}
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold mb-1">Delivery Route</label>
-              <input
-                type="text"
-                required
-                value={route}
-                onChange={(e) => setRoute(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border text-sm"
-                style={{
-                  backgroundColor: 'var(--vb-bg-elevated)',
-                  borderColor: 'var(--vb-line)',
-                  color: 'var(--vb-text)',
-                }}
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold mb-1">Phone</label>
-              <input
-                type="text"
-                required
-                value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border text-sm"
-                style={{
-                  backgroundColor: 'var(--vb-bg-elevated)',
-                  borderColor: 'var(--vb-line)',
-                  color: 'var(--vb-text)',
-                }}
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold mb-1">KRA PIN (eTIMS Ready)</label>
-              <input
-                type="text"
-                value={kraPin}
-                onChange={(e) => setKraPin(e.target.value)}
-                placeholder="P051..."
-                className="w-full px-3 py-2 rounded-xl border text-sm uppercase"
-                style={{
-                  backgroundColor: 'var(--vb-bg-elevated)',
-                  borderColor: 'var(--vb-line)',
-                  color: 'var(--vb-text)',
-                }}
-              />
-            </div>
-
             {canEditLimits && (
               <>
                 <div>
-                  <label className="block text-xs font-semibold mb-1">Payment Terms (Days)</label>
+                  <label className="block text-xs font-semibold mb-1">Credit Limit (KSh, Optional)</label>
                   <input
                     type="number"
                     min={0}
-                    max={365}
-                    value={paymentTermsDays}
-                    onChange={(e) => setPaymentTermsDays(Number(e.target.value))}
+                    step="1"
+                    value={creditLimitInput}
+                    onChange={(e) => setCreditLimitInput(e.target.value)}
                     className="w-full px-3 py-2 rounded-xl border text-sm tabular-nums"
                     style={{
                       backgroundColor: 'var(--vb-bg-elevated)',
@@ -1011,14 +1235,13 @@ export function CustomersCreditModule() {
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold mb-1">Initial Credit Limit (KSh)</label>
+                  <label className="block text-xs font-semibold mb-1">KRA PIN (Optional)</label>
                   <input
-                    type="number"
-                    min={0}
-                    step={10000}
-                    value={creditLimit}
-                    onChange={(e) => setCreditLimit(Number(e.target.value))}
-                    className="w-full px-3 py-2 rounded-xl border text-sm tabular-nums"
+                    type="text"
+                    value={kraPin}
+                    onChange={(e) => setKraPin(e.target.value)}
+                    placeholder="P051..."
+                    className="w-full px-3 py-2 rounded-xl border text-sm uppercase"
                     style={{
                       backgroundColor: 'var(--vb-bg-elevated)',
                       borderColor: 'var(--vb-line)',
@@ -1033,17 +1256,21 @@ export function CustomersCreditModule() {
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
-              onClick={() => setAddOpen(false)}
+              onClick={() => setCustomerModalTarget(null)}
               className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
-              disabled={addBusy}
+              disabled={saveBusy}
               className="px-5 py-2 text-xs vb-btn-primary cursor-pointer disabled:opacity-50"
             >
-              {addBusy ? 'Saving...' : 'Save Customer'}
+              {saveBusy
+                ? 'Saving...'
+                : customerModalTarget === 'add'
+                  ? 'Save Customer'
+                  : 'Update Customer'}
             </button>
           </div>
         </form>

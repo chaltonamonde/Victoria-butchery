@@ -50,6 +50,7 @@ const createOrderSchema = z.object({
       z.object({
         productId: z.string().min(1),
         quantityUnits: z.number().positive(),
+        unitPriceKes: z.number().positive().optional(),
       })
     )
     .min(1),
@@ -62,6 +63,7 @@ const addOrderItemsSchema = z.object({
       z.object({
         productId: z.string().min(1),
         quantityUnits: z.number().positive(),
+        unitPriceKes: z.number().positive().optional(),
       })
     )
     .min(1),
@@ -76,7 +78,10 @@ async function resolveClientProductPrice(
     name: string;
     tierPrices: Array<{ tier: Customer['tier']; priceKes: Prisma.Decimal | number }>;
   }
-): Promise<{ unitPriceKes: number; priceSource: 'CUSTOMER_SPECIAL_PRICE' | 'TIER_PRICE' }> {
+): Promise<{
+  unitPriceKes: number;
+  priceSource: 'CUSTOMER_SPECIAL_PRICE' | 'LAST_ORDER_PRICE' | 'TIER_PRICE';
+}> {
   if (typeof tx.customerProductPrice?.findUnique === 'function') {
     const special = await tx.customerProductPrice.findUnique({
       where: {
@@ -94,18 +99,74 @@ async function resolveClientProductPrice(
     }
   }
 
+  if (typeof tx.orderItem?.findFirst === 'function') {
+    const lastCharged = await tx.orderItem.findFirst({
+      where: {
+        productId: product.id,
+        unitPriceKes: { gt: 0 },
+        order: {
+          customerId,
+          status: { not: OrderStatus.CANCELLED },
+        },
+      },
+      orderBy: { addedAt: 'desc' },
+      select: { unitPriceKes: true },
+    });
+    if (lastCharged && Number(lastCharged.unitPriceKes) > 0) {
+      return {
+        unitPriceKes: Number(lastCharged.unitPriceKes),
+        priceSource: 'LAST_ORDER_PRICE',
+      };
+    }
+  }
+
   const tierPrice = product.tierPrices.find((tp) => tp.tier === customerTier);
   if (!tierPrice || !(Number(tierPrice.priceKes) > 0)) {
     throw new AppError(
       400,
       'PRICE_MISSING',
-      `${product.name} has no selling price set yet. Finance must set a price before it can be sold.`
+      `${product.name} has no selling price set yet. Enter a price per kg or have Finance set a price before selling.`
     );
   }
   return {
     unitPriceKes: Number(tierPrice.priceKes),
     priceSource: 'TIER_PRICE',
   };
+}
+
+async function resolveOrderLineUnitPrice(
+  tx: Prisma.TransactionClient,
+  params: {
+    actorRole: Role;
+    customerId: string;
+    customerTier: Customer['tier'];
+    product: {
+      id: string;
+      name: string;
+      tierPrices: Array<{ tier: Customer['tier']; priceKes: Prisma.Decimal | number }>;
+    };
+    requestedUnitPriceKes?: number;
+  }
+): Promise<number> {
+  const { actorRole, customerId, customerTier, product, requestedUnitPriceKes } = params;
+  if (requestedUnitPriceKes !== undefined) {
+    if (actorRole !== Role.ADMIN) {
+      const fallback = await resolveClientProductPrice(tx, customerId, customerTier, product).catch(
+        () => null
+      );
+      if (!fallback || Math.abs(requestedUnitPriceKes - fallback.unitPriceKes) > 0.009) {
+        throw new AppError(
+          403,
+          'FORBIDDEN',
+          'Only Admin can set or change selling prices on customer orders.'
+        );
+      }
+      return fallback.unitPriceKes;
+    }
+    return Number(requestedUnitPriceKes.toFixed(2));
+  }
+  const resolved = await resolveClientProductPrice(tx, customerId, customerTier, product);
+  return resolved.unitPriceKes;
 }
 
 const updateStatusSchema = z.object({
@@ -368,12 +429,13 @@ ordersRouter.post(
           where: { id: line.productId },
           include: { tierPrices: true },
         });
-        const { unitPriceKes: unitPrice } = await resolveClientProductPrice(
-          tx,
-          customer.id,
-          customer.tier,
-          product
-        );
+        const unitPrice = await resolveOrderLineUnitPrice(tx, {
+          actorRole: actor.role,
+          customerId: customer.id,
+          customerTier: customer.tier,
+          product,
+          requestedUnitPriceKes: line.unitPriceKes,
+        });
 
         const neededKg = Number((line.quantityUnits * Number(product.unitWeightKg)).toFixed(3));
         await lockBatchesForUpdate(tx, { productId: product.id });
@@ -645,12 +707,13 @@ ordersRouter.post(
             where: { id: line.productId },
             include: { tierPrices: true },
           });
-          const { unitPriceKes: unitPrice } = await resolveClientProductPrice(
-            tx,
-            customer.id,
-            customer.tier,
-            product
-          );
+          const unitPrice = await resolveOrderLineUnitPrice(tx, {
+            actorRole: actor.role,
+            customerId: customer.id,
+            customerTier: customer.tier,
+            product,
+            requestedUnitPriceKes: line.unitPriceKes,
+          });
           const neededKg = Number((line.quantityUnits * Number(product.unitWeightKg)).toFixed(3));
           await lockBatchesForUpdate(tx, { productId: product.id });
           const batches = await tx.stockBatch.findMany({

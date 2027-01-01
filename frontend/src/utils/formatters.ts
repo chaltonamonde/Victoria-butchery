@@ -69,6 +69,45 @@ export const TIER_LABELS: Record<CustomerTier, string> = {
   small_butchery: 'Small Butchery',
 };
 
+export const CUSTOMER_TYPE_OPTIONS = [
+  'Hotel',
+  'Institution',
+  'Supermarket',
+  'Butchery',
+  'Internal Branch',
+  'Other',
+] as const;
+
+export function customerTypeToTier(customerType: string): CustomerTier {
+  switch (customerType.trim().toLowerCase()) {
+    case 'hotel':
+    case 'institution':
+      return 'corporate_hotel';
+    case 'supermarket':
+      return 'key_supermarket';
+    case 'internal branch':
+      return 'internal_branch';
+    default:
+      return 'small_butchery';
+  }
+}
+
+export function getCustomerTypeDisplay(c: { customerType?: string; tier: CustomerTier }): string {
+  if (c.customerType && c.customerType.trim() && c.customerType !== 'Other') {
+    return c.customerType;
+  }
+  switch (c.tier) {
+    case 'corporate_hotel':
+      return 'Hotel';
+    case 'key_supermarket':
+      return 'Supermarket';
+    case 'internal_branch':
+      return 'Internal Branch';
+    default:
+      return c.customerType?.trim() || 'Butchery';
+  }
+}
+
 export const CATEGORY_LABELS: Record<ProductCategory, string> = {
   beef: 'Prime Beef',
   goat_lamb: 'Goat & Lamb',

@@ -8,6 +8,7 @@ import {
 } from 'react';
 import {
     clearClientCsrfCache,
+    mapApiCustomer,
     mapDeliveryStatusToApi,
     mapOrderStatusToApi,
     mapPaymentModeToApi,
@@ -315,6 +316,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
     const [customers, setCustomers] = useState<Customer[]>(
         IS_DEMO_MODE_ALLOWED ? INITIAL_CUSTOMERS : []
     );
+    const [inactiveCustomers, setInactiveCustomers] = useState<Customer[]>([]);
     const [orders, setOrders] = useState<Order[]>(IS_DEMO_MODE_ALLOWED ? INITIAL_ORDERS : []);
     const [processingRuns, setProcessingRuns] = useState<ProcessingRun[]>(
         IS_DEMO_MODE_ALLOWED ? INITIAL_PROCESSING_RUNS : []
@@ -560,6 +562,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
             setProducts(data.products);
             setStockBatches(data.stockBatches);
             setCustomers(data.customers);
+            setInactiveCustomers(data.inactiveCustomers ?? []);
             setOrders(data.orders);
             setProcessingRuns(data.processingRuns);
             setSuppliers(data.suppliers);
@@ -747,8 +750,17 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                         )}, available ${formatKg(availableKg)}.`,
                     };
                 }
-                const unitPrice = product.tierPrices[customer.tier];
-                const lineTotal = line.quantityUnits * unitPrice;
+                const unitPrice =
+                    typeof line.unitPriceKes === 'number' && line.unitPriceKes > 0
+                        ? Number(line.unitPriceKes.toFixed(2))
+                        : product.tierPrices[customer.tier];
+                if (!(unitPrice > 0)) {
+                    return {
+                        ok: false,
+                        message: `${product.name} has no selling price set. Enter a price per kg above 0.`,
+                    };
+                }
+                const lineTotal = Number((line.quantityUnits * unitPrice).toFixed(2));
                 const vatKes = product.taxCategory === 'VAT_16' ? Math.round(lineTotal * 0.16) : 0;
                 items.push({
                     productId: product.id,
@@ -2062,32 +2074,39 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
     );
 
     const addCustomer = useCallback(
-        (input: AddCustomerInput): ActionResult => {
+        (input: AddCustomerInput): ActionResult & { customer?: Customer } => {
             if (role === 'cashier') {
                 return { ok: false, message: 'Cashier role cannot create new customer credit accounts.' };
             }
             if (!input.name.trim()) return { ok: false, message: 'Customer name is required.' };
             const code = `CLT-${String(101 + customers.length).padStart(3, '0')}`;
+            const location = (input.location ?? input.city ?? '').trim();
             const created: Customer = {
                 id: makeId('cust'),
                 code,
                 name: input.name.trim(),
-                tier: input.tier,
-                city: input.city.trim(),
-                route: input.route.trim(),
-                branchId: input.branchId,
-                phone: input.phone.trim(),
-                kraPin: input.kraPin.trim().toUpperCase() || 'PENDING-PIN',
-                creditLimit: roleMeta.canEditFinance ? input.creditLimit : 0,
+                customerType: input.customerType?.trim() || 'Other',
+                tier: input.tier ?? 'corporate_hotel',
+                city: location,
+                route: (input.route ?? input.deliveryAddress ?? location).trim(),
+                contactPerson: input.contactPerson?.trim() || null,
+                branchId: input.branchId || branches[0]?.id || '',
+                phone: (input.phone ?? '').trim(),
+                email: input.email?.trim().toLowerCase() || null,
+                deliveryAddress: input.deliveryAddress?.trim() || null,
+                kraPin: (input.kraPin ?? '').trim().toUpperCase(),
+                paymentTermsDays: input.paymentTermsDays ?? null,
+                creditLimit: roleMeta.canEditFinance ? (input.creditLimit ?? 0) : 0,
                 currentBalance: 0,
                 overdueDays: 0,
+                active: true,
             };
             setCustomers((prev) => [created, ...prev]);
 
             appendAudit({
                 module: 'customers',
                 action: 'CUSTOMER_ONBOARDED',
-                summary: `Added ${created.name} (${created.tier}) on route ${created.route}.`,
+                summary: `Added ${created.name} (${created.customerType || created.tier}).`,
                 oldValue: 'New',
                 newValue: `Limit ${formatKes(created.creditLimit)}`,
             });
@@ -2095,11 +2114,11 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
             pushToast({
                 tone: 'success',
                 title: `Customer ${created.name} Added`,
-                description: `Code ${code} · Tier pricing active.`,
+                description: `Code ${code} saved.`,
             });
-            return { ok: true, message: code };
+            return { ok: true, message: code, customer: created };
         },
-        [appendAudit, customers.length, pushToast, role, roleMeta.canEditFinance]
+        [appendAudit, branches, customers.length, pushToast, role, roleMeta.canEditFinance]
     );
 
     const addProduct = useCallback(
@@ -3492,9 +3511,10 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                 return { ok: true, message: serverMsg || successTitle };
             } catch (err) {
                 const errMsg = err instanceof Error ? err.message : 'Request failed.';
+                const isValidation = errMsg.toLowerCase().includes('validation failed') || errMsg.toLowerCase().includes('fix ');
                 pushToast({
                     tone: 'danger',
-                    title: 'Server Rejected Action',
+                    title: isValidation ? 'Please Check Highlighted Field' : 'Action Failed',
                     description: errMsg,
                 });
                 return { ok: false, message: errMsg };
@@ -6637,6 +6657,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                 products,
                 stockBatches,
                 customers,
+                inactiveCustomers,
                 orders,
                 processingRuns,
                 suppliers,
@@ -6775,42 +6796,96 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                         victoriaApi.updateCustomerCreditLimit(customerId, newLimit, clearOverdue),
                     'Credit Limit Updated'
                 ),
-                addCustomer: liveWrap(
-                    addCustomer,
-                    (input) =>
-                        victoriaApi.addCustomer({
-                            name: input.name,
-                            tier: mapTierToApi(input.tier),
-                            city: input.city,
-                            route: input.route,
-                            branchId: input.branchId,
-                            phone: input.phone,
+                addCustomer: async (input: AddCustomerInput) => {
+                    if (sessionMode !== 'live') {
+                        return addCustomer(input);
+                    }
+                    setIsSyncingApi(true);
+                    try {
+                        const res = await victoriaApi.addCustomer({
+                            name: input.name.trim(),
+                            ...(input.customerType ? { customerType: input.customerType } : {}),
+                            ...(input.tier ? { tier: mapTierToApi(input.tier) } : {}),
+                            ...(input.location !== undefined || input.city !== undefined
+                                ? { location: (input.location ?? input.city ?? '').trim() }
+                                : {}),
+                            ...(input.route ? { route: input.route.trim() } : {}),
+                            ...(input.deliveryAddress !== undefined
+                                ? { deliveryAddress: input.deliveryAddress.trim() || null }
+                                : {}),
+                            ...(input.contactPerson !== undefined
+                                ? { contactPerson: input.contactPerson.trim() || null }
+                                : {}),
+                            ...(input.branchId ? { branchId: input.branchId } : {}),
+                            ...(input.phone !== undefined ? { phone: input.phone.trim() } : {}),
                             ...(input.email?.trim() ? { email: input.email.trim().toLowerCase() } : {}),
-                            kraPin: input.kraPin,
+                            ...(input.kraPin?.trim() ? { kraPin: input.kraPin.trim().toUpperCase() } : {}),
                             ...(input.paymentTermsDays !== undefined
                                 ? { paymentTermsDays: input.paymentTermsDays }
                                 : {}),
-                            creditLimitKes: input.creditLimit,
-                        }),
-                    'Customer Onboarded'
-                ),
+                            ...(input.creditLimit !== undefined
+                                ? { creditLimitKes: input.creditLimit }
+                                : {}),
+                        });
+                        const fresh = await victoriaApi.fetchBootstrap();
+                        applyBootstrapState(fresh);
+                        const mapped = mapApiCustomer(res.customer);
+                        pushToast({
+                            tone: 'success',
+                            title: 'Customer Saved',
+                            description: `${mapped.name} (${mapped.customerType || 'Customer'}) added.`,
+                        });
+                        return { ok: true, message: mapped.name, customer: mapped };
+                    } catch (err) {
+                        const errMsg = err instanceof Error ? err.message : 'Unable to save customer.';
+                        pushToast({
+                            tone: 'danger',
+                            title: 'Could Not Save Customer',
+                            description: errMsg,
+                        });
+                        return { ok: false, message: errMsg };
+                    } finally {
+                        setIsSyncingApi(false);
+                    }
+                },
                 updateCustomerProfile: async (input: UpdateCustomerProfileInput) =>
                     runLiveMutation(
                         () =>
                             victoriaApi.updateCustomerProfile(input.customerId, {
+                                ...(input.name !== undefined ? { name: input.name } : {}),
+                                ...(input.customerType !== undefined
+                                    ? { customerType: input.customerType }
+                                    : {}),
+                                ...(input.tier !== undefined ? { tier: mapTierToApi(input.tier) } : {}),
                                 ...(input.phone !== undefined ? { phone: input.phone } : {}),
                                 ...(input.email !== undefined ? { email: input.email } : {}),
                                 ...(input.kraPin !== undefined ? { kraPin: input.kraPin } : {}),
-                                ...(input.city !== undefined ? { city: input.city } : {}),
+                                ...(input.location !== undefined
+                                    ? { location: input.location }
+                                    : input.city !== undefined
+                                      ? { city: input.city }
+                                      : {}),
+                                ...(input.contactPerson !== undefined
+                                    ? { contactPerson: input.contactPerson }
+                                    : {}),
+                                ...(input.deliveryAddress !== undefined
+                                    ? { deliveryAddress: input.deliveryAddress }
+                                    : {}),
                                 ...(input.route !== undefined ? { route: input.route } : {}),
+                                ...(input.branchId !== undefined ? { branchId: input.branchId } : {}),
                                 ...(input.paymentTermsDays !== undefined
                                     ? { paymentTermsDays: input.paymentTermsDays }
                                     : {}),
                                 ...(input.creditLimitKes !== undefined
                                     ? { creditLimitKes: input.creditLimitKes }
                                     : {}),
+                                ...(input.active !== undefined ? { active: input.active } : {}),
                             }),
-                        'Customer Terms Updated'
+                        input.active === false
+                            ? 'Customer Deactivated'
+                            : input.active === true
+                              ? 'Customer Reactivated'
+                              : 'Customer Updated'
                     ),
                 addOrderItems: async (input: AddOrderItemsInput) =>
                     runLiveMutation(
@@ -7415,6 +7490,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
             createQuickSale,
             createRequisitionDemo,
             customers,
+            inactiveCustomers,
             decideButcheryDailySaleDemo,
             decideCashTransactionDemo,
             decidePurchaseOrderDemo,

@@ -502,15 +502,18 @@ model Customer {
   id                String       @id @default(cuid())
   code              String       @unique
   name              String
-  tier              CustomerTier
-  city              String
-  route             String
-  phone             String
+  customerType      String       @default("Other")
+  tier              CustomerTier @default(CORPORATE_HOTEL)
+  city              String       @default("")
+  route             String       @default("")
+  contactPerson     String?
+  phone             String       @default("")
   email             String?
+  deliveryAddress   String?
   kraPin            String?
   creditLimitKes    Decimal      @db.Decimal(14, 2) @default(0)
   currentBalanceKes Decimal      @db.Decimal(14, 2) @default(0)
-  paymentTermsDays  Int          @default(30)
+  paymentTermsDays  Int?
   overdueDays       Int          @default(0)
   active            Boolean      @default(true)
   createdAt         DateTime     @default(now())

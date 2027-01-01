@@ -99,7 +99,7 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
       }),
     ]);
 
-    const [stockBatches, customers, orders] = await Promise.all([
+    const [stockBatches, customers, inactiveCustomers, orders] = await Promise.all([
       canSeeStockAndPurchases
         ? prisma.stockBatch.findMany({ orderBy: { expiryDate: 'asc' } })
         : canSeeProductionFloor
@@ -113,6 +113,12 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
             where: isClientPortal
               ? { id: actor.customerId!, active: true }
               : { active: true },
+            orderBy: { name: 'asc' },
+          })
+        : Promise.resolve([]),
+      isAdmin && typeof prisma.customer?.findMany === 'function'
+        ? prisma.customer.findMany({
+            where: { active: false },
             orderBy: { name: 'asc' },
           })
         : Promise.resolve([]),
@@ -559,6 +565,7 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
       products: sanitizedProducts,
       stockBatches: sanitizedBatches,
       customers: sanitizedCustomers,
+      inactiveCustomers: isAdmin ? inactiveCustomers : [],
       orders: sanitizedOrders,
       processingRuns: sanitizedProcessingRuns,
       suppliers: sanitizedSuppliers,

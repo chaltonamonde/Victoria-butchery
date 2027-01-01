@@ -487,6 +487,7 @@ const { prismaMock, state, mockSessions, resetState } = vi.hoisted(() => {
       }),
     },
     customer: {
+      count: vi.fn(async () => s.customers.length),
       findMany: vi.fn(async ({ where }: any = {}) =>
         s.customers.filter((c) => {
           if (where?.id && c.id !== where.id) return false;
@@ -494,10 +495,33 @@ const { prismaMock, state, mockSessions, resetState } = vi.hoisted(() => {
           return true;
         })
       ),
+      findFirst: vi.fn(async ({ where }: any = {}) => {
+        const targetName = where?.name?.equals;
+        const excludeId = where?.id?.not;
+        return (
+          s.customers.find((c) => {
+            if (excludeId && c.id === excludeId) return false;
+            if (targetName) {
+              return c.name.trim().toLowerCase() === String(targetName).trim().toLowerCase();
+            }
+            return true;
+          }) ?? null
+        );
+      }),
       findUniqueOrThrow: vi.fn(async ({ where }: any) => {
         const c = s.customers.find((x) => x.id === where.id);
         if (!c) throw new Error('Customer not found');
         return c;
+      }),
+      create: vi.fn(async ({ data }: any) => {
+        const created = {
+          id: `cust-${s.customers.length + 1}`,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+          ...data,
+        };
+        s.customers.push(created);
+        return created;
       }),
       update: vi.fn(async ({ where, data }: any) => {
         const c = s.customers.find((x) => x.id === where.id)!;
@@ -557,6 +581,28 @@ const { prismaMock, state, mockSessions, resetState } = vi.hoisted(() => {
       }),
     },
     orderItem: {
+      findFirst: vi.fn(async ({ where }: any = {}) => {
+        const matchingOrders = s.orders
+          .filter((o) => {
+            if (where?.order?.customerId && o.customerId !== where.order.customerId) return false;
+            if (where?.order?.status?.not && o.status === where.order.status.not) return false;
+            return true;
+          })
+          .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+        for (const ord of matchingOrders) {
+          const items = (ord.items ?? []).filter((it: any) => {
+            if (where?.productId && it.productId !== where.productId) return false;
+            if (where?.unitPriceKes?.gt !== undefined && !(Number(it.unitPriceKes) > where.unitPriceKes.gt)) {
+              return false;
+            }
+            return true;
+          });
+          if (items.length > 0) {
+            return items[items.length - 1];
+          }
+        }
+        return null;
+      }),
       create: vi.fn(async ({ data }: any) => {
         const ord = s.orders.find((x) => x.id === data.orderId)!;
         const row = { id: `oi-${ord.id}-${ord.items.length + 1}`, ...data };
@@ -1705,6 +1751,181 @@ describe('Finance Features — Price Lists, Client Portal, 30d Invoicing, LPO Fu
       .send({ status: OrderStatus.CANCELLED });
     expect(cancelRes.status).toBe(200);
     expect(Number(state.batches[0].reservedKg)).toBe(0);
+  });
+
+  it('Customer management (add, edit, deactivate, no hard delete) and Admin per-kg order pricing with decimals and history preservation', async () => {
+    const adminAuth = authFor(Role.ADMIN, 'usr-admin');
+    const finAuth = authFor(Role.FINANCE, 'usr-fin');
+    const opsAuth = authFor(Role.OPS, 'usr-ops');
+
+    // 1. Admin creates customer with ONLY required name + customerType (optional location/contact/creditDays blank)
+    const addNysGilgil = await request(app)
+      .post('/api/customers')
+      .set(adminAuth)
+      .send({
+        name: 'NYS Gilgil',
+        customerType: 'Institution',
+        location: 'Gilgil',
+        contactPerson: '',
+        phone: '',
+        email: '',
+        deliveryAddress: '',
+        paymentTermsDays: null,
+      });
+    expect(addNysGilgil.status).toBe(201);
+    const nysId = addNysGilgil.body.customer.id as string;
+    expect(addNysGilgil.body.customer.customerType).toBe('Institution');
+    expect(addNysGilgil.body.customer.paymentTermsDays).toBeNull();
+
+    // Duplicate customer name is rejected cleanly
+    const dupRes = await request(app)
+      .post('/api/customers')
+      .set(adminAuth)
+      .send({ name: 'nys gilgil', customerType: 'Institution' });
+    expect(dupRes.status).toBe(409);
+
+    // Non-Admin (Finance) cannot edit customer core profile or deactivate
+    const finDeactivateBlocked = await request(app)
+      .patch(`/api/customers/${nysId}`)
+      .set(finAuth)
+      .send({ active: false });
+    expect(finDeactivateBlocked.status).toBe(403);
+
+    // Admin edits contact & address, then deactivates and reactivates (never hard deleted)
+    const editOk = await request(app)
+      .patch(`/api/customers/${nysId}`)
+      .set(adminAuth)
+      .send({
+        contactPerson: 'Supply Officer',
+        deliveryAddress: 'NYS Gate B',
+        paymentTermsDays: 45,
+      });
+    expect(editOk.status).toBe(200);
+    expect(editOk.body.customer.contactPerson).toBe('Supply Officer');
+    expect(editOk.body.customer.paymentTermsDays).toBe(45);
+
+    const deactOk = await request(app)
+      .patch(`/api/customers/${nysId}`)
+      .set(adminAuth)
+      .send({ active: false });
+    expect(deactOk.status).toBe(200);
+    expect(deactOk.body.customer.active).toBe(false);
+
+    const activeOnlyList = await request(app).get('/api/customers').set(adminAuth);
+    expect(activeOnlyList.body.customers.some((c: any) => c.id === nysId)).toBe(false);
+
+    const allList = await request(app).get('/api/customers?includeInactive=true').set(adminAuth);
+    expect(allList.body.customers.some((c: any) => c.id === nysId && c.active === false)).toBe(true);
+
+    // Reactivate for ordering
+    await request(app).patch(`/api/customers/${nysId}`).set(adminAuth).send({ active: true });
+
+    // 2. Add unpriced product (Beef Topside) + batch to test 20 kg @ KES 900 = 18,000
+    state.products.push({
+      id: 'prd-topside',
+      sku: 'BF-TOPSIDE-KG',
+      name: 'Beef Topside',
+      category: ProductCategory.BEEF,
+      isRawInput: false,
+      unit: SellingUnit.KG,
+      unitWeightKg: 1,
+      standardCostPerKg: 0,
+      reorderLevelKg: 15,
+      taxCategory: TaxCategory.EXEMPT,
+      etimsItemCode: 'KE-VB-BF-TOPSIDE',
+      active: true,
+      tierPrices: [],
+    });
+    state.batches.push({
+      id: 'bat-topside-1',
+      batchCode: 'NKR-GRN-06',
+      productId: 'prd-topside',
+      branchId: 'br-hq',
+      coldRoomId: 'cr-hq',
+      initialKg: 1800,
+      remainingKg: 1800,
+      reservedKg: 0,
+      unitCostPerKg: 495,
+      receivedDate: new Date('2026-12-30T08:00:00Z'),
+      expiryDate: new Date('2027-01-15T08:00:00Z'),
+      sourceType: 'grn',
+      locationStage: 'STORE',
+      qualityGrade: 'Prime A',
+    });
+
+    // Zero price fails clearly naming Line 1 Price per kg
+    const zeroPriceRes = await request(app)
+      .post('/api/orders')
+      .set(adminAuth)
+      .send({
+        customerId: nysId,
+        branchId: 'br-hq',
+        deliveryDate: '2026-12-30',
+        paymentMode: PaymentMode.CASH,
+        lines: [{ productId: 'prd-topside', quantityUnits: 20, unitPriceKes: 0 }],
+      });
+    expect(zeroPriceRes.status).toBe(400);
+    expect(zeroPriceRes.body.error.message).toContain('Line 1 Price per kg');
+
+    // Non-Admin (Ops) cannot inject a custom unitPriceKes
+    const opsCustomPriceBlocked = await request(app)
+      .post('/api/orders')
+      .set(opsAuth)
+      .send({
+        customerId: nysId,
+        branchId: 'br-hq',
+        deliveryDate: '2026-12-30',
+        paymentMode: PaymentMode.CASH,
+        lines: [{ productId: 'prd-topside', quantityUnits: 20, unitPriceKes: 900 }],
+      });
+    expect(opsCustomPriceBlocked.status).toBe(403);
+
+    // Admin creates 20 kg Beef Topside at KES 900 => Total MUST be KES 18,000
+    const ord20 = await request(app)
+      .post('/api/orders')
+      .set(adminAuth)
+      .send({
+        customerId: nysId,
+        branchId: 'br-hq',
+        deliveryDate: '2026-12-30',
+        paymentMode: PaymentMode.CASH,
+        lines: [{ productId: 'prd-topside', quantityUnits: 20, unitPriceKes: 900 }],
+      });
+    expect(ord20.status).toBe(201);
+    expect(Number(ord20.body.order.totalKes)).toBe(18000);
+    expect(Number(ord20.body.order.items[0].unitPriceKes)).toBe(900);
+
+    // Next order with decimals (2.5 kg) omitting unitPriceKes resolves last price charged (900) => 2250
+    const ordDecimalRepeat = await request(app)
+      .post('/api/orders')
+      .set(adminAuth)
+      .send({
+        customerId: nysId,
+        branchId: 'br-hq',
+        deliveryDate: '2026-12-30',
+        paymentMode: PaymentMode.CASH,
+        lines: [{ productId: 'prd-topside', quantityUnits: 2.5 }],
+      });
+    expect(ordDecimalRepeat.status).toBe(201);
+    expect(Number(ordDecimalRepeat.body.order.totalKes)).toBe(2250);
+
+    // Admin orders with decimal price (2.5 * 950.5 = 2376.25), old order remains 18,000
+    const ordDecimalPrice = await request(app)
+      .post('/api/orders')
+      .set(adminAuth)
+      .send({
+        customerId: nysId,
+        branchId: 'br-hq',
+        deliveryDate: '2026-12-30',
+        paymentMode: PaymentMode.CASH,
+        lines: [{ productId: 'prd-topside', quantityUnits: 2.5, unitPriceKes: 950.5 }],
+      });
+    expect(ordDecimalPrice.status).toBe(201);
+    expect(Number(ordDecimalPrice.body.order.totalKes)).toBe(2376.25);
+
+    const oldOrderCheck = await request(app).get('/api/orders').set(adminAuth);
+    const firstOrd = oldOrderCheck.body.orders.find((o: any) => o.id === ord20.body.order.id);
+    expect(Number(firstOrd.totalKes)).toBe(18000);
   });
 });
 

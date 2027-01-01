@@ -73,7 +73,7 @@ export interface CreateOrderInput {
   deliveryDate: string;
   paymentMode: PaymentMode;
   notes?: string;
-  lines: { productId: string; quantityUnits: number }[];
+  lines: { productId: string; quantityUnits: number; unitPriceKes?: number }[];
 }
 
 export interface RecordWastageInput {
@@ -166,31 +166,43 @@ export interface QuickSaleInput {
 
 export interface AddCustomerInput {
   name: string;
-  tier: CustomerTier;
-  city: string;
-  route: string;
-  branchId: string;
-  phone: string;
+  customerType?: string;
+  tier?: CustomerTier;
+  city?: string;
+  location?: string;
+  route?: string;
+  deliveryAddress?: string;
+  contactPerson?: string;
+  branchId?: string;
+  phone?: string;
   email?: string;
-  kraPin: string;
-  paymentTermsDays?: number;
-  creditLimit: number;
+  kraPin?: string;
+  paymentTermsDays?: number | null;
+  creditLimit?: number;
 }
 
 export interface UpdateCustomerProfileInput {
   customerId: string;
+  name?: string;
+  customerType?: string;
+  tier?: CustomerTier;
   phone?: string;
   email?: string | null;
   kraPin?: string | null;
   city?: string;
+  location?: string;
+  contactPerson?: string | null;
+  deliveryAddress?: string | null;
   route?: string;
-  paymentTermsDays?: number;
+  branchId?: string;
+  paymentTermsDays?: number | null;
   creditLimitKes?: number;
+  active?: boolean;
 }
 
 export interface AddOrderItemsInput {
   orderId: string;
-  lines: Array<{ productId: string; quantityUnits: number }>;
+  lines: Array<{ productId: string; quantityUnits: number; unitPriceKes?: number }>;
   notes?: string;
 }
 
@@ -549,6 +561,7 @@ export interface VictoriaStoreContextValue {
   products: Product[];
   stockBatches: StockBatch[];
   customers: Customer[];
+  inactiveCustomers: Customer[];
   orders: Order[];
   processingRuns: ProcessingRun[];
   suppliers: Supplier[];
@@ -657,7 +670,7 @@ export interface VictoriaStoreContextValue {
     newLimit: number,
     clearOverdue?: boolean
   ) => Promise<ActionResult>;
-  addCustomer: (input: AddCustomerInput) => Promise<ActionResult>;
+  addCustomer: (input: AddCustomerInput) => Promise<ActionResult & { customer?: Customer }>;
   addProduct: (input: AddProductInput) => Promise<ActionResult>;
   updateProductPrices: (input: UpdateProductPricesInput) => Promise<ActionResult>;
   addSupplier: (input: AddSupplierInput) => Promise<ActionResult>;

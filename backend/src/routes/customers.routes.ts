@@ -14,27 +14,95 @@ export const customersRouter = Router();
 
 customersRouter.use(requireAuth);
 
-const createCustomerSchema = z.object({
-  name: z.string().min(2).max(150),
-  tier: z.nativeEnum(CustomerTier),
-  city: z.string().min(2).max(80),
-  route: z.string().min(2).max(160),
-  branchId: z.string().min(1),
-  phone: z.string().min(8).max(30),
-  email: z.string().email().max(160).optional(),
-  kraPin: z.string().max(30).optional(),
-  paymentTermsDays: z.number().int().min(0).max(365).default(30),
-  creditLimitKes: z.number().min(0).default(0),
-});
+const CUSTOMER_TYPES = [
+  'Hotel',
+  'Institution',
+  'Supermarket',
+  'Butchery',
+  'Internal Branch',
+  'Other',
+] as const;
+
+const CUSTOMER_TYPE_TO_TIER: Record<string, CustomerTier> = {
+  hotel: CustomerTier.CORPORATE_HOTEL,
+  institution: CustomerTier.CORPORATE_HOTEL,
+  supermarket: CustomerTier.KEY_SUPERMARKET,
+  butchery: CustomerTier.SMALL_BUTCHERY,
+  'internal branch': CustomerTier.INTERNAL_BRANCH,
+  other: CustomerTier.SMALL_BUTCHERY,
+};
+
+const TIER_TO_CUSTOMER_TYPE: Record<CustomerTier, string> = {
+  [CustomerTier.CORPORATE_HOTEL]: 'Hotel',
+  [CustomerTier.KEY_SUPERMARKET]: 'Supermarket',
+  [CustomerTier.SMALL_BUTCHERY]: 'Butchery',
+  [CustomerTier.INTERNAL_BRANCH]: 'Internal Branch',
+};
+
+function normalizeCustomerType(rawType?: string, fallbackTier?: CustomerTier): string {
+  const cleaned = rawType?.trim();
+  if (cleaned) {
+    const matched = CUSTOMER_TYPES.find((t) => t.toLowerCase() === cleaned.toLowerCase());
+    return matched ?? cleaned;
+  }
+  return fallbackTier ? TIER_TO_CUSTOMER_TYPE[fallbackTier] : 'Other';
+}
+
+function emptyToUndefined(v: unknown): unknown {
+  if (typeof v === 'string') {
+    const t = v.trim();
+    return t === '' ? undefined : t;
+  }
+  return v;
+}
+
+function emptyToNull(v: unknown): unknown {
+  if (v === null) return null;
+  if (typeof v === 'string') {
+    const t = v.trim();
+    return t === '' ? null : t;
+  }
+  return v;
+}
+
+const createCustomerSchema = z
+  .object({
+    name: z.string().trim().min(2, 'Customer name must be at least 2 characters').max(150),
+    customerType: z.preprocess(emptyToUndefined, z.string().min(2).max(60).optional()),
+    tier: z.nativeEnum(CustomerTier).optional(),
+    city: z.preprocess(emptyToUndefined, z.string().max(80).optional()),
+    location: z.preprocess(emptyToUndefined, z.string().max(80).optional()),
+    route: z.preprocess(emptyToUndefined, z.string().max(160).optional()),
+    deliveryAddress: z.preprocess(emptyToNull, z.string().max(240).nullable().optional()),
+    contactPerson: z.preprocess(emptyToNull, z.string().max(120).nullable().optional()),
+    branchId: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
+    phone: z.preprocess(emptyToUndefined, z.string().max(30).optional()),
+    email: z.preprocess(emptyToNull, z.string().email().max(160).nullable().optional()),
+    kraPin: z.preprocess(emptyToNull, z.string().max(30).nullable().optional()),
+    paymentTermsDays: z.number().int().min(0).max(365).nullable().optional(),
+    creditLimitKes: z.number().min(0).default(0),
+  })
+  .refine((data) => Boolean(data.customerType || data.tier), {
+    message: 'Customer type is required.',
+    path: ['customerType'],
+  });
 
 const updateCustomerSchema = z.object({
-  phone: z.string().min(8).max(30).optional(),
-  email: z.string().email().max(160).nullable().optional(),
-  kraPin: z.string().max(30).nullable().optional(),
-  city: z.string().min(2).max(80).optional(),
-  route: z.string().min(2).max(160).optional(),
-  paymentTermsDays: z.number().int().min(0).max(365).optional(),
+  name: z.string().trim().min(2, 'Customer name must be at least 2 characters').max(150).optional(),
+  customerType: z.preprocess(emptyToUndefined, z.string().min(2).max(60).optional()),
+  tier: z.nativeEnum(CustomerTier).optional(),
+  phone: z.preprocess((v) => (typeof v === 'string' ? v.trim() : v), z.string().max(30).optional()),
+  email: z.preprocess(emptyToNull, z.string().email().max(160).nullable().optional()),
+  kraPin: z.preprocess(emptyToNull, z.string().max(30).nullable().optional()),
+  city: z.preprocess((v) => (typeof v === 'string' ? v.trim() : v), z.string().max(80).optional()),
+  location: z.preprocess((v) => (typeof v === 'string' ? v.trim() : v), z.string().max(80).optional()),
+  contactPerson: z.preprocess(emptyToNull, z.string().max(120).nullable().optional()),
+  deliveryAddress: z.preprocess(emptyToNull, z.string().max(240).nullable().optional()),
+  route: z.preprocess((v) => (typeof v === 'string' ? v.trim() : v), z.string().max(160).optional()),
+  branchId: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
+  paymentTermsDays: z.number().int().min(0).max(365).nullable().optional(),
   creditLimitKes: z.number().min(0).optional(),
+  active: z.boolean().optional(),
 });
 
 const updateLimitSchema = z.object({
@@ -64,11 +132,15 @@ customersRouter.get(
     if (actor.role === Role.CLIENT && !actor.customerId) {
       throw new AppError(403, 'CLIENT_NOT_LINKED', 'Your portal account is not linked to a customer.');
     }
+    const includeInactive =
+      actor.role === Role.ADMIN && req.query.includeInactive === 'true';
     const customers = await prisma.customer.findMany({
       where:
         actor.role === Role.CLIENT
           ? { id: actor.customerId!, active: true }
-          : { active: true },
+          : includeInactive
+            ? undefined
+            : { active: true },
       orderBy: { name: 'asc' },
     });
     res.json({ customers });
@@ -87,24 +159,67 @@ customersRouter.post(
 
     const input = req.body as z.infer<typeof createCustomerSchema>;
     const allowedLimit = hasCapability(actor.role, 'canEditFinance') ? input.creditLimitKes : 0;
+    const customerType = normalizeCustomerType(input.customerType, input.tier);
+    const resolvedTier =
+      input.tier ?? CUSTOMER_TYPE_TO_TIER[customerType.toLowerCase()] ?? CustomerTier.CORPORATE_HOTEL;
+    const location = (input.location ?? input.city ?? '').trim();
+    const deliveryAddress =
+      input.deliveryAddress !== undefined
+        ? input.deliveryAddress
+        : input.route?.trim() || null;
+    const route = (input.route ?? deliveryAddress ?? location).trim();
 
     const customer = await prisma.$transaction(async (tx) => {
+      if (typeof tx.customer?.findFirst === 'function') {
+        const duplicate = await tx.customer.findFirst({
+          where: {
+            name: { equals: input.name.trim(), mode: 'insensitive' },
+          },
+        });
+        if (duplicate) {
+          throw new AppError(
+            409,
+            'DUPLICATE_CUSTOMER',
+            `A customer named "${duplicate.name}" already exists.`
+          );
+        }
+      }
+
+      let resolvedBranchId = input.branchId;
+      if (!resolvedBranchId && typeof tx.branch?.findMany === 'function') {
+        const allBranches = await tx.branch.findMany({
+          include: { butcheryConfig: { select: { retailStatus: true, isMainButchery: true } } },
+        });
+        const preferred =
+          allBranches.find((b) => b.code === 'GLG-MAIN' || b.butcheryConfig?.isMainButchery) ??
+          allBranches.find((b) => b.butcheryConfig?.retailStatus === 'ACTIVE') ??
+          allBranches[0];
+        resolvedBranchId = preferred?.id;
+      }
+      if (!resolvedBranchId) {
+        throw new AppError(400, 'BRANCH_REQUIRED', 'Dispatch Branch is required for customer.');
+      }
+
       const code = await nextCustomerCode(tx);
       const created = await tx.customer.create({
         data: {
           code,
           name: input.name.trim(),
-          tier: input.tier,
-          city: input.city.trim(),
-          route: input.route.trim(),
-          branchId: input.branchId,
-          phone: input.phone.trim(),
-          email: input.email?.trim().toLowerCase(),
-          kraPin: input.kraPin?.trim().toUpperCase(),
-          paymentTermsDays: input.paymentTermsDays,
+          customerType,
+          tier: resolvedTier,
+          city: location,
+          route,
+          contactPerson: input.contactPerson ?? null,
+          phone: (input.phone ?? '').trim(),
+          email: input.email ? input.email.trim().toLowerCase() : null,
+          deliveryAddress,
+          kraPin: input.kraPin ? input.kraPin.trim().toUpperCase() : null,
+          paymentTermsDays: input.paymentTermsDays !== undefined ? input.paymentTermsDays : null,
           creditLimitKes: allowedLimit,
           currentBalanceKes: 0,
           overdueDays: 0,
+          active: true,
+          branchId: resolvedBranchId,
         },
       });
 
@@ -114,7 +229,7 @@ customersRouter.post(
         actorName: actor.name,
         module: 'customers',
         action: 'CUSTOMER_ONBOARDED',
-        summary: `Onboarded ${created.name} (${created.tier}).`,
+        summary: `Added customer ${created.name} (${customerType}${location ? `, ${location}` : ''}).`,
         oldValue: 'New',
         newValue: `Limit KSh ${allowedLimit.toLocaleString()}`,
       });
@@ -212,11 +327,70 @@ customersRouter.patch(
       const actor = req.user!;
       const input = req.body as z.infer<typeof updateCustomerSchema>;
 
+      const touchesAdminOnlyFields =
+        input.name !== undefined ||
+        input.customerType !== undefined ||
+        input.tier !== undefined ||
+        input.contactPerson !== undefined ||
+        input.deliveryAddress !== undefined ||
+        input.branchId !== undefined ||
+        input.active !== undefined;
+
+      if (touchesAdminOnlyFields && actor.role !== Role.ADMIN) {
+        throw new AppError(
+          403,
+          'FORBIDDEN',
+          'Only Admin can edit customer profile details or deactivate/reactivate customers.'
+        );
+      }
+
       const customer = await prisma.$transaction(async (tx) => {
         const prev = await tx.customer.findUniqueOrThrow({ where: { id } });
+
+        if (input.name !== undefined && typeof tx.customer?.findFirst === 'function') {
+          const duplicate = await tx.customer.findFirst({
+            where: {
+              id: { not: id },
+              name: { equals: input.name.trim(), mode: 'insensitive' },
+            },
+          });
+          if (duplicate) {
+            throw new AppError(
+              409,
+              'DUPLICATE_CUSTOMER',
+              `Another customer named "${duplicate.name}" already exists.`
+            );
+          }
+        }
+
+        const nextCustomerType =
+          input.customerType !== undefined || input.tier !== undefined
+            ? normalizeCustomerType(
+                input.customerType,
+                input.tier ?? (prev as { tier: CustomerTier }).tier
+              )
+            : undefined;
+        const nextTier =
+          input.tier !== undefined
+            ? input.tier
+            : nextCustomerType
+              ? CUSTOMER_TYPE_TO_TIER[nextCustomerType.toLowerCase()]
+              : undefined;
+        const nextLocation =
+          input.location !== undefined
+            ? input.location.trim()
+            : input.city !== undefined
+              ? input.city.trim()
+              : undefined;
+        const nextDeliveryAddress =
+          input.deliveryAddress !== undefined ? input.deliveryAddress : undefined;
+
         const updated = await tx.customer.update({
           where: { id },
           data: {
+            ...(input.name !== undefined ? { name: input.name.trim() } : {}),
+            ...(nextCustomerType !== undefined ? { customerType: nextCustomerType } : {}),
+            ...(nextTier !== undefined ? { tier: nextTier } : {}),
             ...(input.phone !== undefined ? { phone: input.phone.trim() } : {}),
             ...(input.email !== undefined
               ? { email: input.email ? input.email.trim().toLowerCase() : null }
@@ -224,24 +398,52 @@ customersRouter.patch(
             ...(input.kraPin !== undefined
               ? { kraPin: input.kraPin ? input.kraPin.trim().toUpperCase() : null }
               : {}),
-            ...(input.city !== undefined ? { city: input.city.trim() } : {}),
+            ...(nextLocation !== undefined ? { city: nextLocation } : {}),
+            ...(input.contactPerson !== undefined
+              ? { contactPerson: input.contactPerson }
+              : {}),
+            ...(nextDeliveryAddress !== undefined
+              ? {
+                  deliveryAddress: nextDeliveryAddress,
+                  ...(input.route === undefined
+                    ? { route: (nextDeliveryAddress ?? nextLocation ?? prev.city ?? '').trim() }
+                    : {}),
+                }
+              : {}),
             ...(input.route !== undefined ? { route: input.route.trim() } : {}),
+            ...(input.branchId !== undefined ? { branchId: input.branchId } : {}),
             ...(input.paymentTermsDays !== undefined
               ? { paymentTermsDays: input.paymentTermsDays }
               : {}),
             ...(input.creditLimitKes !== undefined ? { creditLimitKes: input.creditLimitKes } : {}),
+            ...(input.active !== undefined ? { active: input.active } : {}),
           },
         });
 
+        const statusChanged = input.active !== undefined && input.active !== prev.active;
         await writeAuditLog(tx, {
           actorId: actor.sub,
           actorRole: actor.role,
           actorName: actor.name,
           module: 'customers',
-          action: 'CUSTOMER_PROFILE_UPDATED',
-          summary: `Updated terms/profile for ${prev.name} (terms ${updated.paymentTermsDays} days).`,
-          oldValue: `Terms ${prev.paymentTermsDays ?? 30}d`,
-          newValue: `Terms ${updated.paymentTermsDays}d`,
+          action: statusChanged
+            ? input.active
+              ? 'CUSTOMER_REACTIVATED'
+              : 'CUSTOMER_DEACTIVATED'
+            : 'CUSTOMER_PROFILE_UPDATED',
+          summary: statusChanged
+            ? `${input.active ? 'Reactivated' : 'Deactivated'} customer ${updated.name}.`
+            : `Updated profile for ${updated.name}${updated.paymentTermsDays != null ? ` (terms ${updated.paymentTermsDays} days)` : ''}.`,
+          oldValue: statusChanged
+            ? prev.active
+              ? 'Active'
+              : 'Inactive'
+            : `${prev.name} · Terms ${prev.paymentTermsDays ?? 'unset'}`,
+          newValue: statusChanged
+            ? updated.active
+              ? 'Active'
+              : 'Inactive'
+            : `${updated.name} · Terms ${updated.paymentTermsDays ?? 'unset'}`,
         });
 
         return updated;
