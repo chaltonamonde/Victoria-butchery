@@ -802,6 +802,7 @@ export interface ExpenseRecord {
 export interface StaffUser {
   id: string;
   name: string;
+  username?: string | null;
   email: string;
   phone: string;
   role: RoleId;

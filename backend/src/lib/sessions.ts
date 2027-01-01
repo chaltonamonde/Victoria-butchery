@@ -246,6 +246,7 @@ export function serializeAuthUser(
   return {
     id: user.id,
     name: user.name,
+    username: (user as { username?: string | null }).username ?? null,
     email: user.email,
     phone: user.phone,
     role: user.role,

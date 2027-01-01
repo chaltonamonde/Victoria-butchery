@@ -2649,9 +2649,17 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
             if (!input.name.trim() || !input.email.trim()) {
                 return { ok: false, message: 'Name and email are required.' };
             }
+            const cleanUsername = input.username?.trim().toLowerCase() || '';
+            if (cleanUsername && (cleanUsername.length < 3 || !/^[a-zA-Z0-9._-]+$/.test(cleanUsername))) {
+                return {
+                    ok: false,
+                    message: 'Login Username: Use 3-50 letters, numbers, dots (.), dashes (-), or underscores (_).',
+                };
+            }
             const created: StaffUser = {
                 id: makeId('usr'),
                 name: input.name.trim(),
+                username: cleanUsername || null,
                 email: input.email.trim().toLowerCase(),
                 phone: input.phone.trim(),
                 role: input.role,
@@ -2680,7 +2688,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
     );
 
     const updateStaffNameDemo = useCallback(
-        (userId: string, nextName: string): ActionResult => {
+        (userId: string, nextName: string, nextUsername?: string | null): ActionResult => {
             if (role !== 'admin') {
                 return { ok: false, message: 'Only Owner / Admin can rename user accounts.' };
             }
@@ -2688,24 +2696,58 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
             if (trimmed.length < 2) {
                 return { ok: false, message: 'User name must be at least 2 characters.' };
             }
+            let resolvedUsername: string | null | undefined = undefined;
+            if (nextUsername !== undefined) {
+                const rawUser = (nextUsername ?? '').trim().toLowerCase();
+                if (!rawUser) {
+                    resolvedUsername = null;
+                } else {
+                    if (rawUser.length < 3 || rawUser.length > 50 || !/^[a-z0-9._-]+$/.test(rawUser)) {
+                        return {
+                            ok: false,
+                            message: 'Login Username: Use 3-50 letters, numbers, dots (.), dashes (-), or underscores (_).',
+                        };
+                    }
+                    const conflict = staffUsers.find(
+                        (u) => u.id !== userId && u.username?.toLowerCase() === rawUser
+                    );
+                    if (conflict) {
+                        return {
+                            ok: false,
+                            message: `Login username "${rawUser}" is already used by ${conflict.name}.`,
+                        };
+                    }
+                    resolvedUsername = rawUser;
+                }
+            }
             const target = staffUsers.find((u) => u.id === userId);
             if (!target) return { ok: false, message: 'User not found.' };
             setStaffUsers((prev) =>
-                prev.map((u) => (u.id === userId ? { ...u, name: trimmed } : u))
+                prev.map((u) =>
+                    u.id === userId
+                        ? {
+                            ...u,
+                            name: trimmed,
+                            ...(resolvedUsername !== undefined ? { username: resolvedUsername } : {}),
+                        }
+                        : u
+                )
             );
             appendAudit({
                 module: 'users',
                 action: 'USER_NAME_CHANGED',
-                summary: `Renamed user ${target.name} to ${trimmed}.`,
-                oldValue: target.name,
-                newValue: trimmed,
+                summary: `Updated user ${target.name}${resolvedUsername !== undefined ? ` (login: ${resolvedUsername ?? 'none'})` : ''}.`,
+                oldValue: target.username ? `${target.name} (${target.username})` : target.name,
+                newValue: resolvedUsername ? `${trimmed} (${resolvedUsername})` : trimmed,
             });
             pushToast({
                 tone: 'success',
-                title: 'User Name Updated',
-                description: `${target.name} is now ${trimmed}.`,
+                title: 'User Profile Updated',
+                description: resolvedUsername
+                    ? `${trimmed} can sign in as ${resolvedUsername}.`
+                    : `${target.name} updated to ${trimmed}.`,
             });
-            return { ok: true, message: `Updated user name to ${trimmed}.` };
+            return { ok: true, message: `Updated user profile for ${trimmed}.` };
         },
         [appendAudit, pushToast, role, staffUsers]
     );
@@ -2927,10 +2969,10 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
     }, [pushToast, sessionMode]);
 
     const loginToLiveServer = useCallback(
-        async (email: string, password: string): Promise<{ mfaRequired: boolean }> => {
+        async (identifier: string, password: string): Promise<{ mfaRequired: boolean }> => {
             setIsSyncingApi(true);
             try {
-                const res = await victoriaApi.login(email, password);
+                const res = await victoriaApi.login(identifier.trim(), password);
                 if ('mfaRequired' in res) {
                     setPendingMfaChallenge(res);
                     return { mfaRequired: true };
@@ -7162,6 +7204,9 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                     (input) =>
                         victoriaApi.addStaffUser({
                             name: input.name,
+                            ...(input.username?.trim()
+                                ? { username: input.username.trim().toLowerCase() }
+                                : {}),
                             email: input.email,
                             phone: input.phone,
                             password: input.password ?? '',
@@ -7171,29 +7216,55 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                         }),
                     'Staff Account Created'
                 ),
-                updateStaffName: async (userId: string, nextName: string) => {
+                updateStaffName: async (
+                    userId: string,
+                    nextName: string,
+                    nextUsername?: string | null
+                ) => {
                     if (sessionMode !== 'live') {
-                        return updateStaffNameDemo(userId, nextName);
+                        return updateStaffNameDemo(userId, nextName, nextUsername);
                     }
                     setIsSyncingApi(true);
                     try {
-                        const res = await victoriaApi.updateStaffName(userId, nextName.trim());
+                        const normalizedUsername =
+                            nextUsername === undefined
+                                ? undefined
+                                : nextUsername === null || !nextUsername.trim()
+                                    ? null
+                                    : nextUsername.trim().toLowerCase();
+                        const res = await victoriaApi.updateStaffName(
+                            userId,
+                            nextName.trim(),
+                            normalizedUsername
+                        );
                         const fresh = await victoriaApi.fetchBootstrap();
                         applyBootstrapState(fresh);
                         if (liveUser && liveUser.id === userId) {
-                            setLiveUser((prev) => (prev ? { ...prev, name: res.user.name } : prev));
+                            setLiveUser((prev) =>
+                                prev
+                                    ? {
+                                        ...prev,
+                                        name: res.user.name,
+                                        username:
+                                            res.user.username !== undefined
+                                                ? res.user.username
+                                                : (prev.username ?? null),
+                                    }
+                                    : prev
+                            );
                         }
                         pushToast({
                             tone: 'success',
-                            title: 'User Name Updated',
+                            title: 'User Profile Updated',
                             description: res.message,
                         });
                         return { ok: true, message: res.message };
                     } catch (err) {
-                        const errMsg = err instanceof Error ? err.message : 'Unable to update user name.';
+                        const errMsg =
+                            err instanceof Error ? err.message : 'Unable to update user profile.';
                         pushToast({
                             tone: 'danger',
-                            title: 'Could Not Update Name',
+                            title: 'Could Not Update User Profile',
                             description: errMsg,
                         });
                         return { ok: false, message: errMsg };

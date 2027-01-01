@@ -31,7 +31,7 @@ function StaffLoginForm({
     submitMfaCode,
     cancelMfaChallenge,
   } = useVictoriaStore();
-  const [email, setEmail] = useState('');
+  const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [mfaCode, setMfaCode] = useState('');
   const [useRecovery, setUseRecovery] = useState(false);
@@ -43,7 +43,7 @@ function StaffLoginForm({
     setError(null);
     setLoading(true);
     try {
-      const outcome = await loginToLiveServer(email, password);
+      const outcome = await loginToLiveServer(identifier, password);
       setPassword('');
       if (!outcome.mfaRequired) {
         onSuccess?.();
@@ -243,14 +243,16 @@ function StaffLoginForm({
 
       <form onSubmit={handlePasswordSubmit} className="space-y-3.5">
         <div>
-          <label className="block text-xs font-semibold mb-1.5">Work Email</label>
+          <label className="block text-xs font-semibold mb-1.5">Username or Work Email</label>
           <input
-            type="email"
+            type="text"
             required
             autoComplete="username"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            placeholder="name@victoriabutchery.co.ke"
+            autoCapitalize="none"
+            spellCheck={false}
+            value={identifier}
+            onChange={(e) => setIdentifier(e.target.value)}
+            placeholder="e.g. finance.brian or name@victoriabutchery.co.ke"
             className="w-full px-3.5 py-2.5 text-sm vb-input"
           />
         </div>
@@ -308,7 +310,7 @@ export function LiveLoginModal({
       open={open}
       onClose={onClose}
       title={`${VICTORIA_BRAND.legalName} — Sign In`}
-      subtitle="Sign in with your own work email and password to access your account."
+      subtitle="Sign in with your login username or work email and password to access your account."
       maxWidthClass="max-w-md"
     >
       <StaffLoginForm
@@ -357,7 +359,7 @@ export function StaffLoginGate() {
         <StaffLoginForm
           submitLabel="Sign In"
           bannerTitle="Strict Account Access"
-          bannerBody="Enter your personal work email and password to access only your assigned workspace."
+          bannerBody="Enter your login username or work email and password to access only your assigned workspace."
           showCrestInBanner={false}
         />
 

@@ -116,6 +116,7 @@ export function setApiAuthHandlers(handlers: ApiAuthHandlers) {
 export interface LiveAuthUser {
   id: string;
   name: string;
+  username?: string | null;
   email: string;
   phone: string;
   role: string;
@@ -758,6 +759,7 @@ export function mapBootstrapResponse(raw: Record<string, any>): ApiBootstrapStat
   const staffUsers: StaffUser[] = (raw.staffUsers ?? []).map((u: any) => ({
     id: u.id,
     name: u.name,
+    username: u.username ?? null,
     email: u.email,
     phone: u.phone,
     role: mapServerRole(u.role),
@@ -1260,10 +1262,10 @@ export function mapBootstrapResponse(raw: Record<string, any>): ApiBootstrapStat
 export const victoriaApi = {
   baseUrl: API_BASE,
   fetchCsrf: () => apiRequest<{ csrfToken: string }>('/auth/csrf'),
-  login: async (email: string, password: string) =>
+  login: async (identifier: string, password: string) =>
     apiRequest<LoginApiResponse>('/auth/login', {
       method: 'POST',
-      body: JSON.stringify({ email, password }),
+      body: JSON.stringify({ email: identifier, identifier, password }),
     }),
   completeMfaEnroll: (challengeToken: string, code: string) =>
     apiRequest<AuthSessionResponse>('/auth/2fa/enroll', {
@@ -1623,14 +1625,27 @@ export const victoriaApi = {
     apiRequest('/reports/expenses', { method: 'POST', body: JSON.stringify(body) }),
   addStaffUser: (body: unknown) =>
     apiRequest('/users', { method: 'POST', body: JSON.stringify(body) }),
-  updateStaffName: (userId: string, name: string) =>
-    apiRequest<{ ok: boolean; user: { id: string; name: string; email: string; role: string }; message: string }>(
-      `/users/${userId}/name`,
-      {
-        method: 'PATCH',
-        body: JSON.stringify({ name }),
-      }
-    ),
+  updateStaffName: (userId: string, name: string, username?: string | null) =>
+    apiRequest<{
+      ok: boolean;
+      user: { id: string; name: string; username?: string | null; email: string; role: string };
+      message: string;
+    }>(`/users/${userId}/name`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        name,
+        ...(username !== undefined ? { username } : {}),
+      }),
+    }),
+  updateStaffProfile: (userId: string, body: { name?: string; username?: string | null }) =>
+    apiRequest<{
+      ok: boolean;
+      user: { id: string; name: string; username?: string | null; email: string; role: string };
+      message: string;
+    }>(`/users/${userId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
   toggleStaffStatus: (userId: string, active: boolean) =>
     apiRequest(`/users/${userId}/status`, {
       method: 'PATCH',

@@ -200,6 +200,7 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
           select: {
             id: true,
             name: true,
+            username: true,
             email: true,
             phone: true,
             role: true,

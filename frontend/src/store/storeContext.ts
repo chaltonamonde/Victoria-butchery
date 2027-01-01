@@ -251,6 +251,7 @@ export interface RecordExpenseInput {
 
 export interface AddStaffUserInput {
   name: string;
+  username?: string;
   email: string;
   phone: string;
   password?: string;
@@ -685,7 +686,7 @@ export interface VictoriaStoreContextValue {
   reconcileStockBatch: (input: ReconcileBatchInput) => Promise<ActionResult>;
   recordExpense: (input: RecordExpenseInput) => Promise<ActionResult>;
   addStaffUser: (input: AddStaffUserInput) => Promise<ActionResult>;
-  updateStaffName: (userId: string, name: string) => Promise<ActionResult>;
+  updateStaffName: (userId: string, name: string, username?: string | null) => Promise<ActionResult>;
   toggleStaffActive: (userId: string) => Promise<ActionResult>;
   resolveApproval: (
     approvalId: string,

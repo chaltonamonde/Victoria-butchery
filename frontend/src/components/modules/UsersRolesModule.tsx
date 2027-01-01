@@ -25,6 +25,7 @@ export function UsersRolesModule() {
 
     const [addOpen, setAddOpen] = useState(false);
     const [name, setName] = useState('');
+    const [username, setUsername] = useState('');
     const [email, setEmail] = useState('');
     const [phone, setPhone] = useState('+254 7');
     const [password, setPassword] = useState('');
@@ -42,6 +43,7 @@ export function UsersRolesModule() {
     const [resetBusy, setResetBusy] = useState(false);
     const [renameTarget, setRenameTarget] = useState<StaffUser | null>(null);
     const [renameInput, setRenameInput] = useState('');
+    const [usernameInput, setUsernameInput] = useState('');
     const [renameError, setRenameError] = useState<string | null>(null);
     const [renameBusy, setRenameBusy] = useState(false);
     const [rowBusyId, setRowBusyId] = useState<string | null>(null);
@@ -50,20 +52,35 @@ export function UsersRolesModule() {
         e.preventDefault();
         if (!renameTarget || renameBusy) return;
         setRenameError(null);
-        const trimmed = renameInput.trim();
-        if (trimmed.length < 2) {
-            setRenameError('User Name: Enter a name of at least 2 characters.');
+        const trimmedName = renameInput.trim();
+        if (trimmedName.length < 2) {
+            setRenameError('Display Name: Enter a name of at least 2 characters.');
+            return;
+        }
+        const trimmedUsername = usernameInput.trim().toLowerCase();
+        if (
+            trimmedUsername.length > 0 &&
+            (trimmedUsername.length < 3 || trimmedUsername.length > 50 || !/^[a-z0-9._-]+$/.test(trimmedUsername))
+        ) {
+            setRenameError(
+                'Login Username: Use 3-50 letters, numbers, dots (.), dashes (-), or underscores (_), with no spaces.'
+            );
             return;
         }
         setRenameBusy(true);
         try {
-            const res = await updateStaffName(renameTarget.id, trimmed);
+            const res = await updateStaffName(
+                renameTarget.id,
+                trimmedName,
+                trimmedUsername ? trimmedUsername : null
+            );
             if (!res.ok) {
                 setRenameError(res.message);
                 return;
             }
             setRenameTarget(null);
             setRenameInput('');
+            setUsernameInput('');
         } finally {
             setRenameBusy(false);
         }
@@ -99,10 +116,21 @@ export function UsersRolesModule() {
         e.preventDefault();
         if (addBusy) return;
         setFormError(null);
+        const cleanUsername = username.trim().toLowerCase();
+        if (
+            cleanUsername.length > 0 &&
+            (cleanUsername.length < 3 || cleanUsername.length > 50 || !/^[a-z0-9._-]+$/.test(cleanUsername))
+        ) {
+            setFormError(
+                'Login Username: Use 3-50 letters, numbers, dots (.), dashes (-), or underscores (_), with no spaces.'
+            );
+            return;
+        }
         setAddBusy(true);
         try {
             const res = await addStaffUser({
                 name,
+                ...(cleanUsername ? { username: cleanUsername } : {}),
                 email,
                 phone,
                 password: password || undefined,
@@ -116,6 +144,7 @@ export function UsersRolesModule() {
             }
             setAddOpen(false);
             setName('');
+            setUsername('');
             setEmail('');
             setPassword('');
         } finally {
@@ -193,7 +222,21 @@ export function UsersRolesModule() {
                             {staffUsers.map((u) => (
                                 <tr key={u.id} className="border-b" style={{ borderColor: 'var(--vb-line)' }}>
                                     <td className="py-3 px-4">
-                                        <p className="font-semibold">{u.name}</p>
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                            <p className="font-semibold">{u.name}</p>
+                                            {u.username && (
+                                                <span
+                                                    className="px-2 py-0.5 rounded-md border text-[10px] font-mono font-semibold"
+                                                    style={{
+                                                        borderColor: 'var(--vb-line-gold)',
+                                                        backgroundColor: 'var(--vb-gold-soft)',
+                                                        color: 'var(--vb-gold)',
+                                                    }}
+                                                >
+                                                    Login: {u.username}
+                                                </span>
+                                            )}
+                                        </div>
                                         <p style={{ color: 'var(--vb-text-muted)' }}>
                                             {u.email} · {u.phone}
                                         </p>
@@ -219,13 +262,14 @@ export function UsersRolesModule() {
                                                     onClick={() => {
                                                         setRenameError(null);
                                                         setRenameInput(u.name);
+                                                        setUsernameInput(u.username ?? '');
                                                         setRenameTarget(u);
                                                     }}
                                                     className="px-3 py-1 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
                                                     style={{ borderColor: 'var(--vb-line-gold)', color: 'var(--vb-gold)' }}
                                                 >
                                                     <Edit3 className="w-3 h-3" />
-                                                    Edit Name
+                                                    Edit Login / Name
                                                 </button>
                                             )}
                                             {sessionMode === 'live' && role === 'admin' && (
@@ -409,6 +453,23 @@ export function UsersRolesModule() {
                             />
                         </div>
                         <div>
+                            <label className="block text-xs font-semibold mb-1">
+                                Login Username (Optional)
+                            </label>
+                            <input
+                                type="text"
+                                value={username}
+                                onChange={(e) => setUsername(e.target.value)}
+                                placeholder="e.g. finance.brian"
+                                className="w-full px-3 py-2 rounded-xl border text-sm font-mono"
+                                style={{
+                                    backgroundColor: 'var(--vb-bg-elevated)',
+                                    borderColor: 'var(--vb-line)',
+                                    color: 'var(--vb-text)',
+                                }}
+                            />
+                        </div>
+                        <div className="sm:col-span-2">
                             <label className="block text-xs font-semibold mb-1">Work Email</label>
                             <input
                                 type="email"
@@ -608,11 +669,11 @@ export function UsersRolesModule() {
                 </form>
             </ModalShell>
 
-            {/* Admin Edit User Name Modal */}
+            {/* Admin Edit User Name & Login Modal */}
             <ModalShell
                 open={Boolean(renameTarget)}
                 onClose={() => setRenameTarget(null)}
-                title="Change User Name"
+                title="Edit User Name & Login"
                 subtitle={
                     renameTarget
                         ? `${renameTarget.email} · ${ROLE_DEFINITIONS[renameTarget.role].label}`
@@ -645,7 +706,7 @@ export function UsersRolesModule() {
                             maxLength={120}
                             value={renameInput}
                             onChange={(e) => setRenameInput(e.target.value)}
-                            placeholder="Enter new user name"
+                            placeholder="Enter display name"
                             className="w-full px-3 py-2 rounded-xl border text-sm"
                             style={{
                                 backgroundColor: 'var(--vb-bg-elevated)',
@@ -653,6 +714,30 @@ export function UsersRolesModule() {
                                 color: 'var(--vb-text)',
                             }}
                         />
+                    </div>
+
+                    <div>
+                        <label className="block text-xs font-semibold mb-1">
+                            Login Username (Optional)
+                        </label>
+                        <input
+                            type="text"
+                            maxLength={50}
+                            autoCapitalize="none"
+                            spellCheck={false}
+                            value={usernameInput}
+                            onChange={(e) => setUsernameInput(e.target.value)}
+                            placeholder="e.g. finance.brian (leave blank for email only)"
+                            className="w-full px-3 py-2 rounded-xl border text-sm font-mono"
+                            style={{
+                                backgroundColor: 'var(--vb-bg-elevated)',
+                                borderColor: 'var(--vb-line)',
+                                color: 'var(--vb-text)',
+                            }}
+                        />
+                        <p className="text-[11px] mt-1" style={{ color: 'var(--vb-text-muted)' }}>
+                            The staff member can type this username (or their email) plus their password to log in. Use letters, numbers, dots (.), dashes (-), or underscores (_).
+                        </p>
                     </div>
 
                     <div className="flex justify-end gap-2 pt-2">
@@ -669,7 +754,7 @@ export function UsersRolesModule() {
                             className="px-5 py-2 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                         >
                             <Edit3 className="w-3.5 h-3.5" />
-                            {renameBusy ? 'Saving...' : 'Save Name'}
+                            {renameBusy ? 'Saving...' : 'Save Changes'}
                         </button>
                     </div>
                 </form>

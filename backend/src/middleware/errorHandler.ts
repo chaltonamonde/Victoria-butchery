@@ -40,6 +40,7 @@ const VALIDATION_FIELD_LABELS: Record<string, string> = {
   location: 'Location',
   phone: 'Phone',
   email: 'Email',
+  username: 'Login Username',
   name: 'Name',
   notes: 'Notes',
   reason: 'Reason',
@@ -75,10 +76,10 @@ function formatZodValidationMessage(err: ZodError): string {
         : issue.code === 'too_small' && 'origin' in issue && issue.origin === 'array'
           ? 'must contain at least 1 entry'
           : issue.code === 'too_small' &&
-              'origin' in issue &&
-              issue.origin === 'number' &&
-              'minimum' in issue &&
-              Number(issue.minimum) <= 0
+            'origin' in issue &&
+            issue.origin === 'number' &&
+            'minimum' in issue &&
+            Number(issue.minimum) <= 0
             ? 'must be greater than 0'
             : issue.message;
     const entry = `${label}: ${reason}`;

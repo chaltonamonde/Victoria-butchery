@@ -8,6 +8,7 @@ import { generateTotpCode } from '../src/lib/totp.js';
 interface MockUser {
   id: string;
   name: string;
+  username?: string | null;
   email: string;
   phone: string;
   passwordHash: string;
@@ -66,27 +67,74 @@ const { state } = vi.hoisted(() => ({
   },
 }));
 
+function matchesStringFilter(actual: string | null | undefined, filter: unknown): boolean {
+  if (typeof filter === 'string') return actual === filter;
+  if (filter && typeof filter === 'object') {
+    const f = filter as { equals?: string; mode?: string };
+    if (typeof f.equals === 'string') {
+      if (f.mode === 'insensitive') {
+        return (actual ?? '').toLowerCase() === f.equals.toLowerCase();
+      }
+      return actual === f.equals;
+    }
+  }
+  return false;
+}
+
+function matchesStaffWhere(u: MockUser, where: Record<string, unknown> | undefined): boolean {
+  if (!where) return true;
+  if (Array.isArray(where.OR)) {
+    const orMatched = where.OR.some((sub) =>
+      matchesStaffWhere(u, sub as Record<string, unknown>)
+    );
+    if (!orMatched) return false;
+  }
+  if (where.id !== undefined) {
+    if (typeof where.id === 'string' && u.id !== where.id) return false;
+    if (where.id && typeof where.id === 'object' && 'not' in where.id) {
+      if (u.id === (where.id as { not: string }).not) return false;
+    }
+  }
+  if (where.email !== undefined && !matchesStringFilter(u.email, where.email)) return false;
+  if (where.username !== undefined && !matchesStringFilter(u.username, where.username)) return false;
+  return true;
+}
+
 function buildMockModels() {
   return {
     staffUser: {
-      findUnique: vi.fn(async ({ where }: { where: { id?: string; email?: string } }) => {
-        return (
-          state.users.find(
-            (u) => (where.id && u.id === where.id) || (where.email && u.email === where.email)
-          ) ?? null
-        );
+      findUnique: vi.fn(
+        async ({ where }: { where: { id?: string; email?: string; username?: string } }) => {
+          return (
+            state.users.find(
+              (u) =>
+                (where.id && u.id === where.id) ||
+                (where.email && u.email === where.email) ||
+                (where.username && u.username === where.username)
+            ) ?? null
+          );
+        }
+      ),
+      findFirst: vi.fn(async ({ where }: { where?: Record<string, unknown> }) => {
+        return state.users.find((u) => matchesStaffWhere(u, where)) ?? null;
       }),
-      findUniqueOrThrow: vi.fn(async ({ where }: { where: { id?: string; email?: string } }) => {
-        const found = state.users.find(
-          (u) => (where.id && u.id === where.id) || (where.email && u.email === where.email)
-        );
-        if (!found) throw new Error('User not found');
-        return found;
-      }),
+      findUniqueOrThrow: vi.fn(
+        async ({ where }: { where: { id?: string; email?: string; username?: string } }) => {
+          const found = state.users.find(
+            (u) =>
+              (where.id && u.id === where.id) ||
+              (where.email && u.email === where.email) ||
+              (where.username && u.username === where.username)
+          );
+          if (!found) throw new Error('User not found');
+          return found;
+        }
+      ),
       findMany: vi.fn(async () => state.users),
       create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
         const created: MockUser = {
           id: `usr-${state.users.length + 1}`,
+          username: null,
           pinHash: null,
           pinUpdatedAt: null,
           totpSecretEnc: null,
@@ -603,6 +651,70 @@ describe('Phase 2 Security Hardening — Headers, RBAC, Lockouts, Passwords, Aud
       .set('X-CSRF-Token', opsUser.csrfToken)
       .send({ name: 'Unauthorized Rename' });
     expect(opsRenameBlocked.status).toBe(403);
+
+    // Admin sets login username on existing user & user can sign in with it case-insensitively
+    const badUsername = await admin.agent
+      .patch(`/api/users/${clerkId}`)
+      .set('X-CSRF-Token', admin.csrfToken)
+      .send({ username: 'bad name with spaces' });
+    expect(badUsername.status).toBe(400);
+
+    const setUsernameRes = await admin.agent
+      .patch(`/api/users/${clerkId}`)
+      .set('X-CSRF-Token', admin.csrfToken)
+      .send({ name: 'Grace Wanjiku Lead', username: 'Grace.Fin' });
+    expect(setUsernameRes.status).toBe(200);
+    expect(setUsernameRes.body.user.username).toBe('grace.fin');
+
+    const clerkLoginByUsername = await request(app)
+      .post('/api/auth/login')
+      .send({ identifier: 'GRACE.FIN', password: 'Strong#Meat2026!' });
+    expect(clerkLoginByUsername.status).toBe(200);
+    expect(clerkLoginByUsername.body.user.username).toBe('grace.fin');
+
+    // Duplicate username is blocked 409, and Admin can provision a new user directly with username
+    const secondWithDupUsername = await admin.agent
+      .post('/api/users')
+      .set('X-CSRF-Token', admin.csrfToken)
+      .send({
+        name: 'Store Peter',
+        username: 'grace.fin',
+        email: 'store.peter@victoriabutchery.co.ke',
+        phone: '+254712345679',
+        password: 'Strong#Meat2026!',
+        role: Role.STORE,
+        branchId: 'br-1',
+      });
+    expect(secondWithDupUsername.status).toBe(409);
+
+    const secondUserCreate = await admin.agent
+      .post('/api/users')
+      .set('X-CSRF-Token', admin.csrfToken)
+      .send({
+        name: 'Store Peter',
+        username: 'store.peter',
+        email: 'store.peter@victoriabutchery.co.ke',
+        phone: '+254712345679',
+        password: 'Strong#Meat2026!',
+        role: Role.STORE,
+        branchId: 'br-1',
+      });
+    expect(secondUserCreate.status).toBe(201);
+    expect(secondUserCreate.body.user.username).toBe('store.peter');
+
+    const storeLogin = await request(app)
+      .post('/api/auth/login')
+      .send({ email: 'store.peter', password: 'Strong#Meat2026!' });
+    expect(storeLogin.status).toBe(200);
+    expect(storeLogin.body.user.id).toBe(secondUserCreate.body.user.id);
+
+    // Clearing username via empty string resets username to null cleanly
+    const clearUsernameRes = await admin.agent
+      .patch(`/api/users/${clerkId}`)
+      .set('X-CSRF-Token', admin.csrfToken)
+      .send({ username: '' });
+    expect(clearUsernameRes.status).toBe(200);
+    expect(clearUsernameRes.body.user.username).toBeNull();
 
     // Security-only audit filter works for Admin
     const secAudit = await admin.agent.get('/api/reports/audit?securityOnly=true');

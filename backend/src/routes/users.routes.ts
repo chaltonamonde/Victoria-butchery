@@ -13,8 +13,34 @@ export const usersRouter = Router();
 
 usersRouter.use(requireAuth, requireRoles(Role.ADMIN));
 
+const USERNAME_REGEX = /^[a-zA-Z0-9._-]+$/;
+
+function cleanOptionalUsername(v: unknown): unknown {
+  if (v === null) return null;
+  if (typeof v === 'string') {
+    const trimmed = v.trim();
+    return trimmed === '' ? null : trimmed.toLowerCase();
+  }
+  return v;
+}
+
+const optionalUsernameSchema = z.preprocess(
+  cleanOptionalUsername,
+  z
+    .string()
+    .min(3, 'Login username must be at least 3 characters.')
+    .max(50, 'Login username must be 50 characters or fewer.')
+    .regex(
+      USERNAME_REGEX,
+      'Login username can only use letters, numbers, dots (.), underscores (_), or hyphens (-).'
+    )
+    .nullable()
+    .optional()
+);
+
 const createUserSchema = z.object({
-  name: z.string().min(2).max(120),
+  name: z.string().trim().min(2).max(120),
+  username: optionalUsernameSchema,
   email: z.string().email(),
   phone: z.string().min(9).max(30),
   password: strongPasswordSchema,
@@ -27,9 +53,20 @@ const toggleStatusSchema = z.object({
   active: z.boolean(),
 });
 
-const updateNameSchema = z.object({
-  name: z.string().trim().min(2, 'User name must be at least 2 characters.').max(120),
-});
+const updateNameSchema = z
+  .object({
+    name: z
+      .string()
+      .trim()
+      .min(2, 'Display name must be at least 2 characters.')
+      .max(120)
+      .optional(),
+    username: optionalUsernameSchema,
+  })
+  .refine((d) => d.name !== undefined || d.username !== undefined, {
+    message: 'Enter a display name or login username to update.',
+    path: ['name'],
+  });
 
 const updateRoleSchema = z.object({
   role: z.nativeEnum(Role),
@@ -47,6 +84,7 @@ usersRouter.get('/', async (_req, res, next) => {
       select: {
         id: true,
         name: true,
+        username: true,
         email: true,
         phone: true,
         role: true,
@@ -94,9 +132,22 @@ usersRouter.post('/', validateBody(createUserSchema), async (req, res, next) => 
           throw new AppError(404, 'CUSTOMER_NOT_FOUND', 'Linked customer account does not exist or is inactive.');
         }
       }
+      if (data.username && typeof tx.staffUser?.findFirst === 'function') {
+        const dupUsername = await tx.staffUser.findFirst({
+          where: { username: { equals: data.username, mode: 'insensitive' } },
+        });
+        if (dupUsername) {
+          throw new AppError(
+            409,
+            'DUPLICATE_USERNAME',
+            `Login username "${data.username}" is already assigned to ${dupUsername.name}.`
+          );
+        }
+      }
       const user = await tx.staffUser.create({
         data: {
           name: data.name.trim(),
+          ...(data.username ? { username: data.username } : {}),
           email: data.email.trim().toLowerCase(),
           phone: data.phone.trim(),
           passwordHash,
@@ -107,6 +158,7 @@ usersRouter.post('/', validateBody(createUserSchema), async (req, res, next) => 
         select: {
           id: true,
           name: true,
+          username: true,
           email: true,
           phone: true,
           role: true,
@@ -241,23 +293,50 @@ usersRouter.patch('/:id/status', validateBody(toggleStatusSchema), async (req, r
   }
 });
 
-usersRouter.patch('/:id/name', validateBody(updateNameSchema), async (req, res, next) => {
+async function handleUpdateUserProfile(
+  req: Parameters<typeof usersRouter.patch>[1] extends (...args: infer A) => unknown ? A[0] : never,
+  res: Parameters<typeof usersRouter.patch>[1] extends (...args: infer A) => unknown ? A[1] : never,
+  next: Parameters<typeof usersRouter.patch>[1] extends (...args: infer A) => unknown ? A[2] : never
+) {
   try {
     const id = String(req.params.id);
-    const { name } = req.body as z.infer<typeof updateNameSchema>;
+    const { name, username } = req.body as z.infer<typeof updateNameSchema>;
     const actor = req.user!;
     const meta = extractRequestMeta(req);
-    const nextName = name.trim();
+    const nextName = name !== undefined ? name.trim() : undefined;
+    const nextUsername = username !== undefined ? username : undefined;
 
     const updated = await prisma.$transaction(async (tx) => {
       const prev = await tx.staffUser.findUniqueOrThrow({ where: { id } });
       const previousName = prev.name;
+      const previousUsername = (prev as { username?: string | null }).username ?? null;
+
+      if (nextUsername && typeof tx.staffUser?.findFirst === 'function') {
+        const dup = await tx.staffUser.findFirst({
+          where: {
+            id: { not: id },
+            username: { equals: nextUsername, mode: 'insensitive' },
+          },
+        });
+        if (dup) {
+          throw new AppError(
+            409,
+            'DUPLICATE_USERNAME',
+            `Login username "${nextUsername}" is already assigned to ${dup.name}.`
+          );
+        }
+      }
+
       const user = await tx.staffUser.update({
         where: { id },
-        data: { name: nextName },
+        data: {
+          ...(nextName !== undefined ? { name: nextName } : {}),
+          ...(nextUsername !== undefined ? { username: nextUsername } : {}),
+        },
         select: {
           id: true,
           name: true,
+          username: true,
           email: true,
           phone: true,
           role: true,
@@ -267,6 +346,7 @@ usersRouter.patch('/:id/name', validateBody(updateNameSchema), async (req, res, 
         },
       });
 
+      const updatedUsername = (user as { username?: string | null }).username ?? null;
       await tx.auditLog.create({
         data: {
           actorId: actor.sub,
@@ -274,9 +354,9 @@ usersRouter.patch('/:id/name', validateBody(updateNameSchema), async (req, res, 
           actorName: actor.name,
           module: 'users',
           action: 'USER_NAME_CHANGED',
-          summary: `Admin ${actor.name} renamed user ${previousName} to ${user.name} (${user.email}).`,
-          oldValue: previousName,
-          newValue: user.name,
+          summary: `Admin ${actor.name} updated ${user.email}: name "${previousName}" -> "${user.name}"${updatedUsername !== previousUsername ? `, login username "${previousUsername ?? 'none'}" -> "${updatedUsername ?? 'none'}"` : ''}.`,
+          oldValue: previousUsername ? `${previousName} (@${previousUsername})` : previousName,
+          newValue: updatedUsername ? `${user.name} (@${updatedUsername})` : user.name,
           ipAddress: meta.ipAddress,
           userAgent: meta.userAgent,
           sessionId: req.authSession?.id,
@@ -286,15 +366,21 @@ usersRouter.patch('/:id/name', validateBody(updateNameSchema), async (req, res, 
       return user;
     });
 
+    const savedUsername = (updated as { username?: string | null }).username ?? null;
     res.json({
       ok: true,
       user: updated,
-      message: `Updated user name to ${updated.name}.`,
+      message: savedUsername
+        ? `Saved ${updated.name} (login username: ${savedUsername}).`
+        : `Updated user name to ${updated.name}.`,
     });
   } catch (err) {
     next(err);
   }
-});
+}
+
+usersRouter.patch('/:id/name', validateBody(updateNameSchema), handleUpdateUserProfile);
+usersRouter.patch('/:id', validateBody(updateNameSchema), handleUpdateUserProfile);
 
 usersRouter.patch('/:id/role', validateBody(updateRoleSchema), async (req, res, next) => {
   try {

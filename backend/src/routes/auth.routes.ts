@@ -284,10 +284,16 @@ async function verifyDevicePinOrThrow(params: {
   return trust;
 }
 
-const loginSchema = z.object({
-  email: z.string().email('Enter a valid work email address'),
-  password: z.string().min(6, 'Password must be at least 6 characters'),
-});
+const loginSchema = z
+  .object({
+    identifier: z.string().trim().min(2, 'Enter your username or work email').max(160).optional(),
+    email: z.string().trim().min(2, 'Enter your username or work email').max(160).optional(),
+    password: z.string().min(6, 'Password must be at least 6 characters'),
+  })
+  .refine((d) => Boolean((d.identifier ?? d.email ?? '').trim()), {
+    message: 'Enter your username or work email',
+    path: ['email'],
+  });
 
 const lockSchema = z.object({
   reason: z.enum(['manual', 'idle']).optional(),
@@ -351,10 +357,10 @@ authRouter.get('/csrf', async (req, res, next) => {
 
 authRouter.post('/login', validateBody(loginSchema), async (req, res, next) => {
   try {
-    const { email, password } = req.body as z.infer<typeof loginSchema>;
-    const normalizedEmail = email.trim().toLowerCase();
-    const bucketKey = getBucketKey(req, normalizedEmail);
-    const accountKey = `acct:${normalizedEmail}`;
+    const { identifier, email, password } = req.body as z.infer<typeof loginSchema>;
+    const normalizedIdentifier = (identifier ?? email ?? '').trim().toLowerCase();
+    const bucketKey = getBucketKey(req, normalizedIdentifier);
+    const accountKey = `acct:${normalizedIdentifier}`;
     const meta = extractRequestMeta(req);
     const ipKey = `ip:${meta.ipAddress || 'unknown'}`;
 
@@ -369,10 +375,10 @@ authRouter.post('/login', validateBody(loginSchema), async (req, res, next) => {
         data: {
           actorId: null,
           actorRole: null,
-          actorName: normalizedEmail,
+          actorName: normalizedIdentifier,
           module: 'auth',
           action: 'AUTH_LOGIN_LOCKOUT',
-          summary: `Blocked login for ${normalizedEmail}: account or network temporarily locked after repeated failures.`,
+          summary: `Blocked login for ${normalizedIdentifier}: account or network temporarily locked after repeated failures.`,
           newValue: ipLimited ? 'IP_RATE_LIMITED' : 'ACCOUNT_LOCKED_10M',
           ipAddress: meta.ipAddress,
           userAgent: meta.userAgent,
@@ -385,10 +391,42 @@ authRouter.post('/login', validateBody(loginSchema), async (req, res, next) => {
       );
     }
 
-    const user = await prisma.staffUser.findUnique({
-      where: { email: normalizedEmail },
-      include: { branch: true },
-    });
+    const user = normalizedIdentifier.includes('@')
+      ? await prisma.staffUser.findUnique({
+          where: { email: normalizedIdentifier },
+          include: { branch: true },
+        })
+      : typeof prisma.staffUser.findFirst === 'function'
+        ? await prisma.staffUser.findFirst({
+            where: {
+              OR: [
+                { username: { equals: normalizedIdentifier, mode: 'insensitive' } },
+                { email: normalizedIdentifier },
+              ],
+            },
+            include: { branch: true },
+          })
+        : await prisma.staffUser.findUnique({
+            where: { email: normalizedIdentifier },
+            include: { branch: true },
+          });
+
+    const userEmailBucketKey = user ? getBucketKey(req, user.email.toLowerCase()) : null;
+    const userEmailAccountKey = user ? `acct:${user.email.toLowerCase()}` : null;
+    if (
+      userEmailAccountKey &&
+      userEmailAccountKey !== accountKey &&
+      ((await isBucketLimited(failedAccountBuckets, 'login-acct', userEmailAccountKey, MAX_LOGIN_ATTEMPTS)) ||
+        (userEmailBucketKey
+          ? await isBucketLimited(failedLoginBuckets, 'login', userEmailBucketKey, MAX_LOGIN_ATTEMPTS)
+          : false))
+    ) {
+      throw new AppError(
+        429,
+        'TOO_MANY_ATTEMPTS',
+        'Too many wrong sign-in attempts. Wait 10 minutes or ask your Administrator for help.'
+      );
+    }
 
     if (!user || !user.active) {
       const [ipEmailCount, acctCount] = await Promise.all([
@@ -401,25 +439,36 @@ authRouter.post('/login', validateBody(loginSchema), async (req, res, next) => {
         data: {
           actorId: user?.id ?? null,
           actorRole: user?.role ?? null,
-          actorName: user?.name ?? normalizedEmail,
+          actorName: user?.name ?? normalizedIdentifier,
           module: 'auth',
           action: lockedNow ? 'AUTH_LOGIN_LOCKOUT' : 'AUTH_LOGIN_FAILED',
-          summary: `Failed sign-in for ${normalizedEmail} (${!user ? 'unknown email' : 'suspended account'})${lockedNow ? ' — locked for 10 minutes' : ''}.`,
-          newValue: lockedNow ? 'ACCOUNT_LOCKED_10M' : !user ? 'UNKNOWN_EMAIL' : 'INACTIVE_ACCOUNT',
+          summary: `Failed sign-in for ${normalizedIdentifier} (${!user ? 'unknown user' : 'suspended account'})${lockedNow ? ' — locked for 10 minutes' : ''}.`,
+          newValue: lockedNow ? 'ACCOUNT_LOCKED_10M' : !user ? 'UNKNOWN_USER' : 'INACTIVE_ACCOUNT',
           ipAddress: meta.ipAddress,
           userAgent: meta.userAgent,
         },
       });
-      throw new AppError(401, 'INVALID_CREDENTIALS', 'Invalid email, password, or inactive account.');
+      throw new AppError(401, 'INVALID_CREDENTIALS', 'Invalid username/email, password, or inactive account.');
     }
 
     const matches = await verifyPassword(password, user.passwordHash);
     if (!matches) {
-      const [ipEmailCount, acctCount] = await Promise.all([
+      const failureWrites: Promise<number>[] = [
         recordBucketFailure(failedLoginBuckets, 'login', bucketKey, LOGIN_WINDOW_MS),
         recordBucketFailure(failedAccountBuckets, 'login-acct', accountKey, LOGIN_WINDOW_MS),
         recordBucketFailure(failedIpBuckets, 'login-ip', ipKey, LOGIN_WINDOW_MS),
-      ]);
+      ];
+      if (userEmailBucketKey && userEmailBucketKey !== bucketKey) {
+        failureWrites.push(
+          recordBucketFailure(failedLoginBuckets, 'login', userEmailBucketKey, LOGIN_WINDOW_MS)
+        );
+      }
+      if (userEmailAccountKey && userEmailAccountKey !== accountKey) {
+        failureWrites.push(
+          recordBucketFailure(failedAccountBuckets, 'login-acct', userEmailAccountKey, LOGIN_WINDOW_MS)
+        );
+      }
+      const [ipEmailCount, acctCount] = await Promise.all(failureWrites);
       const lockedNow = ipEmailCount >= MAX_LOGIN_ATTEMPTS || acctCount >= MAX_LOGIN_ATTEMPTS;
       await prisma.auditLog.create({
         data: {
@@ -428,13 +477,13 @@ authRouter.post('/login', validateBody(loginSchema), async (req, res, next) => {
           actorName: user.name,
           module: 'auth',
           action: lockedNow ? 'AUTH_LOGIN_LOCKOUT' : 'AUTH_LOGIN_FAILED',
-          summary: `Failed password attempt for ${user.name} (${normalizedEmail})${lockedNow ? ' — account temporarily locked for 10 minutes' : ''}.`,
+          summary: `Failed password attempt for ${user.name} (${normalizedIdentifier})${lockedNow ? ' — account temporarily locked for 10 minutes' : ''}.`,
           newValue: lockedNow ? 'ACCOUNT_LOCKED_10M' : 'WRONG_PASSWORD',
           ipAddress: meta.ipAddress,
           userAgent: meta.userAgent,
         },
       });
-      throw new AppError(401, 'INVALID_CREDENTIALS', 'Invalid email, password, or inactive account.');
+      throw new AppError(401, 'INVALID_CREDENTIALS', 'Invalid username/email, password, or inactive account.');
     }
 
     // Only clear failed password lockout buckets immediately when completing non-2FA login;
