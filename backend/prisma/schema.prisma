@@ -480,6 +480,7 @@ model Product {
   priceHistory          PriceHistory[]
   customerSpecialPrices CustomerProductPrice[]
   invoiceLines          InvoiceLine[]
+  grnLines              GoodsReceivedNoteLine[]
 }
 
 model ProductTierPrice {
@@ -685,6 +686,7 @@ model PurchaseOrder {
   docStatus                   DocumentStatus      @default(PENDING)
   workflowStatus              LpoWorkflowStatus   @default(PENDING_FINANCE_APPROVAL)
   requisitionId               String?
+  requisitionIds              Json?
   expectedDate                DateTime
   createdById                 String?
   createdByName               String
@@ -756,6 +758,7 @@ model PurchaseOrderItem {
   productId     String
   product       Product             @relation(fields: [productId], references: [id])
   grns          GoodsReceivedNote[]
+  grnLines      GoodsReceivedNoteLine[]
 }
 
 model GoodsReceivedNote {
@@ -805,9 +808,32 @@ model GoodsReceivedNote {
   coldRoomId                String
   coldRoom                  ColdRoom           @relation(fields: [coldRoomId], references: [id])
   paymentVouchers           PaymentVoucher[]
+  lines                     GoodsReceivedNoteLine[]
 
   @@index([grnStatus, receivedAt])
   @@index([poId, deliveryNoteNumber])
+}
+
+model GoodsReceivedNoteLine {
+  id            String             @id @default(cuid())
+  grnId         String
+  grn           GoodsReceivedNote  @relation(fields: [grnId], references: [id], onDelete: Cascade)
+  poItemId      String?
+  poItem        PurchaseOrderItem? @relation(fields: [poItemId], references: [id])
+  productId     String
+  product       Product            @relation(fields: [productId], references: [id])
+  orderedKg     Decimal            @db.Decimal(12, 3) @default(0)
+  receivedKg    Decimal            @db.Decimal(12, 3)
+  acceptedKg    Decimal            @db.Decimal(12, 3)
+  rejectedKg    Decimal            @db.Decimal(12, 3) @default(0)
+  unitCostPerKg Decimal            @db.Decimal(14, 2)
+  lineValueKes  Decimal            @db.Decimal(14, 2)
+  batchCode     String?
+  stockBatchId  String?
+  createdAt     DateTime           @default(now())
+
+  @@index([grnId])
+  @@index([poItemId])
 }
 
 model WastageAdjustment {

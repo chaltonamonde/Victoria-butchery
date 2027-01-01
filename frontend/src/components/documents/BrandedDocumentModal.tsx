@@ -275,11 +275,10 @@ function BrandedDocumentSheet() {
 
           {/* Printable Paper Canvas */}
           <div
-            className={`p-4 sm:p-8 space-y-6 text-xs overflow-x-auto relative ${
-              activeDocument.kind === 'payment_voucher' || activeDocument.kind === 'supply_voucher'
+            className={`p-4 sm:p-8 space-y-6 text-xs overflow-x-auto relative ${activeDocument.kind === 'payment_voucher' || activeDocument.kind === 'supply_voucher'
                 ? 'vb-a4-single-page space-y-3 sm:p-6'
                 : ''
-            }`}
+              }`}
           >
             {isCopyDocument && (
               <div
@@ -387,34 +386,34 @@ function BrandedDocumentSheet() {
               const docTotal = formalInvoice ? formalInvoice.totalKes : ord!.totalKes;
               const displayLines = formalInvoice
                 ? formalInvoice.lines.map((l) => ({
-                    key: l.id,
-                    name: l.productName,
-                    sku: l.sku,
-                    etimsCode: getProduct(l.productId)?.etimsItemCode ?? 'KE1NTXU0099',
-                    qty: l.quantity,
-                    unit: l.unit,
-                    weightKg: l.weightKg,
-                    unitPriceKes: l.unitPriceKes,
-                    taxCategory: l.taxCategory,
-                    vatKes: l.vatKes,
-                    lineTotalKes: l.lineTotalKes,
-                  }))
+                  key: l.id,
+                  name: l.productName,
+                  sku: l.sku,
+                  etimsCode: getProduct(l.productId)?.etimsItemCode ?? 'KE1NTXU0099',
+                  qty: l.quantity,
+                  unit: l.unit,
+                  weightKg: l.weightKg,
+                  unitPriceKes: l.unitPriceKes,
+                  taxCategory: l.taxCategory,
+                  vatKes: l.vatKes,
+                  lineTotalKes: l.lineTotalKes,
+                }))
                 : ord!.items.map((item, idx) => {
-                    const prod = getProduct(item.productId);
-                    return {
-                      key: item.id ?? `${item.productId}-${idx}`,
-                      name: prod?.name ?? item.productId,
-                      sku: prod?.sku ?? '',
-                      etimsCode: prod?.etimsItemCode ?? 'KE1NTXU0099',
-                      qty: item.quantityUnits,
-                      unit: item.unit ?? prod?.unit ?? 'kg',
-                      weightKg: item.weightKg,
-                      unitPriceKes: item.unitPriceKes,
-                      taxCategory: item.taxCategory,
-                      vatKes: item.vatKes,
-                      lineTotalKes: item.lineTotalKes,
-                    };
-                  });
+                  const prod = getProduct(item.productId);
+                  return {
+                    key: item.id ?? `${item.productId}-${idx}`,
+                    name: prod?.name ?? item.productId,
+                    sku: prod?.sku ?? '',
+                    etimsCode: prod?.etimsItemCode ?? 'KE1NTXU0099',
+                    qty: item.quantityUnits,
+                    unit: item.unit ?? prod?.unit ?? 'kg',
+                    weightKg: item.weightKg,
+                    unitPriceKes: item.unitPriceKes,
+                    taxCategory: item.taxCategory,
+                    vatKes: item.vatKes,
+                    lineTotalKes: item.lineTotalKes,
+                  };
+                });
 
               return (
                 <>
@@ -694,9 +693,15 @@ function BrandedDocumentSheet() {
               if (!po) return <p>Purchase Order not found.</p>;
               const sup = getSupplier(po.supplierId);
               const branch = getBranch(po.destinationBranchId);
-              const linkedReq = po.requisitionId
-                ? stockRequisitions.find((r) => r.id === po.requisitionId)
-                : undefined;
+              const linkedReqIds =
+                po.requisitionIds && po.requisitionIds.length > 0
+                  ? po.requisitionIds
+                  : po.requisitionId
+                    ? [po.requisitionId]
+                    : [];
+              const linkedReqs = linkedReqIds
+                .map((rid) => stockRequisitions.find((r) => r.id === rid))
+                .filter((r): r is NonNullable<typeof r> => Boolean(r));
               const wf = resolveLpoStatus(po);
               const printableNow = isLpoPrintable(po);
               return (
@@ -728,9 +733,10 @@ function BrandedDocumentSheet() {
                         {sup?.region} · KRA PIN: {sup?.kraPin}
                       </p>
                       <p className="text-[#5c4d4f]">{sup?.phone}</p>
-                      {linkedReq && (
+                      {linkedReqs.length > 0 && (
                         <p className="text-[11px] font-semibold mt-1 text-[#7a1d24]">
-                          From Store Requisition: {linkedReq.reqNumber} ({linkedReq.title})
+                          From Store Requisition{linkedReqs.length > 1 ? 's' : ''}:{' '}
+                          {linkedReqs.map((r) => `${r.reqNumber} (${r.title})`).join(' · ')}
                         </p>
                       )}
                     </div>
@@ -1247,10 +1253,10 @@ function BrandedDocumentSheet() {
                       <p className="font-display text-base font-bold text-[#b30d15] tabular-nums mt-0.5">
                         {formatKes(
                           st?.overdueKes ??
-                            st?.aging.overdueKes ??
-                            ((st?.aging.days1to30Kes ?? 0) +
-                              (st?.aging.days31to60Kes ?? 0) +
-                              (st?.aging.over60Kes ?? 0))
+                          st?.aging.overdueKes ??
+                          ((st?.aging.days1to30Kes ?? 0) +
+                            (st?.aging.days31to60Kes ?? 0) +
+                            (st?.aging.over60Kes ?? 0))
                         )}
                       </p>
                     </div>
@@ -1457,9 +1463,8 @@ function BrandedDocumentSheet() {
                             <strong>{entry.category}</strong> · {entry.description}
                           </td>
                           <td
-                            className={`py-2 px-3 text-right font-bold tabular-nums ${
-                              entry.direction === 'IN' ? 'text-[#147a50]' : 'text-[#b30d15]'
-                            }`}
+                            className={`py-2 px-3 text-right font-bold tabular-nums ${entry.direction === 'IN' ? 'text-[#147a50]' : 'text-[#b30d15]'
+                              }`}
                           >
                             {entry.direction === 'IN' ? '+' : '−'}
                             {formatKes(entry.amountKes)}
@@ -1686,94 +1691,94 @@ function BrandedDocumentSheet() {
             {/* 14. STORE DISPATCH NOTE & PRODUCTION RETURN NOTE (OPT-3) */}
             {(activeDocument.kind === 'store_dispatch_note' ||
               activeDocument.kind === 'production_return_note') && (() => {
-              const mov = storeMovements.find((m) => m.id === activeDocument.movementId);
-              if (!mov) return <p className="text-xs">Stock movement record not found.</p>;
-              const prod = getProduct(mov.productId);
-              const fromRoom = mov.fromColdRoomId ? getColdRoom(mov.fromColdRoomId) : undefined;
-              const toRoom = mov.toColdRoomId ? getColdRoom(mov.toColdRoomId) : undefined;
-              const targetBr = mov.targetBranchId ? getBranch(mov.targetBranchId) : undefined;
-              const targetOrd = mov.targetOrderId ? getOrder(mov.targetOrderId) : undefined;
-              const isReturn = activeDocument.kind === 'production_return_note';
-              return (
-                <div className="space-y-4">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-4 rounded-xl border border-[#e6d6d7] bg-white">
-                    <div>
-                      <p className="text-[10px] uppercase tracking-wider text-[#b30d15] font-bold">
-                        {isReturn ? 'Returned From' : 'Dispatched From'}
-                      </p>
-                      <p className="text-sm font-bold mt-0.5">
-                        {isReturn ? 'Production Floor' : fromRoom?.name ?? 'Nakuru Central Store'}
-                      </p>
-                      <p className="text-xs text-[#5c4d4f]">Sent By: {mov.createdByName}</p>
-                      <p className="text-xs text-[#5c4d4f]">Sent On: {formatNairobiTime(mov.createdAt)}</p>
+                const mov = storeMovements.find((m) => m.id === activeDocument.movementId);
+                if (!mov) return <p className="text-xs">Stock movement record not found.</p>;
+                const prod = getProduct(mov.productId);
+                const fromRoom = mov.fromColdRoomId ? getColdRoom(mov.fromColdRoomId) : undefined;
+                const toRoom = mov.toColdRoomId ? getColdRoom(mov.toColdRoomId) : undefined;
+                const targetBr = mov.targetBranchId ? getBranch(mov.targetBranchId) : undefined;
+                const targetOrd = mov.targetOrderId ? getOrder(mov.targetOrderId) : undefined;
+                const isReturn = activeDocument.kind === 'production_return_note';
+                return (
+                  <div className="space-y-4">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-4 rounded-xl border border-[#e6d6d7] bg-white">
+                      <div>
+                        <p className="text-[10px] uppercase tracking-wider text-[#b30d15] font-bold">
+                          {isReturn ? 'Returned From' : 'Dispatched From'}
+                        </p>
+                        <p className="text-sm font-bold mt-0.5">
+                          {isReturn ? 'Production Floor' : fromRoom?.name ?? 'Nakuru Central Store'}
+                        </p>
+                        <p className="text-xs text-[#5c4d4f]">Sent By: {mov.createdByName}</p>
+                        <p className="text-xs text-[#5c4d4f]">Sent On: {formatNairobiTime(mov.createdAt)}</p>
+                      </div>
+                      <div className="sm:text-right">
+                        <p className="text-[10px] uppercase tracking-wider text-[#b30d15] font-bold">
+                          {isReturn ? 'Return Ref & Destination' : 'Dispatch Ref & Destination'}
+                        </p>
+                        <p className="text-sm font-bold font-mono mt-0.5">{mov.movementCode}</p>
+                        <p className="text-xs font-semibold">
+                          {targetOrd
+                            ? `Customer Order ${targetOrd.orderNumber}`
+                            : targetBr
+                              ? targetBr.name
+                              : toRoom?.name ?? 'Store Inspection Desk'}
+                        </p>
+                        <p className="text-xs text-[#5c4d4f]">
+                          Status: <strong>{mov.status.toUpperCase()}</strong>
+                        </p>
+                      </div>
                     </div>
-                    <div className="sm:text-right">
-                      <p className="text-[10px] uppercase tracking-wider text-[#b30d15] font-bold">
-                        {isReturn ? 'Return Ref & Destination' : 'Dispatch Ref & Destination'}
-                      </p>
-                      <p className="text-sm font-bold font-mono mt-0.5">{mov.movementCode}</p>
-                      <p className="text-xs font-semibold">
-                        {targetOrd
-                          ? `Customer Order ${targetOrd.orderNumber}`
-                          : targetBr
-                            ? targetBr.name
-                            : toRoom?.name ?? 'Store Inspection Desk'}
-                      </p>
-                      <p className="text-xs text-[#5c4d4f]">
-                        Status: <strong>{mov.status.toUpperCase()}</strong>
-                      </p>
+
+                    <table className="w-full border-collapse border border-[#e6d6d7] bg-white text-xs">
+                      <thead>
+                        <tr className="bg-[#f9efef] text-[10px] uppercase tracking-wider">
+                          <th className="py-2 px-3 text-left border-b border-[#e6d6d7]">Item</th>
+                          <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Weight</th>
+                          <th className="py-2 px-3 text-left border-b border-[#e6d6d7]">
+                            {isReturn ? 'Return Reason & Inspection' : 'Notes'}
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr>
+                          <td className="py-3 px-3 font-bold">{prod?.name ?? mov.productId}</td>
+                          <td className="py-3 px-3 text-right font-extrabold">{formatKg(mov.quantityKg)}</td>
+                          <td className="py-3 px-3">
+                            {mov.returnReason && (
+                              <p className="font-bold text-[#b30d15]">
+                                Reason: {mov.returnReason.replace(/_/g, ' ')}
+                              </p>
+                            )}
+                            {mov.inspectionOutcome && (
+                              <p className="text-xs font-semibold">
+                                Store Inspection: Usable {formatKg(mov.usableKg ?? 0)} · Loss/Write-Off{' '}
+                                {formatKg(mov.lossKg ?? 0)}
+                              </p>
+                            )}
+                            <p className="text-[#5c4d4f]">{mov.inspectionNotes || mov.notes || '—'}</p>
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+
+                    <div className="grid grid-cols-2 gap-6 pt-6 text-[11px]">
+                      <div className="border-t border-[#8b7b7d] pt-2">
+                        <p className="font-bold">Dispatched / Sent By</p>
+                        <p className="text-[#5c4d4f]">{mov.createdByName}</p>
+                      </div>
+                      <div className="border-t border-[#8b7b7d] pt-2">
+                        <p className="font-bold">Confirmed Received By</p>
+                        <p className="text-[#5c4d4f]">
+                          {mov.receivedByName
+                            ? `${mov.receivedByName} (${mov.receivedAt ? formatNairobiTime(mov.receivedAt) : ''})`
+                            : 'Waiting for receiver confirmation'}
+                        </p>
+                      </div>
                     </div>
                   </div>
-
-                  <table className="w-full border-collapse border border-[#e6d6d7] bg-white text-xs">
-                    <thead>
-                      <tr className="bg-[#f9efef] text-[10px] uppercase tracking-wider">
-                        <th className="py-2 px-3 text-left border-b border-[#e6d6d7]">Item</th>
-                        <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Weight</th>
-                        <th className="py-2 px-3 text-left border-b border-[#e6d6d7]">
-                          {isReturn ? 'Return Reason & Inspection' : 'Notes'}
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <tr>
-                        <td className="py-3 px-3 font-bold">{prod?.name ?? mov.productId}</td>
-                        <td className="py-3 px-3 text-right font-extrabold">{formatKg(mov.quantityKg)}</td>
-                        <td className="py-3 px-3">
-                          {mov.returnReason && (
-                            <p className="font-bold text-[#b30d15]">
-                              Reason: {mov.returnReason.replace(/_/g, ' ')}
-                            </p>
-                          )}
-                          {mov.inspectionOutcome && (
-                            <p className="text-xs font-semibold">
-                              Store Inspection: Usable {formatKg(mov.usableKg ?? 0)} · Loss/Write-Off{' '}
-                              {formatKg(mov.lossKg ?? 0)}
-                            </p>
-                          )}
-                          <p className="text-[#5c4d4f]">{mov.inspectionNotes || mov.notes || '—'}</p>
-                        </td>
-                      </tr>
-                    </tbody>
-                  </table>
-
-                  <div className="grid grid-cols-2 gap-6 pt-6 text-[11px]">
-                    <div className="border-t border-[#8b7b7d] pt-2">
-                      <p className="font-bold">Dispatched / Sent By</p>
-                      <p className="text-[#5c4d4f]">{mov.createdByName}</p>
-                    </div>
-                    <div className="border-t border-[#8b7b7d] pt-2">
-                      <p className="font-bold">Confirmed Received By</p>
-                      <p className="text-[#5c4d4f]">
-                        {mov.receivedByName
-                          ? `${mov.receivedByName} (${mov.receivedAt ? formatNairobiTime(mov.receivedAt) : ''})`
-                          : 'Waiting for receiver confirmation'}
-                      </p>
-                    </div>
-                  </div>
-                </div>
-              );
-            })()}
+                );
+              })()}
 
             {/* 15. SUPPLIER ACCOUNT STATEMENT */}
             {activeDocument.kind === 'supplier_statement' && (() => {
@@ -1930,6 +1935,28 @@ function BrandedDocumentSheet() {
               const orderedKg = g.orderedKgSnapshot ?? poItem?.orderedKg ?? g.totalWeightKg;
               const acceptedKg = g.acceptedKg ?? g.totalWeightKg;
               const rejectedKg = g.rejectedKg ?? 0;
+              const grnRows =
+                g.lines && g.lines.length > 0
+                  ? g.lines.map((ln) => ({
+                    key: ln.id,
+                    name: ln.productName ?? getProduct(ln.productId)?.name ?? ln.productId,
+                    orderedKg: ln.orderedKg,
+                    receivedKg: ln.receivedKg,
+                    acceptedKg: ln.acceptedKg,
+                    rejectedKg: ln.rejectedKg,
+                    valueKes: ln.lineValueKes,
+                  }))
+                  : [
+                    {
+                      key: g.id,
+                      name: prod?.name ?? poItem?.productId ?? 'Meat Cut',
+                      orderedKg,
+                      receivedKg: g.totalWeightKg,
+                      acceptedKg,
+                      rejectedKg,
+                      valueKes: g.totalValueKes,
+                    },
+                  ];
 
               return (
                 <div className="space-y-4 relative z-10">
@@ -1966,17 +1993,31 @@ function BrandedDocumentSheet() {
                       </tr>
                     </thead>
                     <tbody>
-                      <tr>
-                        <td className="py-2.5 px-3 font-semibold">
-                          {prod?.name ?? poItem?.productId ?? 'Meat Cut'} · {g.qualityGrade}
-                        </td>
-                        <td className="py-2.5 px-3 text-right tabular-nums">{formatKg(orderedKg)}</td>
-                        <td className="py-2.5 px-3 text-right tabular-nums">{formatKg(g.totalWeightKg)}</td>
-                        <td className="py-2.5 px-3 text-right tabular-nums font-bold text-[#147a50]">{formatKg(acceptedKg)}</td>
-                        <td className="py-2.5 px-3 text-right tabular-nums text-[#b30d15]">{formatKg(rejectedKg)}</td>
-                        <td className="py-2.5 px-3 text-right tabular-nums font-extrabold">{formatKes(g.totalValueKes)}</td>
-                      </tr>
+                      {grnRows.map((row) => (
+                        <tr key={row.key} className="border-b border-[#f1e4e5]">
+                          <td className="py-2 px-3 font-semibold">
+                            {row.name} · {g.qualityGrade}
+                          </td>
+                          <td className="py-2 px-3 text-right tabular-nums">{formatKg(row.orderedKg)}</td>
+                          <td className="py-2 px-3 text-right tabular-nums">{formatKg(row.receivedKg)}</td>
+                          <td className="py-2 px-3 text-right tabular-nums font-bold text-[#147a50]">{formatKg(row.acceptedKg)}</td>
+                          <td className="py-2 px-3 text-right tabular-nums text-[#b30d15]">{formatKg(row.rejectedKg)}</td>
+                          <td className="py-2 px-3 text-right tabular-nums font-extrabold">{formatKes(row.valueKes)}</td>
+                        </tr>
+                      ))}
                     </tbody>
+                    {grnRows.length > 1 && (
+                      <tfoot>
+                        <tr className="bg-[#f9efef] font-extrabold border-t-2 border-[#b30d15]/40">
+                          <td className="py-2 px-3 uppercase text-[10px]">Total Accepted ({grnRows.length} items)</td>
+                          <td className="py-2 px-3 text-right tabular-nums">{formatKg(orderedKg)}</td>
+                          <td className="py-2 px-3 text-right tabular-nums">{formatKg(g.totalWeightKg)}</td>
+                          <td className="py-2 px-3 text-right tabular-nums text-[#147a50]">{formatKg(acceptedKg)}</td>
+                          <td className="py-2 px-3 text-right tabular-nums text-[#b30d15]">{formatKg(rejectedKg)}</td>
+                          <td className="py-2 px-3 text-right tabular-nums text-[#b30d15]">{formatKes(g.totalValueKes)}</td>
+                        </tr>
+                      </tfoot>
+                    )}
                   </table>
 
                   <div className="p-3 rounded-xl border border-[#e6d6d7] bg-[#fcf8f8] space-y-1">
@@ -2069,20 +2110,51 @@ function BrandedDocumentSheet() {
                       </tr>
                     </thead>
                     <tbody>
-                      <tr>
-                        <td className="py-2 px-3">
-                          <p className="font-bold">
-                            Payment for accepted meat supplied under {po?.poNumber ?? 'LPO'} / {grn?.grnNumber ?? 'GRN'}
-                          </p>
-                          {v.notes && <p className="text-[#5c4d4f] text-[10px] mt-0.5">{v.notes}</p>}
-                        </td>
-                        <td className="py-2 px-3 text-right tabular-nums">
-                          {grn ? formatKg(grn.acceptedKg ?? grn.totalWeightKg) : '—'}
-                        </td>
-                        <td className="py-2 px-3 text-right text-sm font-extrabold text-[#b30d15] tabular-nums">
-                          {formatKes(v.amountKes)}
-                        </td>
-                      </tr>
+                      {grn?.lines && grn.lines.length > 0 ? (
+                        <>
+                          {grn.lines.map((ln) => (
+                            <tr key={ln.id} className="border-b border-[#f0e4e5]">
+                              <td className="py-1.5 px-3">
+                                <span className="font-semibold">
+                                  {ln.productName ?? getProduct(ln.productId)?.name ?? ln.productId}
+                                </span>
+                                <span className="text-[10px] text-[#5c4d4f] ml-1.5">
+                                  @ {formatKes(ln.unitCostPerKg)}/kg
+                                </span>
+                              </td>
+                              <td className="py-1.5 px-3 text-right tabular-nums">{formatKg(ln.acceptedKg)}</td>
+                              <td className="py-1.5 px-3 text-right font-bold tabular-nums">{formatKes(ln.lineValueKes)}</td>
+                            </tr>
+                          ))}
+                          <tr className="bg-[#f9efef] border-t border-[#e6d6d7]">
+                            <td className="py-1.5 px-3 font-extrabold">
+                              TOTAL VOUCHER ({grn.lines.length} items · {po?.poNumber ?? 'LPO'} / {grn.grnNumber})
+                              {v.notes && <span className="block font-normal text-[#5c4d4f] text-[10px]">{v.notes}</span>}
+                            </td>
+                            <td className="py-1.5 px-3 text-right font-bold tabular-nums">
+                              {formatKg(grn.acceptedKg ?? grn.totalWeightKg)}
+                            </td>
+                            <td className="py-1.5 px-3 text-right text-sm font-extrabold text-[#b30d15] tabular-nums">
+                              {formatKes(v.amountKes)}
+                            </td>
+                          </tr>
+                        </>
+                      ) : (
+                        <tr>
+                          <td className="py-2 px-3">
+                            <p className="font-bold">
+                              Payment for accepted meat supplied under {po?.poNumber ?? 'LPO'} / {grn?.grnNumber ?? 'GRN'}
+                            </p>
+                            {v.notes && <p className="text-[#5c4d4f] text-[10px] mt-0.5">{v.notes}</p>}
+                          </td>
+                          <td className="py-2 px-3 text-right tabular-nums">
+                            {grn ? formatKg(grn.acceptedKg ?? grn.totalWeightKg) : '—'}
+                          </td>
+                          <td className="py-2 px-3 text-right text-sm font-extrabold text-[#b30d15] tabular-nums">
+                            {formatKes(v.amountKes)}
+                          </td>
+                        </tr>
+                      )}
                       <tr className="bg-[#fcf8f8] border-t border-[#e6d6d7]">
                         <td colSpan={3} className="py-2 px-3">
                           <span className="text-[10px] uppercase font-bold text-[#5c4d4f]">Amount in Words: </span>
@@ -2860,9 +2932,16 @@ function BrandedDocumentSheet() {
                       <p className="text-[#5c4d4f]">
                         LPO Date: {st.purchaseOrder.createdAt.slice(0, 10)} · Store Hub: {st.purchaseOrder.branchName}
                       </p>
-                      {st.purchaseOrder.requisitionNumber && (
-                        <p className="text-[#5c4d4f]">Requisition: {st.purchaseOrder.requisitionNumber}</p>
-                      )}
+                      {(st.purchaseOrder.requisitionNumbers && st.purchaseOrder.requisitionNumbers.length > 0
+                        ? st.purchaseOrder.requisitionNumbers.join(', ')
+                        : st.purchaseOrder.requisitionNumber) && (
+                          <p className="text-[#5c4d4f]">
+                            Requisition(s):{' '}
+                            {st.purchaseOrder.requisitionNumbers && st.purchaseOrder.requisitionNumbers.length > 0
+                              ? st.purchaseOrder.requisitionNumbers.join(', ')
+                              : st.purchaseOrder.requisitionNumber}
+                          </p>
+                        )}
                     </div>
                   </div>
 
@@ -2940,7 +3019,14 @@ function BrandedDocumentSheet() {
                         <tbody>
                           {st.grns.map((g) => (
                             <tr key={g.id} className="border-b border-[#f0e4e5]">
-                              <td className="py-1.5 px-2 font-mono font-bold">{g.grnNumber}</td>
+                              <td className="py-1.5 px-2 font-mono font-bold">
+                                {g.grnNumber}
+                                {g.lines && g.lines.length > 0 && (
+                                  <span className="block font-sans font-normal text-[10px] text-[#5c4d4f]">
+                                    {g.lines.map((ln) => `${ln.productName ?? ln.productId} (${formatKg(ln.acceptedKg)})`).join(', ')}
+                                  </span>
+                                )}
+                              </td>
                               <td className="py-1.5 px-2">{g.receivedDate} · DN {g.deliveryNoteNumber || '—'}</td>
                               <td className="py-1.5 px-2 font-mono">{g.linkedSupplierInvoiceRef || '—'}</td>
                               <td className="py-1.5 px-2 text-right tabular-nums">{formatKg(g.acceptedKg)}</td>

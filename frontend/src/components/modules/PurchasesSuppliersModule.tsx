@@ -153,6 +153,7 @@ export function PurchasesSuppliersModule() {
   const [editingPoId, setEditingPoId] = useState<string | null>(null);
   const [sourceReq, setSourceReq] = useState<StockRequisition | null>(null);
   const [selectedReqId, setSelectedReqId] = useState<string>('');
+  const [selectedReqIds, setSelectedReqIds] = useState<string[]>([]);
   const [supplierModalOpen, setSupplierModalOpen] = useState(false);
   const [grnPo, setGrnPo] = useState<PurchaseOrder | null>(null);
   const [reqTabOverride, setReqTabOverride] = useState<'waiting' | 'ready_draft' | 'history' | 'all' | null>(null);
@@ -282,12 +283,20 @@ export function PurchasesSuppliersModule() {
   const [supError, setSupError] = useState<string | null>(null);
   const [supBusy, setSupBusy] = useState(false);
 
-  // GRN form state
-  const [grnPoItemId, setGrnPoItemId] = useState('');
+  // GRN form state (multi-item 1-sheet support)
+  const [grnLineRows, setGrnLineRows] = useState<
+    Array<{
+      poItemId: string;
+      productId: string;
+      orderedKg: number;
+      alreadyReceivedKg: number;
+      unitCostPerKg: number;
+      receivedKg: number;
+      acceptedKg: number;
+      rejectedKg: number;
+    }>
+  >([]);
   const [coldRoomId, setColdRoomId] = useState('');
-  const [receivedWeightKg, setReceivedWeightKg] = useState(380);
-  const [grnAcceptedKg, setGrnAcceptedKg] = useState(380);
-  const [grnRejectedKg, setGrnRejectedKg] = useState(0);
   const [grnReceivedDate, setGrnReceivedDate] = useState(() => getNairobiDateKey());
   const [grnDeliveryNoteNumber, setGrnDeliveryNoteNumber] = useState('');
   const [grnCondition, setGrnCondition] = useState('Fresh / Good');
@@ -384,27 +393,59 @@ export function PurchasesSuppliersModule() {
     cashSummary?.hasCashAccountsConfigured && poPreviewTotal > cashSummary.availableForLpoKes
   );
 
+  const buildPoLinesFromReqs = (reqs: StockRequisition[]) => {
+    const byProd = new Map<string, { productId: string; orderedKg: number; unitCostPerKg: number }>();
+    for (const r of reqs) {
+      for (const item of r.items) {
+        const prod = getProduct(item.productId);
+        const existing = byProd.get(item.productId);
+        if (existing) {
+          existing.orderedKg = Number((existing.orderedKg + item.requestedKg).toFixed(2));
+        } else {
+          byProd.set(item.productId, {
+            productId: item.productId,
+            orderedKg: item.requestedKg,
+            unitCostPerKg: prod && prod.standardCostPerKg > 0 ? prod.standardCostPerKg : 495,
+          });
+        }
+      }
+    }
+    return Array.from(byProd.values());
+  };
+
+  const buildGrnRowsForPo = (po: PurchaseOrder) => {
+    const hasRemaining = po.items.some((i) => i.orderedKg - (i.receivedKg ?? 0) > 0.01);
+    return po.items.map((item, idx) => {
+      const already = item.receivedKg ?? 0;
+      const rem = Math.max(0, Number((item.orderedKg - already).toFixed(2)));
+      const defaultKg = rem > 0 ? rem : !hasRemaining && idx === 0 ? 1 : 0;
+      return {
+        poItemId: item.id ?? '',
+        productId: item.productId,
+        orderedKg: item.orderedKg,
+        alreadyReceivedKg: already,
+        unitCostPerKg: item.unitCostPerKg,
+        receivedKg: defaultKg,
+        acceptedKg: defaultKg,
+        rejectedKg: 0,
+      };
+    });
+  };
+
   const openNewPoModal = (fromReq?: StockRequisition) => {
     const chosenReq =
       fromReq ?? getRequisitionsApprovedForLpo(stockRequisitions)[0] ?? null;
+    const chosenIds = chosenReq ? [chosenReq.id] : [];
     setPoError(null);
     setEditingPoId(null);
     setSourceReq(chosenReq);
     setSelectedReqId(chosenReq?.id ?? '');
+    setSelectedReqIds(chosenIds);
     setSupplierId(activeSuppliers[0]?.id ?? '');
     setDestinationBranchId(chosenReq?.targetBranchId ?? defaultStoreBranchId);
     setExpectedDate(getNairobiDateKey());
     if (chosenReq && chosenReq.items.length > 0) {
-      setPoLines(
-        chosenReq.items.map((item) => {
-          const prod = getProduct(item.productId);
-          return {
-            productId: item.productId,
-            orderedKg: item.requestedKg,
-            unitCostPerKg: prod && prod.standardCostPerKg > 0 ? prod.standardCostPerKg : 495,
-          };
-        })
-      );
+      setPoLines(buildPoLinesFromReqs([chosenReq]));
       setPoNotes(`Fulfilling Store Requisition ${chosenReq.reqNumber}: ${chosenReq.title}`);
     } else if (defaultRawProd) {
       setPoLines([
@@ -420,10 +461,17 @@ export function PurchasesSuppliersModule() {
   };
 
   const openEditPoModal = (po: PurchaseOrder) => {
+    const linkedIds =
+      po.requisitionIds && po.requisitionIds.length > 0
+        ? po.requisitionIds
+        : po.requisitionId
+          ? [po.requisitionId]
+          : [];
     setPoError(null);
     setEditingPoId(po.id);
     setSourceReq(null);
-    setSelectedReqId(po.requisitionId ?? '');
+    setSelectedReqId(linkedIds[0] ?? '');
+    setSelectedReqIds(linkedIds);
     setSupplierId(po.supplierId);
     setDestinationBranchId(po.destinationBranchId);
     setExpectedDate(po.expectedDate);
@@ -450,8 +498,14 @@ export function PurchasesSuppliersModule() {
       setPoError('Add at least one meat cut line with positive weight (kg) and cost per kg.');
       return;
     }
-    const targetReqId = sourceReq?.id || selectedReqId;
-    if (!editingPoId && !targetReqId) {
+    const combinedReqIds =
+      selectedReqIds.length > 0
+        ? Array.from(new Set(selectedReqIds))
+        : sourceReq?.id || selectedReqId
+          ? [sourceReq?.id || selectedReqId]
+          : [];
+    const targetReqId = combinedReqIds[0] || '';
+    if (!editingPoId && combinedReqIds.length === 0) {
       setPoError('Select an approved Store Request first. Every LPO must link to a Store Request approved in Step 2.');
       return;
     }
@@ -471,6 +525,7 @@ export function PurchasesSuppliersModule() {
           destinationBranchId: effectiveDestBranchId,
           expectedDate,
           requisitionId: targetReqId,
+          requisitionIds: combinedReqIds,
           saveAsDraft,
           notes: poNotes,
           items: cleanedLines,
@@ -483,6 +538,7 @@ export function PurchasesSuppliersModule() {
       setEditingPoId(null);
       setSourceReq(null);
       setSelectedReqId('');
+      setSelectedReqIds([]);
       setPoNotes('');
     } finally {
       setPoBusy(false);
@@ -557,27 +613,44 @@ export function PurchasesSuppliersModule() {
     e.preventDefault();
     if (!grnPo || grnBusy) return;
     setGrnError(null);
-    if (receivedWeightKg <= 0 || grnAcceptedKg <= 0) {
-      setGrnError('Total received weight and accepted weight must both be greater than 0 kg.');
+    const activeLines = grnLineRows.filter((l) => l.receivedKg > 0 || l.acceptedKg > 0 || l.rejectedKg > 0);
+    if (activeLines.length === 0) {
+      setGrnError('Enter received weight (> 0 kg) for at least one LPO product line.');
       return;
     }
-    if (Math.abs(grnAcceptedKg + grnRejectedKg - receivedWeightKg) > 0.02) {
-      setGrnError('Accepted kg + Rejected kg must equal Total Received Weight (kg).');
-      return;
+    for (const ln of activeLines) {
+      const pname = getProduct(ln.productId)?.name ?? ln.productId;
+      if (ln.receivedKg <= 0 || ln.acceptedKg <= 0) {
+        setGrnError(`${pname}: Total received and accepted weights must both be greater than 0 kg (or set row to 0).`);
+        return;
+      }
+      if (Math.abs(ln.acceptedKg + ln.rejectedKg - ln.receivedKg) > 0.02) {
+        setGrnError(`${pname}: Accepted kg + Rejected kg must equal Total Received Weight (kg).`);
+        return;
+      }
     }
     if (!grnDeliveryNoteNumber.trim()) {
       setGrnError('Enter the supplier Delivery Note number.');
       return;
     }
+    const totalReceivedKg = Number(activeLines.reduce((s, l) => s + l.receivedKg, 0).toFixed(3));
+    const totalAcceptedKg = Number(activeLines.reduce((s, l) => s + l.acceptedKg, 0).toFixed(3));
+    const totalRejectedKg = Number(activeLines.reduce((s, l) => s + l.rejectedKg, 0).toFixed(3));
     setGrnBusy(true);
     try {
       const res = await recordGoodsReceived({
         poId: grnPo.id,
-        poItemId: grnPoItemId || undefined,
+        poItemId: activeLines[0]?.poItemId || undefined,
+        items: activeLines.map((l) => ({
+          poItemId: l.poItemId,
+          receivedWeightKg: l.receivedKg,
+          acceptedKg: l.acceptedKg,
+          rejectedKg: l.rejectedKg,
+        })),
         coldRoomId: effectiveColdRoomId,
-        receivedWeightKg,
-        acceptedKg: grnAcceptedKg,
-        rejectedKg: grnRejectedKg,
+        receivedWeightKg: totalReceivedKg,
+        acceptedKg: totalAcceptedKg,
+        rejectedKg: totalRejectedKg,
         receivedDate: grnReceivedDate || getNairobiDateKey(),
         deliveryNoteNumber: grnDeliveryNoteNumber.trim(),
         condition: grnCondition,
@@ -911,9 +984,9 @@ export function PurchasesSuppliersModule() {
                 ? (document.getElementById(`grn-card-${refGrn.id}`) ??
                   document.getElementById('proc-vouchers-section'))
                 : section === 'grn_flow' ||
-                    section === 'vouchers_pending' ||
-                    section === 'vouchers_pay' ||
-                    section === 'vouchers_history'
+                  section === 'vouchers_pending' ||
+                  section === 'vouchers_pay' ||
+                  section === 'vouchers_history'
                   ? document.getElementById('proc-vouchers-section')
                   : refInv
                     ? document.getElementById(`inv-card-${refInv.id}`)
@@ -929,6 +1002,7 @@ export function PurchasesSuppliersModule() {
         setEditingPoId(null);
         setSourceReq(matchedReq ?? null);
         setSelectedReqId(matchedReq?.id ?? '');
+        setSelectedReqIds(matchedReq ? [matchedReq.id] : []);
         const activeList = suppliers.filter((s) => s.active !== false);
         setSupplierId(activeList[0]?.id ?? '');
         setDestinationBranchId(matchedReq?.targetBranchId ?? branches[0]?.id ?? '');
@@ -1266,8 +1340,8 @@ export function PurchasesSuppliersModule() {
     window.setTimeout(() => {
       const targetEl = highlightItemId
         ? ((tab === 'grn_flow'
-            ? document.getElementById(`grn-card-${highlightItemId}`)
-            : document.getElementById(`voucher-card-${highlightItemId}`)) ??
+          ? document.getElementById(`grn-card-${highlightItemId}`)
+          : document.getElementById(`voucher-card-${highlightItemId}`)) ??
           document.getElementById('proc-vouchers-section'))
         : document.getElementById('proc-vouchers-section');
       targetEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -1333,11 +1407,10 @@ export function PurchasesSuppliersModule() {
               key={t.id}
               type="button"
               onClick={() => setPvTabOverride(t.id)}
-              className={`px-3.5 py-1.5 rounded-full text-xs font-bold border cursor-pointer transition-colors ${
-                active
-                  ? 'bg-[var(--vb-charcoal)] text-white border-transparent'
-                  : 'bg-[var(--vb-panel-solid)] border-[var(--vb-line-strong)]'
-              }`}
+              className={`px-3.5 py-1.5 rounded-full text-xs font-bold border cursor-pointer transition-colors ${active
+                ? 'bg-[var(--vb-charcoal)] text-white border-transparent'
+                : 'bg-[var(--vb-panel-solid)] border-[var(--vb-line-strong)]'
+                }`}
             >
               {t.label}
             </button>
@@ -1361,6 +1434,7 @@ export function PurchasesSuppliersModule() {
               const accepted = g.acceptedKg ?? g.totalWeightKg;
               const rejected = g.rejectedKg ?? 0;
               const remKes = getGrnRemainingVoucherableKes(g, paymentVouchers);
+              const gLines = g.lines && g.lines.length > 0 ? g.lines : [];
               const grnVouchers = paymentVouchers.filter((v) => v.grnId === g.id);
               const pendingVoucherOnGrn = grnVouchers.find((v) => v.status === 'PENDING_ADMIN_APPROVAL');
               const approvedVoucherOnGrn = grnVouchers.find((v) => v.status === 'ADMIN_APPROVED');
@@ -1418,8 +1492,25 @@ export function PurchasesSuppliersModule() {
                       Supplier: {sup?.name ?? 'Supplier'} · Linked LPO (Ref only):{' '}
                       <span className="font-mono">{po?.poNumber ?? g.poId}</span> · Delivery Note:{' '}
                       <span className="font-mono">{g.deliveryNoteNumber || '—'}</span>
-                      {prod ? ` · Item: ${prod.name}` : ''}
+                      {gLines.length > 1
+                        ? ` · ${gLines.length} Items Combined`
+                        : prod
+                          ? ` · Item: ${prod.name}`
+                          : ''}
                     </p>
+                    {gLines.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 py-0.5">
+                        {gLines.map((ln) => (
+                          <span
+                            key={ln.id}
+                            className="px-2 py-0.5 rounded-md border text-[11px]"
+                            style={{ borderColor: 'var(--vb-line)', backgroundColor: 'var(--vb-bg-elevated)' }}
+                          >
+                            {ln.productName ?? getProduct(ln.productId)?.name ?? ln.productId}: <strong>{formatKg(ln.acceptedKg)}</strong> ({formatKes(ln.lineValueKes)})
+                          </span>
+                        ))}
+                      </div>
+                    )}
                     <p style={{ color: 'var(--vb-text-muted)' }}>
                       Ordered <strong>{formatKg(g.orderedKgSnapshot ?? poItem?.orderedKg ?? g.totalWeightKg)}</strong> · Received{' '}
                       <strong>{formatKg(g.totalWeightKg)}</strong> · Accepted{' '}
@@ -2592,9 +2683,15 @@ export function PurchasesSuppliersModule() {
             const printableNow = isLpoPrintable(po);
             const invoiceableNow = canLpoUploadInvoice(po, grns);
             const deliveryMeta = PO_STATUS_META[po.status];
-            const linkedReq = po.requisitionId
-              ? stockRequisitions.find((r) => r.id === po.requisitionId)
-              : undefined;
+            const linkedReqIds =
+              po.requisitionIds && po.requisitionIds.length > 0
+                ? po.requisitionIds
+                : po.requisitionId
+                  ? [po.requisitionId]
+                  : [];
+            const linkedReqs = linkedReqIds
+              .map((rid) => stockRequisitions.find((r) => r.id === rid))
+              .filter((r): r is NonNullable<typeof r> => Boolean(r));
             const poInvoices = supplierInvoices.filter((inv) => inv.poId === po.id);
             const poPayments = supplierPayments.filter((sp) => sp.poId === po.id);
             const poGrns = grns.filter((g) => g.poId === po.id);
@@ -2692,7 +2789,9 @@ export function PurchasesSuppliersModule() {
                     </div>
                     <p className="text-sm font-medium">
                       {sup?.name} → {branch?.name}
-                      {linkedReq ? ` · From ${linkedReq.reqNumber}` : ''}
+                      {linkedReqs.length > 0
+                        ? ` · From ${linkedReqs.map((r) => r.reqNumber).join(', ')}`
+                        : ''}
                     </p>
                     <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
                       Raised by {po.createdBy} ({formatNairobiTime(po.createdAt)}) · Expected {po.expectedDate}
@@ -2716,7 +2815,7 @@ export function PurchasesSuppliersModule() {
                 </div>
 
                 {/* OPT-1 + OPT-4: 8-Step Visual Progress Tracker + Approver Comments & Stamps Timeline */}
-                <PurchasingProgressTracker po={po} linkedReq={linkedReq} poInvoices={poInvoices} />
+                <PurchasingProgressTracker po={po} linkedReq={linkedReqs[0]} poInvoices={poInvoices} />
 
                 {/* Live Ksh Funds Check Banner at Step 4 (Finance Approval) */}
                 {fundsCheck && !isStore && (() => {
@@ -3271,15 +3370,7 @@ export function PurchasesSuppliersModule() {
                         type="button"
                         onClick={() => {
                           setGrnError(null);
-                          const nextItem =
-                            po.items.find((i) => (i.receivedKg ?? 0) < i.orderedKg) ?? po.items[0];
-                          const remKg = nextItem
-                            ? Math.max(1, Number((nextItem.orderedKg - (nextItem.receivedKg ?? 0)).toFixed(2)))
-                            : 300;
-                          setGrnPoItemId(nextItem?.id ?? '');
-                          setReceivedWeightKg(remKg);
-                          setGrnAcceptedKg(remKg);
-                          setGrnRejectedKg(0);
+                          setGrnLineRows(buildGrnRowsForPo(po));
                           setGrnReceivedDate(getNairobiDateKey());
                           setGrnDeliveryNoteNumber('');
                           setGrnCondition('Fresh / Good');
@@ -3755,50 +3846,118 @@ export function PurchasesSuppliersModule() {
           )}
 
           {!editingPoId && (
-            <div>
-              <label className="block text-xs font-semibold mb-1">
-                Approved Store Request (Required — Step 2)
-              </label>
-              <select
-                required
-                value={sourceReq?.id || selectedReqId}
-                onChange={(e) => {
-                  const chosen = approvedReqList.find((r) => r.id === e.target.value) ?? null;
-                  setSourceReq(chosen);
-                  setSelectedReqId(e.target.value);
-                  if (chosen) {
-                    setDestinationBranchId(chosen.targetBranchId);
-                    if (chosen.items.length > 0) {
-                      setPoLines(
-                        chosen.items.map((item) => {
-                          const prod = getProduct(item.productId);
-                          return {
-                            productId: item.productId,
-                            orderedKg: item.requestedKg,
-                            unitCostPerKg: prod && prod.standardCostPerKg > 0 ? prod.standardCostPerKg : 495,
-                          };
-                        })
-                      );
+            <div className="space-y-2.5">
+              <div>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                  <label className="block text-xs font-semibold">
+                    Approved Store Request{approvedReqList.length > 1 ? 's (1 Combined LPO Sheet)' : ' (Required — Step 2)'}
+                  </label>
+                  {approvedReqList.length > 1 && (
+                    <div className="flex gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const allIds = approvedReqList.map((r) => r.id);
+                          setSelectedReqIds(allIds);
+                          setSelectedReqId(allIds[0] ?? '');
+                          setSourceReq(approvedReqList[0] ?? null);
+                          setDestinationBranchId(approvedReqList[0]?.targetBranchId ?? defaultStoreBranchId);
+                          setPoLines(buildPoLinesFromReqs(approvedReqList));
+                          setPoNotes(`Combined LPO for ${approvedReqList.map((r) => r.reqNumber).join(', ')}`);
+                        }}
+                        className="px-2 py-0.5 rounded-md border text-[11px] font-bold cursor-pointer"
+                        style={{ borderColor: 'var(--vb-line-gold)', color: 'var(--vb-gold)' }}
+                      >
+                        Combine All ({approvedReqList.length})
+                      </button>
+                    </div>
+                  )}
+                </div>
+                <select
+                  required={selectedReqIds.length === 0}
+                  value={sourceReq?.id || selectedReqId}
+                  onChange={(e) => {
+                    const chosen = approvedReqList.find((r) => r.id === e.target.value) ?? null;
+                    setSourceReq(chosen);
+                    setSelectedReqId(e.target.value);
+                    setSelectedReqIds(chosen ? [chosen.id] : []);
+                    if (chosen) {
+                      setDestinationBranchId(chosen.targetBranchId);
+                      if (chosen.items.length > 0) {
+                        setPoLines(buildPoLinesFromReqs([chosen]));
+                      }
+                      setPoNotes(`Fulfilling Store Requisition ${chosen.reqNumber}: ${chosen.title}`);
                     }
-                    setPoNotes(`Fulfilling Store Requisition ${chosen.reqNumber}: ${chosen.title}`);
-                  }
-                }}
-                className="w-full px-3 py-2 rounded-xl border text-sm"
-                style={{
-                  backgroundColor: 'var(--vb-bg-elevated)',
-                  borderColor: 'var(--vb-line)',
-                  color: 'var(--vb-text)',
-                }}
-              >
-                {approvedReqList.length === 0 && (
-                  <option value="">No approved Store Request available — approve one in Step 2 first</option>
-                )}
-                {approvedReqList.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    {r.reqNumber} — {r.title} ({r.items.map((i) => `${getProduct(i.productId)?.name ?? i.productId} ${i.requestedKg}kg`).join(', ')})
-                  </option>
-                ))}
-              </select>
+                  }}
+                  className="w-full px-3 py-2 rounded-xl border text-sm"
+                  style={{
+                    backgroundColor: 'var(--vb-bg-elevated)',
+                    borderColor: 'var(--vb-line)',
+                    color: 'var(--vb-text)',
+                  }}
+                >
+                  {approvedReqList.length === 0 && (
+                    <option value="">No approved Store Request available — approve one in Step 2 first</option>
+                  )}
+                  {approvedReqList.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.reqNumber} — {r.title} ({r.items.map((i) => `${getProduct(i.productId)?.name ?? i.productId} ${i.requestedKg}kg`).join(', ')})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {approvedReqList.length > 1 && (
+                <div className="p-2.5 rounded-xl border space-y-1.5 text-xs" style={{ backgroundColor: 'var(--vb-bg-elevated)', borderColor: 'var(--vb-line)' }}>
+                  <p className="font-bold text-[11px]" style={{ color: 'var(--vb-gold)' }}>
+                    Or check multiple approved requests below to merge them onto this single LPO sheet:
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                    {approvedReqList.map((r) => {
+                      const checked = selectedReqIds.includes(r.id);
+                      return (
+                        <label
+                          key={r.id}
+                          className="flex items-start gap-2 p-2 rounded-lg border cursor-pointer"
+                          style={{
+                            borderColor: checked ? 'var(--vb-line-gold)' : 'var(--vb-line)',
+                            backgroundColor: checked ? 'var(--vb-gold-soft)' : 'var(--vb-panel)',
+                          }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => {
+                              const nextIds = e.target.checked
+                                ? Array.from(new Set([...selectedReqIds, r.id]))
+                                : selectedReqIds.filter((id) => id !== r.id);
+                              setSelectedReqIds(nextIds);
+                              const chosenList = approvedReqList.filter((req) => nextIds.includes(req.id));
+                              setSourceReq(chosenList[0] ?? null);
+                              setSelectedReqId(chosenList[0]?.id ?? '');
+                              if (chosenList.length > 0) {
+                                setDestinationBranchId(chosenList[0].targetBranchId);
+                                setPoLines(buildPoLinesFromReqs(chosenList));
+                                setPoNotes(
+                                  chosenList.length === 1
+                                    ? `Fulfilling Store Requisition ${chosenList[0].reqNumber}: ${chosenList[0].title}`
+                                    : `Combined LPO for ${chosenList.map((req) => req.reqNumber).join(', ')}`
+                                );
+                              }
+                            }}
+                            className="mt-0.5"
+                          />
+                          <span className="min-w-0">
+                            <strong className="font-mono">{r.reqNumber}</strong> · {r.title}
+                            <span className="block text-[11px]" style={{ color: 'var(--vb-text-muted)' }}>
+                              {r.items.map((i) => `${getProduct(i.productId)?.name ?? i.productId} ${i.requestedKg}kg`).join(', ')}
+                            </span>
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -3921,10 +4080,10 @@ export function PurchasesSuppliersModule() {
                       .slice()
                       .sort((a, b) => Number(b.isRawInput) - Number(a.isRawInput) || a.name.localeCompare(b.name))
                       .map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
-                    ))}
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                        </option>
+                      ))}
                   </select>
                 </div>
                 <div className="sm:col-span-3">
@@ -4057,7 +4216,7 @@ export function PurchasesSuppliersModule() {
             )}
             <button
               type="submit"
-              disabled={poBusy || (!editingPoId && !(sourceReq?.id || selectedReqId))}
+              disabled={poBusy || (!editingPoId && selectedReqIds.length === 0 && !(sourceReq?.id || selectedReqId))}
               className="px-5 py-2 text-xs vb-btn-primary cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {poBusy ? 'Submitting...' : 'Submit to Finance (Step 4)'}
@@ -4087,39 +4246,146 @@ export function PurchasesSuppliersModule() {
             </div>
           )}
 
-          {grnPo && grnPo.items.length > 0 && (
-            <div>
-              <label className="block text-xs font-semibold mb-1">PO Line Item</label>
-              <select
-                value={grnPoItemId || grnPo.items[0]?.id || ''}
-                onChange={(e) => {
-                  const chosenId = e.target.value;
-                  setGrnPoItemId(chosenId);
-                  const chosen = grnPo.items.find((i) => i.id === chosenId);
-                  if (chosen) {
-                    setReceivedWeightKg(
-                      Math.max(1, Number((chosen.orderedKg - (chosen.receivedKg ?? 0)).toFixed(2)))
-                    );
-                  }
-                }}
-                className="w-full px-3 py-2 rounded-xl border text-sm"
-                style={{
-                  backgroundColor: 'var(--vb-bg-elevated)',
-                  borderColor: 'var(--vb-line)',
-                  color: 'var(--vb-text)',
-                }}
-              >
-                {grnPo.items.map((item, idx) => {
-                  const prod = getProduct(item.productId);
-                  const rec = item.receivedKg ?? 0;
-                  const rem = Math.max(0, Number((item.orderedKg - rec).toFixed(2)));
-                  return (
-                    <option key={item.id ?? `${item.productId}-${idx}`} value={item.id ?? ''}>
-                      {prod?.name ?? item.productId} — Ordered {formatKg(item.orderedKg)} · Received {formatKg(rec)} · Remaining {formatKg(rem)}
-                    </option>
-                  );
-                })}
-              </select>
+          {grnPo && grnLineRows.length > 0 && (
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="block text-xs font-bold">
+                  All LPO Product Lines (Recorded Together on 1 Combined GRN Sheet)
+                </label>
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setGrnLineRows(buildGrnRowsForPo(grnPo))}
+                    className="px-2 py-0.5 rounded-md border text-[11px] font-bold cursor-pointer"
+                    style={{ borderColor: 'var(--vb-line-gold)', color: 'var(--vb-gold)' }}
+                  >
+                    Fill All Remaining
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setGrnLineRows((prev) =>
+                        prev.map((l) => ({ ...l, receivedKg: 0, acceptedKg: 0, rejectedKg: 0 }))
+                      )
+                    }
+                    className="px-2 py-0.5 rounded-md border text-[11px] font-bold cursor-pointer"
+                    style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-text-muted)' }}
+                  >
+                    Zero All
+                  </button>
+                </div>
+              </div>
+              <div className="rounded-xl border overflow-x-auto" style={{ borderColor: 'var(--vb-line)' }}>
+                <table className="w-full text-xs">
+                  <thead style={{ backgroundColor: 'var(--vb-bg-elevated)' }}>
+                    <tr>
+                      <th className="text-left p-2 font-bold">Product</th>
+                      <th className="text-right p-2 font-bold">Due</th>
+                      <th className="text-right p-2 font-bold">Received (kg)</th>
+                      <th className="text-right p-2 font-bold">Accepted (kg)</th>
+                      <th className="text-right p-2 font-bold">Rejected (kg)</th>
+                      <th className="text-right p-2 font-bold">Value</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {grnLineRows.map((ln, idx) => {
+                      const prod = getProduct(ln.productId);
+                      const rem = Math.max(0, Number((ln.orderedKg - ln.alreadyReceivedKg).toFixed(2)));
+                      const val = Math.round(ln.acceptedKg * ln.unitCostPerKg);
+                      return (
+                        <tr key={ln.poItemId || `${ln.productId}-${idx}`} className="border-t" style={{ borderColor: 'var(--vb-line)' }}>
+                          <td className="p-2">
+                            <p className="font-bold">{prod?.name ?? ln.productId}</p>
+                            <p className="text-[11px]" style={{ color: 'var(--vb-text-muted)' }}>
+                              Ordered {formatKg(ln.orderedKg)} · Prev {formatKg(ln.alreadyReceivedKg)}
+                            </p>
+                          </td>
+                          <td className="p-2 text-right font-bold tabular-nums">{formatKg(rem)}</td>
+                          <td className="p-2 text-right">
+                            <input
+                              type="number"
+                              min={0}
+                              step="0.5"
+                              value={ln.receivedKg}
+                              onChange={(e) => {
+                                const next = Math.max(0, Number(e.target.value));
+                                setGrnLineRows((prev) =>
+                                  prev.map((row, rIdx) =>
+                                    rIdx === idx
+                                      ? {
+                                          ...row,
+                                          receivedKg: next,
+                                          acceptedKg: Math.max(0, Number((next - row.rejectedKg).toFixed(2))),
+                                        }
+                                      : row
+                                  )
+                                );
+                              }}
+                              className="w-20 px-2 py-1 rounded-lg border text-right tabular-nums"
+                              style={{ backgroundColor: 'var(--vb-bg-elevated)', borderColor: 'var(--vb-line)', color: 'var(--vb-text)' }}
+                            />
+                          </td>
+                          <td className="p-2 text-right">
+                            <input
+                              type="number"
+                              min={0}
+                              step="0.5"
+                              value={ln.acceptedKg}
+                              onChange={(e) => {
+                                const acc = Math.max(0, Number(e.target.value));
+                                setGrnLineRows((prev) =>
+                                  prev.map((row, rIdx) =>
+                                    rIdx === idx
+                                      ? {
+                                          ...row,
+                                          acceptedKg: acc,
+                                          rejectedKg: Math.max(0, Number((row.receivedKg - acc).toFixed(2))),
+                                        }
+                                      : row
+                                  )
+                                );
+                              }}
+                              className="w-20 px-2 py-1 rounded-lg border text-right tabular-nums font-bold"
+                              style={{ backgroundColor: 'var(--vb-bg-elevated)', borderColor: 'var(--vb-line)', color: 'var(--vb-success)' }}
+                            />
+                          </td>
+                          <td className="p-2 text-right">
+                            <input
+                              type="number"
+                              min={0}
+                              step="0.5"
+                              value={ln.rejectedKg}
+                              onChange={(e) => {
+                                const rej = Math.max(0, Number(e.target.value));
+                                setGrnLineRows((prev) =>
+                                  prev.map((row, rIdx) =>
+                                    rIdx === idx
+                                      ? {
+                                          ...row,
+                                          rejectedKg: rej,
+                                          acceptedKg: Math.max(0, Number((row.receivedKg - rej).toFixed(2))),
+                                        }
+                                      : row
+                                  )
+                                );
+                              }}
+                              className="w-20 px-2 py-1 rounded-lg border text-right tabular-nums"
+                              style={{ backgroundColor: 'var(--vb-bg-elevated)', borderColor: 'var(--vb-line)', color: 'var(--vb-danger)' }}
+                            />
+                          </td>
+                          <td className="p-2 text-right font-bold tabular-nums">{formatKes(val)}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              <div className="flex flex-wrap justify-between gap-2 px-3 py-2 rounded-xl border text-xs font-bold" style={{ backgroundColor: 'var(--vb-bg-elevated)', borderColor: 'var(--vb-line)' }}>
+                <span>Received: {formatKg(grnLineRows.reduce((s, l) => s + l.receivedKg, 0))}</span>
+                <span style={{ color: 'var(--vb-success)' }}>Accepted: {formatKg(grnLineRows.reduce((s, l) => s + l.acceptedKg, 0))}</span>
+                <span style={{ color: 'var(--vb-danger)' }}>Rejected: {formatKg(grnLineRows.reduce((s, l) => s + l.rejectedKg, 0))}</span>
+                <span style={{ color: 'var(--vb-gold)' }}>Total Value: {formatKes(grnLineRows.reduce((s, l) => s + Math.round(l.acceptedKg * l.unitCostPerKg), 0))}</span>
+              </div>
             </div>
           )}
 
@@ -4142,69 +4408,6 @@ export function PurchasesSuppliersModule() {
                   </option>
                 ))}
               </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold mb-1">Total Received on Scale (kg)</label>
-              <input
-                type="number"
-                min={0.5}
-                step="0.5"
-                value={receivedWeightKg}
-                onChange={(e) => {
-                  const next = Number(e.target.value);
-                  setReceivedWeightKg(next);
-                  setGrnAcceptedKg(Math.max(0, Number((next - grnRejectedKg).toFixed(2))));
-                }}
-                className="w-full px-3 py-2 rounded-xl border text-sm tabular-nums"
-                style={{
-                  backgroundColor: 'var(--vb-bg-elevated)',
-                  borderColor: 'var(--vb-line)',
-                  color: 'var(--vb-text)',
-                }}
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold mb-1">Accepted Quantity (kg)</label>
-              <input
-                type="number"
-                min={0.5}
-                step="0.5"
-                value={grnAcceptedKg}
-                onChange={(e) => {
-                  const acc = Number(e.target.value);
-                  setGrnAcceptedKg(acc);
-                  setGrnRejectedKg(Math.max(0, Number((receivedWeightKg - acc).toFixed(2))));
-                }}
-                className="w-full px-3 py-2 rounded-xl border text-sm tabular-nums font-bold"
-                style={{
-                  backgroundColor: 'var(--vb-bg-elevated)',
-                  borderColor: 'var(--vb-line)',
-                  color: 'var(--vb-text)',
-                }}
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold mb-1">Rejected Quantity (kg)</label>
-              <input
-                type="number"
-                min={0}
-                step="0.5"
-                value={grnRejectedKg}
-                onChange={(e) => {
-                  const rej = Number(e.target.value);
-                  setGrnRejectedKg(rej);
-                  setGrnAcceptedKg(Math.max(0, Number((receivedWeightKg - rej).toFixed(2))));
-                }}
-                className="w-full px-3 py-2 rounded-xl border text-sm tabular-nums"
-                style={{
-                  backgroundColor: 'var(--vb-bg-elevated)',
-                  borderColor: 'var(--vb-line)',
-                  color: 'var(--vb-text)',
-                }}
-              />
             </div>
 
             <div>
@@ -6056,7 +6259,11 @@ export function PurchasesSuppliersModule() {
                   <p>Linked LPO (Ref): <strong className="font-mono">{gPo?.poNumber}</strong></p>
                 </div>
                 <div>
-                  <p className="text-[10px] uppercase font-bold" style={{ color: 'var(--vb-text-muted)' }}>Quantities {gProd ? `· ${gProd.name}` : ''}</p>
+                  <p className="text-[10px] uppercase font-bold" style={{ color: 'var(--vb-text-muted)' }}>
+                    {checkGrnTarget.lines && checkGrnTarget.lines.length > 0
+                      ? `Quantities · ${checkGrnTarget.lines.length} Item(s)`
+                      : `Quantities ${gProd ? `· ${gProd.name}` : ''}`}
+                  </p>
                   <p>Ordered: <strong>{formatKg(checkGrnTarget.orderedKgSnapshot ?? gPoItem?.orderedKg ?? checkGrnTarget.totalWeightKg)}</strong></p>
                   <p>Received: <strong>{formatKg(checkGrnTarget.totalWeightKg)}</strong></p>
                   <p className="font-bold" style={{ color: 'var(--vb-success)' }}>Accepted: {formatKg(checkGrnTarget.acceptedKg ?? checkGrnTarget.totalWeightKg)} · Rejected: {formatKg(checkGrnTarget.rejectedKg ?? 0)}</p>
@@ -6069,6 +6276,20 @@ export function PurchasesSuppliersModule() {
                 </div>
               </div>
 
+              {checkGrnTarget.lines && checkGrnTarget.lines.length > 0 && (
+                <div className="p-2.5 rounded-xl border space-y-1" style={{ backgroundColor: 'var(--vb-bg-elevated)', borderColor: 'var(--vb-line)' }}>
+                  <p className="text-[10px] uppercase font-bold" style={{ color: 'var(--vb-text-muted)' }}>Items on This GRN Sheet</p>
+                  {checkGrnTarget.lines.map((ln) => (
+                    <div key={ln.id} className="flex justify-between gap-2 text-[11px]">
+                      <span className="font-semibold">{ln.productName ?? getProduct(ln.productId)?.name ?? ln.productId}</span>
+                      <span className="tabular-nums">
+                        {formatKg(ln.acceptedKg)} acc @ {formatKes(ln.unitCostPerKg)} = <strong>{formatKes(ln.lineValueKes)}</strong>
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
               <div className="flex gap-2">
                 {(['APPROVED', 'RETURNED'] as const).map((dec) => (
                   <button
@@ -6076,10 +6297,10 @@ export function PurchasesSuppliersModule() {
                     type="button"
                     onClick={() => setCheckDecision(dec)}
                     className={`flex-1 py-2 px-3 rounded-xl border font-bold cursor-pointer ${checkDecision === dec
-                        ? dec === 'APPROVED'
-                          ? 'bg-[var(--vb-success)] text-white border-transparent'
-                          : 'bg-[var(--vb-danger)] text-white border-transparent'
-                        : ''
+                      ? dec === 'APPROVED'
+                        ? 'bg-[var(--vb-success)] text-white border-transparent'
+                        : 'bg-[var(--vb-danger)] text-white border-transparent'
+                      : ''
                       }`}
                   >
                     {dec === 'APPROVED' ? 'Approve 3-Way Match → Finance' : 'Return to Store with Reason'}
@@ -6168,9 +6389,19 @@ export function PurchasesSuppliersModule() {
                 {voucherError}
               </div>
             )}
-            <div className="p-3 rounded-xl border" style={{ backgroundColor: 'var(--vb-bg-elevated)', borderColor: 'var(--vb-line)' }}>
+            <div className="p-3 rounded-xl border space-y-1.5" style={{ backgroundColor: 'var(--vb-bg-elevated)', borderColor: 'var(--vb-line)' }}>
               <p>Accepted Value: <strong>{formatKes(createVoucherGrn.totalValueKes)}</strong> ({formatKg(createVoucherGrn.acceptedKg ?? createVoucherGrn.totalWeightKg)})</p>
               <p>Amount in Words: <strong>{formatKesAmountInWords(voucherAmountKes)}</strong></p>
+              {createVoucherGrn.lines && createVoucherGrn.lines.length > 0 && (
+                <div className="pt-1 border-t space-y-0.5 text-[11px]" style={{ borderColor: 'var(--vb-line)' }}>
+                  {createVoucherGrn.lines.map((ln) => (
+                    <div key={ln.id} className="flex justify-between gap-2">
+                      <span>{ln.productName ?? getProduct(ln.productId)?.name ?? ln.productId}</span>
+                      <span className="tabular-nums">{formatKg(ln.acceptedKg)} · {formatKes(ln.lineValueKes)}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div>

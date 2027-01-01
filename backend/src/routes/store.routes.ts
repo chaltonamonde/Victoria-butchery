@@ -65,6 +65,20 @@ const createRequisitionSchema = z.object({
     .min(1),
 });
 
+const addRequisitionItemsSchema = z.object({
+  title: z.string().min(3).max(160).optional(),
+  notes: z.string().max(400).optional(),
+  items: z
+    .array(
+      z.object({
+        productId: z.string().min(1),
+        requestedKg: z.number().positive(),
+        purpose: z.string().max(200).optional(),
+      })
+    )
+    .min(1),
+});
+
 const requisitionDecisionSchema = z.object({
   decision: z.enum(['APPROVED', 'REJECTED', 'SENT_BACK']),
   rejectionReason: z.string().max(400).optional(),
@@ -410,6 +424,112 @@ storeRouter.patch(
           summary: `Submitted ${saved.reqNumber} to Procurement for Step 2 review.`,
           oldValue: currentWf,
           newValue: nextWf,
+        });
+
+        return saved;
+      });
+
+      res.json({ requisition: updated });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+/**
+ * Append extra items into an open Store Requisition (DRAFT, PENDING_PROCUREMENT, or SENT_BACK_TO_STORE)
+ * so Store keeps multiple additions inside 1 combined Requisition sheet.
+ */
+storeRouter.post(
+  '/requisitions/:id/add-items',
+  requireRoles(Role.STORE),
+  validateBody(addRequisitionItemsSchema),
+  async (req, res, next) => {
+    try {
+      const id = String(req.params.id);
+      const actor = req.user!;
+      const input = req.body as z.infer<typeof addRequisitionItemsSchema>;
+
+      const updated = await prisma.$transaction(async (tx) => {
+        const existing = await tx.stockRequisition.findUniqueOrThrow({
+          where: { id },
+          include: { items: true },
+        });
+        const currentWf = resolveRequisitionWorkflowStatus(existing);
+        if (
+          currentWf !== RequisitionWorkflowStatus.DRAFT &&
+          currentWf !== RequisitionWorkflowStatus.PENDING_PROCUREMENT &&
+          currentWf !== RequisitionWorkflowStatus.SENT_BACK_TO_STORE
+        ) {
+          throw new AppError(
+            409,
+            'REQUISITION_LOCKED_BY_LPO',
+            `Store Request ${existing.reqNumber} is already ${currentWf}. Create a new Store Request instead (Procurement can combine approved requests into 1 LPO).`
+          );
+        }
+
+        const existingByProd = new Map(existing.items.map((it) => [it.productId, it]));
+        for (const line of input.items) {
+          await tx.product.findUniqueOrThrow({ where: { id: line.productId } });
+          const storeBatches = await tx.stockBatch.findMany({
+            where: { productId: line.productId, locationStage: 'STORE', remainingKg: { gt: 0 } },
+          });
+          const freeKg = storeBatches.reduce(
+            (s, b) => s + Math.max(0, Number(b.remainingKg) - Number(b.reservedKg)),
+            0
+          );
+
+          const prevItem = existingByProd.get(line.productId);
+          if (prevItem) {
+            await tx.stockRequisitionItem.update({
+              where: { id: prevItem.id },
+              data: {
+                requestedKg: Number((Number(prevItem.requestedKg) + line.requestedKg).toFixed(3)),
+                currentStockKg: Number(freeKg.toFixed(3)),
+                ...(line.purpose?.trim() ? { purpose: line.purpose.trim() } : {}),
+              },
+            });
+          } else {
+            const createdLine = await tx.stockRequisitionItem.create({
+              data: {
+                requisitionId: id,
+                productId: line.productId,
+                requestedKg: line.requestedKg,
+                currentStockKg: Number(freeKg.toFixed(3)),
+                purpose: line.purpose?.trim(),
+              },
+            });
+            existingByProd.set(line.productId, createdLine);
+          }
+        }
+
+        const saved = await tx.stockRequisition.update({
+          where: { id },
+          data: {
+            ...(input.title ? { title: input.title.trim() } : {}),
+            ...(input.notes !== undefined ? { notes: input.notes.trim() || null } : {}),
+          },
+          include: { items: true },
+        });
+
+        await createRoleNotification(tx, {
+          targetRole: Role.PROCUREMENT,
+          title: `Items Added to Store Request ${saved.reqNumber}`,
+          message: `${actor.name} (Store) added ${input.items.length} item line(s) into ${saved.reqNumber} (${saved.items.length} total items in 1 sheet).`,
+          module: 'purchases',
+          referenceType: 'requisition',
+          referenceId: saved.id,
+        });
+
+        await writeAuditLog(tx, {
+          actorId: actor.sub,
+          actorRole: actor.role,
+          actorName: actor.name,
+          module: 'stock',
+          action: 'REQUISITION_ITEMS_ADDED',
+          summary: `${actor.name} added ${input.items.length} item(s) to ${saved.reqNumber} (${saved.items.length} lines total).`,
+          oldValue: `${existing.items.length} item(s)`,
+          newValue: `${saved.items.length} item(s)`,
         });
 
         return saved;

@@ -661,6 +661,11 @@ export function mapBootstrapResponse(raw: Record<string, any>): ApiBootstrapStat
     docStatus: po.docStatus ? (String(po.docStatus).toLowerCase() as DocumentStatus) : undefined,
     workflowStatus: po.workflowStatus ? (String(po.workflowStatus) as LpoWorkflowStatus) : undefined,
     requisitionId: po.requisitionId ?? undefined,
+    requisitionIds: Array.isArray(po.requisitionIds)
+      ? po.requisitionIds.map((id: any) => String(id))
+      : po.requisitionId
+        ? [String(po.requisitionId)]
+        : [],
     submittedAt: po.submittedAt ?? undefined,
     reviewedByName: po.reviewedByName ?? undefined,
     reviewedAt: po.reviewedAt ?? undefined,
@@ -722,6 +727,23 @@ export function mapBootstrapResponse(raw: Record<string, any>): ApiBootstrapStat
     grnNumber: g.grnNumber,
     poId: g.poId,
     poItemId: g.poItemId ?? undefined,
+    lines: Array.isArray(g.lines)
+      ? g.lines.map((ln: any) => ({
+          id: ln.id,
+          poItemId: ln.poItemId ?? null,
+          productId: ln.productId,
+          productName: ln.product?.name ?? ln.productName ?? undefined,
+          productSku: ln.product?.sku ?? ln.productSku ?? undefined,
+          unit: ln.product?.unit ?? ln.unit ?? undefined,
+          orderedKg: Number(ln.orderedKg ?? 0),
+          receivedKg: Number(ln.receivedKg ?? 0),
+          acceptedKg: Number(ln.acceptedKg ?? 0),
+          rejectedKg: Number(ln.rejectedKg ?? 0),
+          unitCostPerKg: Number(ln.unitCostPerKg ?? 0),
+          lineValueKes: Number(ln.lineValueKes ?? 0),
+          batchCode: ln.batchCode ?? null,
+        }))
+      : [],
     supplierId: g.supplierId,
     coldRoomId: g.coldRoomId,
     receivedAt: g.receivedAt,
@@ -1845,6 +1867,18 @@ export const victoriaApi = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  addItemsToRequisition: (
+    requisitionId: string,
+    body: {
+      title?: string;
+      notes?: string;
+      items: { productId: string; requestedKg: number; purpose?: string }[];
+    }
+  ) =>
+    apiRequest<{ requisition: unknown }>(`/store/requisitions/${requisitionId}/add-items`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   submitRequisition: (
     requisitionId: string,
     patch?: {
@@ -2758,18 +2792,18 @@ export interface ButcheryLiveProduct {
   sku: string;
   name: string;
   category:
-    | 'BEEF'
-    | 'GOAT'
-    | 'LAMB'
-    | 'MUTTON'
-    | 'FISH'
-    | 'CHICKEN'
-    | 'CAPON'
-    | 'PORK'
-    | 'GOAT_LAMB'
-    | 'VALUE_ADDED'
-    | 'SOUP'
-    | 'OTHER';
+  | 'BEEF'
+  | 'GOAT'
+  | 'LAMB'
+  | 'MUTTON'
+  | 'FISH'
+  | 'CHICKEN'
+  | 'CAPON'
+  | 'PORK'
+  | 'GOAT_LAMB'
+  | 'VALUE_ADDED'
+  | 'SOUP'
+  | 'OTHER';
   unit: 'KG' | 'TRAY' | 'CARTON' | 'PIECE' | 'CUP';
   unitWeightKg: number;
   reorderLevelKg: number;

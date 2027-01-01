@@ -50,6 +50,7 @@ import {
 } from '../lib/purchasingWorkflow';
 import {
     type AcknowledgeReadingInput,
+    type AddRequisitionItemsInput,
     type IncomingNotificationEvent,
     VictoriaStoreContext,
     type ActionResult,
@@ -1233,19 +1234,27 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
 
             const totalKes = validItems.reduce((s, i) => s + i.lineTotalKes, 0);
 
-            let linkedReq: StockRequisition | undefined;
-            if (input.requisitionId) {
-                linkedReq = stockRequisitions.find((r) => r.id === input.requisitionId);
-                if (!linkedReq) {
+            const targetReqIds =
+                input.requisitionIds && input.requisitionIds.length > 0
+                    ? Array.from(new Set(input.requisitionIds))
+                    : input.requisitionId
+                      ? [input.requisitionId]
+                      : [];
+            const linkedReqs: StockRequisition[] = [];
+            for (const rid of targetReqIds) {
+                const req = stockRequisitions.find((r) => r.id === rid);
+                if (!req) {
                     return { ok: false, message: 'Referenced store requisition not found.' };
                 }
-                if (linkedReq.status !== 'approved') {
+                if (req.status !== 'approved' && resolveRequisitionStatus(req) !== 'APPROVED_FOR_LPO') {
                     return {
                         ok: false,
-                        message: `Requisition ${linkedReq.reqNumber} must be approved before converting to an LPO.`,
+                        message: `Requisition ${req.reqNumber} must be approved before converting to an LPO.`,
                     };
                 }
+                linkedReqs.push(req);
             }
+            const linkedReq = linkedReqs[0];
 
             if (!input.saveAsDraft && cashAccounts.length > 0) {
                 const totalCashKes = cashAccounts.reduce((s, a) => s + a.balanceKes, 0);
@@ -1285,7 +1294,8 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                 status: 'pending_finance_approval',
                 docStatus: saveAsDraft ? 'draft' : 'pending',
                 workflowStatus: saveAsDraft ? 'DRAFT' : 'PENDING_FINANCE_APPROVAL',
-                requisitionId: input.requisitionId ?? null,
+                requisitionId: linkedReq?.id ?? input.requisitionId ?? null,
+                requisitionIds: targetReqIds,
                 submittedAt: saveAsDraft ? null : now,
                 items: validItems,
                 totalKes,
@@ -1294,10 +1304,11 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
 
             setPurchaseOrders((prev) => [newPo, ...prev]);
 
-            if (linkedReq) {
+            if (linkedReqs.length > 0) {
+                const linkedIdSet = new Set(linkedReqs.map((r) => r.id));
                 setStockRequisitions((prev) =>
                     prev.map((r) =>
-                        r.id === linkedReq!.id
+                        linkedIdSet.has(r.id)
                             ? { ...r, status: 'completed', workflowStatus: 'LPO_CREATED', updatedAt: now }
                             : r
                     )
@@ -1371,51 +1382,114 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
             if (wf !== 'SENT_TO_SUPPLIER' && wf !== 'PARTIALLY_RECEIVED' && po.status !== 'approved' && po.status !== 'partially_received') {
                 return { ok: false, message: 'Only Awaiting Delivery Purchase Orders can be received.' };
             }
-            const acceptedKg = Number((input.acceptedKg ?? input.receivedWeightKg).toFixed(3));
-            const rejectedKg = Number((input.rejectedKg ?? 0).toFixed(3));
-            if (!(acceptedKg > 0)) {
+            const requestedLines =
+                input.items && input.items.length > 0
+                    ? input.items
+                    : [
+                        {
+                            poItemId:
+                                (input.poItemId ? po.items.find((i) => i.id === input.poItemId)?.id : undefined) ??
+                                po.items.find((i) => (i.receivedKg ?? 0) < i.orderedKg)?.id ??
+                                po.items[0]?.id ??
+                                '',
+                            receivedWeightKg: Number(input.receivedWeightKg ?? 0),
+                            acceptedKg: input.acceptedKg,
+                            rejectedKg: input.rejectedKg,
+                        },
+                    ];
+
+            const resolvedLines: Array<{
+                targetItem: PurchaseOrderItem;
+                receivedKg: number;
+                acceptedKg: number;
+                rejectedKg: number;
+                lineValueKes: number;
+                batchCode: string;
+            }> = [];
+
+            for (let idx = 0; idx < requestedLines.length; idx++) {
+                const rawLine = requestedLines[idx];
+                const targetItem =
+                    (rawLine.poItemId ? po.items.find((i) => i.id === rawLine.poItemId) : undefined) ??
+                    po.items.find((i) => (i.receivedKg ?? 0) < i.orderedKg) ??
+                    po.items[0];
+                if (!targetItem) {
+                    return { ok: false, message: 'No matching LPO item line found.' };
+                }
+                const recKg = Number((rawLine.receivedWeightKg ?? 0).toFixed(3));
+                const accKg = Number((rawLine.acceptedKg ?? recKg).toFixed(3));
+                const rejKg = Number((rawLine.rejectedKg ?? Math.max(0, recKg - accKg)).toFixed(3));
+                if (accKg <= 0) continue;
+                resolvedLines.push({
+                    targetItem,
+                    receivedKg: recKg,
+                    acceptedKg: accKg,
+                    rejectedKg: rejKg,
+                    lineValueKes: Math.round(accKg * targetItem.unitCostPerKg),
+                    batchCode: `NKR-GRN-${String(12 + grns.length).padStart(2, '0')}${requestedLines.length > 1 ? `-${idx + 1}` : ''}`,
+                });
+            }
+
+            if (resolvedLines.length === 0) {
                 return {
                     ok: false,
                     message: 'Accepted quantity must be above 0 kg before posting to stock.',
                 };
             }
 
-            const mainItem =
-                (input.poItemId ? po.items.find((i) => i.id === input.poItemId) : undefined) ??
-                po.items.find((i) => (i.receivedKg ?? 0) < i.orderedKg) ??
-                po.items[0];
-            const unitCost = mainItem.unitCostPerKg;
-            const totalValueKes = Math.round(acceptedKg * unitCost);
-            const batchCode = `NKR-GRN-${String(12 + grns.length).padStart(2, '0')}`;
+            const totalOrderedSnapshotKg = Number(
+                resolvedLines.reduce((s, l) => s + l.targetItem.orderedKg, 0).toFixed(3)
+            );
+            const totalReceivedKg = Number(
+                resolvedLines.reduce((s, l) => s + l.receivedKg, 0).toFixed(3)
+            );
+            const acceptedKg = Number(
+                resolvedLines.reduce((s, l) => s + l.acceptedKg, 0).toFixed(3)
+            );
+            const rejectedKg = Number(
+                resolvedLines.reduce((s, l) => s + l.rejectedKg, 0).toFixed(3)
+            );
+            const totalValueKes = resolvedLines.reduce((s, l) => s + l.lineValueKes, 0);
+            const mainItem = resolvedLines[0].targetItem;
+            const batchCode = resolvedLines[0].batchCode;
             const grnNumber = `VB-GRN-2026-${String(813 + grns.length).padStart(4, '0')}`;
             const supplier = suppliers.find((s) => s.id === po.supplierId);
-            const nextReceivedKg = Number(((mainItem.receivedKg ?? 0) + acceptedKg).toFixed(3));
+            const addedByItemId = new Map<string, number>();
+            for (const l of resolvedLines) {
+                if (l.targetItem.id) {
+                    addedByItemId.set(
+                        l.targetItem.id,
+                        (addedByItemId.get(l.targetItem.id) ?? 0) + l.acceptedKg
+                    );
+                }
+            }
             const allLinesComplete = po.items.every((item) => {
-                const rec = item === mainItem ? nextReceivedKg : (item.receivedKg ?? 0);
-                return rec >= item.orderedKg * 0.9;
+                const added = item.id ? (addedByItemId.get(item.id) ?? 0) : 0;
+                return (item.receivedKg ?? 0) + added >= item.orderedKg * 0.9;
             });
             const nextPoStatus: PurchaseOrder['status'] = allLinesComplete
                 ? 'received'
                 : 'partially_received';
 
-            // Increase cold-room stock by acceptedKg ONCE ONLY
+            // Increase cold-room stock by acceptedKg ONCE ONLY per line item
+            const grnId = makeId('grn');
             setStockBatches((prev) => [
-                {
+                ...resolvedLines.map((l) => ({
                     id: makeId('bat'),
-                    batchCode,
-                    productId: mainItem.productId,
+                    batchCode: l.batchCode,
+                    productId: l.targetItem.productId,
                     branchId: po.destinationBranchId,
                     coldRoomId: input.coldRoomId,
-                    initialKg: acceptedKg,
-                    remainingKg: acceptedKg,
+                    initialKg: l.acceptedKg,
+                    remainingKg: l.acceptedKg,
                     reservedKg: 0,
-                    unitCostPerKg: unitCost,
+                    unitCostPerKg: l.targetItem.unitCostPerKg,
                     receivedDate: input.receivedDate || getNairobiDateKey(),
                     expiryDate: input.expiryDate,
-                    sourceType: 'grn',
-                    locationStage: 'STORE',
+                    sourceType: 'grn' as const,
+                    locationStage: 'STORE' as const,
                     qualityGrade: input.qualityGrade,
-                },
+                })),
                 ...prev,
             ]);
 
@@ -1436,19 +1510,35 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                             status: nextPoStatus,
                             workflowStatus: allLinesComplete ? 'GOODS_RECEIVED' : 'PARTIALLY_RECEIVED',
                             docStatus: allLinesComplete ? 'completed' : (p.docStatus ?? 'approved'),
-                            items: p.items.map((item) =>
-                                item === mainItem ? { ...item, receivedKg: nextReceivedKg } : item
-                            ),
+                            items: p.items.map((item) => {
+                                const added = item.id ? (addedByItemId.get(item.id) ?? 0) : 0;
+                                return added > 0
+                                    ? { ...item, receivedKg: Number(((item.receivedKg ?? 0) + added).toFixed(3)) }
+                                    : item;
+                            }),
                         }
                         : p
                 )
             );
 
             const newGrn: GoodsReceivedNote = {
-                id: makeId('grn'),
+                id: grnId,
                 grnNumber,
                 poId: po.id,
                 poItemId: mainItem.id,
+                lines: resolvedLines.map((l, idx) => ({
+                    id: makeId(`grnl_${idx}`),
+                    grnId,
+                    poItemId: l.targetItem.id ?? null,
+                    productId: l.targetItem.productId,
+                    orderedKg: l.targetItem.orderedKg,
+                    receivedKg: l.receivedKg,
+                    acceptedKg: l.acceptedKg,
+                    rejectedKg: l.rejectedKg,
+                    unitCostPerKg: l.targetItem.unitCostPerKg,
+                    lineValueKes: l.lineValueKes,
+                    batchCode: l.batchCode,
+                })),
                 supplierId: po.supplierId,
                 coldRoomId: input.coldRoomId,
                 receivedAt: new Date().toISOString(),
@@ -1457,8 +1547,8 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                 qualityPassed: input.qualityPassed,
                 qualityGrade: input.qualityGrade,
                 tempAtIntakeC: input.tempAtIntakeC ?? 2,
-                orderedKgSnapshot: mainItem.orderedKg,
-                totalWeightKg: input.receivedWeightKg,
+                orderedKgSnapshot: totalOrderedSnapshotKg,
+                totalWeightKg: totalReceivedKg,
                 acceptedKg,
                 rejectedKg,
                 totalValueKes,
@@ -1473,25 +1563,25 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
             setGrns((prev) => [newGrn, ...prev]);
 
             setStoreMovements((prev) => [
-                {
-                    id: makeId('mov'),
-                    movementCode: `VB-MOV-2026-${String(102 + prev.length).padStart(4, '0')}`,
-                    movementType: 'SUPPLIER_TO_STORE',
-                    status: 'completed',
-                    productId: mainItem.productId,
+                ...resolvedLines.map((l, idx) => ({
+                    id: makeId(`mov_${idx}`),
+                    movementCode: `VB-MOV-2026-${String(102 + prev.length + idx).padStart(4, '0')}`,
+                    movementType: 'SUPPLIER_TO_STORE' as const,
+                    status: 'completed' as const,
+                    productId: l.targetItem.productId,
                     toColdRoomId: input.coldRoomId,
                     targetBranchId: po.destinationBranchId,
                     poId: po.id,
                     grnId: newGrn.id,
-                    quantityKg: input.receivedWeightKg,
-                    unitCostPerKg: unitCost,
+                    quantityKg: l.receivedKg,
+                    unitCostPerKg: l.targetItem.unitCostPerKg,
                     notes: `Received against ${po.poNumber} from ${supplier?.name ?? 'Supplier'}`,
                     createdById: role,
                     createdByName: roleMeta.userName,
                     receivedByName: roleMeta.userName,
                     receivedAt: new Date().toISOString(),
                     createdAt: new Date().toISOString(),
-                },
+                })),
                 ...prev,
             ]);
 
@@ -1500,7 +1590,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                     id: makeId('ntf'),
                     targetRole: 'procurement',
                     title: `Supplier Delivery Received (${grnNumber})`,
-                    message: `${roleMeta.userName} checked in ${formatKg(input.receivedWeightKg)} against ${po.poNumber}.`,
+                    message: `${roleMeta.userName} checked in ${formatKg(totalReceivedKg)} (${resolvedLines.length} item(s)) against ${po.poNumber}.`,
                     module: 'purchases',
                     referenceType: 'grn',
                     referenceId: newGrn.id,
@@ -1513,7 +1603,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
             appendAudit({
                 module: 'purchases',
                 action: 'GRN_RECEIVED_STOCKED',
-                summary: `${grnNumber} stocked ${formatKg(input.receivedWeightKg)} (${batchCode}) from ${supplier?.name ?? 'Supplier'
+                summary: `${grnNumber} stocked ${formatKg(acceptedKg)} across ${resolvedLines.length} line(s) from ${supplier?.name ?? 'Supplier'
                     } and posted ${formatKes(totalValueKes)} payable.`,
                 oldValue: `PO ${po.poNumber} Approved`,
                 newValue: `Batch ${batchCode} stocked · Payable +${formatKes(totalValueKes)}`,
@@ -1522,7 +1612,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
             pushToast({
                 tone: 'success',
                 title: `${grnNumber} Logged & Stocked`,
-                description: `Added ${formatKg(input.receivedWeightKg)} (${batchCode}) & updated supplier payable.`,
+                description: `Added ${formatKg(acceptedKg)} (${resolvedLines.length} cut(s)) & updated supplier payable.`,
             });
 
             return { ok: true, message: `${grnNumber} completed.` };
@@ -4146,6 +4236,63 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
             return { ok: true, message: existing.reqNumber };
         },
         [appendAudit, pushToast, roleMeta, stockBatches, stockRequisitions]
+    );
+
+    const addItemsToRequisitionDemo = useCallback(
+        (input: AddRequisitionItemsInput): ActionResult => {
+            if (!roleMeta.canManageStore && !roleMeta.canEditStockAndOrders) {
+                return { ok: false, message: 'Only Store Officer, Manager, or CEO can add items to requisitions.' };
+            }
+            const existing = stockRequisitions.find((r) => r.id === input.requisitionId);
+            if (!existing) return { ok: false, message: 'Open requisition sheet not found.' };
+            const validLines = input.items.filter((i) => i.productId && i.requestedKg > 0);
+            if (validLines.length === 0) {
+                return { ok: false, message: 'Add at least one item with requested weight > 0 kg.' };
+            }
+            const now = new Date().toISOString();
+            const mergedMap = new Map(existing.items.map((it) => [it.productId, { ...it }]));
+            for (const line of validLines) {
+                const cur = mergedMap.get(line.productId);
+                if (cur) {
+                    cur.requestedKg = Number((cur.requestedKg + line.requestedKg).toFixed(3));
+                    if (line.purpose?.trim()) {
+                        cur.purpose = cur.purpose ? `${cur.purpose}; ${line.purpose.trim()}` : line.purpose.trim();
+                    }
+                } else {
+                    const freeKg = stockBatches
+                        .filter((b) => b.productId === line.productId && b.locationStage !== 'PRODUCTION')
+                        .reduce((s, b) => s + Math.max(0, b.remainingKg - b.reservedKg), 0);
+                    mergedMap.set(line.productId, {
+                        id: makeId('reqi'),
+                        requisitionId: existing.id,
+                        productId: line.productId,
+                        requestedKg: line.requestedKg,
+                        currentStockKg: Number(freeKg.toFixed(2)),
+                        purpose: line.purpose?.trim() || undefined,
+                    });
+                }
+            }
+            setStockRequisitions((prev) =>
+                prev.map((r) =>
+                    r.id === existing.id
+                        ? {
+                            ...r,
+                            title: input.title?.trim() || r.title,
+                            notes: input.notes?.trim() || r.notes,
+                            items: Array.from(mergedMap.values()),
+                            updatedAt: now,
+                        }
+                        : r
+                )
+            );
+            pushToast({
+                tone: 'success',
+                title: `Added ${validLines.length} item(s) to ${existing.reqNumber}`,
+                description: `Combined onto 1 sheet (${mergedMap.size} cut(s) total).`,
+            });
+            return { ok: true, message: existing.reqNumber };
+        },
+        [pushToast, roleMeta, stockBatches, stockRequisitions]
     );
 
     const decideRequisitionDemo = useCallback(
@@ -7830,6 +7977,16 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                     (input) => victoriaApi.createRequisition(input),
                     'Stock Requisition Saved'
                 ),
+                addItemsToRequisition: liveWrap(
+                    addItemsToRequisitionDemo,
+                    (input) =>
+                        victoriaApi.addItemsToRequisition(input.requisitionId, {
+                            title: input.title,
+                            notes: input.notes,
+                            items: input.items,
+                        }),
+                    'Items Added to Requisition Sheet'
+                ),
                 submitRequisition: liveWrap(
                     submitRequisitionDemo,
                     (requisitionId, patch) => victoriaApi.submitRequisition(requisitionId, patch),
@@ -8165,6 +8322,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
             activeDocument,
             activeModule,
             addCustomer,
+            addItemsToRequisitionDemo,
             addProduct,
             addStaffUser,
             addSupplier,

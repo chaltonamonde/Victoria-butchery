@@ -75,11 +75,22 @@ export const purchasesRouter = Router();
 
 purchasesRouter.use(requireAuth);
 
+function getPoLinkedReqIds(po: {
+  requisitionId?: string | null;
+  requisitionIds?: unknown;
+}): string[] {
+  const arr = Array.isArray(po.requisitionIds)
+    ? po.requisitionIds.filter((x): x is string => typeof x === 'string' && x.length > 0)
+    : [];
+  return Array.from(new Set([...(po.requisitionId ? [po.requisitionId] : []), ...arr]));
+}
+
 const createPoSchema = z.object({
   supplierId: z.string().min(1),
   destinationBranchId: z.string().min(1),
   expectedDate: strictIsoDateSchema,
   requisitionId: z.string().min(1, 'Select an approved Store Request before making an LPO.'),
+  requisitionIds: z.array(z.string().min(1)).optional(),
   saveAsDraft: z.boolean().optional(),
   notes: z.string().max(400).optional(),
   items: z
@@ -155,11 +166,19 @@ const uploadInvoiceSchema = z.object({
   fileDataBase64: z.string().max(7_000_000).optional(),
 });
 
+const grnLineInputSchema = z.object({
+  poItemId: z.string().min(1),
+  receivedWeightKg: z.number().min(0),
+  acceptedKg: z.number().min(0).optional(),
+  rejectedKg: z.number().min(0).optional(),
+});
+
 const grnSchema = z.object({
   poId: z.string().min(1),
   poItemId: z.string().min(1).optional(),
+  items: z.array(grnLineInputSchema).min(1).optional(),
   coldRoomId: z.string().min(1),
-  receivedWeightKg: z.number().positive(),
+  receivedWeightKg: z.number().positive().optional(),
   acceptedKg: z.number().min(0).optional(),
   rejectedKg: z.number().min(0).optional(),
   receivedDate: strictIsoDateSchema.optional(),
@@ -316,7 +335,19 @@ purchasesRouter.get(
           orderBy: { createdAt: 'desc' },
           include: { items: true, supplier: true, destinationBranch: true },
         }),
-        prisma.goodsReceivedNote.findMany({ orderBy: { receivedAt: 'desc' } }),
+        prisma.goodsReceivedNote.findMany({
+          orderBy: { receivedAt: 'desc' },
+          include:
+            typeof (prisma as { goodsReceivedNoteLine?: unknown }).goodsReceivedNoteLine === 'object'
+              ? {
+                  lines: {
+                    include: {
+                      product: { select: { id: true, sku: true, name: true, unit: true } },
+                    },
+                  },
+                }
+              : undefined,
+        }),
         canSeeAccountCash ? getAccountCashSummary(prisma) : Promise.resolve(null),
         canSeeAccountCash && typeof prisma.supplierInvoice?.findMany === 'function'
           ? prisma.supplierInvoice.findMany({
@@ -408,32 +439,40 @@ purchasesRouter.post(
             'Unable to verify Store Request status.'
           );
         }
-        const linkedReq = await tx.stockRequisition.findUnique({
-          where: { id: input.requisitionId },
-        });
-        if (!linkedReq) {
-          throw new AppError(
-            404,
-            'REQUISITION_NOT_FOUND',
-            'Store Request not found. Every LPO must start from a Store Request approved by Procurement.'
-          );
+        const reqIdsToLink = Array.from(
+          new Set([input.requisitionId, ...(input.requisitionIds ?? [])])
+        );
+        const linkedReqs = [];
+        for (const rId of reqIdsToLink) {
+          const foundReq = await tx.stockRequisition.findUnique({ where: { id: rId } });
+          if (!foundReq) {
+            throw new AppError(
+              404,
+              'REQUISITION_NOT_FOUND',
+              'Store Request not found. Every LPO must start from a Store Request approved by Procurement.'
+            );
+          }
+          const reqWf = resolveRequisitionWorkflowStatus(foundReq);
+          if (reqWf !== RequisitionWorkflowStatus.APPROVED_FOR_LPO) {
+            throw new AppError(
+              409,
+              'REQUISITION_NOT_APPROVED',
+              `Cannot create an LPO from ${foundReq.reqNumber} because its current step is "${REQ_STATUS_PLAIN_LABELS[reqWf]}". Approve the Store Request in Step 2 first.`
+            );
+          }
+          linkedReqs.push(foundReq);
         }
-        const reqWf = resolveRequisitionWorkflowStatus(linkedReq);
-        if (reqWf !== RequisitionWorkflowStatus.APPROVED_FOR_LPO) {
-          throw new AppError(
-            409,
-            'REQUISITION_NOT_APPROVED',
-            `Cannot create an LPO from ${linkedReq.reqNumber} because its current step is "${REQ_STATUS_PLAIN_LABELS[reqWf]}". Approve the Store Request in Step 2 first.`
-          );
-        }
+        const linkedReq = linkedReqs[0];
+        const reqNumbersText = linkedReqs.map((r) => r.reqNumber).join(', ');
 
-        // Prevent duplicate active LPOs on the same Store Request
+        // Prevent duplicate active LPOs on any included Store Request
         if (typeof tx.purchaseOrder?.findMany === 'function') {
-          const existingForReq = await tx.purchaseOrder.findMany({
-            where: { requisitionId: linkedReq.id },
+          const allExistingPos = await tx.purchaseOrder.findMany({
             select: {
               id: true,
               poNumber: true,
+              requisitionId: true,
+              requisitionIds: true,
               workflowStatus: true,
               status: true,
               docStatus: true,
@@ -441,15 +480,19 @@ purchasesRouter.post(
               sentToSupplierAt: true,
             },
           });
-          const duplicate = existingForReq.find(
-            (other) => resolveLpoWorkflowStatus(other) !== LpoWorkflowStatus.REJECTED
-          );
-          if (duplicate) {
-            throw new AppError(
-              409,
-              'DUPLICATE_LPO_FOR_REQUISITION',
-              `Store Request ${linkedReq.reqNumber} already has active LPO ${duplicate.poNumber}. Open that LPO instead of creating a duplicate.`
+          for (const checkReq of linkedReqs) {
+            const duplicate = allExistingPos.find(
+              (other) =>
+                getPoLinkedReqIds(other).includes(checkReq.id) &&
+                resolveLpoWorkflowStatus(other) !== LpoWorkflowStatus.REJECTED
             );
+            if (duplicate) {
+              throw new AppError(
+                409,
+                'DUPLICATE_LPO_FOR_REQUISITION',
+                `Store Request ${checkReq.reqNumber} already has active LPO ${duplicate.poNumber}. Open that LPO instead of creating a duplicate.`
+              );
+            }
           }
         }
 
@@ -491,6 +534,7 @@ purchasesRouter.post(
             status: toLegacyPoStatus(workflowStatus),
             docStatus: toLegacyPoDocStatus(workflowStatus),
             requisitionId: linkedReq.id,
+            ...(reqIdsToLink.length > 1 ? { requisitionIds: reqIdsToLink } : {}),
             submittedAt: isDraft ? null : now,
             totalKes,
             notes: input.notes,
@@ -499,30 +543,32 @@ purchasesRouter.post(
           include: { items: true },
         });
 
-        // Advance Store Request cleanly to LPO_CREATED (reopens if this LPO is later rejected)
-        if (typeof tx.stockRequisition?.update === 'function') {
-          await tx.stockRequisition.update({
-            where: { id: linkedReq.id },
-            data: {
-              workflowStatus: RequisitionWorkflowStatus.LPO_CREATED,
-              status: toLegacyRequisitionStatus(RequisitionWorkflowStatus.LPO_CREATED),
-            },
-          });
-        } else if (typeof tx.stockRequisition?.updateMany === 'function') {
-          await tx.stockRequisition.updateMany({
-            where: { id: linkedReq.id },
-            data: {
-              workflowStatus: RequisitionWorkflowStatus.LPO_CREATED,
-              status: toLegacyRequisitionStatus(RequisitionWorkflowStatus.LPO_CREATED),
-            },
-          });
+        // Advance ALL linked Store Requests cleanly to LPO_CREATED (reopens if this LPO is later rejected)
+        for (const rId of reqIdsToLink) {
+          if (typeof tx.stockRequisition?.update === 'function') {
+            await tx.stockRequisition.update({
+              where: { id: rId },
+              data: {
+                workflowStatus: RequisitionWorkflowStatus.LPO_CREATED,
+                status: toLegacyRequisitionStatus(RequisitionWorkflowStatus.LPO_CREATED),
+              },
+            });
+          } else if (typeof tx.stockRequisition?.updateMany === 'function') {
+            await tx.stockRequisition.updateMany({
+              where: { id: rId },
+              data: {
+                workflowStatus: RequisitionWorkflowStatus.LPO_CREATED,
+                status: toLegacyRequisitionStatus(RequisitionWorkflowStatus.LPO_CREATED),
+              },
+            });
+          }
         }
 
         if (!isDraft && typeof tx.roleNotification?.create === 'function') {
           await createRoleNotification(tx, {
             targetRole: Role.FINANCE,
             title: `Step 4: Check Funds & Approve LPO ${poNumber}`,
-            message: `${actor.name} (Procurement) submitted LPO ${poNumber} for ${supplier.name} (KSh ${totalKes.toLocaleString()}, from ${linkedReq.reqNumber}). Check available account money and approve or send back.`,
+            message: `${actor.name} (Procurement) submitted LPO ${poNumber} for ${supplier.name} (KSh ${totalKes.toLocaleString()}, from ${reqNumbersText}). Check available account money and approve or send back.`,
             module: 'purchases',
             referenceType: 'purchase_order',
             referenceId: created.id,
@@ -535,7 +581,7 @@ purchasesRouter.post(
           actorName: actor.name,
           module: 'purchases',
           action: isDraft ? 'PO_DRAFTED' : 'PO_SUBMITTED_TO_FINANCE',
-          summary: `${poNumber} with ${supplier.name} (KSh ${totalKes.toLocaleString()}, from ${linkedReq.reqNumber}) ${isDraft ? 'saved as draft' : 'sent to Finance (Step 4)'}.`,
+          summary: `${poNumber} with ${supplier.name} (KSh ${totalKes.toLocaleString()}, from ${reqNumbersText}) ${isDraft ? 'saved as draft' : 'sent to Finance (Step 4)'}.`,
           oldValue: 'NONE',
           newValue: workflowStatus,
         });
@@ -849,22 +895,25 @@ purchasesRouter.post(
           include: { items: true },
         });
 
-        // If LPO is REJECTED, reopen the linked Store Request to APPROVED_FOR_LPO so stock is never stuck
+        // If LPO is REJECTED, reopen ALL linked Store Requests to APPROVED_FOR_LPO so stock is never stuck
+        const linkedReqsOnReject = getPoLinkedReqIds(existing);
         if (
           decision === 'REJECTED' &&
-          existing.requisitionId &&
+          linkedReqsOnReject.length > 0 &&
           typeof tx.stockRequisition?.updateMany === 'function'
         ) {
-          await tx.stockRequisition.updateMany({
-            where: {
-              id: existing.requisitionId,
-              workflowStatus: RequisitionWorkflowStatus.LPO_CREATED,
-            },
-            data: {
-              workflowStatus: RequisitionWorkflowStatus.APPROVED_FOR_LPO,
-              status: toLegacyRequisitionStatus(RequisitionWorkflowStatus.APPROVED_FOR_LPO),
-            },
-          });
+          for (const reqId of linkedReqsOnReject) {
+            await tx.stockRequisition.updateMany({
+              where: {
+                id: reqId,
+                workflowStatus: RequisitionWorkflowStatus.LPO_CREATED,
+              },
+              data: {
+                workflowStatus: RequisitionWorkflowStatus.APPROVED_FOR_LPO,
+                status: toLegacyRequisitionStatus(RequisitionWorkflowStatus.APPROVED_FOR_LPO),
+              },
+            });
+          }
         }
 
         // Clean up any legacy pending ApprovalRequest rows tied to this PO
@@ -1694,29 +1743,25 @@ purchasesRouter.post(
           }
         }
 
-        const acceptedKg = Number(
-          (input.acceptedKg !== undefined ? input.acceptedKg : input.receivedWeightKg).toFixed(3)
-        );
-        const rejectedKg = Number(
-          (
-            input.rejectedKg !== undefined
-              ? input.rejectedKg
-              : Math.max(0, input.receivedWeightKg - acceptedKg)
-          ).toFixed(3)
-        );
+        const rawInputLines =
+          input.items && input.items.length > 0
+            ? input.items.filter((ln) => ln.receivedWeightKg > 0 || (ln.acceptedKg ?? 0) > 0)
+            : input.receivedWeightKg !== undefined
+              ? [
+                  {
+                    poItemId: input.poItemId,
+                    receivedWeightKg: input.receivedWeightKg,
+                    acceptedKg: input.acceptedKg,
+                    rejectedKg: input.rejectedKg,
+                  },
+                ]
+              : [];
 
-        if (acceptedKg <= 0) {
-          throw new AppError(
-            422,
-            'QC_FAILED',
-            'Accepted quantity must be greater than 0 kg for stock to increase.'
-          );
-        }
-        if (Math.abs(acceptedKg + rejectedKg - input.receivedWeightKg) > 0.02) {
+        if (rawInputLines.length === 0) {
           throw new AppError(
             400,
             'VALIDATION_ERROR',
-            'Request validation failed — Fix Accepted Quantity (kg): Accepted kg + Rejected kg must equal Total Received kg.'
+            'Request validation failed — Fix Received Weight (kg): enter at least one item with received weight above 0 kg.'
           );
         }
 
@@ -1790,48 +1835,142 @@ purchasesRouter.post(
           }
         }
 
-        const targetItem = input.poItemId
-          ? po.items.find((i) => i.id === input.poItemId)
-          : po.items.find((i) => Number(i.receivedKg ?? 0) < Number(i.orderedKg)) ?? po.items[0];
-        if (!targetItem) {
-          throw new AppError(404, 'PO_ITEM_NOT_FOUND', 'Target PO line item not found on this Purchase Order.');
-        }
+        const preparedLines: Array<{
+          targetItem: (typeof po.items)[number];
+          orderedKg: number;
+          receivedKg: number;
+          acceptedKg: number;
+          rejectedKg: number;
+          nextReceivedKg: number;
+          unitCost: number;
+          lineValueKes: number;
+        }> = [];
+        const usedItemIds = new Set<string>();
 
-        const alreadyReceivedKg = Number(targetItem.receivedKg ?? 0);
-        const orderedKg = Number(targetItem.orderedKg);
-        const nextReceivedKg = Number((alreadyReceivedKg + acceptedKg).toFixed(3));
-        const maxAllowedKg = Number((orderedKg * 1.1).toFixed(3));
-        if (nextReceivedKg > maxAllowedKg + 0.001) {
-          throw new AppError(
-            422,
-            'GRN_VARIANCE_EXCEEDED',
-            `Total accepted (${nextReceivedKg} kg) is more than 10% above what was ordered (${orderedKg} kg, max ${maxAllowedKg} kg). Check the scale weight or call Procurement.`
+        for (const ln of rawInputLines) {
+          const targetItem = ln.poItemId
+            ? po.items.find((i) => i.id === ln.poItemId)
+            : po.items.find((i) => !usedItemIds.has(i.id) && Number(i.receivedKg ?? 0) < Number(i.orderedKg)) ??
+              po.items[0];
+          if (!targetItem) {
+            throw new AppError(404, 'PO_ITEM_NOT_FOUND', 'Target PO line item not found on this Purchase Order.');
+          }
+          if (usedItemIds.has(targetItem.id)) {
+            throw new AppError(
+              400,
+              'DUPLICATE_GRN_LINE',
+              'Each LPO line item can appear only once per GRN submission.'
+            );
+          }
+          usedItemIds.add(targetItem.id);
+
+          const lineRec = Number(ln.receivedWeightKg.toFixed(3));
+          const lineAcc = Number((ln.acceptedKg !== undefined ? ln.acceptedKg : lineRec).toFixed(3));
+          const lineRej = Number(
+            (ln.rejectedKg !== undefined ? ln.rejectedKg : Math.max(0, lineRec - lineAcc)).toFixed(3)
           );
+          if (lineAcc <= 0) {
+            throw new AppError(
+              422,
+              'QC_FAILED',
+              'Accepted quantity must be greater than 0 kg for stock to increase.'
+            );
+          }
+          if (Math.abs(lineAcc + lineRej - lineRec) > 0.02) {
+            throw new AppError(
+              400,
+              'VALIDATION_ERROR',
+              'Request validation failed — Fix Accepted Quantity (kg): Accepted kg + Rejected kg must equal Total Received kg.'
+            );
+          }
+
+          const alreadyReceivedKg = Number(targetItem.receivedKg ?? 0);
+          const orderedKg = Number(targetItem.orderedKg);
+          const nextReceivedKg = Number((alreadyReceivedKg + lineAcc).toFixed(3));
+          const maxAllowedKg = Number((orderedKg * 1.1).toFixed(3));
+          if (nextReceivedKg > maxAllowedKg + 0.001) {
+            throw new AppError(
+              422,
+              'GRN_VARIANCE_EXCEEDED',
+              `Total accepted (${nextReceivedKg} kg) is more than 10% above what was ordered (${orderedKg} kg, max ${maxAllowedKg} kg). Check the scale weight or call Procurement.`
+            );
+          }
+          const unitCost = Number(targetItem.unitCostPerKg);
+          const lineValueKes = Math.round(lineAcc * unitCost);
+          preparedLines.push({
+            targetItem,
+            orderedKg,
+            receivedKg: lineRec,
+            acceptedKg: lineAcc,
+            rejectedKg: lineRej,
+            nextReceivedKg,
+            unitCost,
+            lineValueKes,
+          });
         }
 
-        const unitCost = Number(targetItem.unitCostPerKg);
-        const totalValueKes = Math.round(acceptedKg * unitCost);
-        const batchCode = await nextGrnBatchCode(tx);
-        const grnNumber = await nextGrnNumber(tx);
+        const totalReceivedKg = Number(
+          preparedLines.reduce((s, l) => s + l.receivedKg, 0).toFixed(3)
+        );
+        const totalAcceptedKg = Number(
+          preparedLines.reduce((s, l) => s + l.acceptedKg, 0).toFixed(3)
+        );
+        const totalRejectedKg = Number(
+          preparedLines.reduce((s, l) => s + l.rejectedKg, 0).toFixed(3)
+        );
+        const totalOrderedSnapshotKg = Number(
+          preparedLines.reduce((s, l) => s + l.orderedKg, 0).toFixed(3)
+        );
+        const totalValueKes = Number(
+          preparedLines.reduce((s, l) => s + l.lineValueKes, 0).toFixed(2)
+        );
 
-        const createdBatch = await tx.stockBatch.create({
-          data: {
+        const grnNumber = await nextGrnNumber(tx);
+        const createdBatchRecords: Array<{
+          line: (typeof preparedLines)[number];
+          batchCode: string;
+          stockBatchId: string | null;
+        }> = [];
+        const updatedReceivedByItemId = new Map<string, number>();
+
+        for (const pl of preparedLines) {
+          const batchCode = await nextGrnBatchCode(tx);
+          const createdBatch = await tx.stockBatch.create({
+            data: {
+              batchCode,
+              productId: pl.targetItem.productId,
+              branchId:
+                targetRoom && targetRoom.isStoreHub ? targetRoom.branchId : po.destinationBranchId,
+              coldRoomId: input.coldRoomId,
+              initialKg: pl.acceptedKg,
+              remainingKg: pl.acceptedKg,
+              reservedKg: 0,
+              unitCostPerKg: pl.unitCost,
+              receivedDate: effectiveDate,
+              expiryDate: new Date(input.expiryDate),
+              sourceType: 'grn',
+              locationStage: 'STORE',
+              qualityGrade: input.qualityGrade,
+            },
+          });
+          if (typeof tx.purchaseOrderItem?.update === 'function') {
+            await tx.purchaseOrderItem.update({
+              where: { id: pl.targetItem.id },
+              data: { receivedKg: pl.nextReceivedKg },
+            });
+          }
+          updatedReceivedByItemId.set(pl.targetItem.id, pl.nextReceivedKg);
+          createdBatchRecords.push({
+            line: pl,
             batchCode,
-            productId: targetItem.productId,
-            branchId:
-              targetRoom && targetRoom.isStoreHub ? targetRoom.branchId : po.destinationBranchId,
-            coldRoomId: input.coldRoomId,
-            initialKg: acceptedKg,
-            remainingKg: acceptedKg,
-            reservedKg: 0,
-            unitCostPerKg: unitCost,
-            receivedDate: effectiveDate,
-            expiryDate: new Date(input.expiryDate),
-            sourceType: 'grn',
-            locationStage: 'STORE',
-            qualityGrade: input.qualityGrade,
-          },
-        });
+            stockBatchId: (createdBatch as { id?: string })?.id ?? null,
+          });
+        }
+
+        const primaryBatchCode =
+          createdBatchRecords.length === 1
+            ? createdBatchRecords[0].batchCode
+            : `${createdBatchRecords[0].batchCode} (+${createdBatchRecords.length - 1})`;
 
         await tx.supplier.update({
           where: { id: po.supplierId },
@@ -1842,15 +1981,9 @@ purchasesRouter.post(
           },
         });
 
-        if (typeof tx.purchaseOrderItem?.update === 'function') {
-          await tx.purchaseOrderItem.update({
-            where: { id: targetItem.id },
-            data: { receivedKg: nextReceivedKg },
-          });
-        }
-
         const allLinesComplete = po.items.every((item) => {
-          const itemReceived = item.id === targetItem.id ? nextReceivedKg : Number(item.receivedKg ?? 0);
+          const itemReceived =
+            updatedReceivedByItemId.get(item.id) ?? Number(item.receivedKg ?? 0);
           return itemReceived >= Number(item.orderedKg) * 0.9;
         });
 
@@ -1887,18 +2020,21 @@ purchasesRouter.post(
           },
         });
 
+        const linkedReqIdsOnGrn = getPoLinkedReqIds(po);
         if (
           allLinesComplete &&
-          po.requisitionId &&
+          linkedReqIdsOnGrn.length > 0 &&
           typeof tx.stockRequisition?.updateMany === 'function'
         ) {
-          await tx.stockRequisition.updateMany({
-            where: { id: po.requisitionId },
-            data: {
-              workflowStatus: RequisitionWorkflowStatus.FULFILLED,
-              status: toLegacyRequisitionStatus(RequisitionWorkflowStatus.FULFILLED),
-            },
-          });
+          for (const rId of linkedReqIdsOnGrn) {
+            await tx.stockRequisition.updateMany({
+              where: { id: rId },
+              data: {
+                workflowStatus: RequisitionWorkflowStatus.FULFILLED,
+                status: toLegacyRequisitionStatus(RequisitionWorkflowStatus.FULFILLED),
+              },
+            });
+          }
         }
 
         const now = new Date();
@@ -1906,7 +2042,7 @@ purchasesRouter.post(
           data: {
             grnNumber,
             poId: po.id,
-            poItemId: targetItem.id,
+            poItemId: preparedLines.length === 1 ? preparedLines[0].targetItem.id : null,
             supplierId: po.supplierId,
             coldRoomId: input.coldRoomId,
             receivedByName: actor.name,
@@ -1914,56 +2050,87 @@ purchasesRouter.post(
             qualityPassed: true,
             qualityGrade: input.qualityGrade,
             tempAtIntakeC: input.tempAtIntakeC,
-            totalWeightKg: input.receivedWeightKg,
+            totalWeightKg: totalReceivedKg,
             ...(hasVoucherFlow
               ? {
-                  orderedKgSnapshot: orderedKg,
-                  acceptedKg,
-                  rejectedKg,
+                  orderedKgSnapshot: totalOrderedSnapshotKg,
+                  acceptedKg: totalAcceptedKg,
+                  rejectedKg: totalRejectedKg,
                   receivedDate: effectiveDate,
                   deliveryNoteNumber: cleanDn || grnNumber,
                   condition: cleanCondition,
                   conditionNotes: input.conditionNotes ?? null,
                   grnStatus: GrnWorkflowStatus.RECORDED,
                   stockPostedAt: now,
-                  stockBatchId: (createdBatch as { id?: string })?.id ?? null,
+                  stockBatchId: createdBatchRecords[0].stockBatchId,
                 }
               : {}),
             totalValueKes,
-            batchCode,
+            batchCode: primaryBatchCode,
             expiryDate: new Date(input.expiryDate),
           },
         });
 
+        const grnLineRepo = (
+          tx as unknown as {
+            goodsReceivedNoteLine?: {
+              create?: (args: { data: Record<string, unknown> }) => Promise<unknown>;
+            };
+          }
+        ).goodsReceivedNoteLine;
+        const createdGrnLines: unknown[] = [];
+        if (typeof grnLineRepo?.create === 'function') {
+          for (const rec of createdBatchRecords) {
+            const createdLine = await grnLineRepo.create({
+              data: {
+                grnId: createdGrn.id,
+                poItemId: rec.line.targetItem.id,
+                productId: rec.line.targetItem.productId,
+                orderedKg: rec.line.orderedKg,
+                receivedKg: rec.line.receivedKg,
+                acceptedKg: rec.line.acceptedKg,
+                rejectedKg: rec.line.rejectedKg,
+                unitCostPerKg: rec.line.unitCost,
+                lineValueKes: rec.line.lineValueKes,
+                batchCode: rec.batchCode,
+                stockBatchId: rec.stockBatchId,
+              },
+            });
+            createdGrnLines.push(createdLine);
+          }
+        }
+
         if (typeof tx.storeMovement?.create === 'function') {
-          const movementCode = await nextMovementCode(tx);
-          await tx.storeMovement.create({
-            data: {
-              movementCode,
-              movementType: StoreMovementType.SUPPLIER_TO_STORE,
-              status: DocumentStatus.COMPLETED,
-              productId: targetItem.productId,
-              toColdRoomId: input.coldRoomId,
-              targetBranchId: po.destinationBranchId,
-              poId: po.id,
-              grnId: createdGrn.id,
-              quantityKg: acceptedKg,
-              unitCostPerKg: unitCost,
-              notes: `${grnNumber} (${cleanDn || 'Intake'}) received ${input.receivedWeightKg} kg, accepted ${acceptedKg} kg against ${po.poNumber} -> batch ${batchCode}`,
-              createdById: actor.sub,
-              createdByName: actor.name,
-              receivedById: actor.sub,
-              receivedByName: actor.name,
-              receivedAt: now,
-            },
-          });
+          for (const rec of createdBatchRecords) {
+            const movementCode = await nextMovementCode(tx);
+            await tx.storeMovement.create({
+              data: {
+                movementCode,
+                movementType: StoreMovementType.SUPPLIER_TO_STORE,
+                status: DocumentStatus.COMPLETED,
+                productId: rec.line.targetItem.productId,
+                toColdRoomId: input.coldRoomId,
+                targetBranchId: po.destinationBranchId,
+                poId: po.id,
+                grnId: createdGrn.id,
+                quantityKg: rec.line.acceptedKg,
+                unitCostPerKg: rec.line.unitCost,
+                notes: `${grnNumber} (${cleanDn || 'Intake'}) received ${rec.line.receivedKg} kg, accepted ${rec.line.acceptedKg} kg against ${po.poNumber} -> batch ${rec.batchCode}`,
+                createdById: actor.sub,
+                createdByName: actor.name,
+                receivedById: actor.sub,
+                receivedByName: actor.name,
+                receivedAt: now,
+              },
+            });
+          }
         }
 
         if (hasVoucherFlow) {
           await createRoleNotification(tx, {
             targetRole: Role.STORE,
-            title: `GRN ${grnNumber} Recorded (${acceptedKg} kg Stocked) — Send to Procurement`,
-            message: `${acceptedKg} kg added to cold room (${batchCode}). Print ${grnNumber} and click "Send GRN to Procurement" when ready.`,
+            title: `GRN ${grnNumber} Recorded (${createdBatchRecords.length} item(s), ${totalAcceptedKg} kg) — Send to Procurement`,
+            message: `${totalAcceptedKg} kg across ${createdBatchRecords.length} item(s) added to cold room under 1 sheet (${grnNumber}). Print ${grnNumber} and click "Send GRN to Procurement" when ready.`,
             module: 'stock',
             referenceType: 'grn',
             referenceId: createdGrn.id,
@@ -1972,7 +2139,7 @@ purchasesRouter.post(
           await createRoleNotification(tx, {
             targetRole: Role.PROCUREMENT,
             title: `Meat Received at Store (${grnNumber}) — Upload Supplier Bill`,
-            message: `Store (${actor.name}) received ${input.receivedWeightKg} kg against ${po.poNumber} (${batchCode}). Next step: upload the supplier bill for Finance payment.`,
+            message: `Store (${actor.name}) received ${totalReceivedKg} kg against ${po.poNumber} (${primaryBatchCode}). Next step: upload the supplier bill for Finance payment.`,
             module: 'purchases',
             referenceType: 'purchase_order',
             referenceId: po.id,
@@ -1984,8 +2151,8 @@ purchasesRouter.post(
               ? `LPO ${po.poNumber} Delivery Matched Advance Payment (Closed & Settled)`
               : `Store Received ${po.poNumber} (${grnNumber}) — Ready for Settlement`,
             message: alreadyPrepaidInFull
-              ? `Store (${actor.name}) logged ${grnNumber} (${input.receivedWeightKg} kg, delivered total KSh ${totalDeliveredValueKes.toLocaleString()}), matching advance payment KSh ${existingPaidKes.toLocaleString()}.`
-              : `Store (${actor.name}) logged ${grnNumber} (${input.receivedWeightKg} kg, value KSh ${totalValueKes.toLocaleString()}) against ${po.poNumber}.`,
+              ? `Store (${actor.name}) logged ${grnNumber} (${totalReceivedKg} kg, delivered total KSh ${totalDeliveredValueKes.toLocaleString()}), matching advance payment KSh ${existingPaidKes.toLocaleString()}.`
+              : `Store (${actor.name}) logged ${grnNumber} (${totalReceivedKg} kg, value KSh ${totalValueKes.toLocaleString()}) against ${po.poNumber}.`,
             module: 'purchases',
             referenceType: 'purchase_order',
             referenceId: po.id,
@@ -1999,7 +2166,7 @@ purchasesRouter.post(
             amountKes: totalValueKes,
             supplierId: po.supplierId,
             branchId: po.destinationBranchId,
-            note: `GRN ${grnNumber} (${acceptedKg} kg accepted of ${orderedKg} kg ordered, DN: ${cleanDn || 'N/A'}) against ${po.poNumber}`,
+            note: `GRN ${grnNumber} (${createdBatchRecords.length} item(s), ${totalAcceptedKg} kg accepted of ${totalOrderedSnapshotKg} kg ordered, DN: ${cleanDn || 'N/A'}) against ${po.poNumber}`,
           },
         });
 
@@ -2009,12 +2176,16 @@ purchasesRouter.post(
           actorName: actor.name,
           module: 'purchases',
           action: 'GRN_RECEIVED_STOCKED',
-          summary: `${grnNumber} recorded by ${actor.name}: Received ${input.receivedWeightKg} kg, Accepted ${acceptedKg} kg (Rejected ${rejectedKg} kg) vs ${orderedKg} kg ordered · DN: ${cleanDn || '-'} · Condition: ${cleanCondition}. Batch ${batchCode} stocked once (+KSh ${totalValueKes.toLocaleString()}).`,
+          summary: `${grnNumber} recorded by ${actor.name}: ${createdBatchRecords.length} item(s), Received ${totalReceivedKg} kg, Accepted ${totalAcceptedKg} kg (Rejected ${totalRejectedKg} kg) vs ${totalOrderedSnapshotKg} kg ordered · DN: ${cleanDn || '-'} · Condition: ${cleanCondition}. Stocked once (+KSh ${totalValueKes.toLocaleString()}).`,
           oldValue: currentWf,
-          newValue: `${nextWf} · Batch ${batchCode}`,
+          newValue: `${nextWf} · ${primaryBatchCode}`,
         });
 
-        return { grn: createdGrn, nextPoStatus, nextWorkflowStatus: nextWf };
+        return {
+          grn: createdGrnLines.length > 0 ? { ...createdGrn, lines: createdGrnLines } : createdGrn,
+          nextPoStatus,
+          nextWorkflowStatus: nextWf,
+        };
       });
 
       res.status(201).json({
@@ -3373,14 +3544,20 @@ purchasesRouter.post(
           include: { items: true, supplier: true, destinationBranch: true },
         });
 
-        if (po.requisitionId && typeof tx.stockRequisition?.updateMany === 'function') {
-          await tx.stockRequisition.updateMany({
-            where: { id: po.requisitionId },
-            data: {
-              workflowStatus: RequisitionWorkflowStatus.FULFILLED,
-              status: toLegacyRequisitionStatus(RequisitionWorkflowStatus.FULFILLED),
-            },
-          });
+        const linkedReqsOnClose = getPoLinkedReqIds(po);
+        if (
+          linkedReqsOnClose.length > 0 &&
+          typeof tx.stockRequisition?.updateMany === 'function'
+        ) {
+          for (const rId of linkedReqsOnClose) {
+            await tx.stockRequisition.updateMany({
+              where: { id: rId },
+              data: {
+                workflowStatus: RequisitionWorkflowStatus.FULFILLED,
+                status: toLegacyRequisitionStatus(RequisitionWorkflowStatus.FULFILLED),
+              },
+            });
+          }
         }
 
         const releasedCommitmentKes = Number(
@@ -3671,17 +3848,38 @@ purchasesRouter.get(
         throw new AppError(404, 'PO_NOT_FOUND', 'Purchase order not found.');
       }
 
-      const [requisition, grns, vouchers, invoices, payments] = await Promise.all([
-        po.requisitionId && typeof prisma.stockRequisition?.findUnique === 'function'
-          ? prisma.stockRequisition.findUnique({
-              where: { id: po.requisitionId },
+      const linkedReqIds = getPoLinkedReqIds(po);
+      const [requisitionsList, grns, vouchers, invoices, payments] = await Promise.all([
+        linkedReqIds.length > 0 && typeof prisma.stockRequisition?.findMany === 'function'
+          ? prisma.stockRequisition.findMany({
+              where: { id: { in: linkedReqIds } },
               select: { id: true, reqNumber: true, requestedByName: true, createdAt: true },
             })
-          : Promise.resolve(null),
+          : linkedReqIds.length > 0 && typeof prisma.stockRequisition?.findUnique === 'function'
+            ? Promise.all(
+                linkedReqIds.map((rid) =>
+                  prisma.stockRequisition.findUnique({
+                    where: { id: rid },
+                    select: { id: true, reqNumber: true, requestedByName: true, createdAt: true },
+                  })
+                )
+              ).then((rows) => rows.filter((r): r is NonNullable<typeof r> => Boolean(r)))
+            : Promise.resolve([]),
         typeof prisma.goodsReceivedNote?.findMany === 'function'
           ? prisma.goodsReceivedNote.findMany({
               where: { poId: po.id },
-              include: { coldRoom: { select: { id: true, name: true } } },
+              include: {
+                coldRoom: { select: { id: true, name: true } },
+                ...(typeof (prisma as { goodsReceivedNoteLine?: unknown }).goodsReceivedNoteLine === 'object'
+                  ? {
+                      lines: {
+                        include: {
+                          product: { select: { id: true, sku: true, name: true, unit: true } },
+                        },
+                      },
+                    }
+                  : {}),
+              },
               orderBy: { receivedAt: 'asc' },
             })
           : Promise.resolve([]),
@@ -3714,12 +3912,35 @@ purchasesRouter.get(
       const acceptedKgByItemId = new Map<string, number>();
       const deliveredKesByItemId = new Map<string, number>();
       for (const g of grns) {
-        const key = g.poItemId ?? po.items[0]?.id ?? '';
-        if (!key) continue;
-        const accKg = Number(g.acceptedKg ?? g.totalWeightKg ?? 0);
-        const valKes = Number(g.totalValueKes ?? 0);
-        acceptedKgByItemId.set(key, Number(((acceptedKgByItemId.get(key) ?? 0) + accKg).toFixed(3)));
-        deliveredKesByItemId.set(key, Number(((deliveredKesByItemId.get(key) ?? 0) + valKes).toFixed(2)));
+        const gLines = (g as {
+          lines?: Array<{
+            poItemId?: string | null;
+            productId: string;
+            acceptedKg?: unknown;
+            receivedKg?: unknown;
+            lineValueKes?: unknown;
+          }>;
+        }).lines;
+        if (gLines && gLines.length > 0) {
+          for (const ln of gLines) {
+            const matchedPoItem =
+              (ln.poItemId ? poItemById.get(ln.poItemId) : undefined) ??
+              po.items.find((i) => i.productId === ln.productId);
+            const key = matchedPoItem?.id ?? '';
+            if (!key) continue;
+            const accKg = Number(ln.acceptedKg ?? ln.receivedKg ?? 0);
+            const valKes = Number(ln.lineValueKes ?? 0);
+            acceptedKgByItemId.set(key, Number(((acceptedKgByItemId.get(key) ?? 0) + accKg).toFixed(3)));
+            deliveredKesByItemId.set(key, Number(((deliveredKesByItemId.get(key) ?? 0) + valKes).toFixed(2)));
+          }
+        } else {
+          const key = g.poItemId ?? po.items[0]?.id ?? '';
+          if (!key) continue;
+          const accKg = Number(g.acceptedKg ?? g.totalWeightKg ?? 0);
+          const valKes = Number(g.totalValueKes ?? 0);
+          acceptedKgByItemId.set(key, Number(((acceptedKgByItemId.get(key) ?? 0) + accKg).toFixed(3)));
+          deliveredKesByItemId.set(key, Number(((deliveredKesByItemId.get(key) ?? 0) + valKes).toFixed(2)));
+        }
       }
 
       const itemLines = po.items.map((item) => {
@@ -3751,6 +3972,21 @@ purchasesRouter.get(
       });
 
       const grnRows = grns.map((g) => {
+        const gLines = (g as {
+          lines?: Array<{
+            id: string;
+            poItemId?: string | null;
+            productId: string;
+            orderedKg?: unknown;
+            receivedKg?: unknown;
+            acceptedKg?: unknown;
+            rejectedKg?: unknown;
+            unitCostPerKg?: unknown;
+            lineValueKes?: unknown;
+            batchCode?: string | null;
+            product?: { sku?: string; name?: string; unit?: string };
+          }>;
+        }).lines;
         const linkedItem =
           (g.poItemId ? poItemById.get(g.poItemId) : undefined) ?? po.items[0];
         const accKg = Number(g.acceptedKg ?? g.totalWeightKg ?? 0);
@@ -3760,6 +3996,15 @@ purchasesRouter.get(
             ? Number((Number(g.totalValueKes ?? 0) / accKg).toFixed(2))
             : 0;
         const grnSt = (g.grnStatus ?? GrnWorkflowStatus.RECORDED) as GrnWorkflowStatus;
+        const itemLabel =
+          gLines && gLines.length > 1
+            ? `${gLines.length} items (${gLines
+                .slice(0, 2)
+                .map((l) => l.product?.name ?? po.items.find((i) => i.productId === l.productId)?.product?.name ?? l.productId)
+                .join(', ')}${gLines.length > 2 ? '...' : ''})`
+            : gLines && gLines.length === 1
+              ? gLines[0].product?.name ?? linkedItem?.product?.name ?? 'Carcass / Meat Lot'
+              : linkedItem?.product?.name ?? 'Carcass / Meat Lot';
         return {
           id: g.id,
           grnNumber: g.grnNumber,
@@ -3770,8 +4015,8 @@ purchasesRouter.get(
           condition: g.condition || 'Good',
           conditionNotes: g.conditionNotes ?? null,
           coldRoomName: (g as { coldRoom?: { name?: string } }).coldRoom?.name ?? 'Main Cold Room',
-          productId: linkedItem?.productId ?? null,
-          productName: linkedItem?.product?.name ?? 'Carcass / Meat Lot',
+          productId: gLines && gLines.length > 1 ? null : (linkedItem?.productId ?? null),
+          productName: itemLabel,
           unit: linkedItem?.product?.unit ?? 'KG',
           orderedKg: Number(g.orderedKgSnapshot ?? linkedItem?.orderedKg ?? g.totalWeightKg ?? 0),
           receivedKg: Number(g.totalWeightKg ?? 0),
@@ -3787,6 +4032,20 @@ purchasesRouter.get(
           linkedSupplierInvoiceKes:
             g.linkedSupplierInvoiceKes != null ? Number(g.linkedSupplierInvoiceKes) : null,
           printCount: Number(g.printCount ?? 0),
+          lines: (gLines ?? []).map((ln) => ({
+            id: ln.id,
+            poItemId: ln.poItemId ?? null,
+            productId: ln.productId,
+            productName: ln.product?.name ?? po.items.find((i) => i.productId === ln.productId)?.product?.name ?? ln.productId,
+            productSku: ln.product?.sku ?? '',
+            orderedKg: Number(ln.orderedKg ?? 0),
+            receivedKg: Number(ln.receivedKg ?? 0),
+            acceptedKg: Number(ln.acceptedKg ?? 0),
+            rejectedKg: Number(ln.rejectedKg ?? 0),
+            unitCostPerKg: Number(ln.unitCostPerKg ?? 0),
+            lineValueKes: Number(ln.lineValueKes ?? 0),
+            batchCode: ln.batchCode ?? null,
+          })),
         };
       });
 
@@ -3865,7 +4124,8 @@ purchasesRouter.get(
           shortCloseReason: po.shortCloseReason ?? null,
           notes: po.notes ?? null,
           branchName: po.destinationBranch?.name ?? 'Gilgil Main Cold Room',
-          requisitionNumber: requisition?.reqNumber ?? null,
+          requisitionNumber: requisitionsList[0]?.reqNumber ?? null,
+          requisitionNumbers: requisitionsList.map((r) => r.reqNumber),
         },
         supplier: {
           id: po.supplier.id,

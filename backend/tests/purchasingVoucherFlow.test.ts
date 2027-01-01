@@ -148,6 +148,8 @@ interface MockVoucher {
 
 const { state } = vi.hoisted(() => ({
   state: {
+    grnLines: [] as Array<Record<string, unknown>>,
+    storeMovements: [] as Array<Record<string, unknown>>,
     suppliers: [] as MockSupplier[],
     purchaseOrders: [] as MockPo[],
     grns: [] as MockGrn[],
@@ -197,6 +199,11 @@ function buildMockPrisma() {
       findUnique: vi.fn(async ({ where }: { where: { id: string } }) =>
         state.coldRooms.find((r) => r.id === where.id) ?? null
       ),
+      findUniqueOrThrow: vi.fn(async ({ where }: { where: { id: string } }) => {
+        const cr = state.coldRooms.find((r) => r.id === where.id);
+        if (!cr) throw new Error('ColdRoom not found');
+        return cr;
+      }),
     },
     staffUser: {
       findUnique: vi.fn(async ({ where }: { where: { id?: string; email?: string } }) =>
@@ -279,9 +286,45 @@ function buildMockPrisma() {
       }),
     },
     stockRequisition: {
+      count: vi.fn(async () => state.requisitions.length),
+      findMany: vi.fn(async ({ where }: { where?: { id?: { in?: string[] } } } = {}) => {
+        const ids = where?.id?.in;
+        return ids
+          ? state.requisitions.filter((r) => ids.includes(String(r.id)))
+          : state.requisitions;
+      }),
       findUnique: vi.fn(async ({ where }: { where: { id: string } }) =>
         state.requisitions.find((r) => r.id === where.id) ?? null
       ),
+      findUniqueOrThrow: vi.fn(async ({ where }: { where: { id: string } }) => {
+        const r = state.requisitions.find((x) => x.id === where.id);
+        if (!r) throw new Error('StockRequisition not found');
+        return r;
+      }),
+      create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+        const reqId = `req-${state.requisitions.length + 1}`;
+        const rawItems = ((data.items as { create?: Array<Record<string, unknown>> })?.create ?? []).map(
+          (it, idx) => ({
+            id: `reqi-${state.requisitions.length + 1}-${idx + 1}`,
+            requisitionId: reqId,
+            ...it,
+          })
+        );
+        const created = {
+          id: reqId,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+          ...data,
+          items: rawItems,
+        };
+        state.requisitions.push(created);
+        return created;
+      }),
+      update: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+        const r = state.requisitions.find((x) => x.id === where.id)!;
+        Object.assign(r, data, { updatedAt: new Date() });
+        return r;
+      }),
       updateMany: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
         for (const r of state.requisitions) {
           if (r.id === where.id) Object.assign(r, data);
@@ -289,7 +332,59 @@ function buildMockPrisma() {
         return { count: 1 };
       }),
     },
+    stockRequisitionItem: {
+      create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+        const parent = state.requisitions.find((r) => r.id === data.requisitionId);
+        const items = (parent?.items as Array<Record<string, unknown>>) ?? [];
+        const line = { id: `reqi-${items.length + 1}`, ...data };
+        items.push(line);
+        if (parent) parent.items = items;
+        return line;
+      }),
+      update: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+        for (const r of state.requisitions) {
+          const items = (r.items as Array<Record<string, unknown>>) ?? [];
+          const found = items.find((i) => i.id === where.id);
+          if (found) {
+            Object.assign(found, data);
+            return found;
+          }
+        }
+        return null;
+      }),
+    },
     purchaseOrder: {
+      count: vi.fn(async () => state.purchaseOrders.length),
+      create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+        const poId = `po-${state.purchaseOrders.length + 1}`;
+        const rawItems = ((data.items as { create?: Array<Record<string, unknown>> })?.create ?? []).map(
+          (it, idx) => ({
+            id: `poi-${state.purchaseOrders.length + 1}-${idx + 1}`,
+            receivedKg: 0,
+            ...it,
+          })
+        );
+        const po: MockPo = {
+          id: poId,
+          requisitionId: (data.requisitionId as string | null) ?? null,
+          paidKes: 0,
+          rejectionReason: null,
+          sentToSupplierAt: null,
+          sentToSupplierBy: null,
+          supplierDispatchChannel: null,
+          financeApprovedAt: null,
+          shortClosedAt: null,
+          shortClosedByName: null,
+          shortCloseReason: null,
+          notes: null,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+          ...(data as Partial<MockPo>),
+          items: rawItems as unknown as MockPoItem[],
+        } as MockPo;
+        state.purchaseOrders.push(po);
+        return po;
+      }),
       findMany: vi.fn(async () =>
         state.purchaseOrders.map((p) => ({
           ...p,
@@ -362,10 +457,31 @@ function buildMockPrisma() {
         return null;
       }),
     },
+    goodsReceivedNoteLine: {
+      create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+        const ln = { id: `grnl-${state.grnLines.length + 1}`, ...data };
+        state.grnLines.push(ln);
+        return ln;
+      }),
+    },
+    storeMovement: {
+      count: vi.fn(async () => state.storeMovements.length),
+      create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+        const mov = { id: `mov-${state.storeMovements.length + 1}`, ...data };
+        state.storeMovements.push(mov);
+        return mov;
+      }),
+    },
     goodsReceivedNote: {
       findMany: vi.fn(async ({ where }: { where?: { poId?: string } } = {}) =>
         (where?.poId ? state.grns.filter((g) => g.poId === where.poId) : state.grns).map((g) => ({
           ...g,
+          lines: state.grnLines
+            .filter((ln) => ln.grnId === g.id)
+            .map((ln) => ({
+              ...ln,
+              product: state.products.find((pr) => pr.id === ln.productId) ?? null,
+            })),
           po: state.purchaseOrders.find((p) => p.id === g.poId)!,
           supplier: state.suppliers.find((s) => s.id === g.supplierId)!,
           coldRoom: state.coldRooms.find((r) => r.id === g.coldRoomId) ?? { id: g.coldRoomId, name: 'Gilgil Main Cold Room' },
@@ -506,6 +622,14 @@ function buildMockPrisma() {
     },
     product: {
       findMany: vi.fn(async () => state.products),
+      findUnique: vi.fn(async ({ where }: { where: { id: string } }) =>
+        state.products.find((p) => p.id === where.id) ?? null
+      ),
+      findUniqueOrThrow: vi.fn(async ({ where }: { where: { id: string } }) => {
+        const p = state.products.find((x) => x.id === where.id);
+        if (!p) throw new Error('Product not found');
+        return p;
+      }),
     },
     priceHistory: {
       findMany: vi.fn(async () => state.priceHistory),
@@ -565,6 +689,8 @@ describe('Part 4 Strict Flow — LPO Sent (Awaiting delivery) -> Store GRN -> Pr
     state.audits = [];
     state.notifs = [];
     state.grns = [];
+    state.grnLines = [];
+    state.storeMovements = [];
     state.vouchers = [];
     state.payments = [];
     state.stockBatches = [];
@@ -748,6 +874,22 @@ describe('Part 4 Strict Flow — LPO Sent (Awaiting delivery) -> Store GRN -> Pr
         pinHash: null,
         pinUpdatedAt: null,
         role: Role.STORE,
+        active: true,
+        lastLoginAt: null,
+        createdAt: new Date(),
+        branchId: 'br-hq',
+        branch: { id: 'br-hq', code: 'NKR-HQ', name: 'Nakuru HQ', city: 'Nakuru' },
+      },
+      {
+        id: 'u-ops',
+        name: 'Manager Felix',
+        username: 'manager.felix',
+        email: 'manager.felix@victoriabutchery.co.ke',
+        phone: '+254700000005',
+        passwordHash: passHash,
+        pinHash: null,
+        pinUpdatedAt: null,
+        role: Role.OPS,
         active: true,
         lastLoginAt: null,
         createdAt: new Date(),
@@ -1212,5 +1354,237 @@ describe('Part 4 Strict Flow — LPO Sent (Awaiting delivery) -> Store GRN -> Pr
     expect(lossRow.marginKes).toBe(-40);
     expect(itemsPricesRes.body.chargedPrices.length).toBeGreaterThanOrEqual(3);
     expect(itemsPricesRes.body.history).toHaveLength(1);
+  });
+
+  it('keeps multiple Store requisitions and cuts inside 1 combined sheet all the way from Store Requisition -> 1 Combined LPO -> 1 Multi-Line GRN -> 1 Invoice/Voucher -> Payment & Statement', async () => {
+    const storeAuth = await loginAs('stores.rchamanga');
+    const procAuth = await loginAs('procurement.okoth');
+    const finAuth = await loginAs('finance.brian');
+    const opsAuth = await loginAs('manager.felix');
+    const adminAuth = await loginAs('admin.boniface');
+
+    // 1. Store creates Requisition 1 (Beef Carcass 30 kg), then appends Goat Ribs 20 kg into the SAME sheet
+    const req1Res = await request(app)
+      .post('/api/store/requisitions')
+      .set('Cookie', storeAuth.cookieHeader)
+      .set('x-csrf-token', storeAuth.csrfToken)
+      .send({
+        title: 'Weekend Store Restock',
+        targetBranchId: 'br-hq',
+        submitNow: true,
+        items: [{ productId: 'prod-beef', requestedKg: 30, purpose: 'Beef display' }],
+      });
+    expect(req1Res.status).toBe(201);
+    const req1Id = req1Res.body.requisition.id as string;
+
+    const addItemsRes = await request(app)
+      .post(`/api/store/requisitions/${req1Id}/add-items`)
+      .set('Cookie', storeAuth.cookieHeader)
+      .set('x-csrf-token', storeAuth.csrfToken)
+      .send({
+        items: [{ productId: 'prod-loss', requestedKg: 20, purpose: 'Add goat ribs on same sheet' }],
+      });
+    expect(addItemsRes.status).toBe(200);
+    expect(addItemsRes.body.requisition.items).toHaveLength(2);
+
+    // 2. Store creates a second open Requisition 2 (Beef Carcass 10 kg), Procurement approves both
+    const req2Res = await request(app)
+      .post('/api/store/requisitions')
+      .set('Cookie', storeAuth.cookieHeader)
+      .set('x-csrf-token', storeAuth.csrfToken)
+      .send({
+        title: 'Top-up Beef Order',
+        targetBranchId: 'br-hq',
+        submitNow: true,
+        items: [{ productId: 'prod-beef', requestedKg: 10 }],
+      });
+    expect(req2Res.status).toBe(201);
+    const req2Id = req2Res.body.requisition.id as string;
+
+    for (const rid of [req1Id, req2Id]) {
+      const appReqRes = await request(app)
+        .post(`/api/store/requisitions/${rid}/decision`)
+        .set('Cookie', procAuth.cookieHeader)
+        .set('x-csrf-token', procAuth.csrfToken)
+        .send({ decision: 'APPROVED' });
+      expect(appReqRes.status).toBe(200);
+    }
+
+    // 3. Procurement merges BOTH approved Requisitions into 1 combined LPO (40 kg Beef @ 500 + 20 kg Goat @ 550 = 31,000)
+    const createLpoRes = await request(app)
+      .post('/api/purchases/orders')
+      .set('Cookie', procAuth.cookieHeader)
+      .set('x-csrf-token', procAuth.csrfToken)
+      .send({
+        supplierId: 'sup-1',
+        destinationBranchId: 'br-hq',
+        expectedDate: '2027-01-06',
+        requisitionId: req1Id,
+        requisitionIds: [req1Id, req2Id],
+        items: [
+          { productId: 'prod-beef', orderedKg: 40, unitCostPerKg: 500 },
+          { productId: 'prod-loss', orderedKg: 20, unitCostPerKg: 550 },
+        ],
+      });
+    expect(createLpoRes.status).toBe(201);
+    const combinedPo = createLpoRes.body.purchaseOrder;
+    const poId = combinedPo.id as string;
+    expect(combinedPo.totalKes).toBe(31000);
+    expect(combinedPo.items).toHaveLength(2);
+    // Both requisitions transitioned cleanly to LPO_CREATED
+    for (const rid of [req1Id, req2Id]) {
+      expect(state.requisitions.find((r) => r.id === rid)?.workflowStatus).toBe(
+        RequisitionWorkflowStatus.LPO_CREATED
+      );
+    }
+
+    // 4. Advance combined LPO through Finance -> Manager -> Director -> Finance Release -> Send to Supplier
+    for (const decider of [finAuth, opsAuth, adminAuth]) {
+      const decRes = await request(app)
+        .post(`/api/purchases/orders/${poId}/decision`)
+        .set('Cookie', decider.cookieHeader)
+        .set('x-csrf-token', decider.csrfToken)
+        .send({ decision: 'APPROVED' });
+      expect(decRes.status).toBe(200);
+    }
+    const relRes = await request(app)
+      .post(`/api/purchases/orders/${poId}/release`)
+      .set('Cookie', finAuth.cookieHeader)
+      .set('x-csrf-token', finAuth.csrfToken)
+      .send({});
+    expect(relRes.status).toBe(200);
+
+    const sendLpoRes = await request(app)
+      .post(`/api/purchases/orders/${poId}/send-to-supplier`)
+      .set('Cookie', procAuth.cookieHeader)
+      .set('x-csrf-token', procAuth.csrfToken)
+      .send({ channel: 'Email' });
+    expect(sendLpoRes.status).toBe(200);
+
+    // 5. Store receives ALL items together inside 1 SINGLE combined GRN (38/40 Beef acc, 2 rej; 20/20 Goat acc)
+    const grnRes = await request(app)
+      .post('/api/purchases/grn')
+      .set('Cookie', storeAuth.cookieHeader)
+      .set('x-csrf-token', storeAuth.csrfToken)
+      .send({
+        poId,
+        coldRoomId: 'cr-gilgil',
+        receivedDate: '2027-01-02',
+        deliveryNoteNumber: 'DN-COMBINED-01',
+        condition: 'Fresh / Good',
+        qualityGrade: 'Prime A',
+        qualityPassed: true,
+        expiryDate: '2027-01-12',
+        items: [
+          {
+            poItemId: combinedPo.items[0].id,
+            receivedWeightKg: 40,
+            acceptedKg: 38,
+            rejectedKg: 2,
+          },
+          {
+            poItemId: combinedPo.items[1].id,
+            receivedWeightKg: 20,
+            acceptedKg: 20,
+            rejectedKg: 0,
+          },
+        ],
+      });
+    expect(grnRes.status).toBe(201);
+    const combinedGrn = grnRes.body.grn;
+    const grnId = combinedGrn.id as string;
+    // Exactly 1 combined GRN created, with 2 line items & total accepted value 30,000
+    expect(state.grns).toHaveLength(1);
+    expect(state.grnLines).toHaveLength(2);
+    expect(combinedGrn.acceptedKg).toBe(58);
+    expect(combinedGrn.rejectedKg).toBe(2);
+    expect(combinedGrn.totalValueKes).toBe(30000);
+    expect(state.stockBatches).toHaveLength(2);
+    expect(state.suppliers[0].payableBalanceKes).toBe(30000);
+
+    // 6. Store sends 1 GRN -> Procurement 3-Way Match -> Finance 1 Voucher -> Admin Approves -> Print & Paid
+    const sendGrnRes = await request(app)
+      .post(`/api/purchases/grns/${grnId}/send-to-procurement`)
+      .set('Cookie', storeAuth.cookieHeader)
+      .set('x-csrf-token', storeAuth.csrfToken)
+      .send({});
+    expect(sendGrnRes.status).toBe(200);
+
+    const checkGrnRes = await request(app)
+      .post(`/api/purchases/grns/${grnId}/procurement-decision`)
+      .set('Cookie', procAuth.cookieHeader)
+      .set('x-csrf-token', procAuth.csrfToken)
+      .send({
+        decision: 'APPROVED',
+        supplierInvoiceRef: 'INV-MULTI-2027',
+        invoiceDate: '2027-01-02',
+        invoiceAmountKes: 30000,
+      });
+    expect(checkGrnRes.status).toBe(200);
+
+    const pvRes = await request(app)
+      .post('/api/purchases/vouchers')
+      .set('Cookie', finAuth.cookieHeader)
+      .set('x-csrf-token', finAuth.csrfToken)
+      .send({
+        grnId,
+        amountKes: 30000,
+        paymentMethod: 'BANK',
+        voucherDate: '2027-01-02',
+      });
+    expect(pvRes.status).toBe(201);
+    const pvId = pvRes.body.voucher.id as string;
+
+    const appPvRes = await request(app)
+      .post(`/api/purchases/vouchers/${pvId}/decision`)
+      .set('Cookie', adminAuth.cookieHeader)
+      .set('x-csrf-token', adminAuth.csrfToken)
+      .send({ decision: 'APPROVED' });
+    expect(appPvRes.status).toBe(200);
+
+    const printPvRes = await request(app)
+      .post(`/api/purchases/vouchers/${pvId}/print`)
+      .set('Cookie', finAuth.cookieHeader)
+      .set('x-csrf-token', finAuth.csrfToken)
+      .send({});
+    expect(printPvRes.status).toBe(200);
+
+    const payPvRes = await request(app)
+      .post(`/api/purchases/vouchers/${pvId}/pay`)
+      .set('Cookie', finAuth.cookieHeader)
+      .set('x-csrf-token', finAuth.csrfToken)
+      .send({
+        amountKes: 30000,
+        paymentDate: '2027-01-02',
+        paymentMethod: 'BANK',
+        paymentReference: 'KCB-COMB-99',
+      });
+    expect(payPvRes.status).toBe(201);
+    expect(payPvRes.body.workflowStatus).toBe(LpoWorkflowStatus.CLOSED_PAID);
+    expect(state.vouchers).toHaveLength(1);
+    expect(state.suppliers[0].payableBalanceKes).toBe(0);
+
+    // 7. Purchase statement & Monthly Purchases Tracking summarize all items from the combined 1-sheet GRN
+    const stmtRes = await request(app)
+      .get(`/api/purchases/orders/${poId}/statement`)
+      .set('Cookie', finAuth.cookieHeader);
+    expect(stmtRes.status).toBe(200);
+    expect(stmtRes.body.purchaseOrder.requisitionNumbers).toHaveLength(2);
+    expect(stmtRes.body.grns).toHaveLength(1);
+    expect(stmtRes.body.grns[0].lines).toHaveLength(2);
+    expect(stmtRes.body.items).toHaveLength(2);
+    expect(stmtRes.body.summary.deliveredValueKes).toBe(30000);
+    expect(stmtRes.body.summary.paidKes).toBe(30000);
+    expect(stmtRes.body.summary.balanceKes).toBe(0);
+
+    const trackRes = await request(app)
+      .get('/api/finance/purchases-tracking?month=2027-01')
+      .set('Cookie', finAuth.cookieHeader);
+    expect(trackRes.status).toBe(200);
+    expect(trackRes.body.summary.totalBoughtKes).toBe(30000);
+    expect(trackRes.body.summary.totalKgBought).toBe(58);
+    const combinedRow = trackRes.body.purchases.find((p: any) => p.poId === poId);
+    expect(combinedRow).toBeDefined();
+    expect(combinedRow.items).toHaveLength(2);
   });
 });

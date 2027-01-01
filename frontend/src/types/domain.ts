@@ -340,6 +340,7 @@ export interface PurchaseOrder {
   docStatus?: DocumentStatus;
   workflowStatus?: LpoWorkflowStatus;
   requisitionId?: string | null;
+  requisitionIds?: string[];
   submittedAt?: string | null;
   reviewedByName?: string | null;
   reviewedAt?: string | null;
@@ -686,6 +687,7 @@ export interface PurchaseStatementReport {
     notes?: string | null;
     branchName: string;
     requisitionNumber?: string | null;
+    requisitionNumbers?: string[];
   };
   supplier: {
     id: string;
@@ -750,6 +752,7 @@ export interface PurchaseStatementReport {
     procurementCheckedByName?: string | null;
     linkedSupplierInvoiceRef?: string | null;
     linkedSupplierInvoiceKes?: number | null;
+    lines?: GoodsReceivedNoteLine[];
     printCount: number;
   }>;
   vouchers: Array<{
@@ -960,11 +963,29 @@ export interface FinanceItemsPricesResponse {
   }>;
 }
 
+export interface GoodsReceivedNoteLine {
+  id: string;
+  grnId?: string;
+  poItemId?: string | null;
+  productId: string;
+  productName?: string;
+  productSku?: string;
+  unit?: string;
+  orderedKg: number;
+  receivedKg: number;
+  acceptedKg: number;
+  rejectedKg: number;
+  unitCostPerKg: number;
+  lineValueKes: number;
+  batchCode?: string | null;
+}
+
 export interface GoodsReceivedNote {
   id: string;
   grnNumber: string;
   poId: string;
   poItemId?: string;
+  lines?: GoodsReceivedNoteLine[];
   supplierId: string;
   coldRoomId: string;
   receivedAt: string;

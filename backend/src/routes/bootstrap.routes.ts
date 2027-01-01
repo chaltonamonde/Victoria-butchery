@@ -155,7 +155,19 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
 
     const [grns, wastageAdjustments, deliveries] = await Promise.all([
       canSeeStockAndPurchases
-        ? prisma.goodsReceivedNote.findMany({ orderBy: { receivedAt: 'desc' } })
+        ? prisma.goodsReceivedNote.findMany({
+            orderBy: { receivedAt: 'desc' },
+            include:
+              typeof (prisma as { goodsReceivedNoteLine?: unknown }).goodsReceivedNoteLine === 'object'
+                ? {
+                    lines: {
+                      include: {
+                        product: { select: { id: true, sku: true, name: true, unit: true } },
+                      },
+                    },
+                  }
+                : undefined,
+          })
         : Promise.resolve([]),
       actor.role === Role.ADMIN ||
         actor.role === Role.OPS ||

@@ -2563,6 +2563,9 @@ financeRouter.get(
                     items: { select: { id: true, productId: true, unitCostPerKg: true } },
                   },
                 },
+                ...(typeof (prisma as { goodsReceivedNoteLine?: unknown }).goodsReceivedNoteLine === 'object'
+                  ? { lines: true }
+                  : {}),
                 supplier: { select: { id: true, name: true } },
               },
             })
@@ -2621,6 +2624,21 @@ financeRouter.get(
         { pricePerKg: number; date: string; poNumber: string; supplierName: string }
       >();
       for (const g of recentGrns) {
+        const gLines = (g as { lines?: Array<{ poItemId?: string | null; productId?: string; unitCostPerKg?: unknown }> }).lines;
+        if (gLines && gLines.length > 0) {
+          for (const ln of gLines) {
+            const pId = ln.productId ?? (ln.poItemId ? g.po?.items?.find((i) => i.id === ln.poItemId)?.productId : undefined);
+            const uCost = Number(ln.unitCostPerKg ?? 0);
+            if (!pId || uCost <= 0 || latestBuyByProduct.has(pId)) continue;
+            latestBuyByProduct.set(pId, {
+              pricePerKg: uCost,
+              date: new Date(g.receivedDate ?? g.receivedAt).toISOString().slice(0, 10),
+              poNumber: g.po?.poNumber ?? '',
+              supplierName: g.supplier?.name ?? 'Supplier',
+            });
+          }
+          continue;
+        }
         const poItem =
           (g.poItemId ? g.po?.items?.find((i) => i.id === g.poItemId) : undefined) ??
           g.po?.items?.[0];
@@ -2920,6 +2938,10 @@ financeRouter.get(
               },
             },
             grns: {
+              include:
+                typeof (prisma as { goodsReceivedNoteLine?: unknown }).goodsReceivedNoteLine === 'object'
+                  ? { lines: true }
+                  : undefined,
               orderBy: { receivedAt: 'asc' },
             },
             paymentVouchers: {
@@ -3045,68 +3067,103 @@ financeRouter.get(
         // Compute monthly totals per supplier & product filter before applying monthFilter
         if (hasGrns) {
           for (const g of po.grns) {
-            const linkedItem =
-              (g.poItemId ? poItemById.get(g.poItemId) : undefined) ?? po.items[0];
-            if (!linkedItem) continue;
-            if (productFilter && linkedItem.productId !== productFilter) continue;
+            const rawLines = (g as { lines?: Array<{ poItemId?: string | null; productId: string; orderedKg?: unknown; acceptedKg?: unknown; receivedKg?: unknown; unitCostPerKg?: unknown; lineValueKes?: unknown }> }).lines;
+            const expandedEntries =
+              rawLines && rawLines.length > 0
+                ? rawLines.map((ln) => {
+                    const linkedItem =
+                      (ln.poItemId ? poItemById.get(ln.poItemId) : undefined) ??
+                      po.items.find((i) => i.productId === ln.productId) ??
+                      po.items[0];
+                    return {
+                      entryKey: `${g.id}-${ln.poItemId ?? ln.productId}`,
+                      productId: ln.productId,
+                      productSku: linkedItem?.product.sku ?? '',
+                      productName: linkedItem?.product.name ?? ln.productId,
+                      unit: linkedItem?.product.unit ?? 'KG',
+                      orderedKg: Number(ln.orderedKg ?? linkedItem?.orderedKg ?? 0),
+                      acceptedKg: Number(ln.acceptedKg ?? ln.receivedKg ?? 0),
+                      origBuyPrice: Number(ln.unitCostPerKg ?? linkedItem?.unitCostPerKg ?? 0),
+                      boughtKes: Number(ln.lineValueKes ?? 0),
+                    };
+                  })
+                : (() => {
+                    const linkedItem =
+                      (g.poItemId ? poItemById.get(g.poItemId) : undefined) ?? po.items[0];
+                    if (!linkedItem) return [];
+                    const accKg = Number(g.acceptedKg ?? g.totalWeightKg ?? 0);
+                    const origBuyPrice = Number(linkedItem.unitCostPerKg ?? 0);
+                    return [
+                      {
+                        entryKey: g.id,
+                        productId: linkedItem.productId,
+                        productSku: linkedItem.product.sku,
+                        productName: linkedItem.product.name,
+                        unit: linkedItem.product.unit,
+                        orderedKg: Number(g.orderedKgSnapshot ?? linkedItem.orderedKg ?? 0),
+                        acceptedKg: accKg,
+                        origBuyPrice,
+                        boughtKes: Number(g.totalValueKes ?? accKg * origBuyPrice),
+                      },
+                    ];
+                  })();
 
-            const gDateObj = new Date(g.receivedDate ?? g.receivedAt);
-            const gDate = gDateObj.toISOString().slice(0, 10);
-            const gMonth = getNairobiMonthKey(gDateObj);
-            allMonthsSet.add(gMonth);
+            for (const entry of expandedEntries) {
+              if (productFilter && entry.productId !== productFilter) continue;
 
-            const accKg = Number(g.acceptedKg ?? g.totalWeightKg ?? 0);
-            const origBuyPrice = Number(linkedItem.unitCostPerKg ?? 0);
-            const boughtKes = Number(g.totalValueKes ?? accKg * origBuyPrice);
+              const gDateObj = new Date(g.receivedDate ?? g.receivedAt);
+              const gDate = gDateObj.toISOString().slice(0, 10);
+              const gMonth = getNairobiMonthKey(gDateObj);
+              allMonthsSet.add(gMonth);
 
-            // Proportional paid allocation across this PO's GRNs for accurate monthly & item tracking
-            const allocPaidKes =
-              poDeliveredTotalKes > 0
-                ? Number(((boughtKes / poDeliveredTotalKes) * poTotalPaidKes).toFixed(2))
-                : 0;
+              const allocPaidKes =
+                poDeliveredTotalKes > 0
+                  ? Number(((entry.boughtKes / poDeliveredTotalKes) * poTotalPaidKes).toFixed(2))
+                  : 0;
 
-            const curM = monthlyAggMap.get(gMonth) ?? {
-              month: gMonth,
-              label: new Date(`${gMonth}-15T12:00:00Z`).toLocaleDateString('en-KE', {
-                month: 'long',
-                year: 'numeric',
-              }),
-              poIds: new Set<string>(),
-              grnIds: new Set<string>(),
-              totalKg: 0,
-              totalBoughtKes: 0,
-              totalPaidKes: 0,
-            };
-            curM.poIds.add(po.id);
-            curM.grnIds.add(g.id);
-            curM.totalKg = Number((curM.totalKg + accKg).toFixed(3));
-            curM.totalBoughtKes = Number((curM.totalBoughtKes + boughtKes).toFixed(2));
-            curM.totalPaidKes = Number((curM.totalPaidKes + allocPaidKes).toFixed(2));
-            monthlyAggMap.set(gMonth, curM);
-
-            if (!monthFilter || gMonth === monthFilter) {
-              itemLines.push({
-                id: g.id,
-                date: gDate,
+              const curM = monthlyAggMap.get(gMonth) ?? {
                 month: gMonth,
-                poId: po.id,
-                poNumber: po.poNumber,
-                grnNumber: g.grnNumber,
-                voucherNumbers: voucherNums,
-                supplierId: po.supplierId,
-                supplierName: po.supplier.name,
-                productId: linkedItem.productId,
-                productSku: linkedItem.product.sku,
-                productName: linkedItem.product.name,
-                unit: linkedItem.product.unit,
-                orderedKg: Number(g.orderedKgSnapshot ?? linkedItem.orderedKg ?? 0),
-                acceptedKg: accKg,
-                buyingPricePerKg: origBuyPrice,
-                totalBoughtKes: boughtKes,
-                poPaidKes: allocPaidKes,
-                poBalanceKes: Number((boughtKes - allocPaidKes).toFixed(2)),
-                workflowStatus: po.workflowStatus,
-              });
+                label: new Date(`${gMonth}-15T12:00:00Z`).toLocaleDateString('en-KE', {
+                  month: 'long',
+                  year: 'numeric',
+                }),
+                poIds: new Set<string>(),
+                grnIds: new Set<string>(),
+                totalKg: 0,
+                totalBoughtKes: 0,
+                totalPaidKes: 0,
+              };
+              curM.poIds.add(po.id);
+              curM.grnIds.add(g.id);
+              curM.totalKg = Number((curM.totalKg + entry.acceptedKg).toFixed(3));
+              curM.totalBoughtKes = Number((curM.totalBoughtKes + entry.boughtKes).toFixed(2));
+              curM.totalPaidKes = Number((curM.totalPaidKes + allocPaidKes).toFixed(2));
+              monthlyAggMap.set(gMonth, curM);
+
+              if (!monthFilter || gMonth === monthFilter) {
+                itemLines.push({
+                  id: entry.entryKey,
+                  date: gDate,
+                  month: gMonth,
+                  poId: po.id,
+                  poNumber: po.poNumber,
+                  grnNumber: g.grnNumber,
+                  voucherNumbers: voucherNums,
+                  supplierId: po.supplierId,
+                  supplierName: po.supplier.name,
+                  productId: entry.productId,
+                  productSku: entry.productSku,
+                  productName: entry.productName,
+                  unit: entry.unit,
+                  orderedKg: entry.orderedKg,
+                  acceptedKg: entry.acceptedKg,
+                  buyingPricePerKg: entry.origBuyPrice,
+                  totalBoughtKes: entry.boughtKes,
+                  poPaidKes: allocPaidKes,
+                  poBalanceKes: Number((entry.boughtKes - allocPaidKes).toFixed(2)),
+                  workflowStatus: po.workflowStatus,
+                });
+              }
             }
           }
         } else {
@@ -3130,9 +3187,16 @@ financeRouter.get(
         // Purchase-level row inclusion under monthFilter
         const relevantGrns = hasGrns
           ? po.grns.filter((g) => {
-              const linkedItem =
-                (g.poItemId ? poItemById.get(g.poItemId) : undefined) ?? po.items[0];
-              if (productFilter && linkedItem?.productId !== productFilter) return false;
+              const rawLines = (g as { lines?: Array<{ poItemId?: string | null; productId: string }> }).lines;
+              if (productFilter) {
+                if (rawLines && rawLines.length > 0) {
+                  if (!rawLines.some((ln) => ln.productId === productFilter)) return false;
+                } else {
+                  const linkedItem =
+                    (g.poItemId ? poItemById.get(g.poItemId) : undefined) ?? po.items[0];
+                  if (linkedItem?.productId !== productFilter) return false;
+                }
+              }
               const gMonth = getNairobiMonthKey(new Date(g.receivedDate ?? g.receivedAt));
               return !monthFilter || gMonth === monthFilter;
             })
@@ -3142,14 +3206,22 @@ financeRouter.get(
         if (!hasGrns && monthFilter && poMonth !== monthFilter) continue;
 
         const scopedItems = matchingPoItems.map((it) => {
-          const itemGrns = relevantGrns.filter(
-            (g) => (g.poItemId ?? po.items[0]?.id) === it.id
-          );
-          const accKg = itemGrns.reduce(
-            (s, g) => s + Number(g.acceptedKg ?? g.totalWeightKg ?? 0),
-            0
-          );
-          const boughtKes = itemGrns.reduce((s, g) => s + Number(g.totalValueKes ?? 0), 0);
+          let accKg = 0;
+          let boughtKes = 0;
+          for (const g of relevantGrns) {
+            const rawLines = (g as { lines?: Array<{ poItemId?: string | null; productId: string; acceptedKg?: unknown; receivedKg?: unknown; lineValueKes?: unknown }> }).lines;
+            if (rawLines && rawLines.length > 0) {
+              for (const ln of rawLines) {
+                if (ln.poItemId === it.id || (!ln.poItemId && ln.productId === it.productId)) {
+                  accKg += Number(ln.acceptedKg ?? ln.receivedKg ?? 0);
+                  boughtKes += Number(ln.lineValueKes ?? 0);
+                }
+              }
+            } else if ((g.poItemId ?? po.items[0]?.id) === it.id) {
+              accKg += Number(g.acceptedKg ?? g.totalWeightKg ?? 0);
+              boughtKes += Number(g.totalValueKes ?? 0);
+            }
+          }
           return {
             productId: it.productId,
             productSku: it.product.sku,

@@ -99,6 +99,7 @@ export interface CreatePOInput {
   destinationBranchId: string;
   expectedDate: string;
   requisitionId?: string;
+  requisitionIds?: string[];
   saveAsDraft?: boolean;
   notes?: string;
   items: { productId: string; orderedKg: number; unitCostPerKg: number }[];
@@ -130,8 +131,14 @@ export interface UploadSupplierInvoiceInput {
 export interface RecordGRNInput {
   poId: string;
   poItemId?: string;
+  items?: Array<{
+    poItemId: string;
+    receivedWeightKg: number;
+    acceptedKg?: number;
+    rejectedKg?: number;
+  }>;
   coldRoomId: string;
-  receivedWeightKg: number;
+  receivedWeightKg?: number;
   acceptedKg?: number;
   rejectedKg?: number;
   receivedDate: string;
@@ -410,6 +417,13 @@ export interface SubmitRequisitionPatchInput {
   title?: string;
   notes?: string;
   items?: { productId: string; requestedKg: number; purpose?: string }[];
+}
+
+export interface AddRequisitionItemsInput {
+  requisitionId: string;
+  title?: string;
+  notes?: string;
+  items: { productId: string; requestedKg: number; purpose?: string }[];
 }
 
 export interface SubmitShiftHandoverInput {
@@ -748,6 +762,7 @@ export interface VictoriaStoreContextValue {
   saveCustomerOrderGuide: (input: SaveOrderGuideInput) => Promise<ActionResult>;
   acknowledgeColdRoomReading: (input: AcknowledgeReadingInput) => Promise<ActionResult>;
   createRequisition: (input: CreateRequisitionInput) => Promise<ActionResult>;
+  addItemsToRequisition: (input: AddRequisitionItemsInput) => Promise<ActionResult>;
   submitRequisition: (
     requisitionId: string,
     patch?: SubmitRequisitionPatchInput
