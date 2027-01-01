@@ -9,6 +9,7 @@ import type {
   MpesaC2bTransactionItem,
   Order,
   PaymentRecord,
+  PaymentVoucher,
   ProcessingRun,
   Product,
   ProductionStockRequest,
@@ -36,6 +37,12 @@ import {
   getRequisitionsApprovedForLpo,
   getRequisitionsSentBackToStore,
   getRequisitionsWaitingProcurement,
+  getGrnsApprovedForVoucher,
+  getGrnsReadyToSend,
+  getGrnsReturnedToStore,
+  getGrnsWaitingProcurement,
+  getVouchersPendingAdmin,
+  getVouchersReadyToPay,
   LPO_PLAIN_LABELS,
   resolveLpoStatus,
   resolveRequisitionStatus,
@@ -162,6 +169,7 @@ export interface BuildWorkTodayInput {
   approvals: ApprovalRequest[];
   processingRuns: ProcessingRun[];
   supplierInvoices: SupplierInvoice[];
+  paymentVouchers?: PaymentVoucher[];
   cashTransactions: CashTransaction[];
   butcheryDailySales: ButcheryDailySale[];
   orders: Order[];
@@ -210,6 +218,8 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
       (m) => m.movementType === 'PRODUCTION_TO_STORE' && m.status === 'pending'
     );
     const openSupplierDeliveries = getLposReadyForStoreGrn(input.purchaseOrders);
+    const returnedGrns = getGrnsReturnedToStore(input.grns);
+    const readyToSendGrns = getGrnsReadyToSend(input.grns);
     const sentBackRequisitions = getRequisitionsSentBackToStore(input.stockRequisitions);
     const draftRequisitions = input.stockRequisitions.filter(
       (r) => resolveRequisitionStatus(r) === 'DRAFT'
@@ -277,16 +287,38 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
         referenceId: first.id,
         urgency: 'urgent',
       };
+    } else if (returnedGrns.length > 0) {
+      const first = returnedGrns[0];
+      doNow = {
+        title: `Fix returned GRN ${first.grnNumber} & resend to Procurement`,
+        reason: `Procurement returned GRN ${first.grnNumber}: "${first.procurementReturnReason ?? 'Check delivery note or condition'}". Fix details and send again.`,
+        buttonLabel: 'Fix & resend GRN',
+        targetModule: 'stock',
+        targetSection: 'receive_meat',
+        referenceId: first.id,
+        urgency: 'urgent',
+      };
     } else if (openSupplierDeliveries.length > 0) {
       const first = openSupplierDeliveries[0];
       doNow = {
         title: `Receive meat from supplier (${openSupplierDeliveries.length} order${openSupplierDeliveries.length > 1 ? 's' : ''} ready)`,
-        reason: `Order ${first.poNumber} is approved. Weigh the meat when the truck arrives, check freshness, and put it in the cold room.`,
+        reason: `Order ${first.poNumber} is awaiting delivery. Weigh the meat when the truck arrives, check freshness, and print & send GRN.`,
         buttonLabel: 'Receive meat',
         targetModule: 'stock',
         targetSection: 'receive_meat',
         referenceId: first.id,
         urgency: 'urgent',
+      };
+    } else if (readyToSendGrns.length > 0) {
+      const first = readyToSendGrns[0];
+      doNow = {
+        title: `Print & send GRN ${first.grnNumber} to Procurement`,
+        reason: `You received meat on ${first.grnNumber}. Print the numbered GRN and send it to Procurement for 3-way check.`,
+        buttonLabel: 'Send GRN to Procurement',
+        targetModule: 'stock',
+        targetSection: 'receive_meat',
+        referenceId: first.id,
+        urgency: 'normal',
       };
     } else if (draftRequisitions.length > 0) {
       const first = draftRequisitions[0];
@@ -842,6 +874,7 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
       input.grns,
       input.supplierInvoices
     );
+    const grnsWaitingProcCheck = getGrnsWaitingProcurement(input.grns);
 
     let doNow: DoNowTask;
     if (sentBackPos.length > 0) {
@@ -898,6 +931,17 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
         targetSection: 'make_po',
         referenceId: first.id,
         urgency: 'normal',
+      };
+    } else if (grnsWaitingProcCheck.length > 0) {
+      const first = grnsWaitingProcCheck[0];
+      doNow = {
+        title: `3-Way Check GRN ${first.grnNumber} (${grnsWaitingProcCheck.length} waiting)`,
+        reason: 'Store sent this GRN. Match LPO vs GRN vs Supplier Invoice and approve or return to Store.',
+        buttonLabel: 'Check GRN now',
+        targetModule: 'purchases',
+        targetSection: 'invoices_list',
+        referenceId: first.id,
+        urgency: 'urgent',
       };
     } else if (posNeedingInvoice.length > 0) {
       const first = posNeedingInvoice[0];
@@ -1077,6 +1121,9 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
   if (input.role === 'finance') {
     const step4Pos = getLposWaitingFinanceApproval(input.purchaseOrders);
     const step7ReleasePos = getLposWaitingFinanceRelease(input.purchaseOrders);
+    const grnsNeedingVoucher = getGrnsApprovedForVoucher(input.grns, input.paymentVouchers ?? []);
+    const vouchersReadyPay = getVouchersReadyToPay(input.paymentVouchers ?? []);
+    const vouchersPendingAdmin = getVouchersPendingAdmin(input.paymentVouchers ?? []);
     const pendingInvoices = getInvoicesWaitingFinanceApproval(input.supplierInvoices);
     const approvedUnpaidInvoices = getInvoicesReadyToPay(input.supplierInvoices);
     const pendingCash = input.cashTransactions.filter((c) => c.status === 'pending');
@@ -1108,6 +1155,28 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
         buttonLabel: 'Check funds & review LPO',
         targetModule: 'purchases',
         targetSection: 'orders_list',
+        referenceId: first.id,
+        urgency: 'urgent',
+      };
+    } else if (grnsNeedingVoucher.length > 0) {
+      const first = grnsNeedingVoucher[0];
+      doNow = {
+        title: `Create Payment Voucher for GRN ${first.grnNumber} (${formatKes(first.totalValueKes)})`,
+        reason: 'Procurement completed 3-way check. Prepare Payment Voucher for accepted goods and send to Admin.',
+        buttonLabel: 'Prepare Payment Voucher',
+        targetModule: 'purchases',
+        targetSection: 'invoices_list',
+        referenceId: first.id,
+        urgency: 'urgent',
+      };
+    } else if (vouchersReadyPay.length > 0) {
+      const first = vouchersReadyPay[0];
+      doNow = {
+        title: `Print A4 Voucher ${first.voucherNumber} & Pay (${formatKes(first.amountKes)})`,
+        reason: 'Admin approved this Payment Voucher. Print/stamp it, pay outside the system, and record reference.',
+        buttonLabel: 'Print & Record Paid',
+        targetModule: 'purchases',
+        targetSection: 'invoices_list',
         referenceId: first.id,
         urgency: 'urgent',
       };
@@ -1256,6 +1325,19 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
     ];
 
     const waiting: WaitingItem[] = [];
+    for (const v of vouchersPendingAdmin) {
+      waiting.push({
+        id: `fin-wait-pv-${v.id}`,
+        title: `Payment Voucher ${v.voucherNumber} (${formatKes(v.amountKes)})`,
+        waitingOn: 'Director / Admin',
+        message: 'Voucher sent to Admin for approval before printing and payment.',
+        waitedText: formatWaitDuration(v.preparedAt, nowMs),
+        tone: 'warning',
+        targetModule: 'purchases',
+        targetSection: 'invoices_list',
+        referenceId: v.id,
+      });
+    }
     for (const po of getLposWaitingManagerApproval(input.purchaseOrders)) {
       waiting.push({
         id: `fin-wait-mgr-${po.id}`,
@@ -1627,6 +1709,7 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
   const trucksInTransit = input.deliveries.filter((d) => d.status === 'in_transit');
 
   const isAdmin = input.role === 'admin';
+  const vouchersPendingDirector = isAdmin ? getVouchersPendingAdmin(input.paymentVouchers ?? []) : [];
   const myLposToApprove = isAdmin
     ? getLposWaitingDirectorApproval(input.purchaseOrders)
     : getLposWaitingManagerApproval(input.purchaseOrders);
@@ -1641,7 +1724,18 @@ export function buildMyWorkToday(input: BuildWorkTodayInput): WorkTodayPlan {
 
   let doNow: DoNowTask;
 
-  if (myLposToApprove.length > 0) {
+  if (vouchersPendingDirector.length > 0) {
+    const first = vouchersPendingDirector[0];
+    doNow = {
+      title: `Approve Payment Voucher ${first.voucherNumber} (${formatKes(first.amountKes)})`,
+      reason: `Finance prepared this voucher after Procurement 3-way GRN check. Review and approve (or reject with reason).`,
+      buttonLabel: 'Approve Payment Voucher',
+      targetModule: 'purchases',
+      targetSection: 'invoices_list',
+      referenceId: first.id,
+      urgency: 'urgent',
+    };
+  } else if (myLposToApprove.length > 0) {
     const first = myLposToApprove[0];
     doNow = {
       title: isAdmin

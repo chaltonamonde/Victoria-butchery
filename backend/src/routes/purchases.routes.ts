@@ -3,10 +3,12 @@ import {
   ApprovalType,
   CashDirection,
   DocumentStatus,
+  GrnWorkflowStatus,
   InvoiceWorkflowStatus,
   LedgerEntryType,
   LpoWorkflowStatus,
   PaymentMode,
+  PaymentVoucherStatus,
   PurchaseOrderStatus,
   RequisitionWorkflowStatus,
   Role,
@@ -14,6 +16,7 @@ import {
 } from '@prisma/client';
 import { Router } from 'express';
 import { z } from 'zod';
+import { formatKesAmountInWords } from '../lib/amountInWords.js';
 import { writeAuditLog } from '../lib/audit.js';
 import { checkLpoFundsAvailability, getAccountCashSummary } from '../lib/cashAccounts.js';
 import { executeApprovedMoneyRequestTx } from './moneyRequests.routes.js';
@@ -23,11 +26,17 @@ import { createRoleNotification } from '../lib/notifications.js';
 import { prisma } from '../lib/prisma.js';
 import {
   assertCanCloseShortPo,
+  assertCanCreateVoucherFromGrn,
   assertCanDecideLpo,
+  assertCanDecidePaymentVoucher,
+  assertCanPayPaymentVoucher,
   assertCanPrintLpo,
+  assertCanPrintPaymentVoucher,
+  assertCanProcurementCheckGrn,
   assertCanRecordGrn,
   assertCanRecordPoPayment,
   assertCanReleaseLpoToProcurement,
+  assertCanSendGrnToProcurement,
   assertCanSendLpoToSupplier,
   assertCanUploadInvoiceForPo,
   computePoSettlementSummary,
@@ -50,6 +59,7 @@ import {
   nextGrnBatchCode,
   nextGrnNumber,
   nextMovementCode,
+  nextPaymentVoucherNumber,
   nextPoNumber,
   nextSupplierCode,
   nextSupplierInvoiceVoucher,
@@ -148,10 +158,70 @@ const grnSchema = z.object({
   poItemId: z.string().min(1).optional(),
   coldRoomId: z.string().min(1),
   receivedWeightKg: z.number().positive(),
-  tempAtIntakeC: z.number().min(-25).max(15),
+  acceptedKg: z.number().min(0).optional(),
+  rejectedKg: z.number().min(0).optional(),
+  receivedDate: strictIsoDateSchema.optional(),
+  deliveryNoteNumber: z.preprocess(
+    (v) => (typeof v === 'string' ? v.trim() : v),
+    z.string().max(80).optional()
+  ),
+  condition: z.preprocess(
+    (v) => (typeof v === 'string' ? v.trim() : v),
+    z.string().max(80).optional()
+  ),
+  conditionNotes: z.preprocess(
+    (v) => (typeof v === 'string' ? v.trim() || undefined : v),
+    z.string().max(300).optional()
+  ),
+  tempAtIntakeC: z.number().min(-25).max(15).default(1.7),
   qualityGrade: z.enum(['Prime A', 'Choice B', 'Standard']),
   qualityPassed: z.boolean(),
   expiryDate: strictIsoDateSchema,
+});
+
+const grnEditSchema = z.object({
+  receivedDate: strictIsoDateSchema.optional(),
+  deliveryNoteNumber: z.string().trim().min(2).max(80).optional(),
+  condition: z.string().trim().min(2).max(80).optional(),
+  conditionNotes: z.preprocess(
+    (v) => (typeof v === 'string' ? v.trim() || null : v),
+    z.string().max(300).nullable().optional()
+  ),
+});
+
+const grnProcurementDecisionSchema = z.object({
+  decision: z.enum(['APPROVED', 'RETURNED']),
+  reason: z.string().trim().max(400).optional(),
+  comment: z.string().trim().max(400).optional(),
+  supplierInvoiceId: z.string().min(1).optional(),
+  supplierInvoiceRef: z.preprocess(
+    (v) => (typeof v === 'string' ? v.trim() || undefined : v),
+    z.string().min(2).max(80).optional()
+  ),
+  invoiceDate: strictIsoDateSchema.optional(),
+  invoiceAmountKes: z.number().positive().optional(),
+});
+
+const createVoucherSchema = z.object({
+  grnId: z.string().min(1),
+  supplierInvoiceId: z.string().min(1).optional(),
+  amountKes: z.number().positive(),
+  paymentMethod: z.enum(['MPESA', 'BANK', 'CASH']).default('BANK'),
+  voucherDate: strictIsoDateSchema.optional(),
+  notes: z.string().trim().max(400).optional(),
+});
+
+const voucherDecisionSchema = z.object({
+  decision: z.enum(['APPROVED', 'REJECTED']),
+  reason: z.string().trim().max(400).optional(),
+});
+
+const payVoucherSchema = z.object({
+  amountKes: z.number().positive(),
+  paymentDate: strictIsoDateSchema,
+  paymentMethod: z.enum(['MPESA', 'BANK', 'CASH']),
+  paymentReference: z.string().trim().min(2, 'Enter M-Pesa code, bank ref, or payout reference.').max(80),
+  notes: z.string().trim().max(400).optional(),
 });
 
 const createSupplierSchema = z.object({
@@ -238,7 +308,7 @@ purchasesRouter.get(
       const actor = req.user!;
       const canSeeFinance = hasCapability(actor.role, 'canViewCompanyProfit');
       const canSeeAccountCash = actor.role !== Role.STORE;
-      const [suppliers, purchaseOrders, grns, cashSummary, supplierInvoices, supplierPayments] = await Promise.all([
+      const [suppliers, purchaseOrders, grns, cashSummary, supplierInvoices, supplierPayments, paymentVouchers] = await Promise.all([
         prisma.supplier.findMany({ orderBy: { name: 'asc' } }),
         prisma.purchaseOrder.findMany({
           orderBy: { createdAt: 'desc' },
@@ -255,6 +325,11 @@ purchasesRouter.get(
         canSeeAccountCash && typeof prisma.supplierPayment?.findMany === 'function'
           ? prisma.supplierPayment.findMany({
             orderBy: [{ paymentDate: 'desc' }, { createdAt: 'desc' }],
+          })
+          : Promise.resolve([]),
+        canSeeAccountCash && typeof prisma.paymentVoucher?.findMany === 'function'
+          ? prisma.paymentVoucher.findMany({
+            orderBy: { createdAt: 'desc' },
           })
           : Promise.resolve([]),
       ]);
@@ -302,6 +377,7 @@ purchasesRouter.get(
         cashSummary,
         supplierInvoices,
         supplierPayments,
+        paymentVouchers,
       });
     } catch (err) {
       next(err);
@@ -1087,8 +1163,8 @@ purchasesRouter.post(
         if (typeof tx.roleNotification?.create === 'function') {
           await createRoleNotification(tx, {
             targetRole: Role.STORE,
-            title: `LPO ${saved.poNumber} Sent to Supplier — Ready to Receive`,
-            message: `${actor.name} (Procurement) sent fully approved ${saved.poNumber} to ${existing.supplier.name} via ${channel}. Receive & weigh the meat (GRN) when the truck arrives.`,
+            title: `LPO ${saved.poNumber} Awaiting Delivery`,
+            message: `${actor.name} (Procurement) sent approved ${saved.poNumber} to ${existing.supplier.name} via ${channel}. Record GRN (received vs ordered, date, delivery note # & condition) when the truck arrives.`,
             module: 'stock',
             referenceType: 'purchase_order',
             referenceId: saved.id,
@@ -1498,6 +1574,14 @@ purchasesRouter.post(
       const actor = req.user!;
       const input = req.body as z.infer<typeof payInvoiceSchema>;
 
+      if (typeof prisma.paymentVoucher?.findMany === 'function') {
+        throw new AppError(
+          409,
+          'PAYMENT_VOUCHER_REQUIRED',
+          'Direct supplier invoice payout is blocked. Follow the voucher workflow: Store GRN → Procurement Check → Finance Create Payment Voucher → Admin Approval → Print Voucher → Record Payment.'
+        );
+      }
+
       if (!input.moneyRequestId) {
         const precheck = await prisma.supplierInvoice.findUniqueOrThrow({
           where: { id },
@@ -1583,7 +1667,67 @@ purchasesRouter.post(
       }
 
       const grnOutcome = await prisma.$transaction(async (tx) => {
-        await assertPeriodOpen(tx, new Date(), 'receive supplier goods (GRN)');
+        const hasVoucherFlow = typeof tx.paymentVoucher?.create === 'function';
+        if (hasVoucherFlow) {
+          if (!input.receivedDate) {
+            throw new AppError(
+              400,
+              'VALIDATION_ERROR',
+              'Request validation failed — Fix Delivery Date: is required'
+            );
+          }
+          if (!input.deliveryNoteNumber || input.deliveryNoteNumber.trim().length < 2) {
+            throw new AppError(
+              400,
+              'VALIDATION_ERROR',
+              'Request validation failed — Fix Delivery Note Number: enter at least 2 characters'
+            );
+          }
+          if (!input.condition || input.condition.trim().length < 2) {
+            throw new AppError(
+              400,
+              'VALIDATION_ERROR',
+              'Request validation failed — Fix Delivery Condition: specify goods condition'
+            );
+          }
+        }
+
+        const acceptedKg = Number(
+          (input.acceptedKg !== undefined ? input.acceptedKg : input.receivedWeightKg).toFixed(3)
+        );
+        const rejectedKg = Number(
+          (
+            input.rejectedKg !== undefined
+              ? input.rejectedKg
+              : Math.max(0, input.receivedWeightKg - acceptedKg)
+          ).toFixed(3)
+        );
+
+        if (acceptedKg <= 0) {
+          throw new AppError(
+            422,
+            'QC_FAILED',
+            'Accepted quantity must be greater than 0 kg for stock to increase.'
+          );
+        }
+        if (Math.abs(acceptedKg + rejectedKg - input.receivedWeightKg) > 0.02) {
+          throw new AppError(
+            400,
+            'VALIDATION_ERROR',
+            'Request validation failed — Fix Accepted Quantity (kg): Accepted kg + Rejected kg must equal Total Received kg.'
+          );
+        }
+
+        const effectiveDate = input.receivedDate ? new Date(input.receivedDate) : new Date();
+        if (Number.isNaN(effectiveDate.getTime())) {
+          throw new AppError(
+            400,
+            'VALIDATION_ERROR',
+            'Request validation failed — Fix Delivery Date: enter a valid date.'
+          );
+        }
+
+        await assertPeriodOpen(tx, effectiveDate, 'receive supplier goods (GRN)');
         if (typeof (tx as { $queryRawUnsafe?: unknown }).$queryRawUnsafe === 'function') {
           await tx.$queryRawUnsafe(
             'SELECT "id" FROM "PurchaseOrder" WHERE "id" = $1 FOR UPDATE',
@@ -1595,6 +1739,26 @@ purchasesRouter.post(
           include: { items: true, supplier: true },
         });
         const currentWf = assertCanRecordGrn(po);
+
+        const cleanDn = (input.deliveryNoteNumber ?? '').trim();
+        const cleanCondition = (input.condition ?? 'Good').trim();
+        if (hasVoucherFlow && cleanDn && typeof tx.goodsReceivedNote?.findMany === 'function') {
+          const existingPoGrns = await tx.goodsReceivedNote.findMany({
+            where: { poId: po.id },
+          });
+          const dupDn = existingPoGrns.find(
+            (g) =>
+              (g as { deliveryNoteNumber?: string }).deliveryNoteNumber?.trim().toLowerCase() ===
+                cleanDn.toLowerCase() && Boolean((g as { stockPostedAt?: unknown }).stockPostedAt)
+          );
+          if (dupDn) {
+            throw new AppError(
+              409,
+              'DUPLICATE_DELIVERY_NOTE',
+              `Delivery Note "${cleanDn}" was already recorded and stocked (${dupDn.grnNumber}). Stock can only increase once per delivery.`
+            );
+          }
+        }
 
         let targetRoom: { id: string; name: string; branchId: string; active?: boolean; isStoreHub?: boolean } | null = null;
         if (typeof tx.coldRoom?.findUnique === 'function') {
@@ -1633,33 +1797,33 @@ purchasesRouter.post(
 
         const alreadyReceivedKg = Number(targetItem.receivedKg ?? 0);
         const orderedKg = Number(targetItem.orderedKg);
-        const nextReceivedKg = Number((alreadyReceivedKg + input.receivedWeightKg).toFixed(3));
+        const nextReceivedKg = Number((alreadyReceivedKg + acceptedKg).toFixed(3));
         const maxAllowedKg = Number((orderedKg * 1.1).toFixed(3));
         if (nextReceivedKg > maxAllowedKg + 0.001) {
           throw new AppError(
             422,
             'GRN_VARIANCE_EXCEEDED',
-            `Total received (${nextReceivedKg} kg) is more than 10% above what was ordered (${orderedKg} kg, max ${maxAllowedKg} kg). Check the scale weight or call Procurement.`
+            `Total accepted (${nextReceivedKg} kg) is more than 10% above what was ordered (${orderedKg} kg, max ${maxAllowedKg} kg). Check the scale weight or call Procurement.`
           );
         }
 
         const unitCost = Number(targetItem.unitCostPerKg);
-        const totalValueKes = Math.round(input.receivedWeightKg * unitCost);
+        const totalValueKes = Math.round(acceptedKg * unitCost);
         const batchCode = await nextGrnBatchCode(tx);
         const grnNumber = await nextGrnNumber(tx);
 
-        await tx.stockBatch.create({
+        const createdBatch = await tx.stockBatch.create({
           data: {
             batchCode,
             productId: targetItem.productId,
             branchId:
               targetRoom && targetRoom.isStoreHub ? targetRoom.branchId : po.destinationBranchId,
             coldRoomId: input.coldRoomId,
-            initialKg: input.receivedWeightKg,
-            remainingKg: input.receivedWeightKg,
+            initialKg: acceptedKg,
+            remainingKg: acceptedKg,
             reservedKg: 0,
             unitCostPerKg: unitCost,
-            receivedDate: new Date(),
+            receivedDate: effectiveDate,
             expiryDate: new Date(input.expiryDate),
             sourceType: 'grn',
             locationStage: 'STORE',
@@ -1735,6 +1899,7 @@ purchasesRouter.post(
           });
         }
 
+        const now = new Date();
         const createdGrn = await tx.goodsReceivedNote.create({
           data: {
             grnNumber,
@@ -1743,10 +1908,25 @@ purchasesRouter.post(
             supplierId: po.supplierId,
             coldRoomId: input.coldRoomId,
             receivedByName: actor.name,
+            ...(hasVoucherFlow ? { recordedById: actor.sub } : {}),
             qualityPassed: true,
             qualityGrade: input.qualityGrade,
             tempAtIntakeC: input.tempAtIntakeC,
             totalWeightKg: input.receivedWeightKg,
+            ...(hasVoucherFlow
+              ? {
+                  orderedKgSnapshot: orderedKg,
+                  acceptedKg,
+                  rejectedKg,
+                  receivedDate: effectiveDate,
+                  deliveryNoteNumber: cleanDn || grnNumber,
+                  condition: cleanCondition,
+                  conditionNotes: input.conditionNotes ?? null,
+                  grnStatus: GrnWorkflowStatus.RECORDED,
+                  stockPostedAt: now,
+                  stockBatchId: (createdBatch as { id?: string })?.id ?? null,
+                }
+              : {}),
             totalValueKes,
             batchCode,
             expiryDate: new Date(input.expiryDate),
@@ -1765,39 +1945,50 @@ purchasesRouter.post(
               targetBranchId: po.destinationBranchId,
               poId: po.id,
               grnId: createdGrn.id,
-              quantityKg: input.receivedWeightKg,
+              quantityKg: acceptedKg,
               unitCostPerKg: unitCost,
-              notes: `${grnNumber} received against ${po.poNumber} -> batch ${batchCode}`,
+              notes: `${grnNumber} (${cleanDn || 'Intake'}) received ${input.receivedWeightKg} kg, accepted ${acceptedKg} kg against ${po.poNumber} -> batch ${batchCode}`,
               createdById: actor.sub,
               createdByName: actor.name,
               receivedById: actor.sub,
               receivedByName: actor.name,
-              receivedAt: new Date(),
+              receivedAt: now,
             },
           });
         }
 
-        await createRoleNotification(tx, {
-          targetRole: Role.PROCUREMENT,
-          title: `Meat Received at Store (${grnNumber}) — Upload Supplier Bill`,
-          message: `Store (${actor.name}) received ${input.receivedWeightKg} kg against ${po.poNumber} (${batchCode}). Next step: upload the supplier bill for Finance payment.`,
-          module: 'purchases',
-          referenceType: 'purchase_order',
-          referenceId: po.id,
-        });
+        if (hasVoucherFlow) {
+          await createRoleNotification(tx, {
+            targetRole: Role.STORE,
+            title: `GRN ${grnNumber} Recorded (${acceptedKg} kg Stocked) — Send to Procurement`,
+            message: `${acceptedKg} kg added to cold room (${batchCode}). Print ${grnNumber} and click "Send GRN to Procurement" when ready.`,
+            module: 'stock',
+            referenceType: 'grn',
+            referenceId: createdGrn.id,
+          });
+        } else {
+          await createRoleNotification(tx, {
+            targetRole: Role.PROCUREMENT,
+            title: `Meat Received at Store (${grnNumber}) — Upload Supplier Bill`,
+            message: `Store (${actor.name}) received ${input.receivedWeightKg} kg against ${po.poNumber} (${batchCode}). Next step: upload the supplier bill for Finance payment.`,
+            module: 'purchases',
+            referenceType: 'purchase_order',
+            referenceId: po.id,
+          });
 
-        await createRoleNotification(tx, {
-          targetRole: Role.FINANCE,
-          title: alreadyPrepaidInFull
-            ? `LPO ${po.poNumber} Delivery Matched Advance Payment (Closed & Settled)`
-            : `Store Received ${po.poNumber} (${grnNumber}) — Ready for Settlement`,
-          message: alreadyPrepaidInFull
-            ? `Store (${actor.name}) logged ${grnNumber} (${input.receivedWeightKg} kg, delivered total KSh ${totalDeliveredValueKes.toLocaleString()}), matching advance payment KSh ${existingPaidKes.toLocaleString()}.`
-            : `Store (${actor.name}) logged ${grnNumber} (${input.receivedWeightKg} kg, value KSh ${totalValueKes.toLocaleString()}) against ${po.poNumber}.`,
-          module: 'purchases',
-          referenceType: 'purchase_order',
-          referenceId: po.id,
-        });
+          await createRoleNotification(tx, {
+            targetRole: Role.FINANCE,
+            title: alreadyPrepaidInFull
+              ? `LPO ${po.poNumber} Delivery Matched Advance Payment (Closed & Settled)`
+              : `Store Received ${po.poNumber} (${grnNumber}) — Ready for Settlement`,
+            message: alreadyPrepaidInFull
+              ? `Store (${actor.name}) logged ${grnNumber} (${input.receivedWeightKg} kg, delivered total KSh ${totalDeliveredValueKes.toLocaleString()}), matching advance payment KSh ${existingPaidKes.toLocaleString()}.`
+              : `Store (${actor.name}) logged ${grnNumber} (${input.receivedWeightKg} kg, value KSh ${totalValueKes.toLocaleString()}) against ${po.poNumber}.`,
+            module: 'purchases',
+            referenceType: 'purchase_order',
+            referenceId: po.id,
+          });
+        }
 
         await tx.financialLedgerEntry.create({
           data: {
@@ -1806,7 +1997,7 @@ purchasesRouter.post(
             amountKes: totalValueKes,
             supplierId: po.supplierId,
             branchId: po.destinationBranchId,
-            note: `GRN ${grnNumber} against ${po.poNumber}`,
+            note: `GRN ${grnNumber} (${acceptedKg} kg accepted of ${orderedKg} kg ordered, DN: ${cleanDn || 'N/A'}) against ${po.poNumber}`,
           },
         });
 
@@ -1816,7 +2007,7 @@ purchasesRouter.post(
           actorName: actor.name,
           module: 'purchases',
           action: 'GRN_RECEIVED_STOCKED',
-          summary: `${grnNumber} stocked ${input.receivedWeightKg} kg (${batchCode}) against ${po.poNumber} & posted payable KSh ${totalValueKes.toLocaleString()}.`,
+          summary: `${grnNumber} recorded by ${actor.name}: Received ${input.receivedWeightKg} kg, Accepted ${acceptedKg} kg (Rejected ${rejectedKg} kg) vs ${orderedKg} kg ordered · DN: ${cleanDn || '-'} · Condition: ${cleanCondition}. Batch ${batchCode} stocked once (+KSh ${totalValueKes.toLocaleString()}).`,
           oldValue: currentWf,
           newValue: `${nextWf} · Batch ${batchCode}`,
         });
@@ -1829,6 +2020,862 @@ purchasesRouter.post(
         purchaseOrderStatus: grnOutcome.nextPoStatus,
         workflowStatus: grnOutcome.nextWorkflowStatus,
       });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+/**
+ * Store edits non-stock details ONLY when GRN is RECORDED or RETURNED_TO_STORE.
+ * Never alters accepted quantities or stock once posted.
+ */
+purchasesRouter.patch(
+  '/grns/:id',
+  requireRoles(Role.STORE),
+  async (req, res, next) => {
+    try {
+      const id = String(req.params.id);
+      const actor = req.user!;
+      const bodyObj = (req.body ?? {}) as Record<string, unknown>;
+      if (
+        'acceptedKg' in bodyObj ||
+        'rejectedKg' in bodyObj ||
+        'receivedWeightKg' in bodyObj ||
+        'totalWeightKg' in bodyObj ||
+        'coldRoomId' in bodyObj
+      ) {
+        throw new AppError(
+          409,
+          'STOCK_ALREADY_POSTED',
+          'Stock quantity on a saved GRN can only be posted once and cannot be edited afterwards.'
+        );
+      }
+      const input = grnEditSchema.parse(req.body);
+      const updated = await prisma.$transaction(async (tx) => {
+        await lockRowForUpdate(tx, 'GoodsReceivedNote', id);
+        const existing = await tx.goodsReceivedNote.findUniqueOrThrow({ where: { id } });
+        const status = existing.grnStatus ?? GrnWorkflowStatus.RECORDED;
+        if (status !== GrnWorkflowStatus.RECORDED && status !== GrnWorkflowStatus.RETURNED_TO_STORE) {
+          throw new AppError(
+            409,
+            'GRN_LOCKED',
+            `GRN ${existing.grnNumber} cannot be edited after being sent/approved (${status}).`
+          );
+        }
+        const saved = await tx.goodsReceivedNote.update({
+          where: { id },
+          data: {
+            ...(input.receivedDate ? { receivedDate: new Date(input.receivedDate) } : {}),
+            ...(input.deliveryNoteNumber !== undefined
+              ? { deliveryNoteNumber: input.deliveryNoteNumber.trim() }
+              : {}),
+            ...(input.condition !== undefined ? { condition: input.condition.trim() } : {}),
+            ...(input.conditionNotes !== undefined ? { conditionNotes: input.conditionNotes } : {}),
+          },
+        });
+        await writeAuditLog(tx, {
+          actorId: actor.sub,
+          actorRole: actor.role,
+          actorName: actor.name,
+          module: 'purchases',
+          action: 'GRN_DETAILS_UPDATED',
+          summary: `${actor.name} updated delivery note/condition details on GRN ${existing.grnNumber}.`,
+          oldValue: `${existing.deliveryNoteNumber} · ${existing.condition}`,
+          newValue: `${saved.deliveryNoteNumber} · ${saved.condition}`,
+        });
+        return saved;
+      });
+      res.json({ grn: updated });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+purchasesRouter.post(
+  '/grns/:id/print',
+  requireRoles(Role.STORE, Role.PROCUREMENT, Role.FINANCE, Role.OPS, Role.ADMIN),
+  async (req, res, next) => {
+    try {
+      const id = String(req.params.id);
+      const actor = req.user!;
+      const outcome = await prisma.$transaction(async (tx) => {
+        await lockRowForUpdate(tx, 'GoodsReceivedNote', id);
+        const existing = await tx.goodsReceivedNote.findUniqueOrThrow({ where: { id } });
+        const now = new Date();
+        const saved = await tx.goodsReceivedNote.update({
+          where: { id },
+          data: {
+            printCount: { increment: 1 },
+            lastPrintedAt: now,
+            lastPrintedByName: actor.name,
+          },
+        });
+        const isCopy = (saved.printCount ?? 1) > 1;
+        await writeAuditLog(tx, {
+          actorId: actor.sub,
+          actorRole: actor.role,
+          actorName: actor.name,
+          module: 'purchases',
+          action: isCopy ? 'GRN_REPRINTED_COPY' : 'GRN_PRINTED',
+          summary: `${actor.name} printed GRN ${existing.grnNumber}${isCopy ? ` (COPY #${saved.printCount})` : ' (Original)'}.`,
+          oldValue: `Prints: ${existing.printCount ?? 0}`,
+          newValue: `Prints: ${saved.printCount}`,
+        });
+        return { grn: saved, isCopy, printCount: saved.printCount };
+      });
+      res.json(outcome);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+/**
+ * PART 4 STEP 4: Store Manager sends GRN to Procurement.
+ */
+purchasesRouter.post(
+  '/grns/:id/send-to-procurement',
+  requireRoles(Role.STORE),
+  async (req, res, next) => {
+    try {
+      const id = String(req.params.id);
+      const actor = req.user!;
+      const saved = await prisma.$transaction(async (tx) => {
+        await lockRowForUpdate(tx, 'GoodsReceivedNote', id);
+        const existing = await tx.goodsReceivedNote.findUniqueOrThrow({
+          where: { id },
+          include: { po: true, supplier: true },
+        });
+        assertCanSendGrnToProcurement(existing);
+        const now = new Date();
+        const updated = await tx.goodsReceivedNote.update({
+          where: { id },
+          data: {
+            grnStatus: GrnWorkflowStatus.SENT_TO_PROCUREMENT,
+            sentToProcurementAt: now,
+            sentToProcurementById: actor.sub,
+            sentToProcurementByName: actor.name,
+            procurementReturnReason: null,
+          },
+        });
+
+        await createRoleNotification(tx, {
+          targetRole: Role.PROCUREMENT,
+          severity: 'ACTION_REQUIRED',
+          category: 'PURCHASING',
+          actorId: actor.sub,
+          actorName: actor.name,
+          actionLabel: 'Check LPO, GRN & Invoice',
+          title: `Step 5: Check GRN ${existing.grnNumber} (${existing.po.poNumber})`,
+          message: `${actor.name} (Store) sent ${existing.grnNumber} (${Number(existing.acceptedKg || existing.totalWeightKg)} kg accepted, DN #${existing.deliveryNoteNumber}) for ${existing.supplier.name}. Check LPO, GRN & supplier invoice, then approve or return.`,
+          module: 'purchases',
+          referenceType: 'grn',
+          referenceId: existing.id,
+        });
+
+        await writeAuditLog(tx, {
+          actorId: actor.sub,
+          actorRole: actor.role,
+          actorName: actor.name,
+          module: 'purchases',
+          action: 'GRN_SENT_TO_PROCUREMENT',
+          summary: `Store (${actor.name}) sent GRN ${existing.grnNumber} (${existing.po.poNumber}) to Procurement for 3-way check.`,
+          oldValue: existing.grnStatus ?? 'RECORDED',
+          newValue: GrnWorkflowStatus.SENT_TO_PROCUREMENT,
+        });
+
+        return updated;
+      });
+      res.json({ grn: saved });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+/**
+ * PART 4 STEP 5: Procurement checks LPO, GRN & Invoice -> Approves or Returns to Store with reason.
+ */
+purchasesRouter.post(
+  '/grns/:id/procurement-decision',
+  requireRoles(Role.PROCUREMENT),
+  validateBody(grnProcurementDecisionSchema),
+  async (req, res, next) => {
+    try {
+      const id = String(req.params.id);
+      const actor = req.user!;
+      const input = req.body as z.infer<typeof grnProcurementDecisionSchema>;
+
+      if (input.decision === 'RETURNED' && (!input.reason || input.reason.trim().length < 3)) {
+        throw new AppError(
+          400,
+          'REJECTION_REASON_REQUIRED',
+          'Reason: Please write a clear reason (at least 3 characters) so Store knows what to fix on this GRN.'
+        );
+      }
+
+      const outcome = await prisma.$transaction(async (tx) => {
+        await lockRowForUpdate(tx, 'GoodsReceivedNote', id);
+        const existing = await tx.goodsReceivedNote.findUniqueOrThrow({
+          where: { id },
+          include: { po: true, supplier: true },
+        });
+        assertCanProcurementCheckGrn(existing);
+
+        const now = new Date();
+        if (input.decision === 'RETURNED') {
+          const cleanReason = input.reason!.trim();
+          const saved = await tx.goodsReceivedNote.update({
+            where: { id },
+            data: {
+              grnStatus: GrnWorkflowStatus.RETURNED_TO_STORE,
+              procurementCheckedById: actor.sub,
+              procurementCheckedByName: actor.name,
+              procurementCheckedAt: now,
+              procurementReturnReason: cleanReason,
+            },
+          });
+
+          await createRoleNotification(tx, {
+            targetRole: Role.STORE,
+            severity: 'WARNING',
+            category: 'PURCHASING',
+            actorId: actor.sub,
+            actorName: actor.name,
+            actionLabel: 'Fix & Resend GRN',
+            title: `GRN ${existing.grnNumber} Returned by Procurement`,
+            message: `${actor.name} (Procurement) returned ${existing.grnNumber}: "${cleanReason}". Review and send to Procurement again.`,
+            module: 'stock',
+            referenceType: 'grn',
+            referenceId: existing.id,
+          });
+
+          await writeAuditLog(tx, {
+            actorId: actor.sub,
+            actorRole: actor.role,
+            actorName: actor.name,
+            module: 'purchases',
+            action: 'GRN_RETURNED_TO_STORE',
+            summary: `Procurement (${actor.name}) returned GRN ${existing.grnNumber} to Store: "${cleanReason}".`,
+            oldValue: GrnWorkflowStatus.SENT_TO_PROCUREMENT,
+            newValue: GrnWorkflowStatus.RETURNED_TO_STORE,
+          });
+
+          return { grn: saved, linkedInvoice: null };
+        }
+
+        // APPROVED: Ensure Supplier Invoice is linked or created during 3-way match
+        let linkedInvoice: {
+          id: string;
+          voucherNumber: string;
+          supplierInvoiceRef: string;
+          invoiceDate: Date;
+          amountKes: unknown;
+        } | null = null;
+
+        if (input.supplierInvoiceId && typeof tx.supplierInvoice?.findUnique === 'function') {
+          const found = await tx.supplierInvoice.findUnique({ where: { id: input.supplierInvoiceId } });
+          if (!found || found.poId !== existing.poId) {
+            throw new AppError(400, 'INVOICE_PO_MISMATCH', 'Selected supplier invoice does not belong to this LPO.');
+          }
+          linkedInvoice = found;
+        } else {
+          if (!input.supplierInvoiceRef || input.supplierInvoiceRef.trim().length < 2) {
+            throw new AppError(
+              400,
+              'VALIDATION_ERROR',
+              'Request validation failed — Fix Supplier Invoice Number: enter invoice number to complete 3-way check.'
+            );
+          }
+          const invDateVal = input.invoiceDate ? new Date(input.invoiceDate) : existing.receivedDate;
+          const invAmt = Number((input.invoiceAmountKes ?? Number(existing.totalValueKes)).toFixed(2));
+          if (typeof tx.supplierInvoice?.findFirst === 'function') {
+            linkedInvoice = await tx.supplierInvoice.findFirst({
+              where: {
+                poId: existing.poId,
+                supplierInvoiceRef: input.supplierInvoiceRef.trim(),
+              },
+            });
+          }
+          if (!linkedInvoice && typeof tx.supplierInvoice?.create === 'function') {
+            const voucherNum = await nextSupplierInvoiceVoucher(tx);
+            linkedInvoice = await tx.supplierInvoice.create({
+              data: {
+                voucherNumber: voucherNum,
+                supplierInvoiceRef: input.supplierInvoiceRef.trim(),
+                poId: existing.poId,
+                supplierId: existing.supplierId,
+                amountKes: invAmt,
+                invoiceDate: invDateVal,
+                workflowStatus: InvoiceWorkflowStatus.APPROVED_FOR_PAYMENT,
+                status: toLegacyInvoiceStatus(InvoiceWorkflowStatus.APPROVED_FOR_PAYMENT),
+                notes: input.comment?.trim() || `Verified with GRN ${existing.grnNumber} (${existing.deliveryNoteNumber})`,
+                uploadedById: actor.sub,
+                uploadedByName: actor.name,
+                submittedAt: now,
+                reviewedById: actor.sub,
+                reviewedByName: actor.name,
+                reviewedAt: now,
+              },
+            });
+          }
+        }
+
+        const invRefFinal = linkedInvoice?.supplierInvoiceRef ?? input.supplierInvoiceRef!.trim();
+        const invDateFinal = linkedInvoice?.invoiceDate ?? (input.invoiceDate ? new Date(input.invoiceDate) : now);
+        const invAmtFinal = linkedInvoice ? Number(linkedInvoice.amountKes) : Number(input.invoiceAmountKes ?? existing.totalValueKes);
+
+        const saved = await tx.goodsReceivedNote.update({
+          where: { id },
+          data: {
+            grnStatus: GrnWorkflowStatus.PROCUREMENT_APPROVED,
+            procurementCheckedById: actor.sub,
+            procurementCheckedByName: actor.name,
+            procurementCheckedAt: now,
+            procurementReturnReason: null,
+            procurementApprovalNote: input.comment?.trim() || null,
+            linkedSupplierInvoiceRef: invRefFinal,
+            linkedSupplierInvoiceDate: invDateFinal,
+            linkedSupplierInvoiceKes: invAmtFinal,
+          },
+        });
+
+        await createRoleNotification(tx, {
+          targetRole: Role.FINANCE,
+          severity: 'ACTION_REQUIRED',
+          category: 'FINANCE',
+          actorId: actor.sub,
+          actorName: actor.name,
+          actionLabel: 'Create Payment Voucher',
+          title: `Step 6: Create Payment Voucher for ${existing.grnNumber}`,
+          message: `Procurement (${actor.name}) checked LPO ${existing.po.poNumber}, GRN ${existing.grnNumber} (${Number(existing.acceptedKg || existing.totalWeightKg)} kg accepted, KSh ${Number(existing.totalValueKes).toLocaleString()}), and Invoice ${invRefFinal}. Create a Payment Voucher for accepted goods and send to Admin.`,
+          module: 'purchases',
+          referenceType: 'grn',
+          referenceId: existing.id,
+        });
+
+        await writeAuditLog(tx, {
+          actorId: actor.sub,
+          actorRole: actor.role,
+          actorName: actor.name,
+          module: 'purchases',
+          action: 'GRN_PROCUREMENT_APPROVED',
+          summary: `Procurement (${actor.name}) verified LPO ${existing.po.poNumber}, GRN ${existing.grnNumber}, and Invoice ${invRefFinal} (Accepted value KSh ${Number(existing.totalValueKes).toLocaleString()}). Sent to Finance for Payment Voucher.`,
+          oldValue: GrnWorkflowStatus.SENT_TO_PROCUREMENT,
+          newValue: GrnWorkflowStatus.PROCUREMENT_APPROVED,
+        });
+
+        return { grn: saved, linkedInvoice };
+      });
+
+      res.json(outcome);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+/**
+ * PART 4 STEP 6: Finance creates Payment Voucher strictly for accepted goods -> sends to Admin.
+ */
+purchasesRouter.post(
+  '/vouchers',
+  requireRoles(Role.FINANCE),
+  validateBody(createVoucherSchema),
+  async (req, res, next) => {
+    try {
+      const actor = req.user!;
+      const input = req.body as z.infer<typeof createVoucherSchema>;
+      const vDate = input.voucherDate ? new Date(input.voucherDate) : new Date();
+      if (Number.isNaN(vDate.getTime())) {
+        throw new AppError(400, 'INVALID_DATE', 'Enter a valid voucher date.');
+      }
+
+      const voucher = await prisma.$transaction(async (tx) => {
+        await assertPeriodOpen(tx, vDate, 'create supplier payment voucher');
+        await lockRowForUpdate(tx, 'GoodsReceivedNote', input.grnId);
+        const grn = await tx.goodsReceivedNote.findUniqueOrThrow({
+          where: { id: input.grnId },
+          include: { po: { include: { items: true } }, supplier: true },
+        });
+        assertCanCreateVoucherFromGrn(grn);
+
+        const acceptedGoodsKes = Number(Number(grn.totalValueKes ?? 0).toFixed(2));
+        if (acceptedGoodsKes <= 0) {
+          throw new AppError(409, 'ZERO_ACCEPTED_GOODS', `GRN ${grn.grnNumber} has zero accepted goods value.`);
+        }
+
+        const existingVouchers = await tx.paymentVoucher.findMany({
+          where: { grnId: grn.id },
+        });
+        const openVoucher = existingVouchers.find(
+          (v) =>
+            v.status === PaymentVoucherStatus.PENDING_ADMIN_APPROVAL ||
+            v.status === PaymentVoucherStatus.ADMIN_APPROVED
+        );
+        if (openVoucher) {
+          throw new AppError(
+            409,
+            'ACTIVE_VOUCHER_EXISTS',
+            `GRN ${grn.grnNumber} already has active Payment Voucher ${openVoucher.voucherNumber} (${openVoucher.status}). Finish or let Admin decide it first.`
+          );
+        }
+
+        const alreadyPaidOnGrn = existingVouchers
+          .filter((v) => v.status === PaymentVoucherStatus.PAID)
+          .reduce((s, v) => s + Number(v.paidAmountKes ?? v.amountKes ?? 0), 0);
+        const remainingAcceptedKes = Number(Math.max(0, acceptedGoodsKes - alreadyPaidOnGrn).toFixed(2));
+        const requestedKes = Number(input.amountKes.toFixed(2));
+        if (requestedKes > remainingAcceptedKes + 0.01) {
+          throw new AppError(
+            422,
+            'EXCEEDS_ACCEPTED_GOODS',
+            `Voucher amount KSh ${requestedKes.toLocaleString()} exceeds remaining accepted goods value (KSh ${remainingAcceptedKes.toLocaleString()}) on GRN ${grn.grnNumber}. Rejected or undelivered goods cannot be paid.`
+          );
+        }
+
+        let resolvedInvoiceId: string | null = input.supplierInvoiceId ?? null;
+        if (!resolvedInvoiceId && typeof tx.supplierInvoice?.findFirst === 'function') {
+          const matchingInv = await tx.supplierInvoice.findFirst({
+            where: {
+              poId: grn.poId,
+              ...(grn.linkedSupplierInvoiceRef
+                ? { supplierInvoiceRef: grn.linkedSupplierInvoiceRef }
+                : {}),
+              workflowStatus: { not: InvoiceWorkflowStatus.REJECTED },
+            },
+          });
+          resolvedInvoiceId = matchingInv?.id ?? null;
+        }
+
+        const voucherNumber = await nextPaymentVoucherNumber(tx);
+        const amountInWords = formatKesAmountInWords(requestedKes);
+
+        const created = await tx.paymentVoucher.create({
+          data: {
+            voucherNumber,
+            status: PaymentVoucherStatus.PENDING_ADMIN_APPROVAL,
+            voucherDate: vDate,
+            amountKes: requestedKes,
+            acceptedGoodsKes,
+            amountInWords,
+            paymentMethod: input.paymentMethod,
+            notes: input.notes ?? null,
+            preparedById: actor.sub,
+            preparedByName: actor.name,
+            preparedAt: new Date(),
+            poId: grn.poId,
+            grnId: grn.id,
+            supplierId: grn.supplierId,
+            supplierInvoiceId: resolvedInvoiceId,
+          },
+        });
+
+        await createRoleNotification(tx, {
+          targetRole: Role.ADMIN,
+          severity: 'ACTION_REQUIRED',
+          category: 'FINANCE',
+          actorId: actor.sub,
+          actorName: actor.name,
+          actionLabel: 'Approve Payment Voucher',
+          title: `Step 7: Approve Payment Voucher ${voucherNumber}`,
+          message: `Finance (${actor.name}) created Payment Voucher ${voucherNumber} for ${grn.supplier.name} (${grn.grnNumber} · ${grn.po.poNumber}) for KSh ${requestedKes.toLocaleString()}. Approve or reject with a reason.`,
+          module: 'approvals',
+          referenceType: 'payment_voucher',
+          referenceId: created.id,
+        });
+
+        await writeAuditLog(tx, {
+          actorId: actor.sub,
+          actorRole: actor.role,
+          actorName: actor.name,
+          module: 'purchases',
+          action: 'PAYMENT_VOUCHER_CREATED',
+          summary: `Finance (${actor.name}) created Payment Voucher ${voucherNumber} (${grn.supplier.name}, LPO ${grn.po.poNumber}, GRN ${grn.grnNumber}) for KSh ${requestedKes.toLocaleString()} (${amountInWords}).`,
+          oldValue: grn.grnStatus ?? 'PROCUREMENT_APPROVED',
+          newValue: `${voucherNumber} · PENDING_ADMIN_APPROVAL`,
+        });
+
+        return created;
+      });
+
+      res.status(201).json({ voucher });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+purchasesRouter.patch('/vouchers/:id', (_req, _res, next) => {
+  next(
+    new AppError(
+      409,
+      'VOUCHER_IMMUTABLE',
+      'Approved or submitted payment vouchers cannot be edited. If Admin rejects a voucher, create a new corrected voucher.'
+    )
+  );
+});
+
+purchasesRouter.put('/vouchers/:id', (_req, _res, next) => {
+  next(
+    new AppError(
+      409,
+      'VOUCHER_IMMUTABLE',
+      'Approved or submitted payment vouchers cannot be edited.'
+    )
+  );
+});
+
+purchasesRouter.delete('/vouchers/:id', (_req, _res, next) => {
+  next(
+    new AppError(
+      409,
+      'VOUCHER_IMMUTABLE',
+      'Payment vouchers cannot be deleted to preserve the immutable accounting audit trail.'
+    )
+  );
+});
+
+/**
+ * PART 4 STEP 7: Admin approves or rejects Payment Voucher with reason.
+ */
+purchasesRouter.post(
+  '/vouchers/:id/decision',
+  requireRoles(Role.ADMIN),
+  validateBody(voucherDecisionSchema),
+  async (req, res, next) => {
+    try {
+      const id = String(req.params.id);
+      const actor = req.user!;
+      const { decision, reason } = req.body as z.infer<typeof voucherDecisionSchema>;
+
+      if (decision === 'REJECTED' && (!reason || reason.trim().length < 3)) {
+        throw new AppError(
+          400,
+          'REJECTION_REASON_REQUIRED',
+          'Reason: Enter a clear rejection reason (at least 3 characters) so Finance knows why it was rejected.'
+        );
+      }
+
+      const saved = await prisma.$transaction(async (tx) => {
+        await lockRowForUpdate(tx, 'PaymentVoucher', id);
+        const existing = await tx.paymentVoucher.findUniqueOrThrow({
+          where: { id },
+          include: { po: true, grn: true, supplier: true },
+        });
+        assertCanDecidePaymentVoucher(existing, actor.sub, actor.role);
+
+        const now = new Date();
+        const isApprove = decision === 'APPROVED';
+        const cleanReason = isApprove ? null : reason!.trim();
+
+        const updated = await tx.paymentVoucher.update({
+          where: { id },
+          data: isApprove
+            ? {
+                status: PaymentVoucherStatus.ADMIN_APPROVED,
+                approvedById: actor.sub,
+                approvedByName: actor.name,
+                approvedAt: now,
+              }
+            : {
+                status: PaymentVoucherStatus.REJECTED,
+                rejectedById: actor.sub,
+                rejectedByName: actor.name,
+                rejectedAt: now,
+                rejectionReason: cleanReason,
+              },
+        });
+
+        await createRoleNotification(tx, {
+          targetRole: Role.FINANCE,
+          severity: isApprove ? 'SUCCESS' : 'WARNING',
+          category: 'FINANCE',
+          actorId: actor.sub,
+          actorName: actor.name,
+          actionLabel: isApprove ? 'Print & Pay Voucher' : 'Create Corrected Voucher',
+          title: isApprove
+            ? `Step 8: Payment Voucher ${existing.voucherNumber} Approved by Admin`
+            : `Payment Voucher ${existing.voucherNumber} Rejected by Admin`,
+          message: isApprove
+            ? `Admin (${actor.name}) approved ${existing.voucherNumber} (KSh ${Number(existing.amountKes).toLocaleString()} for ${existing.supplier.name}). Next: print the A4 voucher, stamp it, pay outside the system, and record the reference.`
+            : `Admin (${actor.name}) rejected ${existing.voucherNumber}: "${cleanReason}". Create a new corrected voucher for accepted goods.`,
+          module: 'purchases',
+          referenceType: 'payment_voucher',
+          referenceId: existing.id,
+        });
+
+        await writeAuditLog(tx, {
+          actorId: actor.sub,
+          actorRole: actor.role,
+          actorName: actor.name,
+          module: 'purchases',
+          action: isApprove ? 'PAYMENT_VOUCHER_APPROVED' : 'PAYMENT_VOUCHER_REJECTED',
+          summary: `Admin (${actor.name}) ${isApprove ? 'approved' : 'rejected'} Payment Voucher ${existing.voucherNumber} (${existing.supplier.name}, KSh ${Number(existing.amountKes).toLocaleString()})${cleanReason ? `: "${cleanReason}"` : ''}.`,
+          oldValue: PaymentVoucherStatus.PENDING_ADMIN_APPROVAL,
+          newValue: updated.status,
+        });
+
+        return updated;
+      });
+
+      res.json({ voucher: saved });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+/**
+ * PART 4 STEP 8a: Print approved Payment Voucher -> tracks Original vs COPY reprints.
+ */
+purchasesRouter.post(
+  '/vouchers/:id/print',
+  requireRoles(Role.FINANCE, Role.ADMIN, Role.OPS, Role.PROCUREMENT),
+  async (req, res, next) => {
+    try {
+      const id = String(req.params.id);
+      const actor = req.user!;
+      const outcome = await prisma.$transaction(async (tx) => {
+        await lockRowForUpdate(tx, 'PaymentVoucher', id);
+        const existing = await tx.paymentVoucher.findUniqueOrThrow({ where: { id } });
+        assertCanPrintPaymentVoucher(existing);
+
+        const now = new Date();
+        const isFirst = (existing.printCount ?? 0) === 0;
+        const updated = await tx.paymentVoucher.update({
+          where: { id },
+          data: {
+            printCount: { increment: 1 },
+            ...(isFirst ? { firstPrintedAt: now, firstPrintedByName: actor.name } : {}),
+            lastPrintedAt: now,
+            lastPrintedByName: actor.name,
+          },
+        });
+        const isCopy = (updated.printCount ?? 1) > 1;
+
+        await writeAuditLog(tx, {
+          actorId: actor.sub,
+          actorRole: actor.role,
+          actorName: actor.name,
+          module: 'purchases',
+          action: isCopy ? 'PAYMENT_VOUCHER_REPRINTED_COPY' : 'PAYMENT_VOUCHER_PRINTED',
+          summary: `${actor.name} printed Payment Voucher ${existing.voucherNumber}${isCopy ? ` (COPY #${updated.printCount})` : ' (Original A4 Copy)'}.`,
+          oldValue: `Prints: ${existing.printCount ?? 0}`,
+          newValue: `Prints: ${updated.printCount}${isCopy ? ' (COPY)' : ''}`,
+        });
+
+        return { voucher: updated, isCopy, printCount: updated.printCount };
+      });
+      res.json(outcome);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+/**
+ * PART 4 STEP 8b: Finance records outside-system payment against an approved & printed voucher.
+ */
+purchasesRouter.post(
+  '/vouchers/:id/pay',
+  requireRoles(Role.FINANCE),
+  validateBody(payVoucherSchema),
+  async (req, res, next) => {
+    try {
+      const id = String(req.params.id);
+      const actor = req.user!;
+      const input = req.body as z.infer<typeof payVoucherSchema>;
+
+      const parsedDate = new Date(input.paymentDate);
+      if (Number.isNaN(parsedDate.getTime())) {
+        throw new AppError(400, 'INVALID_PAYMENT_DATE', 'Enter a valid payment date.');
+      }
+
+      const outcome = await prisma.$transaction(async (tx) => {
+        await assertPeriodOpen(tx, parsedDate, 'record supplier voucher payment');
+        await lockRowForUpdate(tx, 'PaymentVoucher', id);
+        const existing = await tx.paymentVoucher.findUniqueOrThrow({ where: { id } });
+        assertCanPayPaymentVoucher(existing);
+
+        await lockRowForUpdate(tx, 'PurchaseOrder', existing.poId);
+        const po = await tx.purchaseOrder.findUniqueOrThrow({
+          where: { id: existing.poId },
+          include: {
+            supplier: true,
+            grns: { select: { id: true, totalValueKes: true } },
+          },
+        });
+
+        const voucherAmt = Number(existing.amountKes);
+        const paidAmountKes = Number(input.amountKes.toFixed(2));
+        if (paidAmountKes > voucherAmt + 0.01) {
+          throw new AppError(
+            422,
+            'OVERPAYMENT_NOT_ALLOWED',
+            `Recorded amount KSh ${paidAmountKes.toLocaleString()} cannot exceed approved voucher amount (KSh ${voucherAmt.toLocaleString()}).`
+          );
+        }
+
+        const cleanRef = input.paymentReference.trim().toUpperCase();
+        const now = new Date();
+
+        const updatedVoucher = await tx.paymentVoucher.update({
+          where: { id },
+          data: {
+            status: PaymentVoucherStatus.PAID,
+            paidAmountKes,
+            paymentDate: parsedDate,
+            paymentMethod: input.paymentMethod,
+            paymentReference: cleanRef,
+            paidById: actor.sub,
+            paidByName: actor.name,
+            paidAt: now,
+            ...(input.notes ? { notes: input.notes } : {}),
+          },
+        });
+
+        if (existing.supplierInvoiceId && typeof tx.supplierInvoice?.findUnique === 'function') {
+          const inv = await tx.supplierInvoice.findUnique({ where: { id: existing.supplierInvoiceId } });
+          if (inv && resolveInvoiceWorkflowStatus(inv) !== InvoiceWorkflowStatus.REJECTED) {
+            const newInvPaid = Number((Number((inv as { paidKes?: unknown }).paidKes ?? 0) + paidAmountKes).toFixed(2));
+            const invSettled = newInvPaid + 0.01 >= Number(inv.amountKes);
+            await tx.supplierInvoice.update({
+              where: { id: inv.id },
+              data: {
+                paidKes: newInvPaid,
+                paidFromAccountId: 'EXTERNAL',
+                paidByName: actor.name,
+                paymentMethod: input.paymentMethod,
+                paymentReference: cleanRef,
+                ...(invSettled
+                  ? {
+                      workflowStatus: InvoiceWorkflowStatus.PAID,
+                      status: toLegacyInvoiceStatus(InvoiceWorkflowStatus.PAID),
+                      paidAt: parsedDate,
+                    }
+                  : {}),
+              },
+            });
+          }
+        }
+
+        const poWf = resolveLpoWorkflowStatus(po);
+        const receivedValueKes = po.grns.reduce((s, g) => s + Number(g.totalValueKes ?? 0), 0);
+        const newPoPaidKes = Number((Number((po as { paidKes?: unknown }).paidKes ?? 0) + paidAmountKes).toFixed(2));
+        const shouldClosePaid =
+          (poWf === LpoWorkflowStatus.GOODS_RECEIVED || Boolean(po.shortClosedAt)) &&
+          receivedValueKes > 0 &&
+          newPoPaidKes + 0.01 >= receivedValueKes;
+        const nextPoWf = shouldClosePaid ? LpoWorkflowStatus.CLOSED_PAID : poWf;
+
+        const savedPo = await tx.purchaseOrder.update({
+          where: { id: po.id },
+          data: {
+            paidKes: newPoPaidKes,
+            ...(shouldClosePaid
+              ? {
+                  workflowStatus: LpoWorkflowStatus.CLOSED_PAID,
+                  status: toLegacyPoStatus(LpoWorkflowStatus.CLOSED_PAID),
+                  docStatus: toLegacyPoDocStatus(LpoWorkflowStatus.CLOSED_PAID),
+                }
+              : {}),
+          },
+          include: { items: true, supplier: true, destinationBranch: true },
+        });
+
+        const nextSupBal = Number((Number(po.supplier.payableBalanceKes) - paidAmountKes).toFixed(2));
+        await tx.supplier.update({
+          where: { id: po.supplierId },
+          data: { payableBalanceKes: nextSupBal },
+        });
+
+        const paymentCode = await nextSupplierPaymentCode(tx);
+        const payment = await tx.supplierPayment.create({
+          data: {
+            paymentCode,
+            amountKes: paidAmountKes,
+            paymentDate: parsedDate,
+            paymentMethod: input.paymentMethod,
+            paymentReference: cleanRef,
+            sourceType: 'EXTERNAL',
+            sourceAccountId: null,
+            sourceAccountName: 'Paid Outside System',
+            notes: input.notes || `Voucher ${existing.voucherNumber}`,
+            recordedById: actor.sub,
+            recordedByName: actor.name,
+            supplierId: po.supplierId,
+            poId: po.id,
+            supplierInvoiceId: existing.supplierInvoiceId,
+            paymentVoucherId: existing.id,
+          },
+        });
+
+        await tx.financialLedgerEntry.create({
+          data: {
+            entryType: LedgerEntryType.SUPPLIER_PAYMENT,
+            referenceCode: `${existing.voucherNumber} · ${cleanRef}`,
+            amountKes: paidAmountKes,
+            supplierId: po.supplierId,
+            branchId: po.destinationBranchId,
+            createdById: actor.sub,
+            createdByName: actor.name,
+            note: `Paid voucher ${existing.voucherNumber} (${input.paymentMethod}, ${input.paymentDate}, Ref: ${cleanRef}) for ${po.poNumber} — ${po.supplier.name}`,
+          },
+        });
+
+        await Promise.all([
+          createRoleNotification(tx, {
+            targetRole: Role.PROCUREMENT,
+            severity: 'SUCCESS',
+            category: 'PURCHASING',
+            actorId: actor.sub,
+            actorName: actor.name,
+            actionLabel: 'View LPO',
+            title: `Payment Voucher ${existing.voucherNumber} Paid`,
+            message: `Finance (${actor.name}) paid ${po.supplier.name} KSh ${paidAmountKes.toLocaleString()} (${input.paymentMethod} Ref: ${cleanRef}) under ${existing.voucherNumber}.`,
+            module: 'purchases',
+            referenceType: 'payment_voucher',
+            referenceId: existing.id,
+          }),
+          createRoleNotification(tx, {
+            targetRole: Role.ADMIN,
+            severity: 'INFO',
+            category: 'FINANCE',
+            actorId: actor.sub,
+            actorName: actor.name,
+            actionLabel: 'View Ledger',
+            title: `Supplier Voucher ${existing.voucherNumber} Paid`,
+            message: `Finance (${actor.name}) released & recorded KSh ${paidAmountKes.toLocaleString()} to ${po.supplier.name} (${cleanRef}). Supplier balance updated to KSh ${nextSupBal.toLocaleString()}.`,
+            module: 'purchases',
+            referenceType: 'payment_voucher',
+            referenceId: existing.id,
+          }),
+        ]);
+
+        await writeAuditLog(tx, {
+          actorId: actor.sub,
+          actorRole: actor.role,
+          actorName: actor.name,
+          module: 'purchases',
+          action: 'PAYMENT_VOUCHER_PAID',
+          summary: `Finance (${actor.name}) marked Payment Voucher ${existing.voucherNumber} PAID (KSh ${paidAmountKes.toLocaleString()}, Date: ${input.paymentDate}, ${input.paymentMethod} Ref: ${cleanRef}). Supplier ${po.supplier.name} balance: KSh ${Number(po.supplier.payableBalanceKes).toLocaleString()} -> KSh ${nextSupBal.toLocaleString()}.`,
+          oldValue: PaymentVoucherStatus.ADMIN_APPROVED,
+          newValue: `${PaymentVoucherStatus.PAID} · ${cleanRef}`,
+        });
+
+        return {
+          voucher: updatedVoucher,
+          payment,
+          purchaseOrder: savedPo,
+          workflowStatus: nextPoWf,
+          supplierPayableBalanceKes: nextSupBal,
+        };
+      });
+
+      res.status(201).json(outcome);
     } catch (err) {
       next(err);
     }
@@ -2048,6 +3095,14 @@ purchasesRouter.post(
       const poId = String(req.params.id);
       const actor = req.user!;
       const input = req.body as z.infer<typeof recordSupplierPaymentSchema>;
+
+      if (typeof prisma.paymentVoucher?.findMany === 'function') {
+        throw new AppError(
+          409,
+          'PAYMENT_VOUCHER_REQUIRED',
+          'No skipping steps: Create an Admin-approved Payment Voucher from a Procurement-verified GRN, print it, and record payment on the voucher.'
+        );
+      }
 
       if (input.sourceType === 'ACCOUNT') {
         throw new AppError(

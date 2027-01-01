@@ -1,7 +1,9 @@
 import {
   DocumentStatus,
+  GrnWorkflowStatus,
   InvoiceWorkflowStatus,
   LpoWorkflowStatus,
+  PaymentVoucherStatus,
   PurchaseOrderStatus,
   RequisitionWorkflowStatus,
   Role,
@@ -71,12 +73,26 @@ export const LPO_STATUS_PLAIN_LABELS: Record<LpoWorkflowStatus, string> = {
   PENDING_DIRECTOR_APPROVAL: 'Waiting for Director approval',
   PENDING_FINANCE_RELEASE: 'Director approved — Waiting for Finance to release to Procurement',
   READY_TO_SEND_SUPPLIER: 'Ready for Procurement to print & send to supplier',
-  SENT_TO_SUPPLIER: 'Sent to supplier — Waiting for Store delivery (GRN)',
+  SENT_TO_SUPPLIER: 'Awaiting delivery (Sent to supplier)',
   PARTIALLY_RECEIVED: 'Partially received at Store',
-  GOODS_RECEIVED: 'Meat received at Store — Ready for supplier bill',
+  GOODS_RECEIVED: 'Meat received at Store (GRN logged)',
   CLOSED_PAID: 'Paid & Closed',
   SENT_BACK_TO_PROCUREMENT: 'Sent back to Procurement to fix',
   REJECTED: 'Rejected (Closed)',
+};
+
+export const GRN_STATUS_PLAIN_LABELS: Record<GrnWorkflowStatus, string> = {
+  RECORDED: 'Recorded by Store — Waiting for Store to send to Procurement',
+  SENT_TO_PROCUREMENT: 'Sent to Procurement — Waiting 3-way check (LPO, GRN & Invoice)',
+  PROCUREMENT_APPROVED: 'Checked by Procurement — Waiting for Finance Payment Voucher',
+  RETURNED_TO_STORE: 'Returned to Store by Procurement — Fix & resend',
+};
+
+export const VOUCHER_STATUS_PLAIN_LABELS: Record<PaymentVoucherStatus, string> = {
+  PENDING_ADMIN_APPROVAL: 'Waiting for Admin approval',
+  ADMIN_APPROVED: 'Approved by Admin — Print, stamp & record payment',
+  REJECTED: 'Rejected by Admin (Create new corrected voucher)',
+  PAID: 'Paid (Settled)',
 };
 
 export const REQ_STATUS_PLAIN_LABELS: Record<RequisitionWorkflowStatus, string> = {
@@ -612,5 +628,141 @@ export function computePoSettlementSummary(params: {
     remainingPayableKes,
     advanceCreditKes,
   };
+}
+
+export function assertCanSendGrnToProcurement(grn: {
+  grnNumber: string;
+  grnStatus?: GrnWorkflowStatus | null;
+  stockPostedAt?: Date | string | null;
+}): void {
+  const status = grn.grnStatus ?? GrnWorkflowStatus.RECORDED;
+  if (status === GrnWorkflowStatus.SENT_TO_PROCUREMENT) {
+    throw new AppError(
+      409,
+      'GRN_ALREADY_SENT',
+      `GRN ${grn.grnNumber} has already been sent to Procurement and is waiting for 3-way check.`
+    );
+  }
+  if (status === GrnWorkflowStatus.PROCUREMENT_APPROVED) {
+    throw new AppError(
+      409,
+      'GRN_ALREADY_APPROVED',
+      `GRN ${grn.grnNumber} is already checked and approved by Procurement.`
+    );
+  }
+  if (status !== GrnWorkflowStatus.RECORDED && status !== GrnWorkflowStatus.RETURNED_TO_STORE) {
+    throw new AppError(
+      409,
+      'GRN_INVALID_STATUS',
+      `GRN ${grn.grnNumber} cannot be sent to Procurement from status ${status}.`
+    );
+  }
+}
+
+export function assertCanProcurementCheckGrn(grn: {
+  grnNumber: string;
+  grnStatus?: GrnWorkflowStatus | null;
+}): void {
+  const status = grn.grnStatus ?? GrnWorkflowStatus.RECORDED;
+  if (status !== GrnWorkflowStatus.SENT_TO_PROCUREMENT) {
+    throw new AppError(
+      409,
+      'GRN_NOT_SENT_TO_PROCUREMENT',
+      `No skipping steps: GRN ${grn.grnNumber} is currently "${GRN_STATUS_PLAIN_LABELS[status]}". Store Manager must send the GRN to Procurement first.`
+    );
+  }
+}
+
+export function assertCanCreateVoucherFromGrn(grn: {
+  grnNumber: string;
+  grnStatus?: GrnWorkflowStatus | null;
+}): void {
+  const status = grn.grnStatus ?? GrnWorkflowStatus.RECORDED;
+  if (status !== GrnWorkflowStatus.PROCUREMENT_APPROVED) {
+    throw new AppError(
+      409,
+      'GRN_NOT_PROCUREMENT_APPROVED',
+      `No skipping steps: Cannot create Payment Voucher for ${grn.grnNumber} because its step is "${GRN_STATUS_PLAIN_LABELS[status]}". Procurement must check LPO, GRN & Invoice and approve first.`
+    );
+  }
+}
+
+export function assertCanDecidePaymentVoucher(voucher: {
+  voucherNumber: string;
+  status: PaymentVoucherStatus;
+  preparedById: string;
+}, actorId: string, actorRole: Role): void {
+  if (actorRole !== Role.ADMIN) {
+    throw new AppError(
+      403,
+      'ADMIN_ONLY',
+      `Only Admin can approve or reject Payment Voucher ${voucher.voucherNumber}.`
+    );
+  }
+  if (voucher.preparedById === actorId) {
+    throw new AppError(
+      403,
+      'SELF_APPROVAL_FORBIDDEN',
+      `You cannot approve Payment Voucher ${voucher.voucherNumber} because you prepared it.`
+    );
+  }
+  if (voucher.status !== PaymentVoucherStatus.PENDING_ADMIN_APPROVAL) {
+    throw new AppError(
+      409,
+      'VOUCHER_ALREADY_DECIDED',
+      `Payment Voucher ${voucher.voucherNumber} is already "${VOUCHER_STATUS_PLAIN_LABELS[voucher.status]}" and cannot be modified.`
+    );
+  }
+}
+
+export function assertCanPrintPaymentVoucher(voucher: {
+  voucherNumber: string;
+  status: PaymentVoucherStatus;
+}): void {
+  if (
+    voucher.status !== PaymentVoucherStatus.ADMIN_APPROVED &&
+    voucher.status !== PaymentVoucherStatus.PAID
+  ) {
+    throw new AppError(
+      403,
+      'VOUCHER_NOT_APPROVED',
+      `No skipping steps: Payment Voucher ${voucher.voucherNumber} cannot be printed yet (${VOUCHER_STATUS_PLAIN_LABELS[voucher.status]}). Admin approval is required before printing.`
+    );
+  }
+}
+
+export function assertCanPayPaymentVoucher(voucher: {
+  voucherNumber: string;
+  status: PaymentVoucherStatus;
+  printCount: number;
+}): void {
+  if (voucher.status === PaymentVoucherStatus.PAID) {
+    throw new AppError(
+      409,
+      'VOUCHER_ALREADY_PAID',
+      `Payment Voucher ${voucher.voucherNumber} is already marked Paid.`
+    );
+  }
+  if (voucher.status === PaymentVoucherStatus.REJECTED) {
+    throw new AppError(
+      409,
+      'VOUCHER_REJECTED',
+      `Payment Voucher ${voucher.voucherNumber} was rejected by Admin and cannot be paid. Create a new corrected voucher.`
+    );
+  }
+  if (voucher.status !== PaymentVoucherStatus.ADMIN_APPROVED) {
+    throw new AppError(
+      409,
+      'ADMIN_APPROVAL_REQUIRED',
+      `No skipping steps: Payment Voucher ${voucher.voucherNumber} cannot be paid before Admin approval.`
+    );
+  }
+  if ((voucher.printCount ?? 0) < 1) {
+    throw new AppError(
+      409,
+      'VOUCHER_PRINT_REQUIRED',
+      `No skipping steps: Print and stamp Payment Voucher ${voucher.voucherNumber} before recording the payment.`
+    );
+  }
 }
 

@@ -302,6 +302,18 @@ export type InvoiceWorkflowStatus =
   | 'PAID'
   | 'REJECTED';
 
+export type GrnWorkflowStatus =
+  | 'RECORDED'
+  | 'SENT_TO_PROCUREMENT'
+  | 'RETURNED_TO_STORE'
+  | 'PROCUREMENT_APPROVED';
+
+export type PaymentVoucherStatus =
+  | 'PENDING_ADMIN_APPROVAL'
+  | 'REJECTED'
+  | 'ADMIN_APPROVED'
+  | 'PAID';
+
 export interface PurchaseOrder {
   id: string;
   poNumber: string;
@@ -578,6 +590,7 @@ export interface SupplierPayment {
   supplierId: string;
   poId: string;
   supplierInvoiceId?: string | null;
+  paymentVoucherId?: string | null;
   createdAt: string;
 }
 
@@ -647,14 +660,70 @@ export interface GoodsReceivedNote {
   supplierId: string;
   coldRoomId: string;
   receivedAt: string;
+  receivedDate?: string;
   receivedBy: string;
+  recordedById?: string | null;
   qualityPassed: boolean;
   qualityGrade: 'Prime A' | 'Choice B' | 'Standard';
   tempAtIntakeC: number;
+  orderedKgSnapshot?: number;
   totalWeightKg: number;
+  acceptedKg?: number;
+  rejectedKg?: number;
   totalValueKes: number;
   batchCode: string;
   expiryDate: string;
+  deliveryNoteNumber?: string;
+  condition?: string;
+  conditionNotes?: string | null;
+  grnStatus?: GrnWorkflowStatus;
+  sentToProcurementAt?: string | null;
+  sentToProcurementByName?: string | null;
+  procurementCheckedByName?: string | null;
+  procurementCheckedAt?: string | null;
+  procurementReturnReason?: string | null;
+  procurementApprovalNote?: string | null;
+  linkedSupplierInvoiceRef?: string | null;
+  linkedSupplierInvoiceDate?: string | null;
+  linkedSupplierInvoiceId?: string | null;
+  linkedInvoiceAmountKes?: number | null;
+  printCount?: number;
+  lastPrintedAt?: string | null;
+  lastPrintedByName?: string | null;
+}
+
+export interface PaymentVoucher {
+  id: string;
+  voucherNumber: string;
+  supplierId: string;
+  poId: string;
+  grnId: string;
+  supplierInvoiceId?: string | null;
+  supplierInvoiceRef?: string | null;
+  voucherDate: string;
+  amountKes: number;
+  paymentMethod: 'MPESA' | 'BANK' | 'CASH' | string;
+  status: PaymentVoucherStatus;
+  notes?: string | null;
+  rejectionReason?: string | null;
+  preparedById: string;
+  preparedByName: string;
+  preparedAt: string;
+  approvedById?: string | null;
+  approvedByName?: string | null;
+  approvedAt?: string | null;
+  rejectedByName?: string | null;
+  rejectedAt?: string | null;
+  paidAt?: string | null;
+  paidById?: string | null;
+  paidByName?: string | null;
+  paidAmountKes?: number | null;
+  paidMethod?: string | null;
+  paymentReference?: string | null;
+  printCount: number;
+  lastPrintedAt?: string | null;
+  lastPrintedByName?: string | null;
+  createdAt: string;
 }
 
 export interface WastageAdjustment {
@@ -830,7 +899,9 @@ export type PrintableDocument =
   | { kind: 'petty_cash_voucher'; voucherId: string }
   | { kind: 'petty_cash_sheet'; mode: 'daily' | 'monthly'; periodKey: string }
   | { kind: 'store_dispatch_note'; movementId: string }
-  | { kind: 'production_return_note'; movementId: string };
+  | { kind: 'production_return_note'; movementId: string }
+  | { kind: 'grn'; grnId: string; isCopy?: boolean }
+  | { kind: 'payment_voucher'; voucherId: string; isCopy?: boolean };
 
 export type DocumentStatus = 'draft' | 'pending' | 'approved' | 'rejected' | 'completed';
 

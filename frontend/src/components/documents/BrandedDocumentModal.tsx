@@ -4,15 +4,18 @@ import { useEffect, useState } from 'react';
 import { victoriaApi, type PettyCashRegisterResponse } from '../../api/victoriaApi';
 import { useVictoriaStore } from '../../store/storeContext';
 import {
+  GRN_STATUS_PLAIN_LABELS,
   isLpoPrintable,
   LPO_PLAIN_LABELS,
   resolveLpoStatus,
+  VOUCHER_STATUS_PLAIN_LABELS,
 } from '../../lib/purchasingWorkflow';
 import type {
   CashFlowStatementReport,
   CustomerStatementReport,
   SupplierStatementReport,
 } from '../../types/domain';
+import { formatKesAmountInWords } from '../../utils/amountInWords';
 import {
   DOC_STATUS_META,
   TIER_LABELS,
@@ -40,6 +43,8 @@ function BrandedDocumentSheet() {
     creditNotes,
     deliveries,
     purchaseOrders,
+    grns,
+    paymentVouchers,
     payments,
     stockBatches,
     stockRequisitions,
@@ -60,9 +65,12 @@ function BrandedDocumentSheet() {
     getCustomerStatement,
     getSupplierStatement,
     getCashFlowStatement,
+    printGrn,
+    printPaymentVoucher,
   } = useVictoriaStore();
 
   const [printedAtLabel, setPrintedAtLabel] = useState(() => formatNairobiTime(new Date().toISOString()));
+  const [liveIsCopy, setLiveIsCopy] = useState<boolean>(false);
   const [showEtimsPayload, setShowEtimsPayload] = useState(false);
   const [statementData, setStatementData] = useState<CustomerStatementReport | null>(null);
   const [supplierStatementData, setSupplierStatementData] = useState<SupplierStatementReport | null>(null);
@@ -123,17 +131,47 @@ function BrandedDocumentSheet() {
     activeDocument.kind === 'purchase_order'
       ? purchaseOrders.find((p) => p.id === activeDocument.poId)
       : undefined;
+  const activeVoucher =
+    activeDocument.kind === 'payment_voucher'
+      ? paymentVouchers.find((v) => v.id === activeDocument.voucherId)
+      : undefined;
+  const activeGrnDoc =
+    activeDocument.kind === 'grn'
+      ? grns.find((g) => g.id === activeDocument.grnId)
+      : undefined;
   const isPoPrintBlocked =
     activeDocument.kind === 'purchase_order' &&
     (!activePo ||
       (activePo.docStatus
         ? activePo.docStatus !== 'approved' && activePo.docStatus !== 'completed'
         : activePo.status === 'pending_finance_approval' || activePo.status === 'rejected'));
+  const isVoucherPrintBlocked =
+    activeDocument.kind === 'payment_voucher' &&
+    (!activeVoucher || (activeVoucher.status !== 'ADMIN_APPROVED' && activeVoucher.status !== 'PAID'));
 
-  const handlePrint = () => {
-    if (isPoPrintBlocked) return;
+  const isDocPrintBlocked = isPoPrintBlocked || isVoucherPrintBlocked;
+
+  const isCopyDocument =
+    liveIsCopy ||
+    Boolean((activeDocument as { isCopy?: boolean }).isCopy) ||
+    (activeDocument.kind === 'payment_voucher' && (activeVoucher?.printCount ?? 0) > 1) ||
+    (activeDocument.kind === 'grn' && (activeGrnDoc?.printCount ?? 0) > 1);
+
+  const handlePrint = async () => {
+    if (isDocPrintBlocked) return;
+    if (activeDocument.kind === 'payment_voucher' && activeVoucher) {
+      if (!(activeDocument as { isCopy?: boolean }).isCopy || (activeVoucher.printCount ?? 0) > 0) {
+        const res = await printPaymentVoucher(activeVoucher.id);
+        if (!res.ok) return;
+        setLiveIsCopy(Boolean(res.isCopy || (res.printCount ?? 0) > 1));
+      }
+    } else if (activeDocument.kind === 'grn' && activeGrnDoc) {
+      const res = await printGrn(activeGrnDoc.id);
+      if (!res.ok) return;
+      setLiveIsCopy(Boolean(res.isCopy || (res.printCount ?? 0) > 1));
+    }
     setPrintedAtLabel(formatNairobiTime(new Date().toISOString()));
-    window.print();
+    window.setTimeout(() => window.print(), 40);
   };
 
   return (
@@ -165,10 +203,10 @@ function BrandedDocumentSheet() {
               <span className="font-semibold">{VICTORIA_BRAND.legalName} Official Document Preview</span>
             </div>
             <div className="flex items-center gap-2">
-              {!isPoPrintBlocked ? (
+              {!isDocPrintBlocked ? (
                 <button
                   type="button"
-                  onClick={handlePrint}
+                  onClick={() => void handlePrint()}
                   className="px-4 py-1.5 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <Printer className="w-3.5 h-3.5" />
@@ -179,7 +217,7 @@ function BrandedDocumentSheet() {
                   className="px-3.5 py-1.5 text-xs rounded-full font-semibold"
                   style={{ backgroundColor: '#5c1f24', color: '#ffd4d8' }}
                 >
-                  Print Locked Until Approved
+                  Print Locked Until Admin Approved
                 </span>
               )}
               <button
@@ -203,7 +241,21 @@ function BrandedDocumentSheet() {
           />
 
           {/* Printable Paper Canvas */}
-          <div className="p-4 sm:p-8 space-y-6 text-xs overflow-x-auto">
+          <div
+            className={`p-4 sm:p-8 space-y-6 text-xs overflow-x-auto relative ${
+              activeDocument.kind === 'payment_voucher' ? 'vb-a4-single-page space-y-3 sm:p-6' : ''
+            }`}
+          >
+            {isCopyDocument && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none select-none fixed sm:absolute inset-0 flex items-center justify-center z-0 opacity-15"
+              >
+                <span className="text-7xl font-black tracking-[0.25em] uppercase -rotate-12 border-8 border-[#b30d15] text-[#b30d15] px-8 py-3 rounded-2xl">
+                  COPY
+                </span>
+              </div>
+            )}
             {/* Shared Brand Letterhead */}
             <header
               className="pb-5 border-b-2 flex flex-col sm:flex-row sm:items-start justify-between gap-4"
@@ -254,7 +306,16 @@ function BrandedDocumentSheet() {
                     `${activeDocument.mode === 'daily' ? 'Daily' : 'Monthly'} Petty Cash Sheet`}
                   {activeDocument.kind === 'store_dispatch_note' && 'Store Stock Dispatch Note'}
                   {activeDocument.kind === 'production_return_note' && 'Production Return & Inspection Note'}
+                  {activeDocument.kind === 'grn' &&
+                    `Goods Received Note${isCopyDocument ? ' (COPY)' : ''}`}
+                  {activeDocument.kind === 'payment_voucher' &&
+                    `Supplier Payment Voucher${isCopyDocument ? ' (COPY)' : ''}`}
                 </span>
+                {isCopyDocument && (
+                  <p className="text-xs font-black uppercase tracking-widest text-[#b30d15] mt-1">
+                    *** REPRINT COPY ***
+                  </p>
+                )}
                 <p className="text-[11px] text-[#5c4d4f] mt-1.5">
                   Printed: {printedAtLabel} EAT
                 </p>
@@ -1806,6 +1867,240 @@ function BrandedDocumentSheet() {
                         )}
                       </tbody>
                     </table>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* 17. NUMBERED GOODS RECEIVED NOTE (GRN) */}
+            {activeDocument.kind === 'grn' && (() => {
+              const g = grns.find((x) => x.id === activeDocument.grnId);
+              if (!g) return <p className="text-xs">GRN record not found.</p>;
+              const po = purchaseOrders.find((p) => p.id === g.poId);
+              const poItem = po?.items.find((i) => i.id === g.poItemId) ?? po?.items[0];
+              const prod = poItem ? getProduct(poItem.productId) : undefined;
+              const sup = getSupplier(g.supplierId);
+              const room = getColdRoom(g.coldRoomId);
+              const orderedKg = g.orderedKgSnapshot ?? poItem?.orderedKg ?? g.totalWeightKg;
+              const acceptedKg = g.acceptedKg ?? g.totalWeightKg;
+              const rejectedKg = g.rejectedKg ?? 0;
+
+              return (
+                <div className="space-y-4 relative z-10">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-4 rounded-xl border border-[#e6d6d7] bg-white">
+                    <div>
+                      <p className="text-[10px] uppercase tracking-wider text-[#b30d15] font-bold">
+                        Supplier &amp; Delivery Details
+                      </p>
+                      <p className="text-base font-bold mt-0.5">{sup?.name ?? g.supplierId}</p>
+                      <p className="text-[#5c4d4f]">LPO Number: <strong className="font-mono">{po?.poNumber ?? g.poId}</strong></p>
+                      <p className="text-[#5c4d4f]">Delivery Note No.: <strong className="font-mono">{g.deliveryNoteNumber || '—'}</strong></p>
+                      <p className="text-[#5c4d4f]">Cold Room: <strong>{room?.name ?? g.coldRoomId}</strong> · Batch: <strong className="font-mono">{g.batchCode}</strong></p>
+                    </div>
+                    <div className="sm:text-right">
+                      <p className="text-[10px] uppercase tracking-wider text-[#b30d15] font-bold">
+                        GRN Reference
+                      </p>
+                      <p className="text-lg font-extrabold font-mono text-[#b30d15] mt-0.5">{g.grnNumber}</p>
+                      <p className="text-[#5c4d4f]">Delivery Date: <strong>{g.receivedDate || g.receivedAt.slice(0, 10)}</strong></p>
+                      <p className="text-[#5c4d4f]">Intake Logged: {formatNairobiTime(g.receivedAt)}</p>
+                      <p className="text-[#5c4d4f]">Stage: <strong>{GRN_STATUS_PLAIN_LABELS[g.grnStatus ?? 'RECORDED']}</strong></p>
+                    </div>
+                  </div>
+
+                  <table className="w-full border-collapse border border-[#e6d6d7] bg-white">
+                    <thead>
+                      <tr className="bg-[#f9efef] text-[10px] uppercase tracking-wider">
+                        <th className="py-2 px-3 text-left border-b border-[#e6d6d7]">Item / Cut</th>
+                        <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Ordered</th>
+                        <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Received</th>
+                        <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Accepted</th>
+                        <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Rejected</th>
+                        <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Accepted Value</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr>
+                        <td className="py-2.5 px-3 font-semibold">
+                          {prod?.name ?? poItem?.productId ?? 'Meat Cut'} · {g.qualityGrade}
+                        </td>
+                        <td className="py-2.5 px-3 text-right tabular-nums">{formatKg(orderedKg)}</td>
+                        <td className="py-2.5 px-3 text-right tabular-nums">{formatKg(g.totalWeightKg)}</td>
+                        <td className="py-2.5 px-3 text-right tabular-nums font-bold text-[#147a50]">{formatKg(acceptedKg)}</td>
+                        <td className="py-2.5 px-3 text-right tabular-nums text-[#b30d15]">{formatKg(rejectedKg)}</td>
+                        <td className="py-2.5 px-3 text-right tabular-nums font-extrabold">{formatKes(g.totalValueKes)}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+
+                  <div className="p-3 rounded-xl border border-[#e6d6d7] bg-[#fcf8f8] space-y-1">
+                    <p><strong>Condition on Arrival:</strong> {g.condition || 'Good'} {g.conditionNotes ? `— ${g.conditionNotes}` : ''}</p>
+                    <p><strong>Expiry Date:</strong> {g.expiryDate} · <strong>Stock Posted Once Only:</strong> {formatKg(acceptedKg)} into {room?.name ?? 'Cold Room'}</p>
+                    {g.linkedSupplierInvoiceRef && (
+                      <p><strong>3-Way Matched Invoice Ref:</strong> <span className="font-mono">{g.linkedSupplierInvoiceRef}</span> ({g.linkedSupplierInvoiceDate || ''})</p>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-4 pt-6 text-[11px]">
+                    <div className="border-t border-[#8b7b7d] pt-2">
+                      <p className="font-bold">Store Manager (Received)</p>
+                      <p className="text-[#5c4d4f]">{g.receivedBy}</p>
+                    </div>
+                    <div className="border-t border-[#8b7b7d] pt-2">
+                      <p className="font-bold">Sent to Procurement</p>
+                      <p className="text-[#5c4d4f]">{g.sentToProcurementByName ?? 'Pending'}</p>
+                    </div>
+                    <div className="border-t border-[#8b7b7d] pt-2">
+                      <p className="font-bold">Procurement 3-Way Check</p>
+                      <p className="text-[#5c4d4f]">{g.procurementCheckedByName ?? 'Pending'}</p>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* 18. ONE-PAGE A4 PAYMENT VOUCHER (Strict Printable Form with COPY Watermark) */}
+            {activeDocument.kind === 'payment_voucher' && (() => {
+              const v = paymentVouchers.find((x) => x.id === activeDocument.voucherId);
+              if (!v) return <p className="text-xs">Payment Voucher not found.</p>;
+              const sup = getSupplier(v.supplierId);
+              const po = purchaseOrders.find((p) => p.id === v.poId);
+              const grn = grns.find((g) => g.id === v.grnId);
+              const words = formatKesAmountInWords(v.amountKes);
+
+              return (
+                <div className="space-y-3 relative z-10 text-[11px]">
+                  {/* Header Metadata Grid */}
+                  <div className="grid grid-cols-2 gap-3 p-3 rounded-xl border border-[#e6d6d7] bg-white">
+                    <div className="space-y-0.5">
+                      <p className="text-[10px] uppercase tracking-wider text-[#b30d15] font-bold">
+                        Pay To (Supplier)
+                      </p>
+                      <p className="text-sm font-extrabold text-[#141214]">{sup?.name ?? v.supplierId}</p>
+                      {sup?.code && <p className="text-[#5c4d4f]">Supplier Code: <strong className="font-mono">{sup.code}</strong></p>}
+                      {sup?.phone && <p className="text-[#5c4d4f]">Phone: {sup.phone}</p>}
+                      {sup?.kraPin && <p className="text-[#5c4d4f]">KRA PIN: {sup.kraPin}</p>}
+                    </div>
+                    <div className="text-right space-y-0.5">
+                      <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border border-[#b30d15] text-[#b30d15] font-black text-[10px] uppercase">
+                        {isCopyDocument ? 'COPY VOUCHER' : v.status === 'PAID' ? 'PAID VOUCHER' : 'ORIGINAL VOUCHER'}
+                      </div>
+                      <p className="text-base font-extrabold font-mono text-[#b30d15]">{v.voucherNumber}</p>
+                      <p className="text-[#5c4d4f]">Voucher Date: <strong>{v.voucherDate}</strong></p>
+                      <p className="text-[#5c4d4f]">Payment Method: <strong>{v.paymentMethod}</strong></p>
+                      <p className="text-[#5c4d4f]">Status: <strong>{VOUCHER_STATUS_PLAIN_LABELS[v.status]}</strong></p>
+                    </div>
+                  </div>
+
+                  {/* Cross-References: LPO / GRN / Invoice */}
+                  <div className="grid grid-cols-3 gap-2 p-2.5 rounded-xl border border-[#e6d6d7] bg-[#fcf8f8]">
+                    <div>
+                      <p className="text-[9px] uppercase font-bold text-[#5c4d4f]">LPO Number</p>
+                      <p className="font-mono font-bold">{po?.poNumber ?? v.poId}</p>
+                    </div>
+                    <div>
+                      <p className="text-[9px] uppercase font-bold text-[#5c4d4f]">GRN Number &amp; Delivery Note</p>
+                      <p className="font-mono font-bold">
+                        {grn?.grnNumber ?? v.grnId}
+                        {grn?.deliveryNoteNumber ? ` · DN ${grn.deliveryNoteNumber}` : ''}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[9px] uppercase font-bold text-[#5c4d4f]">Supplier Invoice No.</p>
+                      <p className="font-mono font-bold">
+                        {v.supplierInvoiceRef || grn?.linkedSupplierInvoiceRef || 'Matched on GRN'}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Particulars + Amount in Figures & Words */}
+                  <table className="w-full border-collapse border border-[#e6d6d7] bg-white">
+                    <thead>
+                      <tr className="bg-[#f9efef] text-[10px] uppercase tracking-wider">
+                        <th className="py-2 px-3 text-left border-b border-[#e6d6d7]">Particulars (Accepted Goods Only)</th>
+                        <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Accepted Qty</th>
+                        <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Amount (KSh)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr>
+                        <td className="py-2 px-3">
+                          <p className="font-bold">
+                            Payment for accepted meat supplied under {po?.poNumber ?? 'LPO'} / {grn?.grnNumber ?? 'GRN'}
+                          </p>
+                          {v.notes && <p className="text-[#5c4d4f] text-[10px] mt-0.5">{v.notes}</p>}
+                        </td>
+                        <td className="py-2 px-3 text-right tabular-nums">
+                          {grn ? formatKg(grn.acceptedKg ?? grn.totalWeightKg) : '—'}
+                        </td>
+                        <td className="py-2 px-3 text-right text-sm font-extrabold text-[#b30d15] tabular-nums">
+                          {formatKes(v.amountKes)}
+                        </td>
+                      </tr>
+                      <tr className="bg-[#fcf8f8] border-t border-[#e6d6d7]">
+                        <td colSpan={3} className="py-2 px-3">
+                          <span className="text-[10px] uppercase font-bold text-[#5c4d4f]">Amount in Words: </span>
+                          <strong className="text-[#141214]">{words}</strong>
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+
+                  {v.status === 'PAID' && (
+                    <div className="p-2.5 rounded-xl border border-[#147a50] bg-[#eefaf3] text-[#147a50] flex flex-wrap justify-between gap-2">
+                      <span>
+                        <strong>PAID OUTSIDE SYSTEM:</strong> {formatKes(v.paidAmountKes ?? v.amountKes)} via{' '}
+                        <strong>{v.paidMethod ?? v.paymentMethod}</strong> · Ref:{' '}
+                        <strong className="font-mono">{v.paymentReference}</strong>
+                      </span>
+                      <span>By {v.paidByName} on {v.paidAt ? formatNairobiTime(v.paidAt) : ''}</span>
+                    </div>
+                  )}
+
+                  {/* Authorization & Company Stamp Block */}
+                  <div className="grid grid-cols-12 gap-3 pt-2">
+                    <div className="col-span-8 grid grid-cols-2 gap-3">
+                      <div className="p-2.5 rounded-lg border border-[#e6d6d7] space-y-3">
+                        <div>
+                          <p className="text-[10px] font-bold uppercase text-[#5c4d4f]">Prepared By (Finance)</p>
+                          <p className="font-bold">{v.preparedByName}</p>
+                          <p className="text-[10px] text-[#5c4d4f]">{formatNairobiTime(v.preparedAt)}</p>
+                        </div>
+                        <div className="border-t border-dashed border-[#8b7b7d] pt-1 text-[10px] text-[#5c4d4f]">
+                          Signature: ______________________
+                        </div>
+                      </div>
+                      <div className="p-2.5 rounded-lg border border-[#e6d6d7] space-y-3">
+                        <div>
+                          <p className="text-[10px] font-bold uppercase text-[#5c4d4f]">Approved By (Director / Admin)</p>
+                          <p className="font-bold">{v.approvedByName ?? 'Pending Approval'}</p>
+                          <p className="text-[10px] text-[#5c4d4f]">
+                            {v.approvedAt ? formatNairobiTime(v.approvedAt) : '—'}
+                          </p>
+                        </div>
+                        <div className="border-t border-dashed border-[#8b7b7d] pt-1 text-[10px] text-[#5c4d4f]">
+                          Signature: ______________________
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="col-span-4 rounded-lg border-2 border-dashed border-[#b30d15]/60 p-2.5 flex flex-col items-center justify-center text-center min-h-[92px]">
+                      <p className="text-[10px] font-bold uppercase text-[#b30d15]">Official Company Stamp</p>
+                      <p className="text-[9px] text-[#5c4d4f] mt-1">{VICTORIA_BRAND.legalName}</p>
+                    </div>
+                  </div>
+
+                  {/* Received By Block */}
+                  <div className="p-2.5 rounded-lg border border-[#e6d6d7] bg-white">
+                    <p className="text-[10px] font-bold uppercase text-[#b30d15] mb-2">
+                      Received By (Supplier / Collector Acknowledgement)
+                    </p>
+                    <div className="grid grid-cols-4 gap-3 text-[10px]">
+                      <div className="border-t border-[#8b7b7d] pt-1 mt-4">Full Name</div>
+                      <div className="border-t border-[#8b7b7d] pt-1 mt-4">ID / Phone No.</div>
+                      <div className="border-t border-[#8b7b7d] pt-1 mt-4">Signature</div>
+                      <div className="border-t border-[#8b7b7d] pt-1 mt-4">Date</div>
+                    </div>
                   </div>
                 </div>
               );

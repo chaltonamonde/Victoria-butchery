@@ -93,7 +93,7 @@ export function PurchasingProgressTracker({
   if (po.sentToSupplierAt) {
     timelineEntries.push({
       key: 'sent',
-      label: `Step 8 · Sent to Supplier (${po.supplierDispatchChannel ?? 'Verified'})`,
+      label: `Step 8 · Awaiting delivery (${po.supplierDispatchChannel ?? 'Verified'})`,
       who: po.sentToSupplierBy ?? 'Procurement',
       when: po.sentToSupplierAt,
       tone: 'info',

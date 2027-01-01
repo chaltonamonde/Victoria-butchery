@@ -38,6 +38,7 @@ import type {
   OrderStatus,
   PaymentMode,
   PaymentRecord,
+  PaymentVoucher,
   PnlSummaryReport,
   PrintableDocument,
   ProcessingRun,
@@ -130,10 +131,53 @@ export interface RecordGRNInput {
   poItemId?: string;
   coldRoomId: string;
   receivedWeightKg: number;
-  tempAtIntakeC: number;
+  acceptedKg?: number;
+  rejectedKg?: number;
+  receivedDate: string;
+  deliveryNoteNumber: string;
+  condition: string;
+  conditionNotes?: string;
+  tempAtIntakeC?: number;
   qualityGrade: 'Prime A' | 'Choice B' | 'Standard';
   qualityPassed: boolean;
   expiryDate: string;
+}
+
+export interface UpdateGrnDetailsInput {
+  grnId: string;
+  receivedDate?: string;
+  deliveryNoteNumber?: string;
+  condition?: string;
+  conditionNotes?: string;
+}
+
+export interface DecideGrnProcurementInput {
+  grnId: string;
+  decision: 'APPROVED' | 'RETURNED';
+  reason?: string;
+  comment?: string;
+  supplierInvoiceId?: string;
+  supplierInvoiceRef?: string;
+  invoiceDate?: string;
+  invoiceAmountKes?: number;
+}
+
+export interface CreatePaymentVoucherInput {
+  grnId: string;
+  supplierInvoiceId?: string;
+  amountKes: number;
+  paymentMethod: 'MPESA' | 'BANK' | 'CASH';
+  voucherDate?: string;
+  notes?: string;
+}
+
+export interface PayPaymentVoucherInput {
+  voucherId: string;
+  amountKes: number;
+  paymentDate: string;
+  paymentMethod: 'MPESA' | 'BANK' | 'CASH';
+  paymentReference: string;
+  notes?: string;
 }
 
 export interface AssignDispatchInput {
@@ -596,6 +640,7 @@ export interface VictoriaStoreContextValue {
   cashSummary: AccountCashSummary | null;
   supplierInvoices: SupplierInvoice[];
   supplierPayments: SupplierPayment[];
+  paymentVouchers: PaymentVoucher[];
   cashTransactions: CashTransaction[];
   clientDebts: ClientDebt[];
   butcheryDailySales: ButcheryDailySale[];
@@ -756,6 +801,20 @@ export interface VictoriaStoreContextValue {
   paySupplierInvoice: (input: PaySupplierInvoiceInput) => Promise<ActionResult>;
   recordSupplierPayment: (input: RecordSupplierPaymentInput) => Promise<ActionResult>;
   closePoShort: (poId: string, reason: string) => Promise<ActionResult>;
+  updateGrnDetails: (input: UpdateGrnDetailsInput) => Promise<ActionResult>;
+  printGrn: (grnId: string) => Promise<ActionResult & { isCopy?: boolean; printCount?: number }>;
+  sendGrnToProcurement: (grnId: string) => Promise<ActionResult>;
+  decideGrnProcurement: (input: DecideGrnProcurementInput) => Promise<ActionResult>;
+  createPaymentVoucher: (input: CreatePaymentVoucherInput) => Promise<ActionResult>;
+  decidePaymentVoucher: (
+    voucherId: string,
+    decision: 'APPROVED' | 'REJECTED',
+    reason?: string
+  ) => Promise<ActionResult>;
+  printPaymentVoucher: (
+    voucherId: string
+  ) => Promise<ActionResult & { isCopy?: boolean; printCount?: number }>;
+  payPaymentVoucher: (input: PayPaymentVoucherInput) => Promise<ActionResult>;
   getSupplierStatement: (supplierId: string) => Promise<SupplierStatementReport>;
   recordCashTransaction: (input: CreateCashTxInput) => Promise<ActionResult>;
   submitCashTransaction: (

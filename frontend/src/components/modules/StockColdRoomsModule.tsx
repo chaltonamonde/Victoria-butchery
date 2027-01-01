@@ -22,12 +22,15 @@ import { useEffect, useMemo, useState } from 'react';
 import { useVictoriaStore } from '../../store/storeContext';
 import {
   getLposReadyForStoreGrn,
+  GRN_STATUS_PLAIN_LABELS,
   LPO_PLAIN_LABELS,
   REQ_PLAIN_LABELS,
+  resolveGrnStatus,
   resolveLpoStatus,
   resolveRequisitionStatus,
 } from '../../lib/purchasingWorkflow';
 import type {
+  GoodsReceivedNote,
   Product,
   ProductCategory,
   PurchaseOrder,
@@ -86,6 +89,8 @@ export function StockColdRoomsModule() {
     getAvailableStockKg,
     recordWastage,
     recordGoodsReceived,
+    updateGrnDetails,
+    sendGrnToProcurement,
     closePoShort,
     reconcileStockBatch,
     createRequisition,
@@ -127,11 +132,24 @@ export function StockColdRoomsModule() {
   const [grnPoItemId, setGrnPoItemId] = useState('');
   const [grnColdRoomId, setGrnColdRoomId] = useState('');
   const [grnWeightKg, setGrnWeightKg] = useState(250);
+  const [grnAcceptedKg, setGrnAcceptedKg] = useState(250);
+  const [grnRejectedKg, setGrnRejectedKg] = useState(0);
+  const [grnReceivedDate, setGrnReceivedDate] = useState(() => getNairobiTodayKey());
+  const [grnDeliveryNoteNumber, setGrnDeliveryNoteNumber] = useState('');
+  const [grnCondition, setGrnCondition] = useState('Fresh / Good');
+  const [grnConditionNotes, setGrnConditionNotes] = useState('');
   const [grnQualityGrade, setGrnQualityGrade] = useState<'Prime A' | 'Choice B' | 'Standard'>('Prime A');
   const [grnQualityPassed, setGrnQualityPassed] = useState(true);
   const [grnExpiryDate, setGrnExpiryDate] = useState(() => getNairobiDateOffsetKey(7));
   const [grnError, setGrnError] = useState<string | null>(null);
   const [grnBusy, setGrnBusy] = useState(false);
+  const [editingGrn, setEditingGrn] = useState<GoodsReceivedNote | null>(null);
+  const [editGrnDate, setEditGrnDate] = useState('');
+  const [editGrnDn, setEditGrnDn] = useState('');
+  const [editGrnCond, setEditGrnCond] = useState('');
+  const [editGrnNotes, setEditGrnNotes] = useState('');
+  const [editGrnError, setEditGrnError] = useState<string | null>(null);
+  const [grnActionBusyId, setGrnActionBusyId] = useState<string | null>(null);
   const [shortClosePo, setShortClosePo] = useState<PurchaseOrder | null>(null);
   const [shortCloseReason, setShortCloseReason] = useState('');
   const [shortCloseError, setShortCloseError] = useState<string | null>(null);
@@ -301,6 +319,12 @@ export function StockColdRoomsModule() {
       : 200;
     setGrnPoItemId(nextItem?.id ?? '');
     setGrnWeightKg(remKg);
+    setGrnAcceptedKg(remKg);
+    setGrnRejectedKg(0);
+    setGrnReceivedDate(getNairobiTodayKey());
+    setGrnDeliveryNoteNumber('');
+    setGrnCondition('Fresh / Good');
+    setGrnConditionNotes('');
     setGrnColdRoomId(activeColdRooms[0]?.id ?? '');
     setGrnError(null);
     setGrnPo(po);
@@ -455,6 +479,7 @@ export function StockColdRoomsModule() {
     }, 60);
     return () => window.clearTimeout(timer);
   }, [
+    activeColdRooms,
     canManageStore,
     canReceiveSupplier,
     clearGuidedFocus,
@@ -477,7 +502,19 @@ export function StockColdRoomsModule() {
       return;
     }
     if (grnWeightKg <= 0) {
-      setGrnError('Weight must be more than 0 kg. Weigh the meat on the scale and type the kg.');
+      setGrnError('Total received weight must be more than 0 kg.');
+      return;
+    }
+    if (grnAcceptedKg <= 0) {
+      setGrnError('Accepted weight must be more than 0 kg.');
+      return;
+    }
+    if (Math.abs(grnAcceptedKg + grnRejectedKg - grnWeightKg) > 0.02) {
+      setGrnError('Accepted kg + Rejected kg must equal Total Received Weight (kg).');
+      return;
+    }
+    if (!grnDeliveryNoteNumber.trim()) {
+      setGrnError('Enter the supplier Delivery Note number.');
       return;
     }
     setGrnBusy(true);
@@ -487,6 +524,12 @@ export function StockColdRoomsModule() {
         poItemId: grnPoItemId || grnPo.items[0]?.id,
         coldRoomId: effectiveGrnColdRoomId,
         receivedWeightKg: grnWeightKg,
+        acceptedKg: grnAcceptedKg,
+        rejectedKg: grnRejectedKg,
+        receivedDate: grnReceivedDate || getNairobiTodayKey(),
+        deliveryNoteNumber: grnDeliveryNoteNumber.trim(),
+        condition: grnCondition,
+        conditionNotes: grnConditionNotes.trim() || undefined,
         tempAtIntakeC: 1.6,
         qualityGrade: grnQualityGrade,
         qualityPassed: grnQualityPassed,
@@ -705,20 +748,27 @@ export function StockColdRoomsModule() {
 
   const meatFlowSteps: GuidedStepItem[] = (() => {
     const hasOpenDeliveries = openDeliveriesFromSuppliers.length > 0;
+    const unsentOrReturnedGrns = grns.filter((g) => {
+      const st = resolveGrnStatus(g);
+      return st === 'RECORDED' || st === 'RETURNED_TO_STORE';
+    });
     const hasReturns = pendingReturnsFromProduction.length > 0;
     const hasFreeMeat = freeBatches.length > 0;
 
-    const step1: GuidedStepItem = hasOpenDeliveries
+    const step1: GuidedStepItem = hasOpenDeliveries || unsentOrReturnedGrns.length > 0
       ? {
           stepNumber: 1,
-          title: 'Receive meat',
-          description: 'Weigh arriving supplier meat, check freshness, and place it in a cold room.',
+          title: 'Receive meat & Send GRN',
+          description: 'Weigh arriving meat (accepted vs rejected), print numbered GRN, and send it to Procurement.',
           status: 'current',
-          statusNote: `${openDeliveriesFromSuppliers.length} approved supplier order${openDeliveriesFromSuppliers.length > 1 ? 's' : ''} ready`,
-          actionLabel: 'Receive meat',
+          statusNote:
+            unsentOrReturnedGrns.length > 0
+              ? `${unsentOrReturnedGrns.length} GRN ready to print/send to Procurement`
+              : `${openDeliveriesFromSuppliers.length} approved supplier order${openDeliveriesFromSuppliers.length > 1 ? 's' : ''} awaiting delivery`,
+          actionLabel: hasOpenDeliveries ? 'Receive meat' : 'Send GRN to Procurement',
           onAction: () => {
             document
-              .getElementById('store-receive-section')
+              .getElementById(hasOpenDeliveries ? 'store-receive-section' : 'store-grn-list')
               ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
             if (canReceiveSupplier && openDeliveriesFromSuppliers[0]) {
               openGrnModalForPo(openDeliveriesFromSuppliers[0]);
@@ -1458,6 +1508,152 @@ export function StockColdRoomsModule() {
           )}
         </section>
       </div>
+
+      {/* Store Numbered GRNs Register (Print, Fix Returned Details, Send to Procurement) */}
+      <section id="store-grn-list" className="vb-card rounded-[20px] p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <ClipboardList className="w-5 h-5" style={{ color: 'var(--vb-gold)' }} />
+            <div>
+              <h3 className="text-base font-extrabold tracking-tight">
+                Store Goods Received Notes (GRN Register)
+              </h3>
+              <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+                Stock increases once only by Accepted kg when logged. Print the numbered GRN and send it to Procurement for 3-way check.
+              </p>
+            </div>
+          </div>
+          <StatusPill label={`${grns.length} GRN${grns.length === 1 ? '' : 's'}`} tone="info" />
+        </div>
+
+        {grns.length === 0 ? (
+          <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+            No Goods Received Notes recorded yet.
+          </p>
+        ) : (
+          <div className="space-y-2.5">
+            {grns.slice(0, 20).map((g) => {
+              const gPo = purchaseOrders.find((p) => p.id === g.poId);
+              const gSup = getSupplier(g.supplierId);
+              const gRoom = getColdRoom(g.coldRoomId);
+              const gSt = resolveGrnStatus(g);
+              const accepted = g.acceptedKg ?? g.totalWeightKg;
+              const rejected = g.rejectedKg ?? 0;
+              const ordered = g.orderedKgSnapshot ?? g.totalWeightKg;
+              const canEditOrSend = gSt === 'RECORDED' || gSt === 'RETURNED_TO_STORE';
+              const gTone =
+                gSt === 'PROCUREMENT_APPROVED'
+                  ? ('success' as const)
+                  : gSt === 'RETURNED_TO_STORE'
+                    ? ('danger' as const)
+                    : gSt === 'SENT_TO_PROCUREMENT'
+                      ? ('info' as const)
+                      : ('warning' as const);
+
+              return (
+                <div
+                  key={g.id}
+                  className="vb-card-solid p-4 flex flex-wrap items-start justify-between gap-3 text-xs"
+                >
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono font-extrabold text-sm">{g.grnNumber}</span>
+                      <StatusPill label={GRN_STATUS_PLAIN_LABELS[gSt]} tone={gTone} />
+                      {(g.printCount ?? 0) > 0 && (
+                        <StatusPill label={`Printed ${g.printCount}x`} tone="neutral" />
+                      )}
+                    </div>
+                    <p className="font-bold">
+                      {gSup?.name ?? 'Supplier'} · LPO {gPo?.poNumber ?? g.poId} · DN{' '}
+                      <span className="font-mono">{g.deliveryNoteNumber || '—'}</span>
+                    </p>
+                    <p style={{ color: 'var(--vb-text-muted)' }}>
+                      Ordered {formatKg(ordered)} · Received {formatKg(g.totalWeightKg)} · Accepted{' '}
+                      <strong style={{ color: 'var(--vb-success)' }}>{formatKg(accepted)}</strong>
+                      {rejected > 0 ? (
+                        <>
+                          {' '}· Rejected <strong style={{ color: 'var(--vb-danger)' }}>{formatKg(rejected)}</strong>
+                        </>
+                      ) : null}{' '}
+                      · Date {g.receivedDate || g.receivedAt.slice(0, 10)} · {gRoom?.name ?? 'Cold Room'}
+                    </p>
+                    <p style={{ color: 'var(--vb-text-muted)' }}>
+                      Condition: <strong>{g.condition || 'Good'}</strong>
+                      {g.conditionNotes ? ` (${g.conditionNotes})` : ''} · Batch{' '}
+                      <span className="font-mono">{g.batchCode}</span>
+                    </p>
+                    {gSt === 'RETURNED_TO_STORE' && g.procurementReturnReason && (
+                      <div
+                        className="p-2 rounded-lg border font-semibold"
+                        style={{
+                          backgroundColor: 'var(--vb-danger-soft)',
+                          borderColor: 'var(--vb-danger)',
+                          color: 'var(--vb-danger)',
+                        }}
+                      >
+                        Returned by Procurement ({g.procurementCheckedByName}): {g.procurementReturnReason}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => openDocument({ kind: 'grn', grnId: g.id })}
+                      className="px-3 py-1.5 rounded-lg text-xs font-bold border inline-flex items-center gap-1.5 cursor-pointer"
+                      style={{
+                        borderColor: 'var(--vb-line-gold)',
+                        color: 'var(--vb-gold)',
+                      }}
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      Print GRN
+                    </button>
+
+                    {isStoreOfficer && canEditOrSend && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditGrnError(null);
+                          setEditGrnDate(g.receivedDate || getNairobiTodayKey());
+                          setEditGrnDn(g.deliveryNoteNumber || '');
+                          setEditGrnCond(g.condition || 'Fresh / Good');
+                          setEditGrnNotes(g.conditionNotes || '');
+                          setEditingGrn(g);
+                        }}
+                        className="px-3 py-1.5 rounded-lg text-xs font-bold border inline-flex items-center gap-1 cursor-pointer"
+                        style={{ borderColor: 'var(--vb-line-strong)' }}
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        Edit Details
+                      </button>
+                    )}
+
+                    {isStoreOfficer && canEditOrSend && (
+                      <button
+                        type="button"
+                        disabled={grnActionBusyId === g.id}
+                        onClick={async () => {
+                          setGrnActionBusyId(g.id);
+                          try {
+                            await sendGrnToProcurement(g.id);
+                          } finally {
+                            setGrnActionBusyId(null);
+                          }
+                        }}
+                        className="px-3.5 py-1.5 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        {gSt === 'RETURNED_TO_STORE' ? 'Resend GRN to Procurement' : 'Send GRN to Procurement'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
 
       {/* Meat Batches in Store Cold Rooms */}
       <div id="store-stock-list">
@@ -2260,9 +2456,10 @@ export function StockColdRoomsModule() {
                     setGrnPoItemId(e.target.value);
                     const found = grnPo.items.find((i) => i.id === e.target.value);
                     if (found) {
-                      setGrnWeightKg(
-                        Math.max(1, Number((found.orderedKg - (found.receivedKg ?? 0)).toFixed(2)))
-                      );
+                      const rem = Math.max(1, Number((found.orderedKg - (found.receivedKg ?? 0)).toFixed(2)));
+                      setGrnWeightKg(rem);
+                      setGrnAcceptedKg(rem);
+                      setGrnRejectedKg(0);
                     }
                   }}
                   className="w-full vb-input text-sm"
@@ -2293,15 +2490,83 @@ export function StockColdRoomsModule() {
                 </select>
               </div>
               <div>
-                <label className="block text-sm font-bold mb-1">Scale Weight Received (kg)</label>
+                <label className="block text-sm font-bold mb-1">Total Scale Weight Received (kg)</label>
                 <input
                   type="number"
                   min={0.5}
                   step="0.5"
                   value={grnWeightKg}
-                  onChange={(e) => setGrnWeightKg(Number(e.target.value))}
+                  onChange={(e) => {
+                    const next = Number(e.target.value);
+                    setGrnWeightKg(next);
+                    setGrnAcceptedKg(Math.max(0, Number((next - grnRejectedKg).toFixed(2))));
+                  }}
                   className="w-full vb-input text-base font-bold tabular-nums"
                 />
+              </div>
+              <div>
+                <label className="block text-sm font-bold mb-1">Accepted into Stock (kg)</label>
+                <input
+                  type="number"
+                  min={0.5}
+                  step="0.5"
+                  value={grnAcceptedKg}
+                  onChange={(e) => {
+                    const acc = Number(e.target.value);
+                    setGrnAcceptedKg(acc);
+                    setGrnRejectedKg(Math.max(0, Number((grnWeightKg - acc).toFixed(2))));
+                  }}
+                  className="w-full vb-input text-base font-bold tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-bold mb-1">Rejected / Returned Qty (kg)</label>
+                <input
+                  type="number"
+                  min={0}
+                  step="0.5"
+                  value={grnRejectedKg}
+                  onChange={(e) => {
+                    const rej = Number(e.target.value);
+                    setGrnRejectedKg(rej);
+                    setGrnAcceptedKg(Math.max(0, Number((grnWeightKg - rej).toFixed(2))));
+                  }}
+                  className="w-full vb-input text-sm font-bold tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-bold mb-1">Delivery Date</label>
+                <input
+                  type="date"
+                  value={grnReceivedDate}
+                  onChange={(e) => setGrnReceivedDate(e.target.value)}
+                  required
+                  className="w-full vb-input text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-bold mb-1">Supplier Delivery Note No.</label>
+                <input
+                  type="text"
+                  value={grnDeliveryNoteNumber}
+                  onChange={(e) => setGrnDeliveryNoteNumber(e.target.value)}
+                  placeholder="e.g. DN-2027-014"
+                  required
+                  className="w-full vb-input text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-bold mb-1">Condition on Arrival</label>
+                <select
+                  value={grnCondition}
+                  onChange={(e) => setGrnCondition(e.target.value)}
+                  className="w-full vb-input text-sm"
+                >
+                  <option value="Fresh / Good">Fresh / Good</option>
+                  <option value="Chilled OK">Chilled OK</option>
+                  <option value="Partial Trim / Damage">Partial Trim / Damage</option>
+                  <option value="Rejected Load">Rejected Load</option>
+                </select>
               </div>
               <div>
                 <label className="block text-sm font-bold mb-1">Meat Quality Grade</label>
@@ -2317,12 +2582,22 @@ export function StockColdRoomsModule() {
                   <option value="Standard">Standard</option>
                 </select>
               </div>
-              <div className="sm:col-span-2">
+              <div>
                 <label className="block text-sm font-bold mb-1">Best Before Date</label>
                 <input
                   type="date"
                   value={grnExpiryDate}
                   onChange={(e) => setGrnExpiryDate(e.target.value)}
+                  className="w-full vb-input text-sm"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-sm font-bold mb-1">Condition / Intake Notes (optional)</label>
+                <input
+                  type="text"
+                  value={grnConditionNotes}
+                  onChange={(e) => setGrnConditionNotes(e.target.value)}
+                  placeholder="Note short weight, bone/fat trim, or temperature observation"
                   className="w-full vb-input text-sm"
                 />
               </div>
@@ -2819,6 +3094,103 @@ export function StockColdRoomsModule() {
                 : rejectTarget?.kind === 'requisition' && rejectTarget.decision === 'SENT_BACK'
                   ? 'Send back to Store'
                   : 'Confirm & Send Back'}
+            </button>
+          </div>
+        </form>
+      </ModalShell>
+
+      {/* Edit Returned GRN Details Modal (Non-stock fields only) */}
+      <ModalShell
+        open={Boolean(editingGrn)}
+        onClose={() => setEditingGrn(null)}
+        title={`Update GRN Details · ${editingGrn?.grnNumber ?? ''}`}
+        subtitle="Fix Delivery Date, Delivery Note #, or Condition Notes (stocked kg cannot be doubled)."
+        maxWidthClass="max-w-md"
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!editingGrn) return;
+            setEditGrnError(null);
+            const res = await updateGrnDetails({
+              grnId: editingGrn.id,
+              receivedDate: editGrnDate,
+              deliveryNoteNumber: editGrnDn.trim(),
+              condition: editGrnCond,
+              conditionNotes: editGrnNotes.trim(),
+            });
+            if (!res.ok) {
+              setEditGrnError(res.message);
+              return;
+            }
+            setEditingGrn(null);
+          }}
+          className="space-y-3"
+        >
+          {editGrnError && (
+            <div
+              className="p-3 rounded-xl border text-xs font-semibold"
+              style={{
+                backgroundColor: 'var(--vb-danger-soft)',
+                borderColor: 'var(--vb-danger)',
+                color: 'var(--vb-danger)',
+              }}
+            >
+              {editGrnError}
+            </div>
+          )}
+          <div>
+            <label className="block text-xs font-bold mb-1">Delivery Date</label>
+            <input
+              type="date"
+              value={editGrnDate}
+              onChange={(e) => setEditGrnDate(e.target.value)}
+              required
+              className="w-full vb-input text-sm"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-bold mb-1">Supplier Delivery Note No.</label>
+            <input
+              type="text"
+              value={editGrnDn}
+              onChange={(e) => setEditGrnDn(e.target.value)}
+              required
+              className="w-full vb-input text-sm"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-bold mb-1">Condition</label>
+            <select
+              value={editGrnCond}
+              onChange={(e) => setEditGrnCond(e.target.value)}
+              className="w-full vb-input text-sm"
+            >
+              <option value="Fresh / Good">Fresh / Good</option>
+              <option value="Chilled OK">Chilled OK</option>
+              <option value="Partial Trim / Damage">Partial Trim / Damage</option>
+              <option value="Rejected Load">Rejected Load</option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs font-bold mb-1">Condition Notes</label>
+            <input
+              type="text"
+              value={editGrnNotes}
+              onChange={(e) => setEditGrnNotes(e.target.value)}
+              className="w-full vb-input text-sm"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setEditingGrn(null)}
+              className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button type="submit" className="px-5 py-2 text-xs vb-btn-primary cursor-pointer">
+              Save GRN Details
             </button>
           </div>
         </form>

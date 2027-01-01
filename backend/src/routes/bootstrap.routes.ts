@@ -522,7 +522,7 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
       actor.role === Role.OPS ||
       actor.role === Role.CASHIER ||
       isClientPortal;
-    const [customerSpecialPrices, invoices, creditNotes, moneyRequests] = await Promise.all([
+    const [customerSpecialPrices, invoices, creditNotes, moneyRequests, paymentVouchers] = await Promise.all([
       canSeeInvoicesAndPricing && typeof prisma.customerProductPrice?.findMany === 'function'
         ? prisma.customerProductPrice.findMany({
           where: isClientPortal ? { customerId: actor.customerId!, active: true } : { active: true },
@@ -555,10 +555,18 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
           take: 150,
         })
         : Promise.resolve([]),
+      canSeeStockAndPurchases &&
+        actor.role !== Role.STORE &&
+        typeof prisma.paymentVoucher?.findMany === 'function'
+        ? prisma.paymentVoucher.findMany({
+          orderBy: { createdAt: 'desc' },
+          take: 150,
+        })
+        : Promise.resolve([]),
     ]);
-    const pendingDirectorApprovalCount = moneyRequests.filter(
-      (mr) => mr.status === 'PENDING_DIRECTOR_APPROVAL'
-    ).length;
+    const pendingDirectorApprovalCount =
+      moneyRequests.filter((mr) => mr.status === 'PENDING_DIRECTOR_APPROVAL').length +
+      paymentVouchers.filter((pv) => pv.status === 'PENDING_ADMIN_APPROVAL').length;
 
     res.json({
       branches: formattedBranches,
@@ -593,6 +601,7 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
       cashSummary,
       supplierInvoices,
       supplierPayments,
+      paymentVouchers,
       cashTransactions,
       clientDebts,
       butcheryDailySales,

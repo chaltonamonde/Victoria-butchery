@@ -284,13 +284,13 @@ function buildMockModels() {
       findUnique: vi.fn(async ({ where }: { where: { id: string } }) =>
         where.id === 'br-gilgil'
           ? {
-              id: 'br-gilgil',
-              code: 'GIL-01',
-              name: 'Gilgil Main Butchery',
-              city: 'Gilgil',
-              isCentralPlant: false,
-              butcheryConfig: { branchId: 'br-gilgil', isMainButchery: true, retailStatus: 'ACTIVE' },
-            }
+            id: 'br-gilgil',
+            code: 'GIL-01',
+            name: 'Gilgil Main Butchery',
+            city: 'Gilgil',
+            isCentralPlant: false,
+            butcheryConfig: { branchId: 'br-gilgil', isMainButchery: true, retailStatus: 'ACTIVE' },
+          }
           : null
       ),
     },

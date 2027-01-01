@@ -115,6 +115,7 @@ export function OrdersModule() {
   const isClientPortal = role === 'client';
   const isAdmin = role === 'admin';
   const isFinanceOrAdmin = role === 'finance' || role === 'admin';
+  const canEditLinePrice = role === 'admin' || role === 'ops' || role === 'finance';
   const canCreate =
     roleMeta.canEditStockAndOrders || role === 'cashier' || role === 'finance' || isClientPortal;
   const sellableProducts = useMemo(() => products.filter((p) => !p.isRawInput), [products]);
@@ -553,9 +554,9 @@ export function OrdersModule() {
     if (invalidPriceIndex >= 0) {
       const badProd = getProduct(resolvedLines[invalidPriceIndex].productId);
       setFormError(
-        isAdmin
+        canEditLinePrice
           ? `Line ${invalidPriceIndex + 1} Price per ${badProd?.unit ?? 'kg'} (${badProd?.name ?? 'Product'}): Enter a price above 0 (cannot sell as KES 0).`
-          : `Line ${invalidPriceIndex + 1} (${badProd?.name ?? 'Product'}): No selling price is set yet. Admin or Finance must set a price first.`
+          : `Line ${invalidPriceIndex + 1} (${badProd?.name ?? 'Product'}): No selling price is set yet. Admin, Manager, or Finance must set a price first.`
       );
       return;
     }
@@ -563,7 +564,7 @@ export function OrdersModule() {
     const apiLines = resolvedLines.map((line) => ({
       productId: line.productId,
       quantityUnits: Number(line.quantityUnits),
-      ...(isAdmin ? { unitPriceKes: Number(line.unitPriceKes) } : {}),
+      ...(canEditLinePrice ? { unitPriceKes: Number(line.unitPriceKes) } : {}),
     }));
 
     setOrderBusy(true);
@@ -1701,9 +1702,9 @@ export function OrdersModule() {
                     ? `Customer rate: ${formatKes(line.suggested.price)}/${unitLabel}`
                     : line.suggested?.source === 'price_list'
                       ? `Price list: ${formatKes(line.suggested.price)}/${unitLabel}`
-                      : isAdmin
+                      : canEditLinePrice
                         ? 'No standard price — enter price'
-                        : 'Price not set by Admin/Finance';
+                        : 'Price not set by Admin/Manager/Finance';
 
               return (
                 <div
@@ -1783,7 +1784,7 @@ export function OrdersModule() {
                     <label className="block text-[10px] font-semibold mb-1" style={{ color: 'var(--vb-text-muted)' }}>
                       Price / {unitLabel} (KSh)
                     </label>
-                    {isAdmin ? (
+                    {canEditLinePrice ? (
                       <input
                         type="number"
                         step="0.01"

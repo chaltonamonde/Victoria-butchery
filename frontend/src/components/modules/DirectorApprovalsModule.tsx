@@ -14,9 +14,9 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { victoriaApi } from '../../api/victoriaApi';
-import { resolveLpoStatus } from '../../lib/purchasingWorkflow';
+import { resolveLpoStatus, VOUCHER_STATUS_PLAIN_LABELS } from '../../lib/purchasingWorkflow';
 import { useVictoriaStore } from '../../store/storeContext';
-import type { MoneyRequestItem, MoneyRequestType } from '../../types/domain';
+import type { MoneyRequestItem, MoneyRequestType, PaymentVoucher } from '../../types/domain';
 import { formatKes, formatNairobiTime, getNairobiDateKey, resolveOptionId } from '../../utils/formatters';
 import { ModalShell, StatusPill } from '../ui/MotionPrimitives';
 
@@ -51,6 +51,10 @@ export function DirectorApprovalsModule({ embedded = false }: { embedded?: boole
     suppliers,
     branches,
     moneyRequests: bootstrapRequests,
+    paymentVouchers,
+    getSupplier,
+    openDocument,
+    decidePaymentVoucher,
     createMoneyRequest,
     decideMoneyRequest,
     executeMoneyRequest,
@@ -108,6 +112,8 @@ export function DirectorApprovalsModule({ embedded = false }: { embedded?: boole
   // Reject / Reversal Modals
   const [rejectTarget, setRejectTarget] = useState<MoneyRequestItem | null>(null);
   const [rejectReason, setRejectReason] = useState('');
+  const [rejectVoucherTarget, setRejectVoucherTarget] = useState<PaymentVoucher | null>(null);
+  const [rejectVoucherReason, setRejectVoucherReason] = useState('');
   const [reversalTarget, setReversalTarget] = useState<MoneyRequestItem | null>(null);
   const [reversalReason, setReversalReason] = useState('');
   const [execRefByReq, setExecRefByReq] = useState<Record<string, string>>({});
@@ -168,6 +174,10 @@ export function DirectorApprovalsModule({ embedded = false }: { embedded?: boole
   const pendingList = useMemo(
     () => requests.filter((r) => r.status === 'PENDING_DIRECTOR_APPROVAL'),
     [requests]
+  );
+  const pendingVouchers = useMemo(
+    () => paymentVouchers.filter((v) => v.status === 'PENDING_ADMIN_APPROVAL'),
+    [paymentVouchers]
   );
   const approvedList = useMemo(
     () => requests.filter((r) => r.status === 'APPROVED'),
@@ -585,7 +595,7 @@ export function DirectorApprovalsModule({ embedded = false }: { embedded?: boole
       {/* Filter Tabs */}
       <div className="flex flex-wrap gap-2">
         {[
-          { id: 'pending' as const, label: `Pending Director (${pendingList.length})` },
+          { id: 'pending' as const, label: `Pending Director (${pendingList.length + pendingVouchers.length})` },
           { id: 'ready' as const, label: `Approved Ready to Execute (${approvedList.length})` },
           { id: 'history' as const, label: `Executed & Rejected (${historyList.length})` },
           { id: 'ledger' as const, label: `Ledger & Audit Trail (${ledgerEntries.length})` },
@@ -607,10 +617,93 @@ export function DirectorApprovalsModule({ embedded = false }: { embedded?: boole
 
       {/* Lists */}
       {statusTab === 'pending' && (
-        <div className="space-y-3">
-          {pendingList.length === 0 ? (
+        <div className="space-y-4">
+          {pendingVouchers.length > 0 && (
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2 px-1">
+                <h3 className="text-xs font-extrabold uppercase tracking-wider" style={{ color: 'var(--vb-gold)' }}>
+                  Supplier Payment Vouchers Waiting Admin / Director Approval ({pendingVouchers.length})
+                </h3>
+              </div>
+              {pendingVouchers.map((v) => {
+                const sup = getSupplier(v.supplierId);
+                const po = purchaseOrders.find((p) => p.id === v.poId);
+                const grn = grns.find((g) => g.id === v.grnId);
+                return (
+                  <div
+                    key={v.id}
+                    className="vb-card-solid rounded-2xl p-4 space-y-2.5 border"
+                    style={{ borderColor: 'var(--vb-line-gold)' }}
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono font-bold text-sm">{v.voucherNumber}</span>
+                          <StatusPill label={VOUCHER_STATUS_PLAIN_LABELS[v.status]} tone="warning" />
+                        </div>
+                        <p className="text-xs font-bold mt-1">
+                          {sup?.name ?? 'Supplier'} · LPO {po?.poNumber ?? v.poId} · GRN {grn?.grnNumber ?? v.grnId}
+                        </p>
+                        <p className="text-[11px]" style={{ color: 'var(--vb-text-muted)' }}>
+                          Method: <strong>{v.paymentMethod}</strong> · Prepared by {v.preparedByName} · Invoice{' '}
+                          <span className="font-mono">{v.supplierInvoiceRef || 'Matched on GRN'}</span>
+                        </p>
+                      </div>
+                      <p className="font-display text-lg font-extrabold tabular-nums" style={{ color: 'var(--vb-gold)' }}>
+                        {formatKes(v.amountKes)}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => openDocument({ kind: 'payment_voucher', voucherId: v.id })}
+                        className="px-3 py-1.5 rounded-full text-xs font-semibold border cursor-pointer"
+                        style={{ borderColor: 'var(--vb-line-strong)' }}
+                      >
+                        Preview A4 Voucher
+                      </button>
+                      {isDirector && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={busyId === v.id}
+                            onClick={() => {
+                              setRejectVoucherReason('');
+                              setRejectVoucherTarget(v);
+                            }}
+                            className="px-3.5 py-1.5 rounded-full text-xs font-semibold border cursor-pointer disabled:opacity-45"
+                            style={{ borderColor: 'var(--vb-danger)', color: 'var(--vb-danger)' }}
+                          >
+                            <X className="w-3.5 h-3.5 inline mr-1" /> Reject with Reason
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyId === v.id}
+                            onClick={async () => {
+                              setBusyId(v.id);
+                              try {
+                                await decidePaymentVoucher(v.id, 'APPROVED');
+                              } finally {
+                                setBusyId(null);
+                              }
+                            }}
+                            className="px-4 py-1.5 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            Approve Voucher (Lock &amp; Print)
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {pendingList.length === 0 && pendingVouchers.length === 0 ? (
             <div className="vb-card rounded-2xl p-8 text-center text-xs" style={{ color: 'var(--vb-text-muted)' }}>
-              No money requests waiting for Director approval right now.
+              No money requests or payment vouchers waiting for Director approval right now.
             </div>
           ) : (
             pendingList.map(renderRequestCard)
@@ -1107,6 +1200,62 @@ export function DirectorApprovalsModule({ embedded = false }: { embedded?: boole
               className="px-4 py-2 text-xs vb-btn-primary cursor-pointer"
             >
               <Clock className="w-3.5 h-3.5 inline mr-1" /> Submit Reversal for Director Approval
+            </button>
+          </div>
+        </form>
+      </ModalShell>
+
+      {/* Reject Payment Voucher Modal */}
+      <ModalShell
+        open={Boolean(rejectVoucherTarget)}
+        onClose={() => setRejectVoucherTarget(null)}
+        title={`Reject Payment Voucher ${rejectVoucherTarget?.voucherNumber ?? ''}`}
+        subtitle="Provide a clear reason so Finance can prepare a corrected Payment Voucher."
+        maxWidthClass="max-w-md"
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!rejectVoucherTarget) return;
+            setBusyId(rejectVoucherTarget.id);
+            try {
+              const res = await decidePaymentVoucher(rejectVoucherTarget.id, 'REJECTED', rejectVoucherReason);
+              if (res.ok) setRejectVoucherTarget(null);
+            } finally {
+              setBusyId(null);
+            }
+          }}
+          className="space-y-3"
+        >
+          <textarea
+            required
+            minLength={3}
+            rows={3}
+            value={rejectVoucherReason}
+            onChange={(e) => setRejectVoucherReason(e.target.value)}
+            placeholder="Why is this Payment Voucher rejected?"
+            className="w-full px-3 py-2 rounded-xl border text-sm"
+            style={{
+              backgroundColor: 'var(--vb-bg-elevated)',
+              borderColor: 'var(--vb-line)',
+              color: 'var(--vb-text)',
+            }}
+          />
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setRejectVoucherTarget(null)}
+              className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={busyId === rejectVoucherTarget?.id}
+              className="px-4 py-2 rounded-full text-xs font-semibold text-white cursor-pointer"
+              style={{ backgroundColor: 'var(--vb-danger)' }}
+            >
+              Confirm Reject
             </button>
           </div>
         </form>

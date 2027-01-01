@@ -1,8 +1,11 @@
 import type {
   AccountCashSummary,
   GoodsReceivedNote,
+  GrnWorkflowStatus,
   InvoiceWorkflowStatus,
   LpoWorkflowStatus,
+  PaymentVoucher,
+  PaymentVoucherStatus,
   PurchaseOrder,
   RequisitionWorkflowStatus,
   RoleId,
@@ -96,12 +99,26 @@ export const LPO_PLAIN_LABELS: Record<LpoWorkflowStatus, string> = {
   PENDING_DIRECTOR_APPROVAL: 'Manager approved — Waiting for Director',
   PENDING_FINANCE_RELEASE: 'Director approved — Waiting Finance release',
   READY_TO_SEND_SUPPLIER: 'Released by Finance — Print & send to supplier',
-  SENT_TO_SUPPLIER: 'Sent to supplier — Waiting for Store delivery',
-  PARTIALLY_RECEIVED: 'Partially received at Store',
-  GOODS_RECEIVED: 'Meat received at Store — Ready for Finance payment',
-  CLOSED_PAID: 'Delivered & Paid in Full',
+  SENT_TO_SUPPLIER: 'Awaiting delivery (Sent to supplier)',
+  PARTIALLY_RECEIVED: 'Partially received at Store — Remaining qty awaiting delivery',
+  GOODS_RECEIVED: 'Meat received at Store — Follow GRN → Procurement → Voucher → Admin → Paid',
+  CLOSED_PAID: 'Paid & Closed in Full',
   SENT_BACK_TO_PROCUREMENT: 'Sent back — Fix & resend to Finance',
   REJECTED: 'Rejected & Closed',
+};
+
+export const GRN_STATUS_PLAIN_LABELS: Record<GrnWorkflowStatus, string> = {
+  RECORDED: 'Recorded at Store (Stock added) — Print & send GRN to Procurement',
+  SENT_TO_PROCUREMENT: 'Sent to Procurement — Waiting 3-way check (LPO vs GRN vs Invoice)',
+  RETURNED_TO_STORE: 'Returned to Store by Procurement — Fix details & resend',
+  PROCUREMENT_APPROVED: 'Checked & Approved by Procurement — Waiting Finance Payment Voucher',
+};
+
+export const VOUCHER_STATUS_PLAIN_LABELS: Record<PaymentVoucherStatus, string> = {
+  PENDING_ADMIN_APPROVAL: 'Waiting Admin / Director approval',
+  REJECTED: 'Rejected by Admin — Finance must prepare a corrected voucher',
+  ADMIN_APPROVED: 'Approved by Admin (Locked) — Finance prints A4 voucher, stamps & pays',
+  PAID: 'Paid (External Payment Recorded)',
 };
 
 export const INV_PLAIN_LABELS: Record<InvoiceWorkflowStatus, string> = {
@@ -224,6 +241,59 @@ export function getInvoicesSentBackToProcurement(invoices: SupplierInvoice[]): S
 
 export function getInvoicesDraft(invoices: SupplierInvoice[]): SupplierInvoice[] {
   return invoices.filter((i) => resolveInvoiceStatus(i) === 'DRAFT');
+}
+
+export function resolveGrnStatus(grn: GoodsReceivedNote): GrnWorkflowStatus {
+  if (grn.grnStatus) return grn.grnStatus;
+  return 'RECORDED';
+}
+
+export function getGrnsReadyToSend(grns: GoodsReceivedNote[]): GoodsReceivedNote[] {
+  return grns.filter((g) => {
+    const st = resolveGrnStatus(g);
+    return st === 'RECORDED' || st === 'RETURNED_TO_STORE';
+  });
+}
+
+export function getGrnsReturnedToStore(grns: GoodsReceivedNote[]): GoodsReceivedNote[] {
+  return grns.filter((g) => resolveGrnStatus(g) === 'RETURNED_TO_STORE');
+}
+
+export function getGrnsWaitingProcurement(grns: GoodsReceivedNote[]): GoodsReceivedNote[] {
+  return grns.filter((g) => resolveGrnStatus(g) === 'SENT_TO_PROCUREMENT');
+}
+
+export function getGrnRemainingVoucherableKes(
+  grn: GoodsReceivedNote,
+  vouchers: PaymentVoucher[]
+): number {
+  const allocated = vouchers
+    .filter((v) => v.grnId === grn.id && v.status !== 'REJECTED')
+    .reduce((sum, v) => sum + Number(v.amountKes ?? 0), 0);
+  return Math.max(0, Number((Number(grn.totalValueKes ?? 0) - allocated).toFixed(2)));
+}
+
+export function getGrnsApprovedForVoucher(
+  grns: GoodsReceivedNote[],
+  vouchers: PaymentVoucher[]
+): GoodsReceivedNote[] {
+  return grns.filter(
+    (g) =>
+      resolveGrnStatus(g) === 'PROCUREMENT_APPROVED' &&
+      getGrnRemainingVoucherableKes(g, vouchers) > 0.01
+  );
+}
+
+export function getVouchersPendingAdmin(vouchers: PaymentVoucher[]): PaymentVoucher[] {
+  return vouchers.filter((v) => v.status === 'PENDING_ADMIN_APPROVAL');
+}
+
+export function getVouchersReadyToPay(vouchers: PaymentVoucher[]): PaymentVoucher[] {
+  return vouchers.filter((v) => v.status === 'ADMIN_APPROVED');
+}
+
+export function getVouchersRejected(vouchers: PaymentVoucher[]): PaymentVoucher[] {
+  return vouchers.filter((v) => v.status === 'REJECTED');
 }
 
 /* ============================================================================

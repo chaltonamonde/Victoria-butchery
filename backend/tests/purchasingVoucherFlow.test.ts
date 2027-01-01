@@ -1,0 +1,954 @@
+import {
+  DocumentStatus,
+  GrnWorkflowStatus,
+  InvoiceWorkflowStatus,
+  LpoWorkflowStatus,
+  PaymentVoucherStatus,
+  PurchaseOrderStatus,
+  RequisitionWorkflowStatus,
+  Role,
+} from '@prisma/client';
+import request from 'supertest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { hashPassword } from '../src/lib/password.js';
+
+interface MockSupplier {
+  id: string;
+  code: string;
+  name: string;
+  region: string;
+  specialty: string;
+  phone: string;
+  kraPin: string | null;
+  payableBalanceKes: number;
+  rating: number;
+  active: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+interface MockPoItem {
+  id: string;
+  productId: string;
+  orderedKg: number;
+  receivedKg: number;
+  unitCostPerKg: number;
+  lineTotalKes: number;
+}
+
+interface MockPo {
+  id: string;
+  poNumber: string;
+  supplierId: string;
+  destinationBranchId: string;
+  requisitionId: string | null;
+  expectedDate: Date;
+  createdById: string | null;
+  createdByName: string;
+  workflowStatus: LpoWorkflowStatus;
+  status: PurchaseOrderStatus;
+  docStatus: DocumentStatus;
+  rejectionReason: string | null;
+  sentToSupplierAt: Date | null;
+  sentToSupplierBy: string | null;
+  supplierDispatchChannel: string | null;
+  financeApprovedAt: Date | null;
+  totalKes: number;
+  paidKes: number;
+  shortClosedAt: Date | null;
+  shortClosedByName: string | null;
+  shortCloseReason: string | null;
+  notes: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+  items: MockPoItem[];
+}
+
+interface MockGrn {
+  id: string;
+  grnNumber: string;
+  poId: string;
+  poItemId: string | null;
+  supplierId: string;
+  coldRoomId: string;
+  receivedByName: string;
+  recordedById: string | null;
+  qualityPassed: boolean;
+  qualityGrade: string;
+  tempAtIntakeC: number;
+  totalWeightKg: number;
+  orderedKgSnapshot: number;
+  acceptedKg: number;
+  rejectedKg: number;
+  totalValueKes: number;
+  batchCode: string;
+  expiryDate: Date;
+  receivedDate: Date;
+  deliveryNoteNumber: string;
+  condition: string;
+  conditionNotes: string | null;
+  grnStatus: GrnWorkflowStatus;
+  sentToProcurementAt: Date | null;
+  sentToProcurementById: string | null;
+  sentToProcurementByName: string | null;
+  procurementCheckedById: string | null;
+  procurementCheckedByName: string | null;
+  procurementCheckedAt: Date | null;
+  procurementReturnReason: string | null;
+  procurementApprovalNote: string | null;
+  linkedSupplierInvoiceRef: string | null;
+  linkedSupplierInvoiceDate: Date | null;
+  linkedSupplierInvoiceKes: number | null;
+  stockPostedAt: Date | null;
+  stockBatchId: string | null;
+  printCount: number;
+  lastPrintedAt: Date | null;
+  lastPrintedByName: string | null;
+  receivedAt: Date;
+}
+
+interface MockVoucher {
+  id: string;
+  voucherNumber: string;
+  status: PaymentVoucherStatus;
+  voucherDate: Date;
+  amountKes: number;
+  acceptedGoodsKes: number;
+  amountInWords: string;
+  paymentMethod: string;
+  notes: string | null;
+  preparedById: string;
+  preparedByName: string;
+  preparedAt: Date;
+  approvedById: string | null;
+  approvedByName: string | null;
+  approvedAt: Date | null;
+  rejectedById: string | null;
+  rejectedByName: string | null;
+  rejectedAt: Date | null;
+  rejectionReason: string | null;
+  printCount: number;
+  firstPrintedAt: Date | null;
+  firstPrintedByName: string | null;
+  lastPrintedAt: Date | null;
+  lastPrintedByName: string | null;
+  paidAmountKes: number | null;
+  paymentDate: Date | null;
+  paymentReference: string | null;
+  paidById: string | null;
+  paidByName: string | null;
+  paidAt: Date | null;
+  poId: string;
+  grnId: string;
+  supplierId: string;
+  supplierInvoiceId: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+const { state } = vi.hoisted(() => ({
+  state: {
+    suppliers: [] as MockSupplier[],
+    purchaseOrders: [] as MockPo[],
+    grns: [] as MockGrn[],
+    vouchers: [] as MockVoucher[],
+    payments: [] as Array<Record<string, unknown>>,
+    supplierInvoices: [] as Array<Record<string, unknown>>,
+    stockBatches: [] as Array<Record<string, unknown>>,
+    cashAccounts: [] as Array<Record<string, unknown>>,
+    ledgerEntries: [] as Array<Record<string, unknown>>,
+    requisitions: [] as Array<Record<string, unknown>>,
+    users: [] as Array<Record<string, unknown>>,
+    sessions: [] as Array<Record<string, unknown>>,
+    audits: [] as Array<Record<string, unknown>>,
+    notifs: [] as Array<Record<string, unknown>>,
+    coldRooms: [] as Array<Record<string, unknown>>,
+  },
+}));
+
+function applyNumericUpdate(target: Record<string, unknown>, data: Record<string, unknown>) {
+  for (const [key, val] of Object.entries(data)) {
+    if (val && typeof val === 'object' && 'increment' in val) {
+      target[key] = Number(target[key] ?? 0) + Number((val as { increment: number }).increment);
+    } else {
+      target[key] = val;
+    }
+  }
+}
+
+function buildMockPrisma() {
+  const helpers: Record<string, any> = {
+    branch: {
+      findMany: vi.fn(async () => [{ id: 'br-hq', code: 'NKR-HQ', name: 'Nakuru HQ', city: 'Nakuru', isCentralPlant: true }]),
+      findUnique: vi.fn(async () => ({ id: 'br-hq', code: 'NKR-HQ', name: 'Nakuru HQ', city: 'Nakuru', isCentralPlant: true })),
+    },
+    coldRoom: {
+      findMany: vi.fn(async ({ where }: { where?: { active?: boolean } } = {}) =>
+        state.coldRooms.filter((r) => (where?.active ? r.active !== false : true))
+      ),
+      count: vi.fn(async ({ where }: { where?: { active?: boolean } } = {}) =>
+        state.coldRooms.filter((r) => (where?.active ? r.active !== false : true)).length
+      ),
+      findUnique: vi.fn(async ({ where }: { where: { id: string } }) =>
+        state.coldRooms.find((r) => r.id === where.id) ?? null
+      ),
+    },
+    staffUser: {
+      findUnique: vi.fn(async ({ where }: { where: { id?: string; email?: string } }) =>
+        state.users.find((u) => (where.id && u.id === where.id) || (where.email && u.email === where.email)) ?? null
+      ),
+      findFirst: vi.fn(async ({ where }: { where?: { OR?: Array<{ username?: { equals?: string }; email?: string }> } }) => {
+        const or = where?.OR ?? [];
+        for (const clause of or) {
+          if (clause.username?.equals) {
+            const target = clause.username.equals.toLowerCase();
+            const found = state.users.find((u) => String(u.username ?? '').toLowerCase() === target);
+            if (found) return found;
+          }
+          if (clause.email) {
+            const target = clause.email.toLowerCase();
+            const found = state.users.find((u) => String(u.email ?? '').toLowerCase() === target);
+            if (found) return found;
+          }
+        }
+        return null;
+      }),
+      findMany: vi.fn(async () => state.users),
+      update: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+        const u = state.users.find((x) => x.id === where.id)!;
+        Object.assign(u, data);
+        return u;
+      }),
+    },
+    authSession: {
+      create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+        const s = { id: `sess-${state.sessions.length + 1}`, lockedAt: null, revokedAt: null, createdAt: new Date(), ...data };
+        state.sessions.push(s);
+        return s;
+      }),
+      findUnique: vi.fn(async ({ where, include }: { where: { id?: string; tokenHash?: string }; include?: { user?: unknown } }) => {
+        const s = state.sessions.find((x) => (where.id && x.id === where.id) || (where.tokenHash && x.tokenHash === where.tokenHash));
+        if (!s) return null;
+        return include?.user ? { ...s, user: state.users.find((u) => u.id === s.userId) } : s;
+      }),
+      update: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+        const s = state.sessions.find((x) => x.id === where.id)!;
+        Object.assign(s, data);
+        return s;
+      }),
+      updateMany: vi.fn(async () => ({ count: 1 })),
+    },
+    deviceUserTrust: {
+      findUnique: vi.fn(async () => null),
+      findMany: vi.fn(async () => []),
+      upsert: vi.fn(async () => ({})),
+    },
+    financialPeriod: { findFirst: vi.fn(async () => null) },
+    auditLog: {
+      create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+        state.audits.push(data);
+        return data;
+      }),
+    },
+    roleNotification: {
+      create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+        state.notifs.push(data);
+        return data;
+      }),
+      createMany: vi.fn(async ({ data }: { data: Array<Record<string, unknown>> }) => {
+        state.notifs.push(...data);
+        return { count: data.length };
+      }),
+    },
+    supplier: {
+      findMany: vi.fn(async () => state.suppliers),
+      findUniqueOrThrow: vi.fn(async ({ where }: { where: { id: string } }) => {
+        const s = state.suppliers.find((x) => x.id === where.id);
+        if (!s) throw new Error('Supplier not found');
+        return s;
+      }),
+      update: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+        const s = state.suppliers.find((x) => x.id === where.id)!;
+        Object.assign(s, data);
+        return s;
+      }),
+    },
+    stockRequisition: {
+      updateMany: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+        for (const r of state.requisitions) {
+          if (r.id === where.id) Object.assign(r, data);
+        }
+        return { count: 1 };
+      }),
+    },
+    purchaseOrder: {
+      findMany: vi.fn(async () =>
+        state.purchaseOrders.map((p) => ({
+          ...p,
+          supplier: state.suppliers.find((s) => s.id === p.supplierId)!,
+          destinationBranch: { id: 'br-hq', code: 'NKR-HQ', name: 'Nakuru HQ', city: 'Nakuru' },
+        }))
+      ),
+      findUniqueOrThrow: vi.fn(async ({ where }: { where: { id: string } }) => {
+        const po = state.purchaseOrders.find((p) => p.id === where.id);
+        if (!po) throw new Error('PO not found');
+        return {
+          ...po,
+          supplier: state.suppliers.find((s) => s.id === po.supplierId)!,
+          grns: state.grns.filter((g) => g.poId === po.id),
+          invoices: state.supplierInvoices.filter((i) => i.poId === po.id),
+          destinationBranch: { id: 'br-hq', code: 'NKR-HQ', name: 'Nakuru HQ', city: 'Nakuru' },
+        };
+      }),
+      update: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+        const po = state.purchaseOrders.find((p) => p.id === where.id)!;
+        Object.assign(po, data);
+        return {
+          ...po,
+          supplier: state.suppliers.find((s) => s.id === po.supplierId)!,
+          destinationBranch: { id: 'br-hq', code: 'NKR-HQ', name: 'Nakuru HQ', city: 'Nakuru' },
+        };
+      }),
+    },
+    purchaseOrderItem: {
+      update: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+        for (const po of state.purchaseOrders) {
+          const item = po.items.find((i) => i.id === where.id);
+          if (item) {
+            Object.assign(item, data);
+            return item;
+          }
+        }
+        return null;
+      }),
+    },
+    goodsReceivedNote: {
+      findMany: vi.fn(async ({ where }: { where?: { poId?: string } } = {}) =>
+        where?.poId ? state.grns.filter((g) => g.poId === where.poId) : state.grns
+      ),
+      findUniqueOrThrow: vi.fn(async ({ where }: { where: { id: string } }) => {
+        const g = state.grns.find((x) => x.id === where.id);
+        if (!g) throw new Error('GRN not found');
+        return {
+          ...g,
+          po: state.purchaseOrders.find((p) => p.id === g.poId)!,
+          supplier: state.suppliers.find((s) => s.id === g.supplierId)!,
+        };
+      }),
+      count: vi.fn(async () => state.grns.length),
+      create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+        const grn: MockGrn = {
+          id: `grn-${state.grns.length + 1}`,
+          receivedAt: new Date(),
+          printCount: 0,
+          ...(data as Partial<MockGrn>),
+        } as MockGrn;
+        state.grns.push(grn);
+        return grn;
+      }),
+      update: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+        const g = state.grns.find((x) => x.id === where.id)!;
+        applyNumericUpdate(g as unknown as Record<string, unknown>, data);
+        return g;
+      }),
+    },
+    supplierInvoice: {
+      findMany: vi.fn(async () => state.supplierInvoices),
+      findFirst: vi.fn(async ({ where }: { where: { poId?: string; supplierInvoiceRef?: string } }) =>
+        state.supplierInvoices.find(
+          (i) =>
+            (!where.poId || i.poId === where.poId) &&
+            (!where.supplierInvoiceRef || i.supplierInvoiceRef === where.supplierInvoiceRef)
+        ) ?? null
+      ),
+      findUnique: vi.fn(async ({ where }: { where: { id: string } }) =>
+        state.supplierInvoices.find((i) => i.id === where.id) ?? null
+      ),
+      count: vi.fn(async () => state.supplierInvoices.length),
+      create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+        const inv = { id: `sinv-${state.supplierInvoices.length + 1}`, paidKes: 0, ...data };
+        state.supplierInvoices.push(inv);
+        return inv;
+      }),
+      update: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+        const inv = state.supplierInvoices.find((i) => i.id === where.id)!;
+        Object.assign(inv, data);
+        return inv;
+      }),
+    },
+    paymentVoucher: {
+      findMany: vi.fn(async ({ where }: { where?: { grnId?: string; poId?: string } } = {}) =>
+        state.vouchers.filter((v) => {
+          if (where?.grnId && v.grnId !== where.grnId) return false;
+          if (where?.poId && v.poId !== where.poId) return false;
+          return true;
+        })
+      ),
+      findUniqueOrThrow: vi.fn(async ({ where }: { where: { id: string } }) => {
+        const v = state.vouchers.find((x) => x.id === where.id);
+        if (!v) throw new Error('PaymentVoucher not found');
+        return {
+          ...v,
+          po: state.purchaseOrders.find((p) => p.id === v.poId)!,
+          grn: state.grns.find((g) => g.id === v.grnId)!,
+          supplier: state.suppliers.find((s) => s.id === v.supplierId)!,
+        };
+      }),
+      count: vi.fn(async () => state.vouchers.length),
+      create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+        const pv: MockVoucher = {
+          id: `pv-${state.vouchers.length + 1}`,
+          status: PaymentVoucherStatus.PENDING_ADMIN_APPROVAL,
+          printCount: 0,
+          firstPrintedAt: null,
+          firstPrintedByName: null,
+          lastPrintedAt: null,
+          lastPrintedByName: null,
+          approvedById: null,
+          approvedByName: null,
+          approvedAt: null,
+          rejectedById: null,
+          rejectedByName: null,
+          rejectedAt: null,
+          rejectionReason: null,
+          paidAmountKes: null,
+          paymentDate: null,
+          paymentReference: null,
+          paidById: null,
+          paidByName: null,
+          paidAt: null,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+          ...(data as Partial<MockVoucher>),
+        } as MockVoucher;
+        state.vouchers.push(pv);
+        return pv;
+      }),
+      update: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+        const pv = state.vouchers.find((x) => x.id === where.id)!;
+        applyNumericUpdate(pv as unknown as Record<string, unknown>, data);
+        return pv;
+      }),
+    },
+    supplierPayment: {
+      findMany: vi.fn(async () => state.payments),
+      count: vi.fn(async () => state.payments.length),
+      create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+        const pay = { id: `spay-${state.payments.length + 1}`, createdAt: new Date(), ...data };
+        state.payments.push(pay);
+        return pay;
+      }),
+    },
+    stockBatch: {
+      findMany: vi.fn(async () => state.stockBatches),
+      count: vi.fn(async () => state.stockBatches.length),
+      create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+        const b = { id: `sb-${state.stockBatches.length + 1}`, ...data };
+        state.stockBatches.push(b);
+        return b;
+      }),
+    },
+    cashAccount: {
+      findMany: vi.fn(async () => state.cashAccounts),
+      findUnique: vi.fn(async () => null),
+    },
+    financialLedgerEntry: {
+      create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+        const e = { id: `fle-${state.ledgerEntries.length + 1}`, ...data };
+        state.ledgerEntries.push(e);
+        return e;
+      }),
+    },
+  };
+  return {
+    ...helpers,
+    $transaction: vi.fn(async (fn: (tx: typeof helpers) => Promise<unknown>) => fn(helpers)),
+  };
+}
+
+vi.mock('../src/lib/prisma.js', () => ({
+  prisma: buildMockPrisma(),
+}));
+
+import { createApp } from '../src/app.js';
+
+const app = createApp();
+let passHash = '';
+
+function extractCookiesAndCsrf(res: request.Response) {
+  const raw = res.headers['set-cookie'];
+  const list = Array.isArray(raw) ? raw : raw ? [raw] : [];
+  const cookieHeader = list.map((c) => c.split(';')[0]).join('; ');
+  const csrfPair = list.find((c) => c.startsWith('vb_csrf='));
+  return { cookieHeader, csrfToken: csrfPair ? csrfPair.split('=')[1].split(';')[0] : '' };
+}
+
+async function loginAs(identifier: string) {
+  const boot = await request(app).get('/api/auth/session');
+  const preAuth = extractCookiesAndCsrf(boot);
+  const res = await request(app)
+    .post('/api/auth/login')
+    .set('Cookie', preAuth.cookieHeader)
+    .set('x-csrf-token', preAuth.csrfToken)
+    .send({ email: identifier, password: 'FlowTestPass#2026' });
+  expect(res.status).toBe(200);
+  return extractCookiesAndCsrf(res);
+}
+
+describe('Part 4 Strict Flow — LPO Sent (Awaiting delivery) -> Store GRN -> Procurement 3-Way Check -> Payment Voucher -> Admin Approval -> Print/COPY -> External Paid', () => {
+  beforeAll(async () => {
+    passHash = await hashPassword('FlowTestPass#2026');
+  });
+
+  beforeEach(() => {
+    state.sessions = [];
+    state.audits = [];
+    state.notifs = [];
+    state.grns = [];
+    state.vouchers = [];
+    state.payments = [];
+    state.stockBatches = [];
+    state.supplierInvoices = [];
+    state.ledgerEntries = [];
+    state.requisitions = [{ id: 'req-1', workflowStatus: RequisitionWorkflowStatus.LPO_CREATED }];
+    state.coldRooms = [
+      { id: 'cr-gilgil', name: 'Gilgil Main Cold Room', branchId: 'br-gilgil', active: true, isStoreHub: true },
+    ];
+    state.cashAccounts = [
+      { id: 'acc-bank', code: 'BANK-KCB', name: 'KCB Corporate', accountType: 'BANK', balanceKes: 500000, active: true },
+    ];
+    state.users = [
+      {
+        id: 'u-admin',
+        name: 'Admin Boniface',
+        username: 'admin.boniface',
+        email: 'admin.boniface@victoriabutchery.co.ke',
+        phone: '+254700000001',
+        passwordHash: passHash,
+        pinHash: null,
+        pinUpdatedAt: null,
+        role: Role.ADMIN,
+        active: true,
+        lastLoginAt: null,
+        createdAt: new Date(),
+        branchId: 'br-hq',
+        branch: { id: 'br-hq', code: 'NKR-HQ', name: 'Nakuru HQ', city: 'Nakuru' },
+      },
+      {
+        id: 'u-fin',
+        name: 'Finance Brian',
+        username: 'finance.brian',
+        email: 'finance.brian@victoriabutchery.co.ke',
+        phone: '+254700000002',
+        passwordHash: passHash,
+        pinHash: null,
+        pinUpdatedAt: null,
+        role: Role.FINANCE,
+        active: true,
+        lastLoginAt: null,
+        createdAt: new Date(),
+        branchId: 'br-hq',
+        branch: { id: 'br-hq', code: 'NKR-HQ', name: 'Nakuru HQ', city: 'Nakuru' },
+      },
+      {
+        id: 'u-proc',
+        name: 'Procurement Okoth',
+        username: 'procurement.okoth',
+        email: 'procurement.okoth@victoriabutchery.co.ke',
+        phone: '+254700000003',
+        passwordHash: passHash,
+        pinHash: null,
+        pinUpdatedAt: null,
+        role: Role.PROCUREMENT,
+        active: true,
+        lastLoginAt: null,
+        createdAt: new Date(),
+        branchId: 'br-hq',
+        branch: { id: 'br-hq', code: 'NKR-HQ', name: 'Nakuru HQ', city: 'Nakuru' },
+      },
+      {
+        id: 'u-store',
+        name: 'Stores Rchamanga',
+        username: 'stores.rchamanga',
+        email: 'stores.rchamanga@victoriabutchery.co.ke',
+        phone: '+254700000004',
+        passwordHash: passHash,
+        pinHash: null,
+        pinUpdatedAt: null,
+        role: Role.STORE,
+        active: true,
+        lastLoginAt: null,
+        createdAt: new Date(),
+        branchId: 'br-hq',
+        branch: { id: 'br-hq', code: 'NKR-HQ', name: 'Nakuru HQ', city: 'Nakuru' },
+      },
+    ];
+    state.suppliers = [
+      {
+        id: 'sup-1',
+        code: 'SUP-001',
+        name: 'Dalamere Estates Ltd',
+        region: 'Nakuru',
+        specialty: 'Beef',
+        phone: '',
+        kraPin: null,
+        payableBalanceKes: 0,
+        rating: 4.5,
+        active: true,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      },
+    ];
+    state.purchaseOrders = [
+      {
+        id: 'po-1',
+        poNumber: 'VB-PO-2026-0010',
+        supplierId: 'sup-1',
+        destinationBranchId: 'br-hq',
+        requisitionId: 'req-1',
+        expectedDate: new Date('2027-01-05'),
+        createdById: 'u-proc',
+        createdByName: 'Procurement Okoth',
+        workflowStatus: LpoWorkflowStatus.READY_TO_SEND_SUPPLIER,
+        status: PurchaseOrderStatus.APPROVED,
+        docStatus: DocumentStatus.APPROVED,
+        rejectionReason: null,
+        sentToSupplierAt: null,
+        sentToSupplierBy: null,
+        supplierDispatchChannel: null,
+        financeApprovedAt: new Date(),
+        totalKes: 25000, // 50 kg @ KES 500
+        paidKes: 0,
+        shortClosedAt: null,
+        shortClosedByName: null,
+        shortCloseReason: null,
+        notes: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        items: [
+          {
+            id: 'poi-1',
+            productId: 'prod-beef',
+            orderedKg: 50,
+            receivedKg: 0,
+            unitCostPerKg: 500,
+            lineTotalKes: 25000,
+          },
+        ],
+      },
+    ];
+  });
+
+  it('enforces full 8-step post-approval flow with short delivery, accepted-only once-only stock, GRN return & resend, rejected voucher, Admin approval, A4 print/COPY watermark, and external Paid settlement', async () => {
+    const adminAuth = await loginAs('admin.boniface');
+    const finAuth = await loginAs('finance.brian');
+    const procAuth = await loginAs('procurement.okoth');
+    const storeAuth = await loginAs('stores.rchamanga');
+
+    // Step 1: Procurement sends LPO to supplier -> "Awaiting delivery" (SENT_TO_SUPPLIER)
+    const sendRes = await request(app)
+      .post('/api/purchases/orders/po-1/send-to-supplier')
+      .set('Cookie', procAuth.cookieHeader)
+      .set('x-csrf-token', procAuth.csrfToken)
+      .send({ channel: 'WhatsApp' });
+    expect(sendRes.status).toBe(200);
+    expect(sendRes.body.purchaseOrder.workflowStatus).toBe(LpoWorkflowStatus.SENT_TO_SUPPLIER);
+
+    // Step 2 validations: missing deliveryNoteNumber / receivedDate / mismatched accepted+rejected must fail naming field
+    const missingDnRes = await request(app)
+      .post('/api/purchases/grn')
+      .set('Cookie', storeAuth.cookieHeader)
+      .set('x-csrf-token', storeAuth.csrfToken)
+      .send({
+        poId: 'po-1',
+        poItemId: 'poi-1',
+        coldRoomId: 'cr-gilgil',
+        receivedWeightKg: 35,
+        acceptedKg: 30,
+        rejectedKg: 5,
+        receivedDate: '2027-01-01',
+        deliveryNoteNumber: '',
+        condition: 'Good - 5kg rejected trim',
+        qualityGrade: 'Prime A',
+        qualityPassed: true,
+        expiryDate: '2027-01-12',
+      });
+    expect(missingDnRes.status).toBe(400);
+    expect(missingDnRes.body.error.message).toContain('Delivery Note Number');
+
+    // Step 2 & 3: Store records short delivery (35 kg received -> 30 kg accepted, 5 kg rejected vs 50 kg ordered)
+    const grnRes = await request(app)
+      .post('/api/purchases/grn')
+      .set('Cookie', storeAuth.cookieHeader)
+      .set('x-csrf-token', storeAuth.csrfToken)
+      .send({
+        poId: 'po-1',
+        poItemId: 'poi-1',
+        coldRoomId: 'cr-gilgil',
+        receivedWeightKg: 35,
+        acceptedKg: 30,
+        rejectedKg: 5,
+        receivedDate: '2027-01-01',
+        deliveryNoteNumber: 'DN-DAL-901',
+        condition: 'Partial Reject',
+        conditionNotes: '30 kg accepted Prime A; 5 kg bruised rejected at dock',
+        qualityGrade: 'Prime A',
+        qualityPassed: true,
+        expiryDate: '2027-01-12',
+      });
+    expect(grnRes.status).toBe(201);
+    const grnId = grnRes.body.grn.id as string;
+    expect(grnRes.body.grn.grnStatus).toBe(GrnWorkflowStatus.RECORDED);
+    expect(grnRes.body.workflowStatus).toBe(LpoWorkflowStatus.PARTIALLY_RECEIVED);
+    // Stock increases ONCE ONLY and strictly by ACCEPTED quantity (30 kg * 500 = KES 15,000)
+    expect(state.stockBatches).toHaveLength(1);
+    expect(state.stockBatches[0].remainingKg).toBe(30);
+    expect(state.suppliers[0].payableBalanceKes).toBe(15000);
+
+    // Duplicate delivery note cannot double-add stock (409 DUPLICATE_DELIVERY_NOTE)
+    const dupGrnRes = await request(app)
+      .post('/api/purchases/grn')
+      .set('Cookie', storeAuth.cookieHeader)
+      .set('x-csrf-token', storeAuth.csrfToken)
+      .send({
+        poId: 'po-1',
+        poItemId: 'poi-1',
+        coldRoomId: 'cr-gilgil',
+        receivedWeightKg: 10,
+        acceptedKg: 10,
+        rejectedKg: 0,
+        receivedDate: '2027-01-01',
+        deliveryNoteNumber: 'dn-dal-901',
+        condition: 'Good',
+        qualityGrade: 'Prime A',
+        qualityPassed: true,
+        expiryDate: '2027-01-12',
+      });
+    expect(dupGrnRes.status).toBe(409);
+    expect(dupGrnRes.body.error.code).toBe('DUPLICATE_DELIVERY_NOTE');
+    expect(state.stockBatches).toHaveLength(1);
+
+    // Step 4 & 5 No-Skip Checks:
+    // Procurement cannot inspect GRN before Store sends it (409)
+    const skipProcCheck = await request(app)
+      .post(`/api/purchases/grns/${grnId}/procurement-decision`)
+      .set('Cookie', procAuth.cookieHeader)
+      .set('x-csrf-token', procAuth.csrfToken)
+      .send({ decision: 'APPROVED', supplierInvoiceRef: 'INV-DAL-1', invoiceAmountKes: 15000, invoiceDate: '2027-01-01' });
+    expect(skipProcCheck.status).toBe(409);
+
+    // Direct external payment without voucher is blocked (409)
+    const skipDirectPay = await request(app)
+      .post('/api/purchases/orders/po-1/payments')
+      .set('Cookie', finAuth.cookieHeader)
+      .set('x-csrf-token', finAuth.csrfToken)
+      .send({
+        sourceType: 'EXTERNAL',
+        amountKes: 15000,
+        paymentDate: '2027-01-01',
+        paymentMethod: 'MPESA',
+        paymentReference: 'SKIP-001',
+      });
+    expect(skipDirectPay.status).toBe(409);
+
+    // Store sends GRN to Procurement -> Procurement is notified
+    const sendGrnRes = await request(app)
+      .post(`/api/purchases/grns/${grnId}/send-to-procurement`)
+      .set('Cookie', storeAuth.cookieHeader)
+      .set('x-csrf-token', storeAuth.csrfToken)
+      .send({});
+    expect(sendGrnRes.status).toBe(200);
+    expect(sendGrnRes.body.grn.grnStatus).toBe(GrnWorkflowStatus.SENT_TO_PROCUREMENT);
+    expect(state.notifs.some((n) => n.targetRole === Role.PROCUREMENT && n.referenceId === grnId)).toBe(true);
+
+    // Finance cannot create Payment Voucher before Procurement approves GRN (409)
+    const skipFinVoucher = await request(app)
+      .post('/api/purchases/vouchers')
+      .set('Cookie', finAuth.cookieHeader)
+      .set('x-csrf-token', finAuth.csrfToken)
+      .send({ grnId, amountKes: 15000, paymentMethod: 'MPESA' });
+    expect(skipFinVoucher.status).toBe(409);
+
+    // Step 5: Procurement returns GRN to Store with reason -> Store notified -> Store updates DN & cannot alter stock -> resends -> Procurement approves
+    const retGrn = await request(app)
+      .post(`/api/purchases/grns/${grnId}/procurement-decision`)
+      .set('Cookie', procAuth.cookieHeader)
+      .set('x-csrf-token', procAuth.csrfToken)
+      .send({ decision: 'RETURNED', reason: 'Delivery note number missing stamped prefix' });
+    expect(retGrn.status).toBe(200);
+    expect(retGrn.body.grn.grnStatus).toBe(GrnWorkflowStatus.RETURNED_TO_STORE);
+    expect(state.notifs.some((n) => n.targetRole === Role.STORE && n.referenceId === grnId)).toBe(true);
+
+    // Trying to alter stock on returned GRN fails (409 STOCK_ALREADY_POSTED)
+    const editStockBlocked = await request(app)
+      .patch(`/api/purchases/grns/${grnId}`)
+      .set('Cookie', storeAuth.cookieHeader)
+      .set('x-csrf-token', storeAuth.csrfToken)
+      .send({ acceptedKg: 40 });
+    expect(editStockBlocked.status).toBe(409);
+
+    // Updating non-stock metadata succeeds & resends cleanly
+    const fixMetaRes = await request(app)
+      .patch(`/api/purchases/grns/${grnId}`)
+      .set('Cookie', storeAuth.cookieHeader)
+      .set('x-csrf-token', storeAuth.csrfToken)
+      .send({ deliveryNoteNumber: 'DN-DAL-0901-STAMPED' });
+    expect(fixMetaRes.status).toBe(200);
+
+    await request(app)
+      .post(`/api/purchases/grns/${grnId}/send-to-procurement`)
+      .set('Cookie', storeAuth.cookieHeader)
+      .set('x-csrf-token', storeAuth.csrfToken)
+      .send({});
+
+    const procApproveGrn = await request(app)
+      .post(`/api/purchases/grns/${grnId}/procurement-decision`)
+      .set('Cookie', procAuth.cookieHeader)
+      .set('x-csrf-token', procAuth.csrfToken)
+      .send({
+        decision: 'APPROVED',
+        supplierInvoiceRef: 'DAL-INV-881',
+        invoiceDate: '2027-01-01',
+        invoiceAmountKes: 15000,
+        comment: '3-way match verified for 30 kg accepted beef',
+      });
+    expect(procApproveGrn.status).toBe(200);
+    expect(procApproveGrn.body.grn.grnStatus).toBe(GrnWorkflowStatus.PROCUREMENT_APPROVED);
+    expect(state.notifs.some((n) => n.targetRole === Role.FINANCE && n.referenceId === grnId)).toBe(true);
+
+    // Step 6: Finance tries voucher exceeding accepted goods (25,000 ordered > 15,000 accepted) -> blocked 422
+    const overVoucherRes = await request(app)
+      .post('/api/purchases/vouchers')
+      .set('Cookie', finAuth.cookieHeader)
+      .set('x-csrf-token', finAuth.csrfToken)
+      .send({ grnId, amountKes: 25000, paymentMethod: 'MPESA' });
+    expect(overVoucherRes.status).toBe(422);
+
+    // Finance creates Payment Voucher #1 for KES 15,000 -> sent to Admin
+    const pv1Res = await request(app)
+      .post('/api/purchases/vouchers')
+      .set('Cookie', finAuth.cookieHeader)
+      .set('x-csrf-token', finAuth.csrfToken)
+      .send({ grnId, amountKes: 15000, paymentMethod: 'MPESA', voucherDate: '2027-01-01' });
+    expect(pv1Res.status).toBe(201);
+    const pv1Id = pv1Res.body.voucher.id as string;
+    expect(pv1Res.body.voucher.amountInWords).toBe('Fifteen Thousand Kenya Shillings Only');
+    expect(pv1Res.body.voucher.status).toBe(PaymentVoucherStatus.PENDING_ADMIN_APPROVAL);
+
+    // Unapproved voucher CANNOT be printed or paid!
+    expect(
+      (await request(app).post(`/api/purchases/vouchers/${pv1Id}/print`).set('Cookie', finAuth.cookieHeader).set('x-csrf-token', finAuth.csrfToken).send({})).status
+    ).toBe(403);
+    expect(
+      (await request(app).post(`/api/purchases/vouchers/${pv1Id}/pay`).set('Cookie', finAuth.cookieHeader).set('x-csrf-token', finAuth.csrfToken).send({
+        amountKes: 15000,
+        paymentDate: '2027-01-01',
+        paymentMethod: 'MPESA',
+        paymentReference: 'MPESA-01',
+      })).status
+    ).toBe(409);
+
+    // Step 7a: Non-Admin cannot approve/reject voucher (403); Admin rejects PV #1 with reason
+    expect(
+      (await request(app).post(`/api/purchases/vouchers/${pv1Id}/decision`).set('Cookie', finAuth.cookieHeader).set('x-csrf-token', finAuth.csrfToken).send({ decision: 'APPROVED' })).status
+    ).toBe(403);
+    const rejectPv1 = await request(app)
+      .post(`/api/purchases/vouchers/${pv1Id}/decision`)
+      .set('Cookie', adminAuth.cookieHeader)
+      .set('x-csrf-token', adminAuth.csrfToken)
+      .send({ decision: 'REJECTED', reason: 'Use Bank EFT reference per finance policy' });
+    expect(rejectPv1.status).toBe(200);
+    expect(rejectPv1.body.voucher.status).toBe(PaymentVoucherStatus.REJECTED);
+
+    // Finance creates corrected PV #2 for KES 15,000 -> Admin approves
+    const pv2Res = await request(app)
+      .post('/api/purchases/vouchers')
+      .set('Cookie', finAuth.cookieHeader)
+      .set('x-csrf-token', finAuth.csrfToken)
+      .send({ grnId, amountKes: 15000, paymentMethod: 'BANK', voucherDate: '2027-01-01', notes: 'Corrected per Admin review' });
+    expect(pv2Res.status).toBe(201);
+    const pv2Id = pv2Res.body.voucher.id as string;
+
+    const approvePv2 = await request(app)
+      .post(`/api/purchases/vouchers/${pv2Id}/decision`)
+      .set('Cookie', adminAuth.cookieHeader)
+      .set('x-csrf-token', adminAuth.csrfToken)
+      .send({ decision: 'APPROVED' });
+    expect(approvePv2.status).toBe(200);
+    expect(approvePv2.body.voucher.status).toBe(PaymentVoucherStatus.ADMIN_APPROVED);
+
+    // Approved voucher CANNOT be edited or deleted!
+    expect(
+      (await request(app).patch(`/api/purchases/vouchers/${pv2Id}`).set('Cookie', finAuth.cookieHeader).set('x-csrf-token', finAuth.csrfToken).send({ amountKes: 16000 })).status
+    ).toBe(409);
+
+    // Step 8: Payment blocked before first print -> First Print (Original) -> Reprint (COPY) -> Paid outside system
+    expect(
+      (await request(app).post(`/api/purchases/vouchers/${pv2Id}/pay`).set('Cookie', finAuth.cookieHeader).set('x-csrf-token', finAuth.csrfToken).send({
+        amountKes: 15000,
+        paymentDate: '2027-01-01',
+        paymentMethod: 'BANK',
+        paymentReference: 'KCB-EXT-881',
+      })).status
+    ).toBe(409);
+
+    const print1 = await request(app)
+      .post(`/api/purchases/vouchers/${pv2Id}/print`)
+      .set('Cookie', finAuth.cookieHeader)
+      .set('x-csrf-token', finAuth.csrfToken)
+      .send({});
+    expect(print1.status).toBe(200);
+    expect(print1.body.printCount).toBe(1);
+    expect(print1.body.isCopy).toBe(false);
+
+    const print2 = await request(app)
+      .post(`/api/purchases/vouchers/${pv2Id}/print`)
+      .set('Cookie', finAuth.cookieHeader)
+      .set('x-csrf-token', finAuth.csrfToken)
+      .send({});
+    expect(print2.status).toBe(200);
+    expect(print2.body.printCount).toBe(2);
+    expect(print2.body.isCopy).toBe(true);
+
+    // Store closes short delivery of 30/50 kg -> GOODS_RECEIVED, then Finance pays voucher outside system -> CLOSED_PAID & supplier balance = 0
+    await request(app)
+      .post('/api/purchases/orders/po-1/close-short')
+      .set('Cookie', storeAuth.cookieHeader)
+      .set('x-csrf-token', storeAuth.csrfToken)
+      .send({ reason: 'Short delivery: 30 kg accepted, remainder cancelled' });
+
+    const payRes = await request(app)
+      .post(`/api/purchases/vouchers/${pv2Id}/pay`)
+      .set('Cookie', finAuth.cookieHeader)
+      .set('x-csrf-token', finAuth.csrfToken)
+      .send({
+        amountKes: 15000,
+        paymentDate: '2027-01-01',
+        paymentMethod: 'BANK',
+        paymentReference: 'KCB-EXT-881',
+      });
+    expect(payRes.status).toBe(201);
+    expect(payRes.body.voucher.status).toBe(PaymentVoucherStatus.PAID);
+    expect(payRes.body.supplierPayableBalanceKes).toBe(0);
+    expect(payRes.body.workflowStatus).toBe(LpoWorkflowStatus.CLOSED_PAID);
+
+    // Complete audit log recorded who did each step
+    const actions = state.audits.map((a) => a.action);
+    expect(actions).toEqual(
+      expect.arrayContaining([
+        'LPO_SENT_TO_SUPPLIER',
+        'GRN_RECEIVED_STOCKED',
+        'GRN_SENT_TO_PROCUREMENT',
+        'GRN_RETURNED_TO_STORE',
+        'GRN_DETAILS_UPDATED',
+        'GRN_PROCUREMENT_APPROVED',
+        'PAYMENT_VOUCHER_CREATED',
+        'PAYMENT_VOUCHER_REJECTED',
+        'PAYMENT_VOUCHER_APPROVED',
+        'PAYMENT_VOUCHER_PRINTED',
+        'PAYMENT_VOUCHER_REPRINTED_COPY',
+        'PAYMENT_VOUCHER_PAID',
+      ])
+    );
+  });
+});

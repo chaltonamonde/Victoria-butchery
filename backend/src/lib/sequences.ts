@@ -294,6 +294,19 @@ export async function nextMoneyRequestNumber(tx: Prisma.TransactionClient): Prom
   return `MREQ-2026-${String(n).padStart(4, '0')}`;
 }
 
+export async function nextPaymentVoucherNumber(tx: Prisma.TransactionClient): Promise<string> {
+  const n = await nextSeqVal(
+    tx,
+    'seq_payment_voucher',
+    1,
+    () =>
+      typeof (tx as { paymentVoucher?: { count?: () => Promise<number> } }).paymentVoucher?.count === 'function'
+        ? (tx as { paymentVoucher: { count: () => Promise<number> } }).paymentVoucher.count().then((c) => c + 1)
+        : Promise.resolve(1)
+  );
+  return `PV-2027-${String(n).padStart(4, '0')}`;
+}
+
 /**
  * Locks relevant StockBatch rows FOR UPDATE in PostgreSQL transactions so
  * concurrent orders/wastage/processing cannot over-reserve or negative-deduct stock.
@@ -336,6 +349,8 @@ export type LockableTable =
   | 'ClientDebt'
   | 'Customer'
   | 'PurchaseOrder'
+  | 'GoodsReceivedNote'
+  | 'PaymentVoucher'
   | 'SupplierInvoice'
   | 'StoreMovement'
   | 'ApprovalRequest'

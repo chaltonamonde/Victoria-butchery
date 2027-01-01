@@ -1753,10 +1753,11 @@ describe('Finance Features — Price Lists, Client Portal, 30d Invoicing, LPO Fu
     expect(Number(state.batches[0].reservedKg)).toBe(0);
   });
 
-  it('Customer management (add, edit, deactivate, no hard delete) and Admin per-kg order pricing with decimals and history preservation', async () => {
+  it('Customer management (add, edit, deactivate, no hard delete) and Admin/Manager/Finance per-kg order pricing with decimals and history preservation', async () => {
     const adminAuth = authFor(Role.ADMIN, 'usr-admin');
     const finAuth = authFor(Role.FINANCE, 'usr-fin');
     const opsAuth = authFor(Role.OPS, 'usr-ops');
+    const cashierAuth = authFor(Role.CASHIER, 'usr-cashier');
 
     // 1. Admin creates customer with ONLY required name + customerType (optional location/contact/creditDays blank)
     const addNysGilgil = await request(app)
@@ -1867,10 +1868,10 @@ describe('Finance Features — Price Lists, Client Portal, 30d Invoicing, LPO Fu
     expect(zeroPriceRes.status).toBe(400);
     expect(zeroPriceRes.body.error.message).toContain('Line 1 Price per kg');
 
-    // Non-Admin (Ops) cannot inject a custom unitPriceKes
-    const opsCustomPriceBlocked = await request(app)
+    // Cashier cannot inject a custom unitPriceKes (403); Manager & Finance CAN edit price per kg
+    const cashierCustomPriceBlocked = await request(app)
       .post('/api/orders')
-      .set(opsAuth)
+      .set(cashierAuth)
       .send({
         customerId: nysId,
         branchId: 'br-hq',
@@ -1878,7 +1879,33 @@ describe('Finance Features — Price Lists, Client Portal, 30d Invoicing, LPO Fu
         paymentMode: PaymentMode.CASH,
         lines: [{ productId: 'prd-topside', quantityUnits: 20, unitPriceKes: 900 }],
       });
-    expect(opsCustomPriceBlocked.status).toBe(403);
+    expect(cashierCustomPriceBlocked.status).toBe(403);
+
+    const opsPriceRes = await request(app)
+      .post('/api/orders')
+      .set(opsAuth)
+      .send({
+        customerId: nysId,
+        branchId: 'br-hq',
+        deliveryDate: '2026-12-30',
+        paymentMode: PaymentMode.CASH,
+        lines: [{ productId: 'prd-topside', quantityUnits: 1, unitPriceKes: 910 }],
+      });
+    expect(opsPriceRes.status).toBe(201);
+    expect(Number(opsPriceRes.body.order.totalKes)).toBe(910);
+
+    const finPriceRes = await request(app)
+      .post('/api/orders')
+      .set(finAuth)
+      .send({
+        customerId: nysId,
+        branchId: 'br-hq',
+        deliveryDate: '2026-12-30',
+        paymentMode: PaymentMode.CASH,
+        lines: [{ productId: 'prd-topside', quantityUnits: 1, unitPriceKes: 905 }],
+      });
+    expect(finPriceRes.status).toBe(201);
+    expect(Number(finPriceRes.body.order.totalKes)).toBe(905);
 
     // Admin creates 20 kg Beef Topside at KES 900 => Total MUST be KES 18,000
     const ord20 = await request(app)

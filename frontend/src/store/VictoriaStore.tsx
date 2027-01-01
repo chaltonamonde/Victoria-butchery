@@ -65,13 +65,16 @@ import {
     type CreateMoneyRequestInput,
     type CreateOrderInput,
     type CreatePOInput,
+    type CreatePaymentVoucherInput,
     type CreateProductionRequestInput,
     type CreateRequisitionInput,
+    type DecideGrnProcurementInput,
     type DecideProductionRequestInput,
     type DispatchStoreToButcheryInput,
     type DispatchStoreToOrderInput,
     type IssueToProductionInput,
     type MatchMpesaC2bInput,
+    type PayPaymentVoucherInput,
     type PaySupplierInvoiceInput,
     type PaySupplierInput,
     type QuickSaleInput,
@@ -96,6 +99,7 @@ import {
     type SubmitShiftHandoverInput,
     type UpdateColdRoomInput,
     type UpdateCustomerProfileInput,
+    type UpdateGrnDetailsInput,
     type UpdateProductItemInput,
     type UpdateProductPricesInput,
     type UploadSupplierInvoiceInput,
@@ -165,6 +169,7 @@ import type {
     OrderItem,
     OrderStatus,
     PaymentRecord,
+    PaymentVoucher,
     PnlSummaryReport,
     PrintableDocument,
     ProcessingOutputLine,
@@ -391,6 +396,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         IS_DEMO_MODE_ALLOWED ? INITIAL_SUPPLIER_INVOICES : []
     );
     const [supplierPayments, setSupplierPayments] = useState<SupplierPayment[]>([]);
+    const [paymentVouchers, setPaymentVouchers] = useState<PaymentVoucher[]>([]);
     const [cashTransactions, setCashTransactions] = useState<CashTransaction[]>(
         IS_DEMO_MODE_ALLOWED ? INITIAL_CASH_TRANSACTIONS : []
     );
@@ -587,6 +593,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
             setCashSummaryServer(data.cashSummary ?? null);
             setSupplierInvoices(data.supplierInvoices ?? []);
             setSupplierPayments(data.supplierPayments ?? []);
+            setPaymentVouchers(data.paymentVouchers ?? []);
             setCashTransactions(data.cashTransactions ?? []);
             setClientDebts(data.clientDebts ?? []);
             setButcheryDailySales(data.butcheryDailySales ?? []);
@@ -1354,13 +1361,16 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
             }
             const po = purchaseOrders.find((p) => p.id === input.poId);
             if (!po) return { ok: false, message: 'Purchase Order not found.' };
-            if (po.status !== 'approved' && po.status !== 'partially_received') {
-                return { ok: false, message: 'Only Finance-approved Purchase Orders can be received.' };
+            const wf = resolveLpoStatus(po);
+            if (wf !== 'SENT_TO_SUPPLIER' && wf !== 'PARTIALLY_RECEIVED' && po.status !== 'approved' && po.status !== 'partially_received') {
+                return { ok: false, message: 'Only Awaiting Delivery Purchase Orders can be received.' };
             }
-            if (!input.qualityPassed) {
+            const acceptedKg = Number((input.acceptedKg ?? input.receivedWeightKg).toFixed(3));
+            const rejectedKg = Number((input.rejectedKg ?? 0).toFixed(3));
+            if (!(acceptedKg > 0)) {
                 return {
                     ok: false,
-                    message: 'Quality check failed — reject batch at dock or quarantine before stocking.',
+                    message: 'Accepted quantity must be above 0 kg before posting to stock.',
                 };
             }
 
@@ -1369,11 +1379,11 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                 po.items.find((i) => (i.receivedKg ?? 0) < i.orderedKg) ??
                 po.items[0];
             const unitCost = mainItem.unitCostPerKg;
-            const totalValueKes = Math.round(input.receivedWeightKg * unitCost);
+            const totalValueKes = Math.round(acceptedKg * unitCost);
             const batchCode = `NKR-GRN-${String(12 + grns.length).padStart(2, '0')}`;
             const grnNumber = `VB-GRN-2026-${String(813 + grns.length).padStart(4, '0')}`;
             const supplier = suppliers.find((s) => s.id === po.supplierId);
-            const nextReceivedKg = Number(((mainItem.receivedKg ?? 0) + input.receivedWeightKg).toFixed(3));
+            const nextReceivedKg = Number(((mainItem.receivedKg ?? 0) + acceptedKg).toFixed(3));
             const allLinesComplete = po.items.every((item) => {
                 const rec = item === mainItem ? nextReceivedKg : (item.receivedKg ?? 0);
                 return rec >= item.orderedKg * 0.9;
@@ -1382,7 +1392,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                 ? 'received'
                 : 'partially_received';
 
-            // Increase cold-room stock
+            // Increase cold-room stock by acceptedKg ONCE ONLY
             setStockBatches((prev) => [
                 {
                     id: makeId('bat'),
@@ -1390,11 +1400,11 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                     productId: mainItem.productId,
                     branchId: po.destinationBranchId,
                     coldRoomId: input.coldRoomId,
-                    initialKg: input.receivedWeightKg,
-                    remainingKg: input.receivedWeightKg,
+                    initialKg: acceptedKg,
+                    remainingKg: acceptedKg,
                     reservedKg: 0,
                     unitCostPerKg: unitCost,
-                    receivedDate: getNairobiDateKey(),
+                    receivedDate: input.receivedDate || getNairobiDateKey(),
                     expiryDate: input.expiryDate,
                     sourceType: 'grn',
                     locationStage: 'STORE',
@@ -1403,7 +1413,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                 ...prev,
             ]);
 
-            // Increase supplier payable balance
+            // Increase supplier payable balance by accepted value
             setSuppliers((prev) =>
                 prev.map((s) =>
                     s.id === po.supplierId
@@ -1418,6 +1428,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                         ? {
                             ...p,
                             status: nextPoStatus,
+                            workflowStatus: allLinesComplete ? 'GOODS_RECEIVED' : 'PARTIALLY_RECEIVED',
                             docStatus: allLinesComplete ? 'completed' : (p.docStatus ?? 'approved'),
                             items: p.items.map((item) =>
                                 item === mainItem ? { ...item, receivedKg: nextReceivedKg } : item
@@ -1435,14 +1446,23 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                 supplierId: po.supplierId,
                 coldRoomId: input.coldRoomId,
                 receivedAt: new Date().toISOString(),
+                receivedDate: input.receivedDate || getNairobiDateKey(),
                 receivedBy: roleMeta.userName,
-                qualityPassed: true,
+                qualityPassed: input.qualityPassed,
                 qualityGrade: input.qualityGrade,
-                tempAtIntakeC: input.tempAtIntakeC,
+                tempAtIntakeC: input.tempAtIntakeC ?? 2,
+                orderedKgSnapshot: mainItem.orderedKg,
                 totalWeightKg: input.receivedWeightKg,
+                acceptedKg,
+                rejectedKg,
                 totalValueKes,
                 batchCode,
                 expiryDate: input.expiryDate,
+                deliveryNoteNumber: input.deliveryNoteNumber,
+                condition: input.condition,
+                conditionNotes: input.conditionNotes ?? null,
+                grnStatus: 'RECORDED',
+                printCount: 0,
             };
             setGrns((prev) => [newGrn, ...prev]);
 
@@ -2812,6 +2832,8 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         setCashAccounts(IS_DEMO_MODE_ALLOWED ? INITIAL_CASH_ACCOUNTS : []);
         setCashSummaryServer(null);
         setSupplierInvoices(IS_DEMO_MODE_ALLOWED ? INITIAL_SUPPLIER_INVOICES : []);
+        setSupplierPayments([]);
+        setPaymentVouchers([]);
         setCashTransactions(IS_DEMO_MODE_ALLOWED ? INITIAL_CASH_TRANSACTIONS : []);
         setClientDebts(IS_DEMO_MODE_ALLOWED ? INITIAL_CLIENT_DEBTS : []);
         setButcheryDailySales(IS_DEMO_MODE_ALLOWED ? INITIAL_BUTCHERY_DAILY_SALES : []);
@@ -2872,6 +2894,8 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                 setCashAccounts([]);
                 setCashSummaryServer(null);
                 setSupplierInvoices([]);
+                setSupplierPayments([]);
+                setPaymentVouchers([]);
                 setCashTransactions([]);
                 setClientDebts([]);
                 setButcheryDailySales([]);
@@ -2957,6 +2981,8 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         setCashAccounts(INITIAL_CASH_ACCOUNTS);
         setCashSummaryServer(null);
         setSupplierInvoices(INITIAL_SUPPLIER_INVOICES);
+        setSupplierPayments([]);
+        setPaymentVouchers([]);
         setCashTransactions(INITIAL_CASH_TRANSACTIONS);
         setClientDebts(INITIAL_CLIENT_DEBTS);
         setButcheryDailySales(INITIAL_BUTCHERY_DAILY_SALES);
@@ -6222,10 +6248,10 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                 prev.map((x) =>
                     x.id === po.id
                         ? {
-                              ...x,
-                              paidKes: nextPaid,
-                              ...(shouldClose ? { workflowStatus: 'CLOSED_PAID' as const } : {}),
-                          }
+                            ...x,
+                            paidKes: nextPaid,
+                            ...(shouldClose ? { workflowStatus: 'CLOSED_PAID' as const } : {}),
+                        }
                         : x
                 )
             );
@@ -6257,14 +6283,14 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                 prev.map((x) =>
                     x.id === poId
                         ? {
-                              ...x,
-                              workflowStatus: nextWf,
-                              status: 'received',
-                              receivedValueKes: deliveredVal,
-                              shortClosedAt: new Date().toISOString(),
-                              shortClosedByName: roleMeta.userName,
-                              shortCloseReason: reason,
-                          }
+                            ...x,
+                            workflowStatus: nextWf,
+                            status: 'received',
+                            receivedValueKes: deliveredVal,
+                            shortClosedAt: new Date().toISOString(),
+                            shortClosedByName: roleMeta.userName,
+                            shortCloseReason: reason,
+                        }
                         : x
                 )
             );
@@ -6272,6 +6298,159 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
             return { ok: true, message: po.poNumber };
         },
         [grns, purchaseOrders, pushToast, roleMeta.userName]
+    );
+
+    const updateGrnDetailsDemo = useCallback(
+        (input: UpdateGrnDetailsInput): ActionResult => {
+            if (role !== 'store') return { ok: false, message: 'Only Store can update GRN intake notes.' };
+            setGrns((prev) =>
+                prev.map((g) =>
+                    g.id === input.grnId
+                        ? {
+                            ...g,
+                            ...(input.receivedDate ? { receivedDate: input.receivedDate } : {}),
+                            ...(input.deliveryNoteNumber ? { deliveryNoteNumber: input.deliveryNoteNumber } : {}),
+                            ...(input.condition ? { condition: input.condition } : {}),
+                            ...(input.conditionNotes !== undefined ? { conditionNotes: input.conditionNotes } : {}),
+                        }
+                        : g
+                )
+            );
+            return { ok: true, message: 'GRN details updated.' };
+        },
+        [role]
+    );
+
+    const sendGrnToProcurementDemo = useCallback(
+        (grnId: string): ActionResult => {
+            if (role !== 'store') return { ok: false, message: 'Only Store can send GRNs to Procurement.' };
+            const now = new Date().toISOString();
+            setGrns((prev) =>
+                prev.map((g) =>
+                    g.id === grnId
+                        ? {
+                            ...g,
+                            grnStatus: 'SENT_TO_PROCUREMENT',
+                            sentToProcurementAt: now,
+                            sentToProcurementByName: roleMeta.userName,
+                            procurementReturnReason: null,
+                        }
+                        : g
+                )
+            );
+            return { ok: true, message: 'GRN sent to Procurement.' };
+        },
+        [role, roleMeta.userName]
+    );
+
+    const decideGrnProcurementDemo = useCallback(
+        (input: DecideGrnProcurementInput): ActionResult => {
+            if (role !== 'procurement') return { ok: false, message: 'Only Procurement can check GRNs.' };
+            const now = new Date().toISOString();
+            setGrns((prev) =>
+                prev.map((g) =>
+                    g.id === input.grnId
+                        ? {
+                            ...g,
+                            grnStatus: input.decision === 'APPROVED' ? 'PROCUREMENT_APPROVED' : 'RETURNED_TO_STORE',
+                            procurementCheckedByName: roleMeta.userName,
+                            procurementCheckedAt: now,
+                            procurementReturnReason: input.decision === 'RETURNED' ? (input.reason ?? '') : null,
+                            procurementApprovalNote: input.decision === 'APPROVED' ? (input.comment ?? null) : null,
+                            linkedSupplierInvoiceRef: input.supplierInvoiceRef ?? g.linkedSupplierInvoiceRef ?? null,
+                            linkedSupplierInvoiceDate: input.invoiceDate ?? g.linkedSupplierInvoiceDate ?? null,
+                            linkedInvoiceAmountKes: input.invoiceAmountKes ?? g.linkedInvoiceAmountKes ?? null,
+                        }
+                        : g
+                )
+            );
+            return { ok: true, message: input.decision === 'APPROVED' ? 'GRN approved.' : 'GRN returned to Store.' };
+        },
+        [role, roleMeta.userName]
+    );
+
+    const createPaymentVoucherDemo = useCallback(
+        (input: CreatePaymentVoucherInput): ActionResult => {
+            if (role !== 'finance') return { ok: false, message: 'Only Finance can prepare Payment Vouchers.' };
+            const grn = grns.find((g) => g.id === input.grnId);
+            if (!grn) return { ok: false, message: 'GRN not found.' };
+            const now = new Date().toISOString();
+            const voucherNumber = `PV-2027-${String(paymentVouchers.length + 1).padStart(4, '0')}`;
+            const nextVoucher: PaymentVoucher = {
+                id: makeId('pv'),
+                voucherNumber,
+                supplierId: grn.supplierId,
+                poId: grn.poId,
+                grnId: grn.id,
+                supplierInvoiceId: input.supplierInvoiceId ?? grn.linkedSupplierInvoiceId ?? null,
+                supplierInvoiceRef: grn.linkedSupplierInvoiceRef ?? null,
+                voucherDate: input.voucherDate || getNairobiDateKey(),
+                amountKes: Number(input.amountKes.toFixed(2)),
+                paymentMethod: input.paymentMethod,
+                status: 'PENDING_ADMIN_APPROVAL',
+                notes: input.notes ?? null,
+                preparedById: role,
+                preparedByName: roleMeta.userName,
+                preparedAt: now,
+                printCount: 0,
+                createdAt: now,
+            };
+            setPaymentVouchers((prev) => [nextVoucher, ...prev]);
+            return { ok: true, message: `${voucherNumber} sent to Admin.` };
+        },
+        [grns, paymentVouchers.length, role, roleMeta.userName]
+    );
+
+    const decidePaymentVoucherDemo = useCallback(
+        (voucherId: string, decision: 'APPROVED' | 'REJECTED', reason?: string): ActionResult => {
+            if (role !== 'admin') return { ok: false, message: 'Only Admin / Director can approve or reject vouchers.' };
+            const now = new Date().toISOString();
+            setPaymentVouchers((prev) =>
+                prev.map((v) =>
+                    v.id === voucherId
+                        ? {
+                            ...v,
+                            status: decision === 'APPROVED' ? 'ADMIN_APPROVED' : 'REJECTED',
+                            approvedByName: decision === 'APPROVED' ? roleMeta.userName : v.approvedByName,
+                            approvedAt: decision === 'APPROVED' ? now : v.approvedAt,
+                            rejectedByName: decision === 'REJECTED' ? roleMeta.userName : null,
+                            rejectedAt: decision === 'REJECTED' ? now : null,
+                            rejectionReason: decision === 'REJECTED' ? (reason ?? '') : null,
+                        }
+                        : v
+                )
+            );
+            return { ok: true, message: decision === 'APPROVED' ? 'Voucher approved.' : 'Voucher rejected.' };
+        },
+        [role, roleMeta.userName]
+    );
+
+    const payPaymentVoucherDemo = useCallback(
+        (input: PayPaymentVoucherInput): ActionResult => {
+            if (role !== 'finance') return { ok: false, message: 'Only Finance can record external payment.' };
+            const voucher = paymentVouchers.find((v) => v.id === input.voucherId);
+            if (!voucher) return { ok: false, message: 'Voucher not found.' };
+            if (voucher.status !== 'ADMIN_APPROVED') return { ok: false, message: 'Voucher must be Admin approved first.' };
+            if (voucher.printCount < 1) return { ok: false, message: 'Print the approved voucher before marking it Paid.' };
+            const now = new Date().toISOString();
+            setPaymentVouchers((prev) =>
+                prev.map((v) =>
+                    v.id === input.voucherId
+                        ? {
+                            ...v,
+                            status: 'PAID',
+                            paidAt: now,
+                            paidByName: roleMeta.userName,
+                            paidAmountKes: input.amountKes,
+                            paidMethod: input.paymentMethod,
+                            paymentReference: input.paymentReference,
+                        }
+                        : v
+                )
+            );
+            return { ok: true, message: `${voucher.voucherNumber} marked Paid.` };
+        },
+        [paymentVouchers, role, roleMeta.userName]
     );
 
     const getSupplierStatement = useCallback(
@@ -6764,6 +6943,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                 cashSummary,
                 supplierInvoices,
                 supplierPayments,
+                paymentVouchers,
                 cashTransactions,
                 clientDebts,
                 butcheryDailySales,
@@ -6936,8 +7116,8 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                                 ...(input.location !== undefined
                                     ? { location: input.location }
                                     : input.city !== undefined
-                                      ? { city: input.city }
-                                      : {}),
+                                        ? { city: input.city }
+                                        : {}),
                                 ...(input.contactPerson !== undefined
                                     ? { contactPerson: input.contactPerson }
                                     : {}),
@@ -6957,8 +7137,8 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                         input.active === false
                             ? 'Customer Deactivated'
                             : input.active === true
-                              ? 'Customer Reactivated'
-                              : 'Customer Updated'
+                                ? 'Customer Reactivated'
+                                : 'Customer Updated'
                     ),
                 addOrderItems: async (input: AddOrderItemsInput) =>
                     runLiveMutation(
@@ -7519,6 +7699,93 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                     (poId, reason) => victoriaApi.closePoShort(poId, reason),
                     'Short Delivery Closed'
                 ),
+                updateGrnDetails: liveWrap(
+                    updateGrnDetailsDemo,
+                    (input) =>
+                        victoriaApi.updateGrnDetails(input.grnId, {
+                            receivedDate: input.receivedDate,
+                            deliveryNoteNumber: input.deliveryNoteNumber,
+                            condition: input.condition,
+                            conditionNotes: input.conditionNotes,
+                        }),
+                    'GRN Details Updated'
+                ),
+                printGrn: async (grnId: string) => {
+                    if (sessionMode === 'live') {
+                        let meta: { isCopy?: boolean; printCount?: number } = {};
+                        const res = await runLiveMutation(async () => {
+                            const r = await victoriaApi.printGrn(grnId);
+                            meta = { isCopy: r.isCopy, printCount: r.printCount };
+                            return r;
+                        }, 'GRN Print Recorded');
+                        return { ...res, ...meta };
+                    }
+                    const current = grns.find((g) => g.id === grnId);
+                    const nextCount = (current?.printCount ?? 0) + 1;
+                    setGrns((prev) =>
+                        prev.map((g) => (g.id === grnId ? { ...g, printCount: nextCount } : g))
+                    );
+                    return { ok: true, message: 'Printed', isCopy: nextCount > 1, printCount: nextCount };
+                },
+                sendGrnToProcurement: liveWrap(
+                    sendGrnToProcurementDemo,
+                    (grnId) => victoriaApi.sendGrnToProcurement(grnId),
+                    'GRN Sent to Procurement'
+                ),
+                decideGrnProcurement: liveWrap(
+                    decideGrnProcurementDemo,
+                    (input) =>
+                        victoriaApi.decideGrnProcurement(input.grnId, {
+                            decision: input.decision,
+                            reason: input.reason,
+                            comment: input.comment,
+                            supplierInvoiceId: input.supplierInvoiceId,
+                            supplierInvoiceRef: input.supplierInvoiceRef,
+                            invoiceDate: input.invoiceDate,
+                            invoiceAmountKes: input.invoiceAmountKes,
+                        }),
+                    'Procurement GRN Check Recorded'
+                ),
+                createPaymentVoucher: liveWrap(
+                    createPaymentVoucherDemo,
+                    (input) => victoriaApi.createPaymentVoucher(input),
+                    'Payment Voucher Sent to Admin'
+                ),
+                decidePaymentVoucher: liveWrap(
+                    decidePaymentVoucherDemo,
+                    (voucherId, decision, reason) =>
+                        victoriaApi.decidePaymentVoucher(voucherId, decision, reason),
+                    'Payment Voucher Decision Recorded'
+                ),
+                printPaymentVoucher: async (voucherId: string) => {
+                    if (sessionMode === 'live') {
+                        let meta: { isCopy?: boolean; printCount?: number } = {};
+                        const res = await runLiveMutation(async () => {
+                            const r = await victoriaApi.printPaymentVoucher(voucherId);
+                            meta = { isCopy: r.isCopy, printCount: r.printCount };
+                            return r;
+                        }, 'Payment Voucher Print Logged');
+                        return { ...res, ...meta };
+                    }
+                    const current = paymentVouchers.find((v) => v.id === voucherId);
+                    const nextCount = (current?.printCount ?? 0) + 1;
+                    setPaymentVouchers((prev) =>
+                        prev.map((v) => (v.id === voucherId ? { ...v, printCount: nextCount } : v))
+                    );
+                    return { ok: true, message: 'Printed', isCopy: nextCount > 1, printCount: nextCount };
+                },
+                payPaymentVoucher: liveWrap(
+                    payPaymentVoucherDemo,
+                    (input) =>
+                        victoriaApi.payPaymentVoucher(input.voucherId, {
+                            amountKes: input.amountKes,
+                            paymentDate: input.paymentDate,
+                            paymentMethod: input.paymentMethod,
+                            paymentReference: input.paymentReference,
+                            notes: input.notes,
+                        }),
+                    'Voucher Paid & Supplier Balance Updated'
+                ),
                 getSupplierStatement,
                 recordCashTransaction: liveWrap(
                     recordCashTransactionDemo,
@@ -7605,6 +7872,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
             cashSummary,
             cashTransactions,
             closePoShortDemo,
+            createPaymentVoucherDemo,
             changeOwnPassword,
             clearGuidedFocus,
             clientDebts,
@@ -7616,6 +7884,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
             invoices,
             creditNotes,
             moneyRequests,
+            paymentVouchers,
             pendingDirectorApprovalCount,
             createOrder,
             createPurchaseOrder,
@@ -7625,6 +7894,8 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
             inactiveCustomers,
             decideButcheryDailySaleDemo,
             decideCashTransactionDemo,
+            decideGrnProcurementDemo,
+            decidePaymentVoucherDemo,
             decidePurchaseOrderDemo,
             decideRequisitionDemo,
             decideSupplierInvoiceDemo,
@@ -7679,6 +7950,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
             openGuidedTask,
             orderGuideItems,
             orders,
+            payPaymentVoucherDemo,
             paySupplierBalance,
             paySupplierInvoiceDemo,
             payments,
@@ -7713,6 +7985,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
             runLiveMutation,
             saveCustomerOrderGuideDemo,
             sendFromProductionDemo,
+            sendGrnToProcurementDemo,
             sendMpesaStkPushDemo,
             sessionMode,
             setActiveModule,
@@ -7749,6 +8022,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
             updateColdRoomTelemetry,
             updateCustomerCreditLimit,
             updateDeliveryStatus,
+            updateGrnDetailsDemo,
             updateOwnPin,
             updateProductPrices,
             uploadSupplierInvoiceDemo,

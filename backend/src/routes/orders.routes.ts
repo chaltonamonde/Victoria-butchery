@@ -149,8 +149,10 @@ async function resolveOrderLineUnitPrice(
   }
 ): Promise<number> {
   const { actorRole, customerId, customerTier, product, requestedUnitPriceKes } = params;
+  const canOverrideOrderPrice =
+    actorRole === Role.ADMIN || actorRole === Role.OPS || actorRole === Role.FINANCE;
   if (requestedUnitPriceKes !== undefined) {
-    if (actorRole !== Role.ADMIN) {
+    if (!canOverrideOrderPrice) {
       const fallback = await resolveClientProductPrice(tx, customerId, customerTier, product).catch(
         () => null
       );
@@ -158,7 +160,7 @@ async function resolveOrderLineUnitPrice(
         throw new AppError(
           403,
           'FORBIDDEN',
-          'Only Admin can set or change selling prices on customer orders.'
+          'Only Admin, Manager, or Finance Manager can set or change selling prices on customer orders.'
         );
       }
       return fallback.unitPriceKes;

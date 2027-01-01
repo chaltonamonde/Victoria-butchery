@@ -31,7 +31,6 @@ import {
   getInvoicesSentBackToProcurement,
   getInvoicesWaitingFinanceApproval,
   getLposDraft,
-  getLposReadyForInvoiceUpload,
   getLposReadyForStoreGrn,
   getLposReadyToSendSupplier,
   getLposSentBackToProcurement,
@@ -41,17 +40,30 @@ import {
   getLposWaitingManagerApproval,
   getRequisitionsApprovedForLpo,
   getRequisitionsWaitingProcurement,
+  getGrnsApprovedForVoucher,
+  getGrnRemainingVoucherableKes,
+  getGrnsReadyToSend,
+  getGrnsWaitingProcurement,
+  getVouchersPendingAdmin,
+  getVouchersReadyToPay,
+  getVouchersRejected,
+  GRN_STATUS_PLAIN_LABELS,
   INV_PLAIN_LABELS,
   isLpoPrintable,
   LPO_PLAIN_LABELS,
   REQ_PLAIN_LABELS,
+  resolveGrnStatus,
   resolveInvoiceStatus,
   resolveLpoStatus,
   resolveRequisitionStatus,
   rolePlainLabel,
+  VOUCHER_STATUS_PLAIN_LABELS,
 } from '../../lib/purchasingWorkflow';
+import { formatKesAmountInWords } from '../../utils/amountInWords';
 import { useVictoriaStore } from '../../store/storeContext';
 import type {
+  GoodsReceivedNote,
+  PaymentVoucher,
   PurchaseOrder,
   StockRequisition,
   SupplierInvoice,
@@ -83,6 +95,7 @@ export function PurchasesSuppliersModule() {
     cashSummary,
     supplierInvoices,
     supplierPayments,
+    paymentVouchers,
     grns,
     products,
     branches,
@@ -104,6 +117,13 @@ export function PurchasesSuppliersModule() {
     decideSupplierInvoice,
     recordSupplierPayment,
     closePoShort,
+    updateGrnDetails,
+    sendGrnToProcurement,
+    decideGrnProcurement,
+    createPaymentVoucher,
+    decidePaymentVoucher,
+    printPaymentVoucher,
+    payPaymentVoucher,
     getSupplierStatement,
     recordGoodsReceived,
     decideRequisition,
@@ -265,11 +285,55 @@ export function PurchasesSuppliersModule() {
   const [grnPoItemId, setGrnPoItemId] = useState('');
   const [coldRoomId, setColdRoomId] = useState('');
   const [receivedWeightKg, setReceivedWeightKg] = useState(380);
+  const [grnAcceptedKg, setGrnAcceptedKg] = useState(380);
+  const [grnRejectedKg, setGrnRejectedKg] = useState(0);
+  const [grnReceivedDate, setGrnReceivedDate] = useState(() => getNairobiDateKey());
+  const [grnDeliveryNoteNumber, setGrnDeliveryNoteNumber] = useState('');
+  const [grnCondition, setGrnCondition] = useState('Fresh / Good');
+  const [grnConditionNotes, setGrnConditionNotes] = useState('');
   const [qualityGrade, setQualityGrade] = useState<'Prime A' | 'Choice B' | 'Standard'>('Prime A');
   const [qualityPassed, setQualityPassed] = useState(true);
   const [expiryDate, setExpiryDate] = useState(() => getNairobiDateOffsetKey(7));
   const [grnError, setGrnError] = useState<string | null>(null);
   const [grnBusy, setGrnBusy] = useState(false);
+
+  // Part 4 Strict GRN -> Procurement 3-Way Check -> Payment Voucher -> Admin -> Paid state
+  const [pvTabOverride, setPvTabOverride] = useState<'grn_flow' | 'vouchers_pending' | 'vouchers_pay' | 'history' | null>(null);
+  const [pvActionBusyId, setPvActionBusyId] = useState<string | null>(null);
+  const [editGrnTarget, setEditGrnTarget] = useState<GoodsReceivedNote | null>(null);
+  const [editGrnDate, setEditGrnDate] = useState('');
+  const [editGrnDn, setEditGrnDn] = useState('');
+  const [editGrnCond, setEditGrnCond] = useState('Fresh / Good');
+  const [editGrnNotes, setEditGrnNotes] = useState('');
+  const [editGrnError, setEditGrnError] = useState<string | null>(null);
+
+  const [checkGrnTarget, setCheckGrnTarget] = useState<GoodsReceivedNote | null>(null);
+  const [checkDecision, setCheckDecision] = useState<'APPROVED' | 'RETURNED'>('APPROVED');
+  const [checkReason, setCheckReason] = useState('');
+  const [checkComment, setCheckComment] = useState('');
+  const [checkInvRef, setCheckInvRef] = useState('');
+  const [checkInvDate, setCheckInvDate] = useState(() => getNairobiDateKey());
+  const [checkInvAmt, setCheckInvAmt] = useState<number>(0);
+  const [checkError, setCheckError] = useState<string | null>(null);
+
+  const [createVoucherGrn, setCreateVoucherGrn] = useState<GoodsReceivedNote | null>(null);
+  const [voucherAmountKes, setVoucherAmountKes] = useState<number>(0);
+  const [voucherMethod, setVoucherMethod] = useState<'MPESA' | 'BANK' | 'CASH'>('BANK');
+  const [voucherDate, setVoucherDate] = useState(() => getNairobiDateKey());
+  const [voucherNotes, setVoucherNotes] = useState('');
+  const [voucherError, setVoucherError] = useState<string | null>(null);
+
+  const [rejectVoucherTarget, setRejectVoucherTarget] = useState<PaymentVoucher | null>(null);
+  const [rejectVoucherReason, setRejectVoucherReason] = useState('');
+  const [rejectVoucherError, setRejectVoucherError] = useState<string | null>(null);
+
+  const [payVoucherTarget, setPayVoucherTarget] = useState<PaymentVoucher | null>(null);
+  const [payVoucherAmt, setPayVoucherAmt] = useState<number>(0);
+  const [payVoucherDate, setPayVoucherDate] = useState(() => getNairobiDateKey());
+  const [payVoucherMethod, setPayVoucherMethod] = useState<'MPESA' | 'BANK' | 'CASH'>('MPESA');
+  const [payVoucherRef, setPayVoucherRef] = useState('');
+  const [payVoucherNotes, setPayVoucherNotes] = useState('');
+  const [payVoucherError, setPayVoucherError] = useState<string | null>(null);
 
   const activeSuppliers = useMemo(
     () => suppliers.filter((s) => s.active !== false),
@@ -492,6 +556,18 @@ export function PurchasesSuppliersModule() {
     e.preventDefault();
     if (!grnPo || grnBusy) return;
     setGrnError(null);
+    if (receivedWeightKg <= 0 || grnAcceptedKg <= 0) {
+      setGrnError('Total received weight and accepted weight must both be greater than 0 kg.');
+      return;
+    }
+    if (Math.abs(grnAcceptedKg + grnRejectedKg - receivedWeightKg) > 0.02) {
+      setGrnError('Accepted kg + Rejected kg must equal Total Received Weight (kg).');
+      return;
+    }
+    if (!grnDeliveryNoteNumber.trim()) {
+      setGrnError('Enter the supplier Delivery Note number.');
+      return;
+    }
     setGrnBusy(true);
     try {
       const res = await recordGoodsReceived({
@@ -499,6 +575,12 @@ export function PurchasesSuppliersModule() {
         poItemId: grnPoItemId || undefined,
         coldRoomId: effectiveColdRoomId,
         receivedWeightKg,
+        acceptedKg: grnAcceptedKg,
+        rejectedKg: grnRejectedKg,
+        receivedDate: grnReceivedDate || getNairobiDateKey(),
+        deliveryNoteNumber: grnDeliveryNoteNumber.trim(),
+        condition: grnCondition,
+        conditionNotes: grnConditionNotes.trim() || undefined,
         tempAtIntakeC: 1.7,
         qualityGrade,
         qualityPassed,
@@ -630,10 +712,6 @@ export function PurchasesSuppliersModule() {
   const receivablePoList = useMemo(
     () => getLposReadyForStoreGrn(sortedPurchaseOrders),
     [sortedPurchaseOrders]
-  );
-  const posWaitingInvoiceList = useMemo(
-    () => getLposReadyForInvoiceUpload(sortedPurchaseOrders, grns, supplierInvoices),
-    [grns, sortedPurchaseOrders, supplierInvoices]
   );
 
   const waitingActionPoList = useMemo(
@@ -780,8 +858,22 @@ export function PurchasesSuppliersModule() {
           el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
         }, 40);
       } else if (section === 'invoices_list') {
+        const refGrn = referenceId ? grns.find((g) => g.id === referenceId) : undefined;
+        const refVoucher = referenceId ? paymentVouchers.find((v) => v.id === referenceId) : undefined;
         const refInv = referenceId ? supplierInvoices.find((i) => i.id === referenceId) : undefined;
-        if (refInv) {
+        if (refVoucher) {
+          setPvTabOverride(
+            refVoucher.status === 'PENDING_ADMIN_APPROVAL' || refVoucher.status === 'REJECTED'
+              ? 'vouchers_pending'
+              : refVoucher.status === 'ADMIN_APPROVED'
+                ? 'vouchers_pay'
+                : 'history'
+          );
+          setHighlightedId(refVoucher.id);
+        } else if (refGrn) {
+          setPvTabOverride('grn_flow');
+          setHighlightedId(refGrn.id);
+        } else if (refInv) {
           const inWaiting = waitingInvList.some((i) => i.id === refInv.id);
           setInvTabOverride(inWaiting ? 'waiting' : refInv.status === 'draft' ? 'draft' : 'all');
           setHighlightedId(refInv.id);
@@ -792,7 +884,11 @@ export function PurchasesSuppliersModule() {
         }
         window.setTimeout(() => {
           const el =
-            (refInv ? document.getElementById(`inv-card-${refInv.id}`) : null) ??
+            (refVoucher || refGrn
+              ? document.getElementById('proc-vouchers-section')
+              : refInv
+                ? document.getElementById(`inv-card-${refInv.id}`)
+                : document.getElementById('proc-vouchers-section')) ??
             document.getElementById('proc-invoices-section');
           el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
         }, 40);
@@ -842,7 +938,9 @@ export function PurchasesSuppliersModule() {
     clearGuidedFocus,
     defaultRawProd,
     getProduct,
+    grns,
     guidedFocus,
+    paymentVouchers,
     purchaseOrders,
     stockRequisitions,
     supplierInvoices,
@@ -966,20 +1064,24 @@ export function PurchasesSuppliersModule() {
     },
     {
       stepNumber: 5,
-      title: 'Finance Releases → Send (Steps 7–8a)',
-      description: 'After Director approves, Finance releases LPO back to Procurement to print & send.',
+      title: 'Finance Releases → Send LPO',
+      description: 'Finance releases LPO; Procurement sends to supplier ("Awaiting delivery").',
       status:
-        step7ReleasePoList.length > 0 || readyToSendPoList.length > 0
+        (isFinance && step7ReleasePoList.length > 0) || (isProcurement && readyToSendPoList.length > 0)
           ? 'current'
-          : purchaseOrders.some((p) => Boolean(p.sentToSupplierAt))
-            ? 'done'
-            : 'locked',
+          : step7ReleasePoList.length > 0 || readyToSendPoList.length > 0
+            ? 'next'
+            : purchaseOrders.some((p) => Boolean(p.sentToSupplierAt))
+              ? 'done'
+              : 'locked',
       statusNote:
         step7ReleasePoList.length > 0
-          ? `${step7ReleasePoList.length} waiting Finance release`
+          ? `Waiting on Finance Release (${step7ReleasePoList.length})`
           : readyToSendPoList.length > 0
-            ? `${readyToSendPoList.length} released — ready to send`
-            : undefined,
+            ? `Waiting on Procurement to send (${readyToSendPoList.length})`
+            : purchaseOrders.some((p) => resolveLpoStatus(p) === 'SENT_TO_SUPPLIER')
+              ? 'Sent — Awaiting delivery'
+              : undefined,
       lockReason: 'Locked: Director approval and Finance release must complete first.',
       actionLabel:
         isFinance && step7ReleasePoList.length > 0
@@ -1005,65 +1107,72 @@ export function PurchasesSuppliersModule() {
             }
             : undefined,
     },
-    {
-      stepNumber: 6,
-      title: 'Store GRN → Pay Supplier (Steps 9–10)',
-      description: 'Store receives meat (GRN) to add stock; Finance records payments (outside system or via account).',
-      status:
-        posWaitingInvoiceList.length > 0 ||
-        waitingInvList.length > 0 ||
-        purchaseOrders.some((p) => {
-          const w = resolveLpoStatus(p);
-          return w === 'SENT_TO_SUPPLIER' || w === 'PARTIALLY_RECEIVED' || w === 'GOODS_RECEIVED';
-        })
+    (() => {
+      const storeReadyGrns = getGrnsReadyToSend(grns);
+      const procCheckGrns = getGrnsWaitingProcurement(grns);
+      const finVoucherGrns = getGrnsApprovedForVoucher(grns, paymentVouchers);
+      const adminPendingVouchers = getVouchersPendingAdmin(paymentVouchers);
+      const finPayVouchers = getVouchersReadyToPay(paymentVouchers);
+      const awaitingDeliveryCount = purchaseOrders.filter((p) => resolveLpoStatus(p) === 'SENT_TO_SUPPLIER').length;
+
+      const myTurnNow =
+        (isStore && (awaitingDeliveryCount > 0 || storeReadyGrns.length > 0)) ||
+        (isProcurement && procCheckGrns.length > 0) ||
+        (isFinance && (finVoucherGrns.length > 0 || finPayVouchers.length > 0)) ||
+        (isDirector && adminPendingVouchers.length > 0);
+
+      const anyInFlight =
+        awaitingDeliveryCount > 0 ||
+        storeReadyGrns.length > 0 ||
+        procCheckGrns.length > 0 ||
+        finVoucherGrns.length > 0 ||
+        adminPendingVouchers.length > 0 ||
+        finPayVouchers.length > 0;
+
+      const anyPaid =
+        paymentVouchers.some((v) => v.status === 'PAID') ||
+        purchaseOrders.some((p) => resolveLpoStatus(p) === 'CLOSED_PAID') ||
+        supplierPayments.length > 0;
+
+      const waitingWho = finPayVouchers.length > 0
+        ? `Waiting on Finance to print & pay (${finPayVouchers.length})`
+        : adminPendingVouchers.length > 0
+          ? `Waiting on Admin to approve voucher (${adminPendingVouchers.length})`
+          : finVoucherGrns.length > 0
+            ? `Waiting on Finance to create voucher (${finVoucherGrns.length})`
+            : procCheckGrns.length > 0
+              ? `Waiting on Procurement 3-way check (${procCheckGrns.length})`
+              : storeReadyGrns.length > 0
+                ? `Waiting on Store to send GRN (${storeReadyGrns.length})`
+                : awaitingDeliveryCount > 0
+                  ? `Awaiting delivery at Store (${awaitingDeliveryCount})`
+                  : anyPaid
+                    ? `${paymentVouchers.filter((v) => v.status === 'PAID').length + supplierPayments.length} settled & Paid`
+                    : undefined;
+
+      return {
+        stepNumber: 6,
+        title: 'GRN → 3-Way Check → Voucher → Paid',
+        description: 'Store logs GRN → Procurement checks → Finance prepares voucher → Admin approves → Print & Paid.',
+        status: myTurnNow
           ? 'current'
-          : purchaseOrders.some((p) => resolveLpoStatus(p) === 'CLOSED_PAID') ||
-              supplierPayments.length > 0 ||
-              supplierInvoices.some((i) => resolveInvoiceStatus(i) === 'PAID')
-            ? 'done'
-            : 'locked',
-      statusNote:
-        waitingInvList.length > 0
-          ? `${pendingInvList.length} bill to approve · ${approvedUnpaidInvList.length} ready to pay`
-          : posWaitingInvoiceList.length > 0
-            ? `${posWaitingInvoiceList.length} received order ready`
-            : supplierPayments.length > 0
-              ? `${supplierPayments.length} payment(s) recorded`
-              : undefined,
-      lockReason: 'Locked: Send LPO to supplier first before recording GRN or payment.',
-      actionLabel:
-        isProcurement && posWaitingInvoiceList.length > 0
-          ? 'Upload supplier bill'
-          : isFinance && waitingInvList.length > 0
-            ? 'Review & pay bills'
-            : undefined,
-      onAction:
-        isProcurement && posWaitingInvoiceList.length > 0
+          : anyInFlight
+            ? 'next'
+            : anyPaid
+              ? 'done'
+              : 'locked',
+        statusNote: waitingWho,
+        lockReason: 'Locked: Send LPO to supplier first before receiving goods or preparing payment.',
+        actionLabel: myTurnNow ? 'Open GRN & Vouchers' : undefined,
+        onAction: anyInFlight
           ? () => {
-            const target = posWaitingInvoiceList[0];
-            const targetRec =
-              target.receivedValueKes ??
-              grns.filter((g) => g.poId === target.id).reduce((s, g) => s + g.totalValueKes, 0);
-            setInvError(null);
-            setInvRef('');
-            setInvAmountKes(targetRec > 0 ? targetRec : target.totalKes);
-            setInvDate(getNairobiDateKey());
-            setInvDueDate('');
-            setInvNotes('');
-            setInvFileMeta(null);
-            setInvoicePoTarget(target);
+            document
+              .getElementById('proc-vouchers-section')
+              ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
           }
-          : isFinance && waitingInvList.length > 0
-            ? () => {
-              setInvTabOverride('waiting');
-              window.setTimeout(() => {
-                document
-                  .getElementById('proc-invoices-section')
-                  ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-              }, 30);
-            }
-            : undefined,
-    },
+          : undefined,
+      };
+    })(),
   ];
 
   return (
@@ -1859,7 +1968,6 @@ export function PurchasesSuppliersModule() {
                   ? deliveredValKes
                   : po.totalKes
                 : po.totalKes;
-            const balanceDueKes = Number(Math.max(0, targetSettlementKes - paidKes).toFixed(2));
             const paymentStatusLabel =
               wf === 'CLOSED_PAID' || poInvoices.some((i) => resolveInvoiceStatus(i) === 'PAID')
                 ? { label: `Paid (${formatKes(paidKes > 0 ? paidKes : targetSettlementKes)})`, tone: 'success' as const }
@@ -2428,7 +2536,7 @@ export function PurchasesSuppliersModule() {
                       </button>
                     )}
 
-                    {/* Finance Record Payment (Outside System OR In-App Account Request) — allowed from SENT_TO_SUPPLIER */}
+                    {/* Payment Vouchers handle supplier settlement cleanly after 3-Way GRN & Admin Approval */}
                     {isFinance &&
                       (wf === 'SENT_TO_SUPPLIER' ||
                         wf === 'PARTIALLY_RECEIVED' ||
@@ -2436,27 +2544,18 @@ export function PurchasesSuppliersModule() {
                         <button
                           type="button"
                           onClick={() => {
-                            setRecordPayError(null);
-                            setRecordPaySource('EXTERNAL');
-                            setRecordPayDate(getNairobiDateKey());
-                            setRecordPayMethod('MPESA');
-                            setRecordPayRef('');
-                            setRecordPayNotes('');
-                            const defaultInv = poInvoices.find(
-                              (i) => resolveInvoiceStatus(i) === 'APPROVED_FOR_PAYMENT' && !i.paidAt
-                            );
-                            setRecordPayInvId(defaultInv?.id ?? '');
-                            setRecordPayAmountKes(
-                              defaultInv
-                                ? Math.max(1, defaultInv.amountKes - (defaultInv.paidKes ?? 0))
-                                : Math.max(1, balanceDueKes > 0 ? balanceDueKes : po.totalKes - paidKes)
-                            );
-                            setRecordPayPoTarget(po);
+                            document
+                              .getElementById('proc-vouchers-section')
+                              ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
                           }}
-                          className="px-3.5 py-1.5 text-xs font-bold vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
+                          className="px-3 py-1.5 rounded-lg text-xs font-semibold border inline-flex items-center gap-1.5 cursor-pointer"
+                          style={{
+                            borderColor: 'var(--vb-line-gold)',
+                            color: 'var(--vb-gold)',
+                          }}
                         >
                           <Wallet className="w-3.5 h-3.5" />
-                          Record Payment
+                          Go to GRN &amp; Payment Vouchers
                         </button>
                       )}
 
@@ -2495,6 +2594,12 @@ export function PurchasesSuppliersModule() {
                             : 300;
                           setGrnPoItemId(nextItem?.id ?? '');
                           setReceivedWeightKg(remKg);
+                          setGrnAcceptedKg(remKg);
+                          setGrnRejectedKg(0);
+                          setGrnReceivedDate(getNairobiDateKey());
+                          setGrnDeliveryNoteNumber('');
+                          setGrnCondition('Fresh / Good');
+                          setGrnConditionNotes('');
                           setGrnPo(po);
                         }}
                         className="px-3.5 py-1.5 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
@@ -2570,6 +2675,413 @@ export function PurchasesSuppliersModule() {
             );
           }))}
       </section>
+
+      {/* PART 4: Strict Post-LPO Flow — Store GRN -> Procurement 3-Way Check -> Payment Voucher -> Admin Approval -> Print & Paid */}
+      {(() => {
+        const readyToSendGrns = getGrnsReadyToSend(grns);
+        const waitingProcGrns = getGrnsWaitingProcurement(grns);
+        const approvedForVoucherGrns = getGrnsApprovedForVoucher(grns, paymentVouchers);
+        const pendingAdminVouchers = getVouchersPendingAdmin(paymentVouchers);
+        const readyToPayVouchers = getVouchersReadyToPay(paymentVouchers);
+        const rejectedVouchers = getVouchersRejected(paymentVouchers);
+        const paidVouchers = paymentVouchers.filter((v) => v.status === 'PAID');
+
+        const activePvTab: 'grn_flow' | 'vouchers_pending' | 'vouchers_pay' | 'history' =
+          pvTabOverride ??
+          (isDirector && pendingAdminVouchers.length > 0
+            ? 'vouchers_pending'
+            : isFinance && readyToPayVouchers.length > 0
+              ? 'vouchers_pay'
+              : 'grn_flow');
+
+        return (
+          <section id="proc-vouchers-section" className="vb-card rounded-2xl p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="font-display text-lg font-extrabold">
+                  Step 8b–e: Store GRN → Procurement 3-Way Check → Payment Vouchers → Paid
+                </h3>
+                <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+                  Strict no-skip chain: Store sends numbered GRN → Procurement matches LPO + GRN + Invoice → Finance creates Payment Voucher (accepted qty only) → Admin approves (locks edits) → Finance prints A4 voucher &amp; marks Paid outside system.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <StatusPill label={`${waitingProcGrns.length} GRN to check`} tone={waitingProcGrns.length > 0 ? 'warning' : 'neutral'} />
+                <StatusPill label={`${approvedForVoucherGrns.length} ready for voucher`} tone={approvedForVoucherGrns.length > 0 ? 'info' : 'neutral'} />
+                <StatusPill label={`${pendingAdminVouchers.length} waiting Admin`} tone={pendingAdminVouchers.length > 0 ? 'warning' : 'neutral'} />
+                <StatusPill label={`${readyToPayVouchers.length} approved to pay`} tone={readyToPayVouchers.length > 0 ? 'success' : 'neutral'} />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              {(
+                [
+                  { id: 'grn_flow', label: `1. GRNs & 3-Way Check (${grns.length})` },
+                  { id: 'vouchers_pending', label: `2. Vouchers Waiting Admin (${pendingAdminVouchers.length + rejectedVouchers.length})` },
+                  { id: 'vouchers_pay', label: `3. Approved Vouchers · Print & Pay (${readyToPayVouchers.length})` },
+                  { id: 'history', label: `4. Paid Vouchers (${paidVouchers.length})` },
+                ] as const
+              ).map((t) => {
+                const active = activePvTab === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setPvTabOverride(t.id)}
+                    className={`px-3.5 py-1.5 rounded-full text-xs font-bold border cursor-pointer transition-colors ${
+                      active
+                        ? 'bg-[var(--vb-charcoal)] text-white border-transparent'
+                        : 'bg-[var(--vb-panel-solid)] border-[var(--vb-line-strong)]'
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {activePvTab === 'grn_flow' && (
+              <div className="space-y-2.5">
+                {grns.length === 0 ? (
+                  <p className="text-xs py-2" style={{ color: 'var(--vb-text-muted)' }}>
+                    No Store GRNs recorded yet. Once an LPO is Awaiting Delivery, Store records the scale intake GRN.
+                  </p>
+                ) : (
+                  grns.slice(0, 25).map((g) => {
+                    const po = purchaseOrders.find((p) => p.id === g.poId);
+                    const sup = getSupplier(g.supplierId);
+                    const st = resolveGrnStatus(g);
+                    const accepted = g.acceptedKg ?? g.totalWeightKg;
+                    const rejected = g.rejectedKg ?? 0;
+                    const remKes = getGrnRemainingVoucherableKes(g, paymentVouchers);
+                    const waitingOn =
+                      st === 'RECORDED' || st === 'RETURNED_TO_STORE'
+                        ? 'Waiting on: Store to send GRN'
+                        : st === 'SENT_TO_PROCUREMENT'
+                          ? 'Waiting on: Procurement 3-way check'
+                          : remKes > 0.01
+                            ? 'Waiting on: Finance to prepare Payment Voucher'
+                            : 'Vouchered';
+                    const tone =
+                      st === 'PROCUREMENT_APPROVED'
+                        ? ('success' as const)
+                        : st === 'RETURNED_TO_STORE'
+                          ? ('danger' as const)
+                          : ('warning' as const);
+
+                    return (
+                      <div
+                        key={g.id}
+                        className="vb-card-solid p-4 rounded-xl flex flex-wrap items-start justify-between gap-3 text-xs"
+                      >
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono font-extrabold text-sm">{g.grnNumber}</span>
+                            <StatusPill label={GRN_STATUS_PLAIN_LABELS[st]} tone={tone} />
+                            <StatusPill label={waitingOn} tone="info" />
+                          </div>
+                          <p className="font-bold">
+                            {sup?.name ?? 'Supplier'} · LPO {po?.poNumber ?? g.poId} · DN{' '}
+                            <span className="font-mono">{g.deliveryNoteNumber || '—'}</span>
+                          </p>
+                          <p style={{ color: 'var(--vb-text-muted)' }}>
+                            Ordered {formatKg(g.orderedKgSnapshot ?? g.totalWeightKg)} · Received {formatKg(g.totalWeightKg)} · Accepted{' '}
+                            <strong style={{ color: 'var(--vb-success)' }}>{formatKg(accepted)}</strong> · Rejected{' '}
+                            <strong style={{ color: 'var(--vb-danger)' }}>{formatKg(rejected)}</strong> · Accepted Value{' '}
+                            <strong style={{ color: 'var(--vb-gold)' }}>{formatKes(g.totalValueKes)}</strong> · Remaining to Voucher{' '}
+                            <strong>{formatKes(remKes)}</strong>
+                          </p>
+                          {g.linkedSupplierInvoiceRef && (
+                            <p style={{ color: 'var(--vb-text-muted)' }}>
+                              3-Way Matched Supplier Invoice: <strong className="font-mono">{g.linkedSupplierInvoiceRef}</strong> ({g.linkedSupplierInvoiceDate || ''})
+                            </p>
+                          )}
+                          {st === 'RETURNED_TO_STORE' && g.procurementReturnReason && (
+                            <p className="font-semibold" style={{ color: 'var(--vb-danger)' }}>
+                              Returned to Store: {g.procurementReturnReason}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => openDocument({ kind: 'grn', grnId: g.id })}
+                            className="px-3 py-1.5 rounded-lg font-bold border inline-flex items-center gap-1 cursor-pointer"
+                            style={{ borderColor: 'var(--vb-line-gold)', color: 'var(--vb-gold)' }}
+                          >
+                            <Printer className="w-3.5 h-3.5" /> Print GRN
+                          </button>
+
+                          {isStore && (st === 'RECORDED' || st === 'RETURNED_TO_STORE') && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditGrnError(null);
+                                  setEditGrnDate(g.receivedDate || getNairobiDateKey());
+                                  setEditGrnDn(g.deliveryNoteNumber || '');
+                                  setEditGrnCond(g.condition || 'Fresh / Good');
+                                  setEditGrnNotes(g.conditionNotes || '');
+                                  setEditGrnTarget(g);
+                                }}
+                                className="px-3 py-1.5 rounded-lg font-bold border cursor-pointer"
+                                style={{ borderColor: 'var(--vb-line-strong)' }}
+                              >
+                                Fix Details
+                              </button>
+                              <button
+                                type="button"
+                                disabled={pvActionBusyId === g.id}
+                                onClick={async () => {
+                                  setPvActionBusyId(g.id);
+                                  try {
+                                    await sendGrnToProcurement(g.id);
+                                  } finally {
+                                    setPvActionBusyId(null);
+                                  }
+                                }}
+                                className="px-3.5 py-1.5 vb-btn-primary inline-flex items-center gap-1 cursor-pointer disabled:opacity-45"
+                              >
+                                <Send className="w-3.5 h-3.5" /> Send to Procurement
+                              </button>
+                            </>
+                          )}
+
+                          {isProcurement && st === 'SENT_TO_PROCUREMENT' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCheckError(null);
+                                setCheckDecision('APPROVED');
+                                setCheckReason('');
+                                setCheckComment('');
+                                setCheckInvRef(g.linkedSupplierInvoiceRef || '');
+                                setCheckInvDate(g.linkedSupplierInvoiceDate || getNairobiDateKey());
+                                setCheckInvAmt(g.totalValueKes);
+                                setCheckGrnTarget(g);
+                              }}
+                              className="px-3.5 py-1.5 vb-btn-primary inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <ClipboardCheck className="w-3.5 h-3.5" /> 3-Way Check (LPO vs GRN vs Inv)
+                            </button>
+                          )}
+
+                          {isFinance && st === 'PROCUREMENT_APPROVED' && remKes > 0.01 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setVoucherError(null);
+                                setVoucherAmountKes(remKes);
+                                setVoucherMethod('BANK');
+                                setVoucherDate(getNairobiDateKey());
+                                setVoucherNotes(`Accepted ${formatKg(accepted)} under ${g.grnNumber}`);
+                                setCreateVoucherGrn(g);
+                              }}
+                              className="px-3.5 py-1.5 vb-btn-primary inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Plus className="w-3.5 h-3.5" /> Prepare Payment Voucher
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+                {readyToSendGrns.length > 0 && isStore && (
+                  <p className="text-[11px]" style={{ color: 'var(--vb-warning)' }}>
+                    Tip: Send each recorded GRN to Procurement so they can verify LPO + GRN + Supplier Invoice before Finance can prepare payment.
+                  </p>
+                )}
+              </div>
+            )}
+
+            {(activePvTab === 'vouchers_pending' || activePvTab === 'vouchers_pay' || activePvTab === 'history') && (
+              <div className="space-y-2.5">
+                {(() => {
+                  const rows =
+                    activePvTab === 'vouchers_pending'
+                      ? [...pendingAdminVouchers, ...rejectedVouchers]
+                      : activePvTab === 'vouchers_pay'
+                        ? readyToPayVouchers
+                        : paidVouchers;
+
+                  if (rows.length === 0) {
+                    return (
+                      <p className="text-xs py-2" style={{ color: 'var(--vb-text-muted)' }}>
+                        No Payment Vouchers in this queue yet.
+                      </p>
+                    );
+                  }
+
+                  return rows.map((v) => {
+                    const po = purchaseOrders.find((p) => p.id === v.poId);
+                    const grn = grns.find((g) => g.id === v.grnId);
+                    const sup = getSupplier(v.supplierId);
+                    const tone =
+                      v.status === 'PAID'
+                        ? ('success' as const)
+                        : v.status === 'ADMIN_APPROVED'
+                          ? ('info' as const)
+                          : v.status === 'REJECTED'
+                            ? ('danger' as const)
+                            : ('warning' as const);
+                    const remOnGrn = grn ? getGrnRemainingVoucherableKes(grn, paymentVouchers) : 0;
+
+                    return (
+                      <div
+                        key={v.id}
+                        className="vb-card-solid p-4 rounded-xl flex flex-wrap items-start justify-between gap-3 text-xs"
+                      >
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono font-extrabold text-sm">{v.voucherNumber}</span>
+                            <StatusPill label={VOUCHER_STATUS_PLAIN_LABELS[v.status]} tone={tone} />
+                            {v.status === 'ADMIN_APPROVED' && (
+                              <StatusPill label="Locked · Ready to Print & Pay" tone="info" />
+                            )}
+                            {v.printCount > 0 && (
+                              <StatusPill
+                                label={v.printCount > 1 ? `Printed ${v.printCount}x (Reprints: COPY)` : 'Original Printed'}
+                                tone="neutral"
+                              />
+                            )}
+                          </div>
+                          <p className="font-bold">
+                            {sup?.name ?? 'Supplier'} · LPO {po?.poNumber ?? v.poId} · GRN {grn?.grnNumber ?? v.grnId} · Inv{' '}
+                            <span className="font-mono">{v.supplierInvoiceRef || grn?.linkedSupplierInvoiceRef || 'Matched'}</span>
+                          </p>
+                          <p>
+                            Amount: <strong style={{ color: 'var(--vb-gold)' }}>{formatKes(v.amountKes)}</strong> ({formatKesAmountInWords(v.amountKes)})
+                          </p>
+                          <p style={{ color: 'var(--vb-text-muted)' }}>
+                            Method: <strong>{v.paymentMethod}</strong> · Prepared by {v.preparedByName} ({formatNairobiTime(v.preparedAt)})
+                            {v.approvedByName ? ` · Approved by ${v.approvedByName}` : ''}
+                          </p>
+                          {v.status === 'REJECTED' && v.rejectionReason && (
+                            <p className="font-semibold" style={{ color: 'var(--vb-danger)' }}>
+                              Rejected by Admin ({v.rejectedByName}): {v.rejectionReason}
+                            </p>
+                          )}
+                          {v.status === 'PAID' && (
+                            <p className="font-semibold" style={{ color: 'var(--vb-success)' }}>
+                              Paid {formatKes(v.paidAmountKes ?? v.amountKes)} via {v.paidMethod ?? v.paymentMethod} · Ref {v.paymentReference} · Date {v.paidAt ? v.paidAt.slice(0, 10) : ''}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          {(v.status === 'ADMIN_APPROVED' || v.status === 'PAID') && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const res = await printPaymentVoucher(v.id);
+                                openDocument({
+                                  kind: 'payment_voucher',
+                                  voucherId: v.id,
+                                  isCopy: Boolean(res.isCopy),
+                                });
+                              }}
+                              className="px-3 py-1.5 rounded-lg font-bold border inline-flex items-center gap-1 cursor-pointer"
+                              style={{ borderColor: 'var(--vb-line-gold)', color: 'var(--vb-gold)' }}
+                            >
+                              <Printer className="w-3.5 h-3.5" />
+                              {v.printCount > 0 ? 'Reprint A4 Voucher (COPY)' : 'Print A4 Voucher'}
+                            </button>
+                          )}
+
+                          {v.status === 'PENDING_ADMIN_APPROVAL' && (
+                            <button
+                              type="button"
+                              onClick={() => openDocument({ kind: 'payment_voucher', voucherId: v.id })}
+                              className="px-3 py-1.5 rounded-lg font-bold border cursor-pointer"
+                              style={{ borderColor: 'var(--vb-line-strong)' }}
+                            >
+                              Preview Voucher
+                            </button>
+                          )}
+
+                          {isDirector && v.status === 'PENDING_ADMIN_APPROVAL' && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={pvActionBusyId === v.id}
+                                onClick={() => {
+                                  setRejectVoucherError(null);
+                                  setRejectVoucherReason('');
+                                  setRejectVoucherTarget(v);
+                                }}
+                                className="px-3 py-1.5 rounded-lg font-bold border cursor-pointer"
+                                style={{ borderColor: 'var(--vb-danger)', color: 'var(--vb-danger)' }}
+                              >
+                                Reject with Reason
+                              </button>
+                              <button
+                                type="button"
+                                disabled={pvActionBusyId === v.id}
+                                onClick={async () => {
+                                  setPvActionBusyId(v.id);
+                                  try {
+                                    await decidePaymentVoucher(v.id, 'APPROVED');
+                                  } finally {
+                                    setPvActionBusyId(null);
+                                  }
+                                }}
+                                className="px-3.5 py-1.5 vb-btn-primary inline-flex items-center gap-1 cursor-pointer disabled:opacity-45"
+                              >
+                                <Check className="w-3.5 h-3.5" /> Approve Voucher
+                              </button>
+                            </>
+                          )}
+
+                          {isFinance && v.status === 'ADMIN_APPROVED' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPayVoucherError(null);
+                                setPayVoucherAmt(v.amountKes);
+                                setPayVoucherDate(getNairobiDateKey());
+                                setPayVoucherMethod(
+                                  v.paymentMethod === 'CASH' || v.paymentMethod === 'BANK'
+                                    ? v.paymentMethod
+                                    : 'MPESA'
+                                );
+                                setPayVoucherRef('');
+                                setPayVoucherNotes('');
+                                setPayVoucherTarget(v);
+                              }}
+                              className="px-3.5 py-1.5 vb-btn-primary inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Wallet className="w-3.5 h-3.5" /> Record Payment (Mark Paid)
+                            </button>
+                          )}
+
+                          {isFinance && v.status === 'REJECTED' && grn && remOnGrn > 0.01 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setVoucherError(null);
+                                setVoucherAmountKes(remOnGrn);
+                                setVoucherMethod('BANK');
+                                setVoucherDate(getNairobiDateKey());
+                                setVoucherNotes(`Corrected voucher after ${v.voucherNumber} rejection`);
+                                setCreateVoucherGrn(grn);
+                              }}
+                              className="px-3.5 py-1.5 vb-btn-primary inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" /> Create Corrected Voucher
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  });
+                })()}
+              </div>
+            )}
+          </section>
+        );
+      })()}
 
       {/* Supplier Bills & Payment Approvals Queue */}
       {role !== 'store' && (
@@ -3350,13 +3862,17 @@ export function PurchasesSuppliersModule() {
             </div>
 
             <div>
-              <label className="block text-xs font-semibold mb-1">Actual Weighed Intake (kg)</label>
+              <label className="block text-xs font-semibold mb-1">Total Received on Scale (kg)</label>
               <input
                 type="number"
-                min={1}
+                min={0.5}
                 step="0.5"
                 value={receivedWeightKg}
-                onChange={(e) => setReceivedWeightKg(Number(e.target.value))}
+                onChange={(e) => {
+                  const next = Number(e.target.value);
+                  setReceivedWeightKg(next);
+                  setGrnAcceptedKg(Math.max(0, Number((next - grnRejectedKg).toFixed(2))));
+                }}
                 className="w-full px-3 py-2 rounded-xl border text-sm tabular-nums"
                 style={{
                   backgroundColor: 'var(--vb-bg-elevated)',
@@ -3364,6 +3880,100 @@ export function PurchasesSuppliersModule() {
                   color: 'var(--vb-text)',
                 }}
               />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold mb-1">Accepted Quantity (kg)</label>
+              <input
+                type="number"
+                min={0.5}
+                step="0.5"
+                value={grnAcceptedKg}
+                onChange={(e) => {
+                  const acc = Number(e.target.value);
+                  setGrnAcceptedKg(acc);
+                  setGrnRejectedKg(Math.max(0, Number((receivedWeightKg - acc).toFixed(2))));
+                }}
+                className="w-full px-3 py-2 rounded-xl border text-sm tabular-nums font-bold"
+                style={{
+                  backgroundColor: 'var(--vb-bg-elevated)',
+                  borderColor: 'var(--vb-line)',
+                  color: 'var(--vb-text)',
+                }}
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold mb-1">Rejected Quantity (kg)</label>
+              <input
+                type="number"
+                min={0}
+                step="0.5"
+                value={grnRejectedKg}
+                onChange={(e) => {
+                  const rej = Number(e.target.value);
+                  setGrnRejectedKg(rej);
+                  setGrnAcceptedKg(Math.max(0, Number((receivedWeightKg - rej).toFixed(2))));
+                }}
+                className="w-full px-3 py-2 rounded-xl border text-sm tabular-nums"
+                style={{
+                  backgroundColor: 'var(--vb-bg-elevated)',
+                  borderColor: 'var(--vb-line)',
+                  color: 'var(--vb-text)',
+                }}
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold mb-1">Delivery Date</label>
+              <input
+                type="date"
+                value={grnReceivedDate}
+                onChange={(e) => setGrnReceivedDate(e.target.value)}
+                required
+                className="w-full px-3 py-2 rounded-xl border text-sm"
+                style={{
+                  backgroundColor: 'var(--vb-bg-elevated)',
+                  borderColor: 'var(--vb-line)',
+                  color: 'var(--vb-text)',
+                }}
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold mb-1">Delivery Note Number</label>
+              <input
+                type="text"
+                value={grnDeliveryNoteNumber}
+                onChange={(e) => setGrnDeliveryNoteNumber(e.target.value)}
+                placeholder="e.g. DN-2027-014"
+                required
+                className="w-full px-3 py-2 rounded-xl border text-sm"
+                style={{
+                  backgroundColor: 'var(--vb-bg-elevated)',
+                  borderColor: 'var(--vb-line)',
+                  color: 'var(--vb-text)',
+                }}
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold mb-1">Condition</label>
+              <select
+                value={grnCondition}
+                onChange={(e) => setGrnCondition(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border text-sm"
+                style={{
+                  backgroundColor: 'var(--vb-bg-elevated)',
+                  borderColor: 'var(--vb-line)',
+                  color: 'var(--vb-text)',
+                }}
+              >
+                <option value="Fresh / Good">Fresh / Good</option>
+                <option value="Chilled OK">Chilled OK</option>
+                <option value="Partial Trim / Damage">Partial Trim / Damage</option>
+                <option value="Rejected Load">Rejected Load</option>
+              </select>
             </div>
 
             <div>
@@ -3410,6 +4020,22 @@ export function PurchasesSuppliersModule() {
                 />
                 Hygiene &amp; Veterinary Inspection Passed
               </label>
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold mb-1">Condition / Intake Notes (optional)</label>
+              <input
+                type="text"
+                value={grnConditionNotes}
+                onChange={(e) => setGrnConditionNotes(e.target.value)}
+                placeholder="Note short delivery, trim loss, or seal observation"
+                className="w-full px-3 py-2 rounded-xl border text-sm"
+                style={{
+                  backgroundColor: 'var(--vb-bg-elevated)',
+                  borderColor: 'var(--vb-line)',
+                  color: 'var(--vb-text)',
+                }}
+              />
             </div>
           </div>
 
@@ -5026,6 +5652,386 @@ export function PurchasesSuppliersModule() {
               </button>
             </div>
           </div>
+        )}
+      </ModalShell>
+
+      {/* Store Edit GRN Non-Stock Details Modal */}
+      <ModalShell
+        open={Boolean(editGrnTarget)}
+        onClose={() => setEditGrnTarget(null)}
+        title={`Edit GRN Intake Details · ${editGrnTarget?.grnNumber ?? ''}`}
+        subtitle="Update Delivery Date, Delivery Note No., or Condition Notes before resending to Procurement."
+        maxWidthClass="max-w-md"
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!editGrnTarget) return;
+            setEditGrnError(null);
+            const res = await updateGrnDetails({
+              grnId: editGrnTarget.id,
+              receivedDate: editGrnDate,
+              deliveryNoteNumber: editGrnDn.trim(),
+              condition: editGrnCond,
+              conditionNotes: editGrnNotes.trim(),
+            });
+            if (!res.ok) {
+              setEditGrnError(res.message);
+              return;
+            }
+            setEditGrnTarget(null);
+          }}
+          className="space-y-3"
+        >
+          {editGrnError && (
+            <div className="p-2.5 rounded-xl border text-xs font-semibold" style={{ backgroundColor: 'var(--vb-danger-soft)', borderColor: 'var(--vb-danger)', color: 'var(--vb-danger)' }}>
+              {editGrnError}
+            </div>
+          )}
+          <div>
+            <label className="block text-xs font-semibold mb-1">Delivery Date</label>
+            <input type="date" value={editGrnDate} onChange={(e) => setEditGrnDate(e.target.value)} required className="w-full vb-input text-sm" />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold mb-1">Delivery Note Number</label>
+            <input type="text" value={editGrnDn} onChange={(e) => setEditGrnDn(e.target.value)} required className="w-full vb-input text-sm" />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold mb-1">Condition</label>
+            <select value={editGrnCond} onChange={(e) => setEditGrnCond(e.target.value)} className="w-full vb-input text-sm">
+              <option value="Fresh / Good">Fresh / Good</option>
+              <option value="Chilled OK">Chilled OK</option>
+              <option value="Partial Trim / Damage">Partial Trim / Damage</option>
+              <option value="Rejected Load">Rejected Load</option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold mb-1">Condition Notes</label>
+            <input type="text" value={editGrnNotes} onChange={(e) => setEditGrnNotes(e.target.value)} className="w-full vb-input text-sm" />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setEditGrnTarget(null)} className="px-4 py-2 text-xs vb-btn-secondary cursor-pointer">Cancel</button>
+            <button type="submit" className="px-5 py-2 text-xs vb-btn-primary cursor-pointer">Save Changes</button>
+          </div>
+        </form>
+      </ModalShell>
+
+      {/* Procurement 3-Way Match Check Modal (LPO vs GRN vs Invoice) */}
+      <ModalShell
+        open={Boolean(checkGrnTarget)}
+        onClose={() => setCheckGrnTarget(null)}
+        title={`Procurement 3-Way Check · ${checkGrnTarget?.grnNumber ?? ''}`}
+        subtitle="Compare LPO Ordered vs Store GRN Accepted/Rejected vs Supplier Invoice before forwarding to Finance."
+        maxWidthClass="max-w-lg"
+      >
+        {checkGrnTarget && (() => {
+          const gPo = purchaseOrders.find((p) => p.id === checkGrnTarget.poId);
+          return (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setCheckError(null);
+                setPvActionBusyId(checkGrnTarget.id);
+                try {
+                  const res = await decideGrnProcurement({
+                    grnId: checkGrnTarget.id,
+                    decision: checkDecision,
+                    ...(checkDecision === 'RETURNED'
+                      ? { reason: checkReason.trim() }
+                      : {
+                          comment: checkComment.trim() || undefined,
+                          supplierInvoiceRef: checkInvRef.trim(),
+                          invoiceDate: checkInvDate,
+                          invoiceAmountKes: checkInvAmt,
+                        }),
+                  });
+                  if (!res.ok) {
+                    setCheckError(res.message);
+                    return;
+                  }
+                  setCheckGrnTarget(null);
+                } finally {
+                  setPvActionBusyId(null);
+                }
+              }}
+              className="space-y-3 text-xs"
+            >
+              {checkError && (
+                <div className="p-2.5 rounded-xl border font-semibold" style={{ backgroundColor: 'var(--vb-danger-soft)', borderColor: 'var(--vb-danger)', color: 'var(--vb-danger)' }}>
+                  {checkError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-3 gap-2 p-3 rounded-xl border" style={{ backgroundColor: 'var(--vb-bg-elevated)', borderColor: 'var(--vb-line)' }}>
+                <div>
+                  <p className="text-[10px] uppercase font-bold" style={{ color: 'var(--vb-text-muted)' }}>LPO Ordered</p>
+                  <p className="font-bold">{gPo?.poNumber}</p>
+                  <p>{formatKg(checkGrnTarget.orderedKgSnapshot ?? checkGrnTarget.totalWeightKg)}</p>
+                </div>
+                <div>
+                  <p className="text-[10px] uppercase font-bold" style={{ color: 'var(--vb-text-muted)' }}>GRN Accepted</p>
+                  <p className="font-bold" style={{ color: 'var(--vb-success)' }}>{formatKg(checkGrnTarget.acceptedKg ?? checkGrnTarget.totalWeightKg)}</p>
+                  <p>Rejected: {formatKg(checkGrnTarget.rejectedKg ?? 0)}</p>
+                </div>
+                <div>
+                  <p className="text-[10px] uppercase font-bold" style={{ color: 'var(--vb-text-muted)' }}>Accepted Value</p>
+                  <p className="font-bold" style={{ color: 'var(--vb-gold)' }}>{formatKes(checkGrnTarget.totalValueKes)}</p>
+                  <p>DN: {checkGrnTarget.deliveryNoteNumber || '—'}</p>
+                </div>
+              </div>
+
+              <div className="flex gap-2">
+                {(['APPROVED', 'RETURNED'] as const).map((dec) => (
+                  <button
+                    key={dec}
+                    type="button"
+                    onClick={() => setCheckDecision(dec)}
+                    className={`flex-1 py-2 px-3 rounded-xl border font-bold cursor-pointer ${
+                      checkDecision === dec
+                        ? dec === 'APPROVED'
+                          ? 'bg-[var(--vb-success)] text-white border-transparent'
+                          : 'bg-[var(--vb-danger)] text-white border-transparent'
+                        : ''
+                    }`}
+                  >
+                    {dec === 'APPROVED' ? 'Approve 3-Way Match → Finance' : 'Return to Store with Reason'}
+                  </button>
+                ))}
+              </div>
+
+              {checkDecision === 'APPROVED' ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold mb-1">Supplier Invoice Ref *</label>
+                    <input type="text" value={checkInvRef} onChange={(e) => setCheckInvRef(e.target.value)} placeholder="e.g. INV-SUP-2027-01" required className="w-full vb-input text-sm" />
+                  </div>
+                  <div>
+                    <label className="block font-semibold mb-1">Invoice Date *</label>
+                    <input type="date" value={checkInvDate} onChange={(e) => setCheckInvDate(e.target.value)} required className="w-full vb-input text-sm" />
+                  </div>
+                  <div>
+                    <label className="block font-semibold mb-1">Invoice Amount (KES) *</label>
+                    <input type="number" min={1} step="0.01" value={checkInvAmt} onChange={(e) => setCheckInvAmt(Number(e.target.value))} required className="w-full vb-input text-sm tabular-nums" />
+                  </div>
+                  <div>
+                    <label className="block font-semibold mb-1">Check Comment (optional)</label>
+                    <input type="text" value={checkComment} onChange={(e) => setCheckComment(e.target.value)} placeholder="e.g. Short delivery accepted, quantities verified" className="w-full vb-input text-sm" />
+                  </div>
+                </div>
+              ) : (
+                <div>
+                  <label className="block font-semibold mb-1">Reason for Returning to Store *</label>
+                  <textarea rows={3} required minLength={3} value={checkReason} onChange={(e) => setCheckReason(e.target.value)} placeholder="Explain what Store needs to fix (e.g. wrong Delivery Note # or condition note)..." className="w-full vb-input text-sm" />
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setCheckGrnTarget(null)} className="px-4 py-2 vb-btn-secondary cursor-pointer">Cancel</button>
+                <button type="submit" disabled={pvActionBusyId === checkGrnTarget.id} className="px-5 py-2 vb-btn-primary cursor-pointer disabled:opacity-45">
+                  {checkDecision === 'APPROVED' ? 'Approve & Forward to Finance' : 'Return GRN to Store'}
+                </button>
+              </div>
+            </form>
+          );
+        })()}
+      </ModalShell>
+
+      {/* Finance Prepare Payment Voucher Modal */}
+      <ModalShell
+        open={Boolean(createVoucherGrn)}
+        onClose={() => setCreateVoucherGrn(null)}
+        title={`Prepare Payment Voucher · ${createVoucherGrn?.grnNumber ?? ''}`}
+        subtitle="Voucher is strictly capped to Accepted Goods Value only and must be approved by Admin."
+        maxWidthClass="max-w-md"
+      >
+        {createVoucherGrn && (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setVoucherError(null);
+              setPvActionBusyId(createVoucherGrn.id);
+              try {
+                const res = await createPaymentVoucher({
+                  grnId: createVoucherGrn.id,
+                  supplierInvoiceId: createVoucherGrn.linkedSupplierInvoiceId ?? undefined,
+                  amountKes: voucherAmountKes,
+                  paymentMethod: voucherMethod,
+                  voucherDate,
+                  notes: voucherNotes.trim() || undefined,
+                });
+                if (!res.ok) {
+                  setVoucherError(res.message);
+                  return;
+                }
+                setCreateVoucherGrn(null);
+              } finally {
+                setPvActionBusyId(null);
+              }
+            }}
+            className="space-y-3 text-xs"
+          >
+            {voucherError && (
+              <div className="p-2.5 rounded-xl border font-semibold" style={{ backgroundColor: 'var(--vb-danger-soft)', borderColor: 'var(--vb-danger)', color: 'var(--vb-danger)' }}>
+                {voucherError}
+              </div>
+            )}
+            <div className="p-3 rounded-xl border" style={{ backgroundColor: 'var(--vb-bg-elevated)', borderColor: 'var(--vb-line)' }}>
+              <p>Accepted Value: <strong>{formatKes(createVoucherGrn.totalValueKes)}</strong> ({formatKg(createVoucherGrn.acceptedKg ?? createVoucherGrn.totalWeightKg)})</p>
+              <p>Amount in Words: <strong>{formatKesAmountInWords(voucherAmountKes)}</strong></p>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block font-semibold mb-1">Voucher Amount (KES) *</label>
+                <input type="number" min={1} step="0.01" value={voucherAmountKes} onChange={(e) => setVoucherAmountKes(Number(e.target.value))} required className="w-full vb-input text-sm tabular-nums" />
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">Payment Method *</label>
+                <select value={voucherMethod} onChange={(e) => setVoucherMethod(e.target.value as 'MPESA' | 'BANK' | 'CASH')} className="w-full vb-input text-sm">
+                  <option value="BANK">Bank Transfer</option>
+                  <option value="MPESA">M-Pesa</option>
+                  <option value="CASH">Cash</option>
+                </select>
+              </div>
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Voucher Date *</label>
+              <input type="date" value={voucherDate} onChange={(e) => setVoucherDate(e.target.value)} required className="w-full vb-input text-sm" />
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Notes</label>
+              <input type="text" value={voucherNotes} onChange={(e) => setVoucherNotes(e.target.value)} className="w-full vb-input text-sm" />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setCreateVoucherGrn(null)} className="px-4 py-2 vb-btn-secondary cursor-pointer">Cancel</button>
+              <button type="submit" disabled={pvActionBusyId === createVoucherGrn.id} className="px-5 py-2 vb-btn-primary cursor-pointer disabled:opacity-45">
+                Send Voucher to Admin
+              </button>
+            </div>
+          </form>
+        )}
+      </ModalShell>
+
+      {/* Admin Reject Payment Voucher Modal */}
+      <ModalShell
+        open={Boolean(rejectVoucherTarget)}
+        onClose={() => setRejectVoucherTarget(null)}
+        title={`Reject Voucher ${rejectVoucherTarget?.voucherNumber ?? ''}`}
+        subtitle="Provide a clear reason so Finance can prepare a corrected Payment Voucher."
+        maxWidthClass="max-w-md"
+      >
+        {rejectVoucherTarget && (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setRejectVoucherError(null);
+              setPvActionBusyId(rejectVoucherTarget.id);
+              try {
+                const res = await decidePaymentVoucher(rejectVoucherTarget.id, 'REJECTED', rejectVoucherReason);
+                if (!res.ok) {
+                  setRejectVoucherError(res.message);
+                  return;
+                }
+                setRejectVoucherTarget(null);
+              } finally {
+                setPvActionBusyId(null);
+              }
+            }}
+            className="space-y-3 text-xs"
+          >
+            {rejectVoucherError && (
+              <div className="p-2.5 rounded-xl border font-semibold" style={{ backgroundColor: 'var(--vb-danger-soft)', borderColor: 'var(--vb-danger)', color: 'var(--vb-danger)' }}>
+                {rejectVoucherError}
+              </div>
+            )}
+            <textarea rows={3} required minLength={3} value={rejectVoucherReason} onChange={(e) => setRejectVoucherReason(e.target.value)} placeholder="Why is this Payment Voucher rejected?" className="w-full vb-input text-sm" />
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setRejectVoucherTarget(null)} className="px-4 py-2 vb-btn-secondary cursor-pointer">Cancel</button>
+              <button type="submit" disabled={pvActionBusyId === rejectVoucherTarget.id} className="px-5 py-2 rounded-full font-bold text-white cursor-pointer" style={{ backgroundColor: 'var(--vb-danger)' }}>
+                Confirm Reject Voucher
+              </button>
+            </div>
+          </form>
+        )}
+      </ModalShell>
+
+      {/* Finance Record External Payment Against Approved & Printed Voucher */}
+      <ModalShell
+        open={Boolean(payVoucherTarget)}
+        onClose={() => setPayVoucherTarget(null)}
+        title={`Record External Payment · ${payVoucherTarget?.voucherNumber ?? ''}`}
+        subtitle="Record the payment made outside the system after printing and stamping the A4 voucher."
+        maxWidthClass="max-w-md"
+      >
+        {payVoucherTarget && (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setPayVoucherError(null);
+              setPvActionBusyId(payVoucherTarget.id);
+              try {
+                const res = await payPaymentVoucher({
+                  voucherId: payVoucherTarget.id,
+                  amountKes: payVoucherAmt,
+                  paymentDate: payVoucherDate,
+                  paymentMethod: payVoucherMethod,
+                  paymentReference: payVoucherRef.trim(),
+                  notes: payVoucherNotes.trim() || undefined,
+                });
+                if (!res.ok) {
+                  setPayVoucherError(res.message);
+                  return;
+                }
+                setPayVoucherTarget(null);
+              } finally {
+                setPvActionBusyId(null);
+              }
+            }}
+            className="space-y-3 text-xs"
+          >
+            {payVoucherError && (
+              <div className="p-2.5 rounded-xl border font-semibold" style={{ backgroundColor: 'var(--vb-danger-soft)', borderColor: 'var(--vb-danger)', color: 'var(--vb-danger)' }}>
+                {payVoucherError}
+              </div>
+            )}
+            <div className="p-3 rounded-xl border" style={{ backgroundColor: 'var(--vb-bg-elevated)', borderColor: 'var(--vb-line)' }}>
+              <p>Voucher Total: <strong>{formatKes(payVoucherTarget.amountKes)}</strong></p>
+              <p>Print Count: <strong>{payVoucherTarget.printCount}</strong> {payVoucherTarget.printCount < 1 ? '— You must print the A4 voucher first!' : '(Ready)'}</p>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block font-semibold mb-1">Amount Paid (KES) *</label>
+                <input type="number" min={1} step="0.01" value={payVoucherAmt} onChange={(e) => setPayVoucherAmt(Number(e.target.value))} required className="w-full vb-input text-sm tabular-nums" />
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">Payment Date *</label>
+                <input type="date" value={payVoucherDate} onChange={(e) => setPayVoucherDate(e.target.value)} required className="w-full vb-input text-sm" />
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block font-semibold mb-1">Method *</label>
+                <select value={payVoucherMethod} onChange={(e) => setPayVoucherMethod(e.target.value as 'MPESA' | 'BANK' | 'CASH')} className="w-full vb-input text-sm">
+                  <option value="MPESA">M-Pesa</option>
+                  <option value="BANK">Bank Transfer</option>
+                  <option value="CASH">Cash</option>
+                </select>
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">Payment Reference *</label>
+                <input type="text" value={payVoucherRef} onChange={(e) => setPayVoucherRef(e.target.value)} placeholder="e.g. MPESA-REF-991" required className="w-full vb-input text-sm" />
+              </div>
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Payment Notes (optional)</label>
+              <input type="text" value={payVoucherNotes} onChange={(e) => setPayVoucherNotes(e.target.value)} className="w-full vb-input text-sm" />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setPayVoucherTarget(null)} className="px-4 py-2 vb-btn-secondary cursor-pointer">Cancel</button>
+              <button type="submit" disabled={pvActionBusyId === payVoucherTarget.id} className="px-5 py-2 vb-btn-primary cursor-pointer disabled:opacity-45">
+                Confirm &amp; Mark Voucher Paid
+              </button>
+            </div>
+          </form>
         )}
       </ModalShell>
     </div>

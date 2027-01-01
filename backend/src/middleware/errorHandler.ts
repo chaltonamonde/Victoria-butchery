@@ -44,6 +44,18 @@ const VALIDATION_FIELD_LABELS: Record<string, string> = {
   name: 'Name',
   notes: 'Notes',
   reason: 'Reason',
+  receivedWeightKg: 'Received Quantity (kg)',
+  acceptedKg: 'Accepted Quantity (kg)',
+  rejectedKg: 'Rejected Quantity (kg)',
+  receivedDate: 'Delivery Date',
+  deliveryNoteNumber: 'Delivery Note Number',
+  condition: 'Delivery Condition',
+  conditionNotes: 'Condition Notes',
+  supplierInvoiceRef: 'Supplier Invoice Number',
+  amountKes: 'Amount (KSh)',
+  paymentReference: 'Payment Reference',
+  paymentDate: 'Payment Date',
+  paymentMethod: 'Payment Method',
 };
 
 function formatZodIssuePath(path: PropertyKey[]): string {

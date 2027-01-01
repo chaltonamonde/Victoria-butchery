@@ -54,6 +54,20 @@ enum ProductionReturnReason {
   SPOILED
 }
 
+enum GrnWorkflowStatus {
+  RECORDED
+  SENT_TO_PROCUREMENT
+  PROCUREMENT_APPROVED
+  RETURNED_TO_STORE
+}
+
+enum PaymentVoucherStatus {
+  PENDING_ADMIN_APPROVAL
+  ADMIN_APPROVED
+  REJECTED
+  PAID
+}
+
 enum ReturnInspectionOutcome {
   RESTOCK_USABLE
   WRITE_OFF_LOSS
@@ -649,6 +663,7 @@ model Supplier {
   grns              GoodsReceivedNote[]
   invoices          SupplierInvoice[]
   payments          SupplierPayment[]
+  paymentVouchers   PaymentVoucher[]
 }
 
 model PurchaseOrder {
@@ -711,6 +726,7 @@ model PurchaseOrder {
   grns                        GoodsReceivedNote[]
   invoices                    SupplierInvoice[]
   payments                    SupplierPayment[]
+  paymentVouchers             PaymentVoucher[]
 
   @@index([workflowStatus, createdAt])
   @@index([requisitionId])
@@ -731,26 +747,55 @@ model PurchaseOrderItem {
 }
 
 model GoodsReceivedNote {
-  id             String   @id @default(cuid())
-  grnNumber      String   @unique
-  receivedByName String
-  qualityPassed  Boolean
-  qualityGrade   String
-  tempAtIntakeC  Decimal  @db.Decimal(5, 2)
-  totalWeightKg  Decimal  @db.Decimal(12, 3)
-  totalValueKes  Decimal  @db.Decimal(14, 2)
-  batchCode      String
-  expiryDate     DateTime
-  receivedAt     DateTime @default(now())
+  id                        String            @id @default(cuid())
+  grnNumber                 String            @unique
+  receivedByName            String
+  recordedById              String?
+  qualityPassed             Boolean
+  qualityGrade              String
+  tempAtIntakeC             Decimal           @db.Decimal(5, 2)
+  totalWeightKg             Decimal           @db.Decimal(12, 3)
+  orderedKgSnapshot         Decimal           @db.Decimal(12, 3) @default(0)
+  acceptedKg                Decimal           @db.Decimal(12, 3) @default(0)
+  rejectedKg                Decimal           @db.Decimal(12, 3) @default(0)
+  totalValueKes             Decimal           @db.Decimal(14, 2)
+  batchCode                 String
+  expiryDate                DateTime
+  receivedDate              DateTime          @default(now())
+  deliveryNoteNumber        String            @default("")
+  condition                 String            @default("Good")
+  conditionNotes            String?
+  grnStatus                 GrnWorkflowStatus @default(RECORDED)
+  sentToProcurementAt       DateTime?
+  sentToProcurementById     String?
+  sentToProcurementByName   String?
+  procurementCheckedById    String?
+  procurementCheckedByName  String?
+  procurementCheckedAt      DateTime?
+  procurementReturnReason   String?
+  procurementApprovalNote   String?
+  linkedSupplierInvoiceRef  String?
+  linkedSupplierInvoiceDate DateTime?
+  linkedSupplierInvoiceKes  Decimal?          @db.Decimal(14, 2)
+  stockPostedAt             DateTime?
+  stockBatchId              String?
+  printCount                Int               @default(0)
+  lastPrintedAt             DateTime?
+  lastPrintedByName         String?
+  receivedAt                DateTime          @default(now())
 
-  poId           String
-  po             PurchaseOrder      @relation(fields: [poId], references: [id])
-  poItemId       String?
-  poItem         PurchaseOrderItem? @relation(fields: [poItemId], references: [id])
-  supplierId     String
-  supplier       Supplier           @relation(fields: [supplierId], references: [id])
-  coldRoomId     String
-  coldRoom       ColdRoom           @relation(fields: [coldRoomId], references: [id])
+  poId                      String
+  po                        PurchaseOrder      @relation(fields: [poId], references: [id])
+  poItemId                  String?
+  poItem                    PurchaseOrderItem? @relation(fields: [poItemId], references: [id])
+  supplierId                String
+  supplier                  Supplier           @relation(fields: [supplierId], references: [id])
+  coldRoomId                String
+  coldRoom                  ColdRoom           @relation(fields: [coldRoomId], references: [id])
+  paymentVouchers           PaymentVoucher[]
+
+  @@index([grnStatus, receivedAt])
+  @@index([poId, deliveryNoteNumber])
 }
 
 model WastageAdjustment {
@@ -1325,6 +1370,7 @@ model SupplierInvoice {
   supplierId         String
   supplier           Supplier              @relation(fields: [supplierId], references: [id])
   payments           SupplierPayment[]
+  paymentVouchers    PaymentVoucher[]
 
   @@index([poId, status, createdAt])
   @@index([poId, workflowStatus, createdAt])
@@ -1836,10 +1882,63 @@ model SupplierPayment {
   po                PurchaseOrder   @relation(fields: [poId], references: [id], onDelete: Cascade)
   supplierInvoiceId String?
   supplierInvoice   SupplierInvoice? @relation(fields: [supplierInvoiceId], references: [id], onDelete: SetNull)
+  paymentVoucherId  String?
+  paymentVoucher    PaymentVoucher? @relation(fields: [paymentVoucherId], references: [id], onDelete: SetNull)
 
   @@index([poId, paymentDate])
   @@index([supplierId, paymentDate])
   @@index([supplierInvoiceId])
+  @@index([paymentVoucherId])
+}
+
+model PaymentVoucher {
+  id                   String               @id @default(cuid())
+  voucherNumber        String               @unique
+  status               PaymentVoucherStatus @default(PENDING_ADMIN_APPROVAL)
+  voucherDate          DateTime             @default(now())
+  amountKes            Decimal              @db.Decimal(14, 2)
+  acceptedGoodsKes     Decimal              @db.Decimal(14, 2)
+  amountInWords        String
+  paymentMethod        String               @default("BANK")
+  notes                String?
+  preparedById         String
+  preparedByName       String
+  preparedAt           DateTime             @default(now())
+  approvedById         String?
+  approvedByName       String?
+  approvedAt           DateTime?
+  rejectedById         String?
+  rejectedByName       String?
+  rejectedAt           DateTime?
+  rejectionReason      String?
+  printCount           Int                  @default(0)
+  firstPrintedAt       DateTime?
+  firstPrintedByName   String?
+  lastPrintedAt        DateTime?
+  lastPrintedByName    String?
+  paidAmountKes        Decimal?             @db.Decimal(14, 2)
+  paymentDate          DateTime?
+  paymentReference     String?
+  paidById             String?
+  paidByName           String?
+  paidAt               DateTime?
+  createdAt            DateTime             @default(now())
+  updatedAt            DateTime             @updatedAt
+
+  poId                 String
+  po                   PurchaseOrder        @relation(fields: [poId], references: [id], onDelete: Cascade)
+  grnId                String
+  grn                  GoodsReceivedNote    @relation(fields: [grnId], references: [id], onDelete: Cascade)
+  supplierId           String
+  supplier             Supplier             @relation(fields: [supplierId], references: [id])
+  supplierInvoiceId    String?
+  supplierInvoice      SupplierInvoice?     @relation(fields: [supplierInvoiceId], references: [id], onDelete: SetNull)
+  payments             SupplierPayment[]
+
+  @@index([status, createdAt])
+  @@index([poId, status])
+  @@index([grnId, status])
+  @@index([supplierId, createdAt])
 }
 
 

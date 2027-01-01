@@ -470,4 +470,17 @@ table tbody tr:nth-child(even) {
   .vb-print-sheet * {
     color: inherit !important;
   }
+
+  .vb-a4-single-page {
+    padding: 0 !important;
+    font-size: 10.5px !important;
+    line-height: 1.3 !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .vb-a4-single-page header {
+    padding-bottom: 8px !important;
+    margin-bottom: 8px !important;
+  }
 }

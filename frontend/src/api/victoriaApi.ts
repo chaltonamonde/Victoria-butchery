@@ -22,6 +22,7 @@ import type {
   ExpenseCategory,
   ExpenseRecord,
   GoodsReceivedNote,
+  GrnWorkflowStatus,
   InvoiceWorkflowStatus,
   LpoWorkflowStatus,
   ModuleId,
@@ -33,6 +34,8 @@ import type {
   OrderStatus,
   PaymentMode,
   PaymentRecord,
+  PaymentVoucher,
+  PaymentVoucherStatus,
   PnlSummaryReport,
   ProcessingRun,
   Product,
@@ -230,6 +233,7 @@ export interface ApiBootstrapState {
   cashSummary: AccountCashSummary | null;
   supplierInvoices: SupplierInvoice[];
   supplierPayments: SupplierPayment[];
+  paymentVouchers: PaymentVoucher[];
   cashTransactions: CashTransaction[];
   clientDebts: ClientDebt[];
   butcheryDailySales: ButcheryDailySale[];
@@ -296,7 +300,7 @@ export async function apiRequest<T>(
       `Request failed (${res.status})`;
 
     if (
-      msg === 'Request validation failed' &&
+      (msg === 'Request validation failed' || msg === 'Action request validation failed') &&
       errObj.details &&
       typeof errObj.details === 'object' &&
       !Array.isArray(errObj.details)
@@ -307,10 +311,30 @@ export async function apiRequest<T>(
         deliveryDate: 'Delivery Date',
         paymentMode: 'Payment Mode',
         lines: 'Order Items',
-        unitPriceKes: 'Selling Price',
+        productId: 'Product',
+        quantityUnits: 'Quantity',
+        unitPriceKes: 'Price per kg',
         standardCostPerKg: 'Standard Cost',
         tierPrices: 'Tier Prices',
         creditLimitKes: 'Credit Limit',
+        paymentTermsDays: 'Credit Days',
+        customerType: 'Customer Type',
+        contactPerson: 'Contact Person',
+        deliveryAddress: 'Delivery Address',
+        location: 'Location',
+        city: 'Location',
+        username: 'Login Username',
+        receivedWeightKg: 'Received Quantity (kg)',
+        acceptedKg: 'Accepted Quantity (kg)',
+        rejectedKg: 'Rejected Quantity (kg)',
+        receivedDate: 'Delivery Date',
+        deliveryNoteNumber: 'Delivery Note Number',
+        condition: 'Delivery Condition',
+        supplierInvoiceRef: 'Supplier Invoice Number',
+        amountKes: 'Amount (KSh)',
+        paymentReference: 'Payment Reference',
+        paymentDate: 'Payment Date',
+        paymentMethod: 'Payment Method',
         reason: 'Reason',
       };
       const fieldHints = Object.entries(errObj.details as Record<string, unknown>)
@@ -670,14 +694,36 @@ export function mapBootstrapResponse(raw: Record<string, any>): ApiBootstrapStat
     supplierId: g.supplierId,
     coldRoomId: g.coldRoomId,
     receivedAt: g.receivedAt,
+    receivedDate: g.receivedDate ? String(g.receivedDate).slice(0, 10) : String(g.receivedAt).slice(0, 10),
     receivedBy: g.receivedByName,
+    recordedById: g.recordedById ?? null,
     qualityPassed: Boolean(g.qualityPassed),
     qualityGrade: g.qualityGrade,
     tempAtIntakeC: Number(g.tempAtIntakeC),
+    orderedKgSnapshot: g.orderedKgSnapshot != null ? Number(g.orderedKgSnapshot) : undefined,
     totalWeightKg: Number(g.totalWeightKg),
+    acceptedKg: g.acceptedKg != null ? Number(g.acceptedKg) : Number(g.totalWeightKg),
+    rejectedKg: g.rejectedKg != null ? Number(g.rejectedKg) : 0,
     totalValueKes: Number(g.totalValueKes),
     batchCode: g.batchCode,
     expiryDate: String(g.expiryDate).slice(0, 10),
+    deliveryNoteNumber: g.deliveryNoteNumber ?? '',
+    condition: g.condition ?? 'Good',
+    conditionNotes: g.conditionNotes ?? null,
+    grnStatus: (g.grnStatus as GrnWorkflowStatus) ?? 'RECORDED',
+    sentToProcurementAt: g.sentToProcurementAt ?? null,
+    sentToProcurementByName: g.sentToProcurementByName ?? null,
+    procurementCheckedByName: g.procurementCheckedByName ?? null,
+    procurementCheckedAt: g.procurementCheckedAt ?? null,
+    procurementReturnReason: g.procurementReturnReason ?? null,
+    procurementApprovalNote: g.procurementApprovalNote ?? null,
+    linkedSupplierInvoiceRef: g.linkedSupplierInvoiceRef ?? null,
+    linkedSupplierInvoiceDate: g.linkedSupplierInvoiceDate ? String(g.linkedSupplierInvoiceDate).slice(0, 10) : null,
+    linkedSupplierInvoiceId: g.linkedSupplierInvoiceId ?? null,
+    linkedInvoiceAmountKes: g.linkedInvoiceAmountKes != null ? Number(g.linkedInvoiceAmountKes) : null,
+    printCount: Number(g.printCount ?? 0),
+    lastPrintedAt: g.lastPrintedAt ?? null,
+    lastPrintedByName: g.lastPrintedByName ?? null,
   }));
 
   const wastageAdjustments: WastageAdjustment[] = (raw.wastageAdjustments ?? []).map(
@@ -1030,7 +1076,41 @@ export function mapBootstrapResponse(raw: Record<string, any>): ApiBootstrapStat
       supplierId: sp.supplierId,
       poId: sp.poId,
       supplierInvoiceId: sp.supplierInvoiceId ?? null,
+      paymentVoucherId: sp.paymentVoucherId ?? null,
       createdAt: sp.createdAt,
+    })),
+    paymentVouchers: (raw.paymentVouchers ?? []).map((v: any) => ({
+      id: v.id,
+      voucherNumber: v.voucherNumber,
+      supplierId: v.supplierId,
+      poId: v.poId,
+      grnId: v.grnId,
+      supplierInvoiceId: v.supplierInvoiceId ?? null,
+      supplierInvoiceRef: v.supplierInvoiceRef ?? null,
+      voucherDate: String(v.voucherDate).slice(0, 10),
+      amountKes: Number(v.amountKes),
+      paymentMethod: String(v.paymentMethod),
+      status: v.status as PaymentVoucherStatus,
+      notes: v.notes ?? null,
+      rejectionReason: v.rejectionReason ?? null,
+      preparedById: v.preparedById,
+      preparedByName: v.preparedByName,
+      preparedAt: v.preparedAt,
+      approvedById: v.approvedById ?? null,
+      approvedByName: v.approvedByName ?? null,
+      approvedAt: v.approvedAt ?? null,
+      rejectedByName: v.rejectedByName ?? null,
+      rejectedAt: v.rejectedAt ?? null,
+      paidAt: v.paidAt ?? null,
+      paidById: v.paidById ?? null,
+      paidByName: v.paidByName ?? null,
+      paidAmountKes: v.paidAmountKes != null ? Number(v.paidAmountKes) : null,
+      paidMethod: v.paidMethod ?? null,
+      paymentReference: v.paymentReference ?? null,
+      printCount: Number(v.printCount ?? 0),
+      lastPrintedAt: v.lastPrintedAt ?? null,
+      lastPrintedByName: v.lastPrintedByName ?? null,
+      createdAt: v.createdAt,
     })),
     cashTransactions: (raw.cashTransactions ?? []).map((c: any) => ({
       id: c.id,
@@ -1226,22 +1306,22 @@ export function mapBootstrapResponse(raw: Record<string, any>): ApiBootstrapStat
     pendingDirectorApprovalCount: Number(raw.pendingDirectorApprovalCount ?? 0),
     todayHandover: raw.todayHandover
       ? {
-          id: raw.todayHandover.id,
-          actorId: raw.todayHandover.actorId ?? '',
-          actorName: raw.todayHandover.actorName ?? '',
-          actorRole: mapServerRole(raw.todayHandover.actorRole ?? 'store'),
-          dateKey: raw.todayHandover.dateKey ?? '',
-          doneItems: Array.isArray(raw.todayHandover.doneItems) ? raw.todayHandover.doneItems : [],
-          unfinishedItems: Array.isArray(raw.todayHandover.unfinishedItems)
-            ? raw.todayHandover.unfinishedItems
-            : [],
-          carryToTomorrow: Array.isArray(raw.todayHandover.carryToTomorrow)
-            ? raw.todayHandover.carryToTomorrow
-            : [],
-          unfinishedReason: raw.todayHandover.unfinishedReason ?? null,
-          notes: raw.todayHandover.notes ?? null,
-          submittedAt: raw.todayHandover.submittedAt ?? new Date().toISOString(),
-        }
+        id: raw.todayHandover.id,
+        actorId: raw.todayHandover.actorId ?? '',
+        actorName: raw.todayHandover.actorName ?? '',
+        actorRole: mapServerRole(raw.todayHandover.actorRole ?? 'store'),
+        dateKey: raw.todayHandover.dateKey ?? '',
+        doneItems: Array.isArray(raw.todayHandover.doneItems) ? raw.todayHandover.doneItems : [],
+        unfinishedItems: Array.isArray(raw.todayHandover.unfinishedItems)
+          ? raw.todayHandover.unfinishedItems
+          : [],
+        carryToTomorrow: Array.isArray(raw.todayHandover.carryToTomorrow)
+          ? raw.todayHandover.carryToTomorrow
+          : [],
+        unfinishedReason: raw.todayHandover.unfinishedReason ?? null,
+        notes: raw.todayHandover.notes ?? null,
+        submittedAt: raw.todayHandover.submittedAt ?? new Date().toISOString(),
+      }
       : null,
     teamHandoversToday: (raw.teamHandoversToday ?? []).map((h: any) => ({
       id: h.id,
@@ -1977,6 +2057,93 @@ export const victoriaApi = {
         body: JSON.stringify({ reason }),
       }
     ),
+  updateGrnDetails: (
+    grnId: string,
+    body: {
+      receivedDate?: string;
+      deliveryNoteNumber?: string;
+      condition?: string;
+      conditionNotes?: string;
+    }
+  ) =>
+    apiRequest<{ grn: unknown }>(`/purchases/grns/${grnId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  printGrn: (grnId: string) =>
+    apiRequest<{ grn: unknown; isCopy: boolean; printCount: number }>(
+      `/purchases/grns/${grnId}/print`,
+      { method: 'POST' }
+    ),
+  sendGrnToProcurement: (grnId: string) =>
+    apiRequest<{ grn: unknown }>(`/purchases/grns/${grnId}/send-to-procurement`, {
+      method: 'POST',
+    }),
+  decideGrnProcurement: (
+    grnId: string,
+    body: {
+      decision: 'APPROVED' | 'RETURNED';
+      reason?: string;
+      comment?: string;
+      supplierInvoiceId?: string;
+      supplierInvoiceRef?: string;
+      invoiceDate?: string;
+      invoiceAmountKes?: number;
+    }
+  ) =>
+    apiRequest<{ grn: unknown; linkedInvoice?: unknown }>(
+      `/purchases/grns/${grnId}/procurement-decision`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }
+    ),
+  createPaymentVoucher: (body: {
+    grnId: string;
+    supplierInvoiceId?: string;
+    amountKes: number;
+    paymentMethod: 'MPESA' | 'BANK' | 'CASH';
+    voucherDate?: string;
+    notes?: string;
+  }) =>
+    apiRequest<{ voucher: PaymentVoucher }>('/purchases/vouchers', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  decidePaymentVoucher: (
+    voucherId: string,
+    decision: 'APPROVED' | 'REJECTED',
+    reason?: string
+  ) =>
+    apiRequest<{ voucher: PaymentVoucher }>(`/purchases/vouchers/${voucherId}/decision`, {
+      method: 'POST',
+      body: JSON.stringify({ decision, ...(reason ? { reason } : {}) }),
+    }),
+  printPaymentVoucher: (voucherId: string) =>
+    apiRequest<{ voucher: PaymentVoucher; isCopy: boolean; printCount: number }>(
+      `/purchases/vouchers/${voucherId}/print`,
+      { method: 'POST' }
+    ),
+  payPaymentVoucher: (
+    voucherId: string,
+    body: {
+      amountKes: number;
+      paymentDate: string;
+      paymentMethod: 'MPESA' | 'BANK' | 'CASH';
+      paymentReference: string;
+      notes?: string;
+    }
+  ) =>
+    apiRequest<{
+      voucher: PaymentVoucher;
+      payment: SupplierPayment;
+      purchaseOrder: unknown;
+      workflowStatus: string;
+      supplierPayableBalanceKes: number;
+    }>(`/purchases/vouchers/${voucherId}/pay`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   fetchSupplierStatement: (supplierId: string) =>
     apiRequest<SupplierStatementReport>(`/purchases/suppliers/${supplierId}/statement`),
   recordCashTransaction: (body: unknown) =>

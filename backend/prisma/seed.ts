@@ -35,7 +35,7 @@ async function main() {
       city: 'Nakuru',
       isCentralPlant: true,
       address: 'Plot 14, Geoffrey Kamau Industrial Zone, Nakuru',
-      managerName: 'Samuel Kiprop',
+      managerName: 'Manager Felix',
       phone: '+254 712 340 110',
     },
     {
@@ -105,29 +105,33 @@ async function main() {
   // 2. Staff Users (7 Roles: Admin/CEO, Ops/Manager, Finance & Accounts, Procurement, Cashier, Store, Production)
   const staffSeed = [
     {
-      name: 'David Kamau',
-      email: 'david.kamau@victoriabutchery.co.ke',
+      name: 'Admin Boniface',
+      username: 'admin.boniface',
+      email: 'admin.boniface@victoriabutchery.co.ke',
       phone: '+254 722 100 001',
       role: Role.ADMIN,
       branchId: nakuruHqId,
     },
     {
-      name: 'Samuel Kiprop',
-      email: 'samuel.kiprop@victoriabutchery.co.ke',
+      name: 'Manager Felix',
+      username: 'manager.felix',
+      email: 'manager.felix@victoriabutchery.co.ke',
       phone: '+254 712 340 110',
       role: Role.OPS,
       branchId: nakuruHqId,
     },
     {
-      name: 'Grace Wanjiku',
-      email: 'grace.wanjiku@victoriabutchery.co.ke',
+      name: 'Finance Brian',
+      username: 'finance.brian',
+      email: 'finance.brian@victoriabutchery.co.ke',
       phone: '+254 720 441 200',
       role: Role.FINANCE,
       branchId: nakuruHqId,
     },
     {
-      name: 'Brian Ochieng',
-      email: 'brian.ochieng@victoriabutchery.co.ke',
+      name: 'Procurement Okoth',
+      username: 'procurement.okoth',
+      email: 'procurement.okoth@victoriabutchery.co.ke',
       phone: '+254 726 551 890',
       role: Role.PROCUREMENT,
       branchId: nakuruHqId,
@@ -140,15 +144,17 @@ async function main() {
       branchId: nakuruRtlId,
     },
     {
-      name: 'Peter Kariuki',
-      email: 'store.nakuru@victoriabutchery.co.ke',
+      name: 'Stores Rchamanga',
+      username: 'stores.rchamanga',
+      email: 'stores.rchamanga@victoriabutchery.co.ke',
       phone: '+254 721 660 310',
       role: Role.STORE,
       branchId: nakuruHqId,
     },
     {
-      name: 'Faith Mutua',
-      email: 'production.nakuru@victoriabutchery.co.ke',
+      name: 'Production William',
+      username: 'production.william',
+      email: 'production.william@victoriabutchery.co.ke',
       phone: '+254 725 884 190',
       role: Role.PRODUCTION,
       branchId: nakuruHqId,
@@ -159,7 +165,13 @@ async function main() {
   for (const s of staffSeed) {
     const u = await prisma.staffUser.upsert({
       where: { email: s.email },
-      update: { name: s.name, phone: s.phone, role: s.role, branchId: s.branchId },
+      update: {
+        name: s.name,
+        ...(s.username ? { username: s.username } : {}),
+        phone: s.phone,
+        role: s.role,
+        branchId: s.branchId,
+      },
       create: { ...s, passwordHash },
     });
     usersByEmail.set(s.email, u.id);
@@ -459,7 +471,7 @@ async function main() {
     const rawBeefId = productIds.get('RAW-BEEF-SIDE')!;
     const tboneId = productIds.get('BF-TBONE-SIR')!;
     const sausageId = productIds.get('VA-SAUS-1KG')!;
-    const opsUserId = usersByEmail.get('samuel.kiprop@victoriabutchery.co.ke')!;
+    const opsUserId = usersByEmail.get('manager.felix@victoriabutchery.co.ke')!;
     const cashierId = usersByEmail.get('mercy.chebet@victoriabutchery.co.ke')!;
     const naivasId = customerIds.get('KEY-001')!;
     const sarovaId = customerIds.get('CORP-011')!;
@@ -562,7 +574,7 @@ async function main() {
         destinationBranchId: nakuruHqId,
         status: PurchaseOrderStatus.PENDING_FINANCE_APPROVAL,
         expectedDate: new Date('2026-12-08T09:00:00+03:00'),
-        createdByName: 'Brian Ochieng',
+        createdByName: 'Procurement Okoth',
         totalKes: 693000,
         notes: 'High-volume weekly Nakuru weekend restock (> KSh 250k Finance approval required).',
         items: {
@@ -586,7 +598,7 @@ async function main() {
         coldRoomId: carcassChillerId,
         quantityKg: 18.5,
         reason: 'Chiller door frost trim (>15 kg requires Finance/Admin approval)',
-        reportedByName: 'Brian Ochieng',
+        reportedByName: 'Procurement Okoth',
         status: WastageStatus.PENDING_OPS_APPROVAL,
       },
     });
@@ -597,7 +609,7 @@ async function main() {
         title: 'Approve PO VB-PO-2026-0194 — Marula Highlands',
         subtitle: '1,400 kg Grade A Beef Carcass Side for Nakuru HQ restock',
         metricBadge: 'KSh 693,000',
-        requestedByName: 'Brian Ochieng',
+        requestedByName: 'Procurement Okoth',
         requiredRole: Role.FINANCE,
         status: ApprovalStatus.PENDING,
         referenceId: po.id,
@@ -636,7 +648,7 @@ async function main() {
         branchId: nakuruHqId,
         description: 'KPLC Industrial Chiller & Blast Freezer Power Allocation',
         amountKes: 118400,
-        recordedByName: 'Grace Wanjiku',
+        recordedByName: 'Finance Brian',
       },
     });
 
@@ -754,7 +766,7 @@ async function main() {
           targetTempC: target,
           humidityPct: room.humidityPct,
           isExcursion: false,
-          recordedByName: 'Samuel Kiprop',
+          recordedByName: 'Manager Felix',
           recordedAt: new Date(now - 6 * 3600 * 1000),
         },
         {
@@ -772,7 +784,7 @@ async function main() {
           targetTempC: target,
           humidityPct: room.humidityPct,
           isExcursion: Math.abs(current - target) > 2.5,
-          recordedByName: 'Samuel Kiprop',
+          recordedByName: 'Manager Felix',
           recordedAt: new Date(now - 20 * 60 * 1000),
         }
       );
