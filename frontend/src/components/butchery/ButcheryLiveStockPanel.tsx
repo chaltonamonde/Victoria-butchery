@@ -49,10 +49,25 @@ export function ButcheryLiveStockPanel({
   canViewCosts,
   onStockChanged,
 }: Props) {
-  const { role, pushToast, receiveStoreMovement, rejectStoreMovement } = useVictoriaStore();
+  const { role, orders, coldRooms, pushToast, receiveStoreMovement, rejectStoreMovement, sendFromButchery } = useVictoriaStore();
   const canWriteButcheryStock = role !== 'finance';
   const [subTab, setSubTab] = useState<StockSubTab>('stock');
   const [submitting, setSubmitting] = useState(false);
+
+  // Transfer Out from Butchery (to Store cold room / Client Order or Production)
+  const [transferBatch, setTransferBatch] = useState<{
+    id: string;
+    batchCode: string;
+    productName: string;
+    remainingKg: number;
+  } | null>(null);
+  const [transferDest, setTransferDest] = useState<'STORE' | 'PRODUCTION'>('STORE');
+  const [transferPurpose, setTransferPurpose] = useState<'COLD_ROOM_STORAGE' | 'CLIENT_ORDER_FULFILLMENT'>('COLD_ROOM_STORAGE');
+  const [transferColdRoomId, setTransferColdRoomId] = useState('');
+  const [transferOrderId, setTransferOrderId] = useState('');
+  const [transferKg, setTransferKg] = useState('');
+  const [transferPieces, setTransferPieces] = useState('0');
+  const [transferNotes, setTransferNotes] = useState('');
 
   // Receive Stock form
   const [rcvProductId, setRcvProductId] = useState('');
@@ -449,7 +464,8 @@ export function ButcheryLiveStockPanel({
                       <th className="py-2 pr-3">Product</th>
                       <th className="py-2 pr-3 text-right">Remaining</th>
                       <th className="py-2 pr-3">Source</th>
-                      <th className="py-2 text-right">Expiry</th>
+                      <th className="py-2 pr-3 text-right">Expiry</th>
+                      {canWriteButcheryStock && <th className="py-2 text-right">Transfer Out</th>}
                     </tr>
                   </thead>
                   <tbody>
@@ -472,9 +488,33 @@ export function ButcheryLiveStockPanel({
                         <td className="py-2.5 pr-3 text-[11px]" style={{ color: 'var(--vb-text-muted)' }}>
                           {b.sourceType.replace(/_/g, ' ')}
                         </td>
-                        <td className="py-2.5 text-right" style={{ color: 'var(--vb-text-muted)' }}>
+                        <td className="py-2.5 pr-3 text-right" style={{ color: 'var(--vb-text-muted)' }}>
                           {new Date(b.expiryDate).toLocaleDateString()}
                         </td>
+                        {canWriteButcheryStock && (
+                          <td className="py-2.5 text-right">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setTransferBatch({
+                                  id: b.id,
+                                  batchCode: b.batchCode,
+                                  productName: b.productName,
+                                  remainingKg: b.remainingKg,
+                                });
+                                setTransferDest('STORE');
+                                setTransferPurpose('COLD_ROOM_STORAGE');
+                                setTransferKg(String(Math.min(10, b.remainingKg)));
+                                setTransferPieces('0');
+                                setTransferNotes('');
+                              }}
+                              className="px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer"
+                              style={{ borderColor: 'var(--vb-line-strong)', color: 'var(--vb-gold)' }}
+                            >
+                              Send Out
+                            </button>
+                          </td>
+                        )}
                       </tr>
                     ))}
                   </tbody>
@@ -937,6 +977,174 @@ export function ButcheryLiveStockPanel({
                   No end-of-day counts submitted yet.
                 </p>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Transfer Out From Butchery (Store Cold Room / Order / Production) */}
+      {transferBatch && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70">
+          <div className="vb-card rounded-2xl p-5 w-full max-w-md space-y-3 border" style={{ borderColor: 'var(--vb-line-strong)' }}>
+            <div className="flex items-center justify-between">
+              <h4 className="text-sm font-extrabold">
+                Send Out From Butchery · {transferBatch.batchCode}
+              </h4>
+              <button
+                type="button"
+                onClick={() => setTransferBatch(null)}
+                className="text-xs font-bold px-2 py-1 rounded-lg border"
+              >
+                Close
+              </button>
+            </div>
+            <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+              {transferBatch.productName} · Available: <strong>{transferBatch.remainingKg.toFixed(2)} kg</strong>. Receiving team must confirm receipt (stock never drops below zero).
+            </p>
+            <div className="flex gap-2 text-xs">
+              <button
+                type="button"
+                onClick={() => setTransferDest('STORE')}
+                className={`flex-1 py-2 rounded-xl border font-bold cursor-pointer ${transferDest === 'STORE' ? 'bg-amber-600 text-white border-transparent' : ''}`}
+              >
+                Send to Store
+              </button>
+              <button
+                type="button"
+                onClick={() => setTransferDest('PRODUCTION')}
+                className={`flex-1 py-2 rounded-xl border font-bold cursor-pointer ${transferDest === 'PRODUCTION' ? 'bg-amber-600 text-white border-transparent' : ''}`}
+              >
+                Send to Production
+              </button>
+            </div>
+
+            {transferDest === 'STORE' && (
+              <div className="space-y-2 text-xs">
+                <label className="block font-bold">Purpose at Store</label>
+                <select
+                  value={transferPurpose}
+                  onChange={(e) =>
+                    setTransferPurpose(e.target.value as 'COLD_ROOM_STORAGE' | 'CLIENT_ORDER_FULFILLMENT')
+                  }
+                  className="w-full vb-input text-xs"
+                >
+                  <option value="COLD_ROOM_STORAGE">Cold Room Storage (Store confirms receipt)</option>
+                  <option value="CLIENT_ORDER_FULFILLMENT">Fulfil Client Order (Store confirms receipt then releases to order)</option>
+                </select>
+                <label className="block font-bold">Destination Store Cold Room</label>
+                <select
+                  value={transferColdRoomId || coldRooms.find((c) => c.active !== false)?.id || ''}
+                  onChange={(e) => setTransferColdRoomId(e.target.value)}
+                  className="w-full vb-input text-xs"
+                >
+                  {coldRooms
+                    .filter((c) => c.active !== false)
+                    .map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                </select>
+                {transferPurpose === 'CLIENT_ORDER_FULFILLMENT' && (
+                  <>
+                    <label className="block font-bold">Target Client Order (optional here or pick on Release)</label>
+                    <select
+                      value={transferOrderId}
+                      onChange={(e) => setTransferOrderId(e.target.value)}
+                      className="w-full vb-input text-xs"
+                    >
+                      <option value="">Pick order on Store release...</option>
+                      {orders
+                        .filter((o) => o.status !== 'cancelled' && o.status !== 'delivered')
+                        .map((o) => (
+                          <option key={o.id} value={o.id}>
+                            {o.orderNumber} ({o.deliveryDate})
+                          </option>
+                        ))}
+                    </select>
+                  </>
+                )}
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-2 text-xs">
+              <div>
+                <label className="block font-bold mb-1">Weight (kg) *</label>
+                <input
+                  type="number"
+                  min={0.1}
+                  max={transferBatch.remainingKg}
+                  step="0.5"
+                  value={transferKg}
+                  onChange={(e) => setTransferKg(e.target.value)}
+                  className="w-full vb-input text-xs font-bold"
+                />
+              </div>
+              <div>
+                <label className="block font-bold mb-1">Pieces (optional)</label>
+                <input
+                  type="number"
+                  min={0}
+                  step="1"
+                  value={transferPieces}
+                  onChange={(e) => setTransferPieces(e.target.value)}
+                  className="w-full vb-input text-xs font-bold"
+                />
+              </div>
+            </div>
+            <div className="text-xs">
+              <label className="block font-bold mb-1">Notes</label>
+              <input
+                type="text"
+                value={transferNotes}
+                onChange={(e) => setTransferNotes(e.target.value)}
+                placeholder="e.g. Chilled storage / Urgent client cut"
+                className="w-full vb-input text-xs"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setTransferBatch(null)}
+                className="px-3.5 py-2 text-xs vb-btn-secondary"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={async () => {
+                  const qty = Number(transferKg);
+                  const pcs = Math.max(0, Math.round(Number(transferPieces) || 0));
+                  if (!(qty > 0) && pcs <= 0) return;
+                  setSubmitting(true);
+                  const targetRoom =
+                    transferColdRoomId || coldRooms.find((c) => c.active !== false)?.id;
+                  const res = await sendFromButchery({
+                    batchId: transferBatch.id,
+                    destination: transferDest,
+                    quantityKg: qty,
+                    pieces: pcs,
+                    ...(transferDest === 'STORE'
+                      ? {
+                          toColdRoomId: targetRoom,
+                          purposeCategory: transferPurpose,
+                          ...(transferOrderId ? { targetOrderId: transferOrderId } : {}),
+                        }
+                      : { purposeCategory: 'PROCESSING' }),
+                    notes: transferNotes.trim() || undefined,
+                  });
+                  setSubmitting(false);
+                  if (res.ok) {
+                    setTransferBatch(null);
+                    await onStockChanged();
+                  }
+                }}
+                className="px-4 py-2 text-xs vb-btn-primary"
+              >
+                {submitting ? 'Sending...' : 'Confirm Send Out'}
+              </button>
             </div>
           </div>
         </div>

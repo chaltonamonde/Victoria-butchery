@@ -58,7 +58,9 @@ export function ProcessingPackagingModule() {
   const pendingIncomingSupplies = useMemo(
     () =>
       storeMovements.filter(
-        (m) => m.movementType === 'STORE_TO_PRODUCTION' && m.status === 'pending'
+        (m) =>
+          (m.movementType === 'STORE_TO_PRODUCTION' || m.movementType === 'BUTCHERY_TO_PRODUCTION') &&
+          m.status === 'pending'
       ),
     [storeMovements]
   );
@@ -496,11 +498,15 @@ export function ProcessingPackagingModule() {
                       <div>
                         <p className="font-bold">
                           {prod?.name} — {formatKg(mov.quantityKg)}
+                          {(mov.pieces ?? 0) > 0 ? ` · ${mov.pieces} pcs` : ''}
                         </p>
                         <p className="text-xs mt-0.5 flex items-center gap-1.5" style={{ color: 'var(--vb-text-muted)' }}>
                           <Clock className="w-3.5 h-3.5" />
-                          {mov.movementCode} · Given by {mov.createdByName} · Waited{' '}
-                          {formatWaitDuration(mov.createdAt)}
+                          {mov.movementCode} ·{' '}
+                          {mov.movementType === 'BUTCHERY_TO_PRODUCTION'
+                            ? 'Sent from Butchery for processing'
+                            : 'Given from Store'}{' '}
+                          by {mov.createdByName} · Waited {formatWaitDuration(mov.createdAt)}
                         </p>
                         {mov.notes && (
                           <p className="text-xs mt-0.5" style={{ color: 'var(--vb-text-muted)' }}>

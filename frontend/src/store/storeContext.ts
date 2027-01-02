@@ -95,14 +95,20 @@ export interface RecordProcessingInput {
 }
 
 export interface CreatePOInput {
-  supplierId: string;
+  supplierId?: string;
   destinationBranchId: string;
   expectedDate: string;
   requisitionId?: string;
   requisitionIds?: string[];
   saveAsDraft?: boolean;
   notes?: string;
-  items: { productId: string; orderedKg: number; unitCostPerKg: number }[];
+  items: {
+    productId: string;
+    supplierId?: string;
+    orderedKg: number;
+    orderedPieces?: number;
+    unitCostPerKg: number;
+  }[];
 }
 
 export interface SubmitPOInput {
@@ -111,7 +117,13 @@ export interface SubmitPOInput {
   destinationBranchId?: string;
   expectedDate?: string;
   notes?: string;
-  items?: { productId: string; orderedKg: number; unitCostPerKg: number }[];
+  items?: {
+    productId: string;
+    supplierId?: string;
+    orderedKg: number;
+    orderedPieces?: number;
+    unitCostPerKg: number;
+  }[];
 }
 
 export interface UploadSupplierInvoiceInput {
@@ -130,17 +142,28 @@ export interface UploadSupplierInvoiceInput {
 
 export interface RecordGRNInput {
   poId: string;
+  supplierId?: string;
   poItemId?: string;
   items?: Array<{
     poItemId: string;
     receivedWeightKg: number;
     acceptedKg?: number;
     rejectedKg?: number;
+    orderedPieces?: number;
+    receivedPieces?: number;
+    acceptedPieces?: number;
+    rejectedPieces?: number;
+    unitCostPerKg?: number;
   }>;
   coldRoomId: string;
   receivedWeightKg?: number;
   acceptedKg?: number;
   rejectedKg?: number;
+  receivedPieces?: number;
+  acceptedPieces?: number;
+  rejectedPieces?: number;
+  unitCostPerKg?: number;
+  isPartialDelivery?: boolean;
   receivedDate: string;
   deliveryNoteNumber: string;
   condition: string;
@@ -149,6 +172,30 @@ export interface RecordGRNInput {
   qualityGrade: 'Prime A' | 'Choice B' | 'Standard';
   qualityPassed: boolean;
   expiryDate: string;
+}
+
+export interface ReceiveGrnBalanceInput {
+  grnId: string;
+  coldRoomId: string;
+  items: Array<{
+    poItemId: string;
+    receivedWeightKg: number;
+    acceptedKg?: number;
+    rejectedKg?: number;
+    receivedPieces?: number;
+    acceptedPieces?: number;
+    rejectedPieces?: number;
+    unitCostPerKg?: number;
+  }>;
+  receivedDate?: string;
+  deliveryNoteNumber: string;
+  condition?: string;
+  conditionNotes?: string;
+  tempAtIntakeC?: number;
+  qualityGrade: 'Prime A' | 'Choice B' | 'Standard';
+  qualityPassed: boolean;
+  expiryDate: string;
+  isPartialDelivery?: boolean;
 }
 
 export interface UpdateGrnDetailsInput {
@@ -161,13 +208,23 @@ export interface UpdateGrnDetailsInput {
 
 export interface DecideGrnProcurementInput {
   grnId: string;
-  decision: 'APPROVED' | 'RETURNED';
+  decision: 'APPROVED' | 'RETURNED' | 'FLAG_MISMATCH';
   reason?: string;
+  mismatchReason?: string;
   comment?: string;
   supplierInvoiceId?: string;
   supplierInvoiceRef?: string;
   invoiceDate?: string;
   invoiceAmountKes?: number;
+}
+
+export interface ResolveGrnMismatchInput {
+  grnId: string;
+  supplierInvoiceRef?: string;
+  invoiceDate?: string;
+  invoiceAmountKes: number;
+  resolutionNote: string;
+  approveNow?: boolean;
 }
 
 export interface CreatePaymentVoucherInput {
@@ -410,20 +467,20 @@ export interface CreateRequisitionInput {
   targetBranchId: string;
   notes?: string;
   submitNow: boolean;
-  items: { productId: string; requestedKg: number; purpose?: string }[];
+  items: { productId: string; requestedKg: number; requestedPieces?: number; purpose?: string }[];
 }
 
 export interface SubmitRequisitionPatchInput {
   title?: string;
   notes?: string;
-  items?: { productId: string; requestedKg: number; purpose?: string }[];
+  items?: { productId: string; requestedKg: number; requestedPieces?: number; purpose?: string }[];
 }
 
 export interface AddRequisitionItemsInput {
   requisitionId: string;
   title?: string;
   notes?: string;
-  items: { productId: string; requestedKg: number; purpose?: string }[];
+  items: { productId: string; requestedKg: number; requestedPieces?: number; purpose?: string }[];
 }
 
 export interface SubmitShiftHandoverInput {
@@ -437,6 +494,7 @@ export interface SubmitShiftHandoverInput {
 export interface IssueToProductionInput {
   batchId: string;
   quantityKg: number;
+  pieces?: number;
   productionRequestId?: string;
   notes?: string;
 }
@@ -446,6 +504,7 @@ export interface DispatchStoreToButcheryInput {
   targetBranchId: string;
   toColdRoomId?: string;
   quantityKg: number;
+  pieces?: number;
   notes?: string;
 }
 
@@ -453,6 +512,33 @@ export interface DispatchStoreToOrderInput {
   batchId: string;
   targetOrderId: string;
   quantityKg: number;
+  pieces?: number;
+  notes?: string;
+}
+
+export interface PersonalUseMovementInput {
+  batchId: string;
+  quantityKg: number;
+  pieces?: number;
+  recipientName: string;
+  reason: string;
+  notes?: string;
+}
+
+export interface SendFromButcheryInput {
+  batchId: string;
+  destination: 'STORE' | 'PRODUCTION';
+  quantityKg: number;
+  pieces?: number;
+  toColdRoomId?: string;
+  targetOrderId?: string;
+  purposeCategory?: 'COLD_ROOM_STORAGE' | 'CLIENT_ORDER_FULFILLMENT' | 'PROCESSING';
+  notes?: string;
+}
+
+export interface ReleaseButcheryToOrderInput {
+  movementId: string;
+  targetOrderId?: string;
   notes?: string;
 }
 
@@ -777,6 +863,9 @@ export interface VictoriaStoreContextValue {
   issueToProduction: (input: IssueToProductionInput) => Promise<ActionResult>;
   dispatchStoreToButchery: (input: DispatchStoreToButcheryInput) => Promise<ActionResult>;
   dispatchStoreToOrder: (input: DispatchStoreToOrderInput) => Promise<ActionResult>;
+  recordPersonalUse: (input: PersonalUseMovementInput) => Promise<ActionResult>;
+  sendFromButchery: (input: SendFromButcheryInput) => Promise<ActionResult>;
+  releaseButcheryMovementToOrder: (input: ReleaseButcheryToOrderInput) => Promise<ActionResult>;
   createProductionRequest: (input: CreateProductionRequestInput) => Promise<ActionResult>;
   resubmitProductionRequest: (input: ResubmitProductionRequestInput) => Promise<ActionResult>;
   decideProductionRequest: (input: DecideProductionRequestInput) => Promise<ActionResult>;
@@ -798,10 +887,11 @@ export interface VictoriaStoreContextValue {
     comment?: string
   ) => Promise<ActionResult>;
   releasePurchaseOrder: (poId: string, comment?: string) => Promise<ActionResult>;
-  printApprovedPurchaseOrder: (poId: string) => Promise<ActionResult>;
+  printApprovedPurchaseOrder: (poId: string, supplierId?: string) => Promise<ActionResult>;
   sendPoToSupplier: (
     poId: string,
-    channel: 'WhatsApp' | 'Email' | 'Printed Hand-off'
+    channel: 'WhatsApp' | 'Email' | 'Printed Hand-off',
+    supplierId?: string
   ) => Promise<ActionResult>;
   uploadSupplierInvoice: (input: UploadSupplierInvoiceInput) => Promise<ActionResult>;
   submitSupplierInvoice: (
@@ -817,10 +907,12 @@ export interface VictoriaStoreContextValue {
   paySupplierInvoice: (input: PaySupplierInvoiceInput) => Promise<ActionResult>;
   recordSupplierPayment: (input: RecordSupplierPaymentInput) => Promise<ActionResult>;
   closePoShort: (poId: string, reason: string) => Promise<ActionResult>;
+  receiveGrnBalance: (input: ReceiveGrnBalanceInput) => Promise<ActionResult>;
   updateGrnDetails: (input: UpdateGrnDetailsInput) => Promise<ActionResult>;
   printGrn: (grnId: string) => Promise<ActionResult & { isCopy?: boolean; printCount?: number }>;
   sendGrnToProcurement: (grnId: string) => Promise<ActionResult>;
   decideGrnProcurement: (input: DecideGrnProcurementInput) => Promise<ActionResult>;
+  resolveGrnMismatch: (input: ResolveGrnMismatchInput) => Promise<ActionResult>;
   createPaymentVoucher: (input: CreatePaymentVoucherInput) => Promise<ActionResult>;
   decidePaymentVoucher: (
     voucherId: string,

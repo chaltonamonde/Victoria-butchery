@@ -757,24 +757,60 @@ function BrandedDocumentSheet() {
                     <thead>
                       <tr className="bg-[#f9efef] text-[10px] uppercase tracking-wider">
                         <th className="py-2.5 px-3 text-left border-b border-[#e6d6d7]">Carcass / Primal Line</th>
-                        <th className="py-2.5 px-3 text-right border-b border-[#e6d6d7]">Ordered Weight</th>
+                        <th className="py-2.5 px-3 text-left border-b border-[#e6d6d7]">Supplier</th>
+                        <th className="py-2.5 px-3 text-right border-b border-[#e6d6d7]">Weight (kg)</th>
+                        <th className="py-2.5 px-3 text-right border-b border-[#e6d6d7]">Pieces</th>
                         <th className="py-2.5 px-3 text-right border-b border-[#e6d6d7]">Rate / kg</th>
                         <th className="py-2.5 px-3 text-right border-b border-[#e6d6d7]">Total (KSh)</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {po.items.map((item) => (
-                        <tr key={item.productId} className="border-b border-[#f1e4e5]">
-                          <td className="py-2.5 px-3 font-semibold">{getProduct(item.productId)?.name}</td>
-                          <td className="py-2.5 px-3 text-right tabular-nums">{formatKg(item.orderedKg)}</td>
-                          <td className="py-2.5 px-3 text-right tabular-nums">
-                            {formatKes(item.unitCostPerKg)}
-                          </td>
-                          <td className="py-2.5 px-3 text-right font-bold tabular-nums">
-                            {formatKes(item.lineTotalKes)}
-                          </td>
-                        </tr>
-                      ))}
+                      {(() => {
+                        const scopedItems = activeDocument.supplierScopeId
+                          ? po.items.filter((it) => (it.supplierId ?? po.supplierId) === activeDocument.supplierScopeId)
+                          : po.items;
+                        const supGroups = new Map<string, typeof scopedItems>();
+                        for (const it of scopedItems) {
+                          const sid = it.supplierId ?? po.supplierId;
+                          const list = supGroups.get(sid) ?? [];
+                          list.push(it);
+                          supGroups.set(sid, list);
+                        }
+                        const multiSup = !activeDocument.supplierScopeId && supGroups.size > 1;
+                        return Array.from(supGroups.entries()).flatMap(([sid, groupItems]) => {
+                          const gSupName = getSupplier(sid)?.name ?? sup?.name ?? sid;
+                          const subTotalKes = groupItems.reduce((s, it) => s + Number(it.lineTotalKes), 0);
+                          const rows = groupItems.map((item, idx) => (
+                            <tr key={`${sid}-${item.productId}-${idx}`} className="border-b border-[#f1e4e5]">
+                              <td className="py-2.5 px-3 font-semibold">{getProduct(item.productId)?.name}</td>
+                              <td className="py-2.5 px-3 text-xs text-[#5c4d4f]">{gSupName}</td>
+                              <td className="py-2.5 px-3 text-right tabular-nums">{formatKg(item.orderedKg)}</td>
+                              <td className="py-2.5 px-3 text-right tabular-nums">
+                                {(item.orderedPieces ?? 0) > 0 ? `${item.orderedPieces} pcs` : '—'}
+                              </td>
+                              <td className="py-2.5 px-3 text-right tabular-nums">
+                                {formatKes(item.unitCostPerKg)}
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-bold tabular-nums">
+                                {formatKes(item.lineTotalKes)}
+                              </td>
+                            </tr>
+                          ));
+                          if (multiSup) {
+                            rows.push(
+                              <tr key={`${sid}-sub`} className="bg-[#f9efef]/80 border-b-2 border-[#b30d15]/30 font-bold text-xs">
+                                <td colSpan={4} className="py-2 px-3 text-right uppercase text-[10px]">
+                                  Subtotal — {gSupName} ({groupItems.length} item{groupItems.length === 1 ? '' : 's'}):
+                                </td>
+                                <td colSpan={2} className="py-2 px-3 text-right tabular-nums text-[#b30d15]">
+                                  {formatKes(subTotalKes)}
+                                </td>
+                              </tr>
+                            );
+                          }
+                          return rows;
+                        });
+                      })()}
                     </tbody>
                   </table>
 
@@ -783,6 +819,11 @@ function BrandedDocumentSheet() {
                       <p className="text-[#5c4d4f]">
                         Raised By (Procurement): <strong>{po.createdBy}</strong>
                       </p>
+                      {activeDocument.supplierScopeId && (
+                        <p className="text-[#b30d15] font-bold text-xs">
+                          Private Supplier Copy — {getSupplier(activeDocument.supplierScopeId)?.name} section only
+                        </p>
+                      )}
                       {po.sentToSupplierAt && (
                         <p className="text-[#147a50] font-semibold">
                           Dispatched to Supplier via {po.supplierDispatchChannel ?? 'Verified Channel'} ·{' '}
@@ -791,9 +832,17 @@ function BrandedDocumentSheet() {
                       )}
                     </div>
                     <div className="sm:text-right">
-                      <p className="text-[10px] uppercase tracking-wider text-[#5c4d4f]">LPO Value</p>
+                      <p className="text-[10px] uppercase tracking-wider text-[#5c4d4f]">
+                        {activeDocument.supplierScopeId ? 'Supplier Section Value' : 'LPO Grand Total'}
+                      </p>
                       <p className="font-display text-2xl font-bold text-[#b30d15] tabular-nums">
-                        {formatKes(po.totalKes)}
+                        {formatKes(
+                          activeDocument.supplierScopeId
+                            ? po.items
+                                .filter((it) => (it.supplierId ?? po.supplierId) === activeDocument.supplierScopeId)
+                                .reduce((s, it) => s + Number(it.lineTotalKes), 0)
+                            : po.totalKes
+                        )}
                       </p>
                     </div>
                   </div>
@@ -1158,8 +1207,9 @@ function BrandedDocumentSheet() {
                       <tr className="bg-[#f9efef] text-[#141214] text-[10px] uppercase tracking-wider">
                         <th className="py-2 px-3 text-left border-b border-[#e6d6d7]">#</th>
                         <th className="py-2 px-3 text-left border-b border-[#e6d6d7]">Product / Meat Cut</th>
-                        <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Current Store Stock</th>
-                        <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Requested Qty</th>
+                        <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Current Stock</th>
+                        <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Requested (kg)</th>
+                        <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Pieces</th>
                         <th className="py-2 px-3 text-left border-b border-[#e6d6d7]">Purpose / Note</th>
                       </tr>
                     </thead>
@@ -1172,6 +1222,9 @@ function BrandedDocumentSheet() {
                             <td className="py-2 px-3 font-semibold">{prod?.name ?? item.productId}</td>
                             <td className="py-2 px-3 text-right tabular-nums">{formatKg(item.currentStockKg)}</td>
                             <td className="py-2 px-3 text-right tabular-nums font-bold">{formatKg(item.requestedKg)}</td>
+                            <td className="py-2 px-3 text-right tabular-nums font-bold">
+                              {(item.requestedPieces ?? 0) > 0 ? `${item.requestedPieces} pcs` : '—'}
+                            </td>
                             <td className="py-2 px-3">{item.purpose || req.notes || '—'}</td>
                           </tr>
                         );
@@ -1944,6 +1997,8 @@ function BrandedDocumentSheet() {
                     receivedKg: ln.receivedKg,
                     acceptedKg: ln.acceptedKg,
                     rejectedKg: ln.rejectedKg,
+                    acceptedPieces: ln.acceptedPieces ?? 0,
+                    unitCostPerKg: ln.unitCostPerKg ?? 0,
                     valueKes: ln.lineValueKes,
                   }))
                   : [
@@ -1954,6 +2009,8 @@ function BrandedDocumentSheet() {
                       receivedKg: g.totalWeightKg,
                       acceptedKg,
                       rejectedKg,
+                      acceptedPieces: g.acceptedPieces ?? 0,
+                      unitCostPerKg: poItem?.unitCostPerKg ?? 0,
                       valueKes: g.totalValueKes,
                     },
                   ];
@@ -1988,7 +2045,8 @@ function BrandedDocumentSheet() {
                         <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Ordered</th>
                         <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Received</th>
                         <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Accepted</th>
-                        <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Rejected</th>
+                        <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Pieces</th>
+                        <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Price/kg</th>
                         <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Accepted Value</th>
                       </tr>
                     </thead>
@@ -1997,28 +2055,40 @@ function BrandedDocumentSheet() {
                         <tr key={row.key} className="border-b border-[#f1e4e5]">
                           <td className="py-2 px-3 font-semibold">
                             {row.name} · {g.qualityGrade}
+                            {row.rejectedKg > 0 ? ` (Rej: ${formatKg(row.rejectedKg)})` : ''}
                           </td>
                           <td className="py-2 px-3 text-right tabular-nums">{formatKg(row.orderedKg)}</td>
                           <td className="py-2 px-3 text-right tabular-nums">{formatKg(row.receivedKg)}</td>
                           <td className="py-2 px-3 text-right tabular-nums font-bold text-[#147a50]">{formatKg(row.acceptedKg)}</td>
-                          <td className="py-2 px-3 text-right tabular-nums text-[#b30d15]">{formatKg(row.rejectedKg)}</td>
+                          <td className="py-2 px-3 text-right tabular-nums">{row.acceptedPieces > 0 ? `${row.acceptedPieces} pcs` : '—'}</td>
+                          <td className="py-2 px-3 text-right tabular-nums">{formatKes(row.unitCostPerKg)}</td>
                           <td className="py-2 px-3 text-right tabular-nums font-extrabold">{formatKes(row.valueKes)}</td>
                         </tr>
                       ))}
                     </tbody>
-                    {grnRows.length > 1 && (
-                      <tfoot>
-                        <tr className="bg-[#f9efef] font-extrabold border-t-2 border-[#b30d15]/40">
-                          <td className="py-2 px-3 uppercase text-[10px]">Total Accepted ({grnRows.length} items)</td>
-                          <td className="py-2 px-3 text-right tabular-nums">{formatKg(orderedKg)}</td>
-                          <td className="py-2 px-3 text-right tabular-nums">{formatKg(g.totalWeightKg)}</td>
-                          <td className="py-2 px-3 text-right tabular-nums text-[#147a50]">{formatKg(acceptedKg)}</td>
-                          <td className="py-2 px-3 text-right tabular-nums text-[#b30d15]">{formatKg(rejectedKg)}</td>
-                          <td className="py-2 px-3 text-right tabular-nums text-[#b30d15]">{formatKes(g.totalValueKes)}</td>
-                        </tr>
-                      </tfoot>
-                    )}
+                    <tfoot>
+                      <tr className="bg-[#f9efef] font-extrabold border-t-2 border-[#b30d15]/40">
+                        <td className="py-2 px-3 uppercase text-[10px]">Total Accepted ({grnRows.length} item{grnRows.length === 1 ? '' : 's'})</td>
+                        <td className="py-2 px-3 text-right tabular-nums">{formatKg(orderedKg)}</td>
+                        <td className="py-2 px-3 text-right tabular-nums">{formatKg(g.totalWeightKg)}</td>
+                        <td className="py-2 px-3 text-right tabular-nums text-[#147a50]">{formatKg(acceptedKg)}</td>
+                        <td className="py-2 px-3 text-right tabular-nums">{(g.acceptedPieces ?? 0) > 0 ? `${g.acceptedPieces} pcs` : '—'}</td>
+                        <td className="py-2 px-3 text-right tabular-nums">—</td>
+                        <td className="py-2 px-3 text-right tabular-nums text-[#b30d15]">{formatKes(g.totalValueKes)}</td>
+                      </tr>
+                    </tfoot>
                   </table>
+                  {g.deliveryHistory && g.deliveryHistory.length > 1 && (
+                    <div className="p-3 rounded-xl border border-[#e6d6d7] bg-white space-y-1 text-[11px]">
+                      <p className="text-[10px] font-bold uppercase text-[#b30d15]">Partial Delivery Tranches Under {g.grnNumber}</p>
+                      {g.deliveryHistory.map((tr, i) => (
+                        <div key={i} className="flex justify-between gap-2 border-b border-[#f1e4e5] pb-1 last:border-b-0">
+                          <span>#{String(tr.trancheNumber ?? i + 1)} · {String(tr.receivedDate ?? '')} · DN: {String(tr.deliveryNoteNumber ?? '')}</span>
+                          <span className="font-bold tabular-nums">{formatKg(Number(tr.acceptedKg ?? 0))} · {formatKes(Number(tr.valueKes ?? 0))}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
 
                   <div className="p-3 rounded-xl border border-[#e6d6d7] bg-[#fcf8f8] space-y-1">
                     <p><strong>Condition on Arrival:</strong> {g.condition || 'Good'} {g.conditionNotes ? `— ${g.conditionNotes}` : ''}</p>
@@ -3251,6 +3321,267 @@ function BrandedDocumentSheet() {
                       ))}
                     </tbody>
                   </table>
+                </div>
+              );
+            })()}
+
+            {/* 26. SUPPLIER ITEMIZED INVOICE VIEW (FROM GRN) */}
+            {activeDocument.kind === 'supplier_invoice_doc' && (() => {
+              const g = grns.find((x) => x.id === activeDocument.grnId);
+              if (!g) return <p className="text-xs">Linked GRN not found for Supplier Invoice.</p>;
+              const po = purchaseOrders.find((p) => p.id === g.poId);
+              const sup = getSupplier(g.supplierId);
+              const rows =
+                g.lines && g.lines.length > 0
+                  ? g.lines.map((ln) => ({
+                      key: ln.id,
+                      name: ln.productName ?? getProduct(ln.productId)?.name ?? ln.productId,
+                      acceptedKg: ln.acceptedKg,
+                      pieces: ln.acceptedPieces ?? 0,
+                      rate: ln.unitCostPerKg,
+                      total: ln.lineValueKes,
+                    }))
+                  : [
+                      {
+                        key: g.id,
+                        name: getProduct(po?.items[0]?.productId ?? '')?.name ?? 'Supplied Goods',
+                        acceptedKg: g.acceptedKg ?? g.totalWeightKg,
+                        pieces: g.acceptedPieces ?? 0,
+                        rate: po?.items[0]?.unitCostPerKg ?? 0,
+                        total: g.totalValueKes,
+                      },
+                    ];
+              return (
+                <div className="space-y-4 text-xs">
+                  <div className="grid grid-cols-2 gap-4 p-4 rounded-xl border border-[#e6d6d7] bg-white">
+                    <div>
+                      <p className="text-[10px] uppercase font-bold text-[#b30d15]">Supplier Invoice</p>
+                      <p className="text-base font-extrabold font-mono mt-0.5">{g.linkedSupplierInvoiceRef || `PENDING-INV (${g.grnNumber})`}</p>
+                      <p className="font-bold mt-1">{sup?.name ?? g.supplierId}</p>
+                      <p className="text-[#5c4d4f]">LPO Ref: <strong className="font-mono">{po?.poNumber}</strong> · GRN: <strong className="font-mono">{g.grnNumber}</strong></p>
+                    </div>
+                    <div className="text-right space-y-0.5">
+                      <p className="text-[#5c4d4f]">Invoice Date: <strong>{g.linkedSupplierInvoiceDate || g.receivedDate || g.receivedAt.slice(0, 10)}</strong></p>
+                      <p className="text-[#5c4d4f]">GRN Accepted Total: <strong>{formatKes(g.totalValueKes)}</strong></p>
+                      <p className="text-[#5c4d4f]">Billed Amount: <strong>{formatKes(g.linkedInvoiceAmountKes ?? g.totalValueKes)}</strong></p>
+                      {g.invoiceMismatchFlag && (
+                        <p className="font-extrabold text-[#b30d15]">MISMATCH BLOCKED: {g.invoiceMismatchReason}</p>
+                      )}
+                    </div>
+                  </div>
+                  <table className="w-full border-collapse border border-[#e6d6d7] bg-white">
+                    <thead>
+                      <tr className="bg-[#f9efef] text-[10px] uppercase">
+                        <th className="py-2 px-3 text-left border-b border-[#e6d6d7]">Item</th>
+                        <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Accepted (kg)</th>
+                        <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Pieces</th>
+                        <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Price / kg</th>
+                        <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Line Total</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {rows.map((r) => (
+                        <tr key={r.key} className="border-b border-[#f0e4e5]">
+                          <td className="py-2 px-3 font-semibold">{r.name}</td>
+                          <td className="py-2 px-3 text-right tabular-nums">{formatKg(r.acceptedKg)}</td>
+                          <td className="py-2 px-3 text-right tabular-nums">{r.pieces > 0 ? `${r.pieces} pcs` : '—'}</td>
+                          <td className="py-2 px-3 text-right tabular-nums">{formatKes(r.rate)}</td>
+                          <td className="py-2 px-3 text-right tabular-nums font-bold">{formatKes(r.total)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                    <tfoot>
+                      <tr className="bg-[#f9efef] font-extrabold border-t-2 border-[#b30d15]/40">
+                        <td colSpan={4} className="py-2 px-3 text-right uppercase text-[10px]">Total Invoice Payable (Matching Accepted GRN):</td>
+                        <td className="py-2 px-3 text-right tabular-nums text-[#b30d15]">{formatKes(g.linkedInvoiceAmountKes ?? g.totalValueKes)}</td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
+              );
+            })()}
+
+            {/* 27. MONTHLY ITEM PROFIT REPORT (COGS OF GOODS SOLD) */}
+            {activeDocument.kind === 'monthly_item_profit' && (() => {
+              const rep = activeDocument.report;
+              return (
+                <div className="space-y-4 text-[10.5px]">
+                  <div className="grid grid-cols-4 gap-2 p-3 rounded-xl border border-[#e6d6d7] bg-white">
+                    <div><span className="text-[#5c4d4f]">Period:</span> <p className="font-bold">{rep.from} → {rep.to}</p></div>
+                    <div><span className="text-[#5c4d4f]">Bought Cost:</span> <p className="font-bold">{formatKes(rep.summary.totalBoughtCostKes)}</p></div>
+                    <div><span className="text-[#5c4d4f]">COGS (Goods Sold):</span> <p className="font-bold">{formatKes(rep.summary.totalCogsKes)}</p></div>
+                    <div><span className="text-[#5c4d4f]">Overall Net Profit:</span> <p className="font-extrabold text-[#147a50]">{formatKes(rep.summary.overallNetProfitKes)}</p></div>
+                  </div>
+                  <table className="w-full border-collapse border border-[#e6d6d7] bg-white text-[10px]">
+                    <thead>
+                      <tr className="bg-[#f9efef] uppercase">
+                        <th className="py-1.5 px-2 text-left border-b border-[#e6d6d7]">Item</th>
+                        <th className="py-1.5 px-2 text-right border-b border-[#e6d6d7]">Kg Bought</th>
+                        <th className="py-1.5 px-2 text-right border-b border-[#e6d6d7]">Orig Cost</th>
+                        <th className="py-1.5 px-2 text-right border-b border-[#e6d6d7]">Sell/kg</th>
+                        <th className="py-1.5 px-2 text-right border-b border-[#e6d6d7]">Kg Sold</th>
+                        <th className="py-1.5 px-2 text-right border-b border-[#e6d6d7]">Revenue</th>
+                        <th className="py-1.5 px-2 text-right border-b border-[#e6d6d7]">COGS (Sold)</th>
+                        <th className="py-1.5 px-2 text-right border-b border-[#e6d6d7]">Profit</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {rep.items.filter((i) => i.kgBought > 0 || i.kgSold > 0).map((i) => (
+                        <tr key={i.productId} className="border-b border-[#f0e4e5]">
+                          <td className="py-1.5 px-2 font-semibold">{i.name}</td>
+                          <td className="py-1.5 px-2 text-right tabular-nums">{formatKg(i.kgBought)}</td>
+                          <td className="py-1.5 px-2 text-right tabular-nums">{formatKes(i.originalCostKes)}</td>
+                          <td className="py-1.5 px-2 text-right tabular-nums">{formatKes(i.listedSellingPricePerKg)}</td>
+                          <td className="py-1.5 px-2 text-right tabular-nums">{formatKg(i.kgSold)}</td>
+                          <td className="py-1.5 px-2 text-right tabular-nums">{formatKes(i.salesRevenueKes)}</td>
+                          <td className="py-1.5 px-2 text-right tabular-nums">{formatKes(i.cogsOfSoldGoodsKes)}</td>
+                          <td className="py-1.5 px-2 text-right tabular-nums font-bold">{formatKes(i.profitKes)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              );
+            })()}
+
+            {/* 28. ACCOUNTING BOOKS (TRIAL BALANCE, GL, DAYBOOKS, CASH BOOKS, AR/AP) */}
+            {activeDocument.kind === 'accounting_books' && (() => {
+              const b = activeDocument.report;
+              const sec = activeDocument.section ?? 'trial_balance';
+              return (
+                <div className="space-y-4 text-[10px]">
+                  <div className="p-3 rounded-xl border border-[#e6d6d7] bg-white flex justify-between items-center">
+                    <div>
+                      <p className="font-bold text-xs uppercase text-[#b30d15]">Accounting Book: {sec.replace(/_/g, ' ')}</p>
+                      <p className="text-[#5c4d4f]">Period: {b.from} → {b.to}</p>
+                    </div>
+                    <div className="text-right font-bold">
+                      Trial Balance: {b.trialBalance.totals.balanced ? 'BALANCED (Dr = Cr)' : 'VARIANCE'}
+                    </div>
+                  </div>
+                  {sec === 'trial_balance' && (
+                    <table className="w-full border-collapse border border-[#e6d6d7] bg-white">
+                      <thead>
+                        <tr className="bg-[#f9efef] uppercase">
+                          <th className="py-1.5 px-2 text-left border-b border-[#e6d6d7]">Code</th>
+                          <th className="py-1.5 px-2 text-left border-b border-[#e6d6d7]">Account</th>
+                          <th className="py-1.5 px-2 text-right border-b border-[#e6d6d7]">Period Dr</th>
+                          <th className="py-1.5 px-2 text-right border-b border-[#e6d6d7]">Period Cr</th>
+                          <th className="py-1.5 px-2 text-right border-b border-[#e6d6d7]">Closing Dr</th>
+                          <th className="py-1.5 px-2 text-right border-b border-[#e6d6d7]">Closing Cr</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {b.trialBalance.rows.map((r) => (
+                          <tr key={r.accountId} className="border-b border-[#f0e4e5]">
+                            <td className="py-1 px-2 font-mono font-bold">{r.code}</td>
+                            <td className="py-1 px-2">{r.name}</td>
+                            <td className="py-1 px-2 text-right tabular-nums">{formatKes(r.periodDrKes)}</td>
+                            <td className="py-1 px-2 text-right tabular-nums">{formatKes(r.periodCrKes)}</td>
+                            <td className="py-1 px-2 text-right tabular-nums font-bold">{formatKes(r.closingDrKes)}</td>
+                            <td className="py-1 px-2 text-right tabular-nums font-bold">{formatKes(r.closingCrKes)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                      <tfoot>
+                        <tr className="bg-[#f9efef] font-extrabold border-t-2 border-[#b30d15]/40">
+                          <td colSpan={2} className="py-1.5 px-2">TOTALS</td>
+                          <td className="py-1.5 px-2 text-right tabular-nums">{formatKes(b.trialBalance.totals.periodDebitsKes)}</td>
+                          <td className="py-1.5 px-2 text-right tabular-nums">{formatKes(b.trialBalance.totals.periodCreditsKes)}</td>
+                          <td className="py-1.5 px-2 text-right tabular-nums">{formatKes(b.trialBalance.totals.closingDebitsKes)}</td>
+                          <td className="py-1.5 px-2 text-right tabular-nums">{formatKes(b.trialBalance.totals.closingCreditsKes)}</td>
+                        </tr>
+                      </tfoot>
+                    </table>
+                  )}
+                  {sec === 'general_ledger' && (
+                    <table className="w-full border-collapse border border-[#e6d6d7] bg-white">
+                      <thead>
+                        <tr className="bg-[#f9efef] uppercase">
+                          <th className="py-1.5 px-2 text-left border-b">Entry</th>
+                          <th className="py-1.5 px-2 text-left border-b">Date</th>
+                          <th className="py-1.5 px-2 text-left border-b">Account &amp; Narration</th>
+                          <th className="py-1.5 px-2 text-right border-b">Debit</th>
+                          <th className="py-1.5 px-2 text-right border-b">Credit</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {b.generalLedger.flatMap((je) =>
+                          je.lines.map((ln) => (
+                            <tr key={ln.id} className="border-b border-[#f0e4e5]">
+                              <td className="py-1 px-2 font-mono">{je.entryNumber}</td>
+                              <td className="py-1 px-2">{je.entryDate}</td>
+                              <td className="py-1 px-2">{ln.accountCode} {ln.accountName} — {je.description}</td>
+                              <td className="py-1 px-2 text-right tabular-nums">{ln.debitKes > 0 ? formatKes(ln.debitKes) : '—'}</td>
+                              <td className="py-1 px-2 text-right tabular-nums">{ln.creditKes > 0 ? formatKes(ln.creditKes) : '—'}</td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  )}
+                  {(sec === 'sales_daybook' || sec === 'purchase_daybook' || sec === 'cash_book_receipts' || sec === 'cash_book_payments' || sec === 'accounts_receivable' || sec === 'accounts_payable') && (
+                    <table className="w-full border-collapse border border-[#e6d6d7] bg-white">
+                      <thead>
+                        <tr className="bg-[#f9efef] uppercase">
+                          <th className="py-1.5 px-2 text-left border-b">Ref / Code</th>
+                          <th className="py-1.5 px-2 text-left border-b">Date / Terms</th>
+                          <th className="py-1.5 px-2 text-left border-b">Counterparty &amp; Details</th>
+                          <th className="py-1.5 px-2 text-right border-b">Amount / Balance (KES)</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {sec === 'sales_daybook' && b.salesDaybook.rows.map((r) => (
+                          <tr key={r.id} className="border-b border-[#f0e4e5]">
+                            <td className="py-1 px-2 font-mono">{r.documentNumber}</td>
+                            <td className="py-1 px-2">{r.date}</td>
+                            <td className="py-1 px-2">{r.customerName} ({r.channel} · {r.paymentType})</td>
+                            <td className="py-1 px-2 text-right tabular-nums font-bold">{formatKes(r.totalKes)}</td>
+                          </tr>
+                        ))}
+                        {sec === 'purchase_daybook' && b.purchaseDaybook.rows.map((r) => (
+                          <tr key={r.id} className="border-b border-[#f0e4e5]">
+                            <td className="py-1 px-2 font-mono">{r.grnNumber} / {r.poNumber}</td>
+                            <td className="py-1 px-2">{r.date}</td>
+                            <td className="py-1 px-2">{r.supplierName} · {formatKg(r.acceptedKg)} (DN: {r.deliveryNoteNumber})</td>
+                            <td className="py-1 px-2 text-right tabular-nums font-bold">{formatKes(r.totalKes)}</td>
+                          </tr>
+                        ))}
+                        {sec === 'cash_book_receipts' && b.cashBookReceipts.rows.map((r) => (
+                          <tr key={r.id} className="border-b border-[#f0e4e5]">
+                            <td className="py-1 px-2 font-mono">{r.reference}</td>
+                            <td className="py-1 px-2">{r.date}</td>
+                            <td className="py-1 px-2">{r.counterparty} ({r.source} · {r.accountOrMethod})</td>
+                            <td className="py-1 px-2 text-right tabular-nums font-bold">{formatKes(r.amountKes)}</td>
+                          </tr>
+                        ))}
+                        {sec === 'cash_book_payments' && b.cashBookPayments.rows.map((r) => (
+                          <tr key={r.id} className="border-b border-[#f0e4e5]">
+                            <td className="py-1 px-2 font-mono">{r.reference}</td>
+                            <td className="py-1 px-2">{r.date}</td>
+                            <td className="py-1 px-2">{r.counterparty} ({r.source} · {r.accountOrMethod})</td>
+                            <td className="py-1 px-2 text-right tabular-nums font-bold">{formatKes(r.amountKes)}</td>
+                          </tr>
+                        ))}
+                        {sec === 'accounts_receivable' && b.accountsReceivable.listing.map((r) => (
+                          <tr key={r.customerId} className="border-b border-[#f0e4e5]">
+                            <td className="py-1 px-2 font-mono">{r.code}</td>
+                            <td className="py-1 px-2">{r.creditDays}d terms</td>
+                            <td className="py-1 px-2">{r.name} (Overdue: {formatKes(r.overdueKes)})</td>
+                            <td className="py-1 px-2 text-right tabular-nums font-bold">{formatKes(r.balanceKes)}</td>
+                          </tr>
+                        ))}
+                        {sec === 'accounts_payable' && b.accountsPayable.listing.map((r) => (
+                          <tr key={r.supplierId} className="border-b border-[#f0e4e5]">
+                            <td className="py-1 px-2 font-mono">{r.code}</td>
+                            <td className="py-1 px-2">{r.region}</td>
+                            <td className="py-1 px-2">{r.name} (Supplied: {formatKes(r.totalSuppliedKes)}, Paid: {formatKes(r.totalPaidKes)})</td>
+                            <td className="py-1 px-2 text-right tabular-nums font-bold">{formatKes(r.balanceKes)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
                 </div>
               );
             })()}

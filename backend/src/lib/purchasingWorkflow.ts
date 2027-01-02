@@ -439,17 +439,55 @@ export function assertCanPrintLpo(po: {
   return wf;
 }
 
-export function assertCanSendLpoToSupplier(po: {
-  poNumber: string;
-  workflowStatus?: LpoWorkflowStatus | null;
-  status?: PurchaseOrderStatus | null;
-  docStatus?: DocumentStatus | null;
-  rejectionReason?: string | null;
-  sentToSupplierAt?: Date | string | null;
-  directorApprovedAt?: Date | null;
-  releasedToProcurementAt?: Date | null;
-}): LpoWorkflowStatus {
+export function assertCanSendLpoToSupplier(
+  po: {
+    poNumber: string;
+    workflowStatus?: LpoWorkflowStatus | null;
+    status?: PurchaseOrderStatus | null;
+    docStatus?: DocumentStatus | null;
+    rejectionReason?: string | null;
+    sentToSupplierAt?: Date | string | null;
+    directorApprovedAt?: Date | null;
+    releasedToProcurementAt?: Date | null;
+    supplierDispatches?: unknown;
+  },
+  targetSupplierId?: string
+): LpoWorkflowStatus {
   const wf = resolveLpoWorkflowStatus(po);
+  if (
+    wf === LpoWorkflowStatus.GOODS_RECEIVED ||
+    wf === LpoWorkflowStatus.CLOSED_PAID
+  ) {
+    throw new AppError(
+      409,
+      'LPO_ALREADY_RECEIVED',
+      `LPO ${po.poNumber} has already been received by Store and cannot be sent again.`
+    );
+  }
+  if (targetSupplierId) {
+    if (
+      wf !== LpoWorkflowStatus.READY_TO_SEND_SUPPLIER &&
+      wf !== LpoWorkflowStatus.SENT_TO_SUPPLIER &&
+      wf !== LpoWorkflowStatus.PARTIALLY_RECEIVED
+    ) {
+      throw new AppError(
+        403,
+        'LPO_NOT_RELEASED_TO_PROCUREMENT',
+        `LPO ${po.poNumber} cannot be sent to a supplier yet. Current step: "${LPO_STATUS_PLAIN_LABELS[wf]}". All approvals (Finance, Manager, Director) and Finance release must complete first.`
+      );
+    }
+    const dispatches = Array.isArray(po.supplierDispatches)
+      ? (po.supplierDispatches as Array<{ supplierId?: string }>)
+      : [];
+    if (dispatches.some((d) => d.supplierId === targetSupplierId)) {
+      throw new AppError(
+        409,
+        'SUPPLIER_ALREADY_SENT',
+        `Supplier section on LPO ${po.poNumber} was already sent to that supplier.`
+      );
+    }
+    return wf;
+  }
   if (wf === LpoWorkflowStatus.SENT_TO_SUPPLIER) {
     throw new AppError(
       409,
@@ -457,11 +495,7 @@ export function assertCanSendLpoToSupplier(po: {
       `LPO ${po.poNumber} has already been sent to the supplier. Wait for Store to receive the meat (GRN).`
     );
   }
-  if (
-    wf === LpoWorkflowStatus.PARTIALLY_RECEIVED ||
-    wf === LpoWorkflowStatus.GOODS_RECEIVED ||
-    wf === LpoWorkflowStatus.CLOSED_PAID
-  ) {
+  if (wf === LpoWorkflowStatus.PARTIALLY_RECEIVED) {
     throw new AppError(
       409,
       'LPO_ALREADY_RECEIVED',
@@ -676,13 +710,33 @@ export function assertCanProcurementCheckGrn(grn: {
 export function assertCanCreateVoucherFromGrn(grn: {
   grnNumber: string;
   grnStatus?: GrnWorkflowStatus | null;
+  invoiceMismatchFlag?: boolean | null;
+  invoiceMismatchReason?: string | null;
+  linkedSupplierInvoiceKes?: unknown;
+  totalValueKes?: unknown;
 }): void {
+  if (grn.invoiceMismatchFlag) {
+    throw new AppError(
+      409,
+      'INVOICE_MISMATCH_BLOCKED',
+      `Payment is blocked on ${grn.grnNumber} because the supplier invoice differs from accepted GRN goods (${grn.invoiceMismatchReason || 'amount mismatch flagged'}). Resolve the mismatch before creating a payment voucher.`
+    );
+  }
   const status = grn.grnStatus ?? GrnWorkflowStatus.RECORDED;
   if (status !== GrnWorkflowStatus.PROCUREMENT_APPROVED) {
     throw new AppError(
       409,
       'GRN_NOT_PROCUREMENT_APPROVED',
       `No skipping steps: Cannot create Payment Voucher for ${grn.grnNumber} because its step is "${GRN_STATUS_PLAIN_LABELS[status]}". Procurement must check LPO, GRN & Invoice and approve first.`
+    );
+  }
+  const grnVal = Number(grn.totalValueKes ?? 0);
+  const invVal = grn.linkedSupplierInvoiceKes != null ? Number(grn.linkedSupplierInvoiceKes) : null;
+  if (invVal !== null && Math.abs(invVal - grnVal) > 0.01) {
+    throw new AppError(
+      409,
+      'INVOICE_MISMATCH_BLOCKED',
+      `Payment blocked on ${grn.grnNumber}: Supplier invoice amount (KSh ${invVal.toLocaleString()}) must match accepted GRN value (KSh ${grnVal.toLocaleString()}).`
     );
   }
 }

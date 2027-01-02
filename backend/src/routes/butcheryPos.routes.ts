@@ -14,6 +14,7 @@ import {
 import { Router } from 'express';
 import { z } from 'zod';
 import { env } from '../config/env.js';
+import { GL_CODES, postDoubleEntry } from '../lib/accounting.js';
 import { writeAuditLog } from '../lib/audit.js';
 import { assertPeriodOpen } from '../lib/financialPeriods.js';
 import { createRoleNotification } from '../lib/notifications.js';
@@ -978,6 +979,45 @@ butcheryPosRouter.post(
           oldValue: 'Counter Checkout',
           newValue: `${receiptNumber} · KES ${totalKes} · ${data.paymentMethod}${creditCustomer ? ` · ${creditCustomer.name}` : ''}`,
         });
+
+        const posDebitLines: Array<{ accountCode: string; debitKes: number; memo?: string }> = [];
+        if (cashKes > 0) posDebitLines.push({ accountCode: GL_CODES.CASH_IN_HAND, debitKes: cashKes, memo: receiptNumber });
+        if (mpesaKes > 0) posDebitLines.push({ accountCode: GL_CODES.MPESA_TILL, debitKes: mpesaKes, memo: data.mpesaReceiptCode || receiptNumber });
+        if (creditKes > 0) posDebitLines.push({ accountCode: GL_CODES.ACCOUNTS_RECEIVABLE, debitKes: creditKes, memo: creditCustomer?.name || receiptNumber });
+        const debitSum = posDebitLines.reduce((s, l) => s + l.debitKes, 0);
+        if (debitSum > 0) {
+          await postDoubleEntry(tx, {
+            entryDate: soldAt,
+            sourceType: 'POS_SALE',
+            sourceId: sale.id,
+            referenceCode: receiptNumber,
+            description: `${branch.name} POS Sale ${receiptNumber} (${data.paymentMethod})`,
+            customerId: creditCustomer?.id ?? undefined,
+            branchId: branch.id,
+            createdById: actor.sub,
+            createdByName: actor.name,
+            lines: [
+              ...posDebitLines,
+              { accountCode: GL_CODES.RETAIL_SALES, creditKes: Number(debitSum.toFixed(2)), memo: `${lineRecords.length} item(s)` },
+            ],
+          });
+        }
+        if (estimatedCogsKes > 0.01) {
+          await postDoubleEntry(tx, {
+            entryDate: soldAt,
+            sourceType: 'POS_SALE_COGS',
+            sourceId: `${sale.id}:COGS`,
+            referenceCode: receiptNumber,
+            description: `POS Sale COGS ${receiptNumber} (${branch.name})`,
+            branchId: branch.id,
+            createdById: actor.sub,
+            createdByName: actor.name,
+            lines: [
+              { accountCode: GL_CODES.COGS, debitKes: estimatedCogsKes },
+              { accountCode: GL_CODES.INVENTORY, creditKes: estimatedCogsKes },
+            ],
+          });
+        }
 
         return sale;
       });

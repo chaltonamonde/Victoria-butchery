@@ -15,6 +15,7 @@ import {
 } from '@prisma/client';
 import { Router } from 'express';
 import { z } from 'zod';
+import { GL_CODES, postDoubleEntry, resolveCashGlCode } from '../lib/accounting.js';
 import { writeAuditLog } from '../lib/audit.js';
 import { strictIsoDateSchema } from '../lib/domainRules.js';
 import { assertPeriodOpen } from '../lib/financialPeriods.js';
@@ -423,6 +424,28 @@ export async function executeApprovedMoneyRequestTx(
         },
       });
       resultingLedgerId = ledger.id;
+
+      await postDoubleEntry(tx, {
+        sourceType: 'MONEY_TRANSFER',
+        sourceId: existing.id,
+        referenceCode: existing.requestNumber,
+        description: `${existing.requestType}: ${sourceAcc.name} -> ${targetAcc.name} (${existing.reason})`,
+        branchId,
+        createdById: actor.sub,
+        createdByName: actor.name,
+        lines: [
+          {
+            accountCode: resolveCashGlCode({ cashAccountCode: targetAcc.code, cashAccountType: targetAcc.accountType }),
+            debitKes: amount,
+            memo: targetAcc.name,
+          },
+          {
+            accountCode: resolveCashGlCode({ cashAccountCode: sourceAcc.code, cashAccountType: sourceAcc.accountType }),
+            creditKes: amount,
+            memo: sourceAcc.name,
+          },
+        ],
+      });
     } else if (existing.requestType === MoneyRequestType.SUPPLIER_PAYMENT) {
       const effectivePayDate = (existing as { paymentDate?: Date | string | null }).paymentDate
         ? new Date((existing as { paymentDate?: Date | string | null }).paymentDate as Date | string)
@@ -646,6 +669,31 @@ export async function executeApprovedMoneyRequestTx(
         },
       });
       resultingLedgerId = ledger.id;
+
+      await postDoubleEntry(tx, {
+        entryDate: effectivePayDate,
+        sourceType: 'SUPPLIER_PAYMENT_MR',
+        sourceId: existing.id,
+        referenceCode: existing.requestNumber,
+        description: `Supplier payment to ${targetPo.supplier.name} (${targetPo.poNumber}) from ${sourceAcc.name}`,
+        supplierId: targetPo.supplierId,
+        poId: targetPo.id,
+        branchId,
+        createdById: actor.sub,
+        createdByName: actor.name,
+        lines: [
+          {
+            accountCode: GL_CODES.ACCOUNTS_PAYABLE,
+            debitKes: amount,
+            memo: `${targetPo.supplier.name} (${invVoucherLabel || targetPo.poNumber})`,
+          },
+          {
+            accountCode: resolveCashGlCode({ cashAccountCode: sourceAcc.code, cashAccountType: sourceAcc.accountType }),
+            creditKes: amount,
+            memo: `${sourceAcc.name} (${effectiveRef})`,
+          },
+        ],
+      });
     } else {
       if (existing.requestType === MoneyRequestType.EXPENSE_PAYOUT) {
         const expCode = await nextExpenseCode(tx);
@@ -699,6 +747,28 @@ export async function executeApprovedMoneyRequestTx(
         },
       });
       resultingLedgerId = ledger.id;
+
+      await postDoubleEntry(tx, {
+        sourceType: 'MONEY_REQUEST_PAYOUT',
+        sourceId: existing.id,
+        referenceCode: existing.requestNumber,
+        description: `${existing.requestType} to ${existing.payeeName || 'Payee'}: ${existing.reason}`,
+        branchId,
+        createdById: actor.sub,
+        createdByName: actor.name,
+        lines: [
+          {
+            accountCode: GL_CODES.OPERATING_EXPENSES,
+            debitKes: amount,
+            memo: existing.expenseCategory || existing.requestType,
+          },
+          {
+            accountCode: resolveCashGlCode({ cashAccountCode: sourceAcc.code, cashAccountType: sourceAcc.accountType }),
+            creditKes: amount,
+            memo: `${sourceAcc.name} (${effectiveRef})`,
+          },
+        ],
+      });
     }
   }
 

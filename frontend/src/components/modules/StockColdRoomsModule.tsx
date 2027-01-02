@@ -72,6 +72,7 @@ export function StockColdRoomsModule() {
     branches,
     coldRooms,
     products,
+    orders,
     stockBatches,
     purchaseOrders,
     grns,
@@ -89,6 +90,7 @@ export function StockColdRoomsModule() {
     getAvailableStockKg,
     recordWastage,
     recordGoodsReceived,
+    receiveGrnBalance,
     updateGrnDetails,
     sendGrnToProcurement,
     closePoShort,
@@ -98,6 +100,8 @@ export function StockColdRoomsModule() {
     submitRequisition,
     decideRequisition,
     issueToProduction,
+    recordPersonalUse,
+    releaseButcheryMovementToOrder,
     receiveStoreMovement,
     rejectStoreMovement,
     openDocument,
@@ -128,18 +132,27 @@ export function StockColdRoomsModule() {
   const [wastageBusy, setWastageBusy] = useState(false);
   const [reconcileBusy, setReconcileBusy] = useState(false);
 
-  // Store Supplier GRN intake vs approved LPO (multi-item 1-sheet support)
+  // Store Supplier GRN intake vs approved LPO (multi-item + partial same-GRN support)
   const [grnPo, setGrnPo] = useState<PurchaseOrder | null>(null);
+  const [appendToGrnTarget, setAppendToGrnTarget] = useState<GoodsReceivedNote | null>(null);
+  const [grnSupplierId, setGrnSupplierId] = useState('');
+  const [grnIsPartial, setGrnIsPartial] = useState(false);
   const [grnLineInputs, setGrnLineInputs] = useState<
     Array<{
       poItemId: string;
       productId: string;
+      supplierId?: string;
       orderedKg: number;
+      orderedPieces: number;
       alreadyReceivedKg: number;
+      alreadyReceivedPieces: number;
       unitCostPerKg: number;
       receivedKg: number;
       acceptedKg: number;
       rejectedKg: number;
+      receivedPieces: number;
+      acceptedPieces: number;
+      rejectedPieces: number;
     }>
   >([]);
   const [grnColdRoomId, setGrnColdRoomId] = useState('');
@@ -179,11 +192,28 @@ export function StockColdRoomsModule() {
   const [reqTitle, setReqTitle] = useState('');
   const [reqBranchId, setReqBranchId] = useState('');
   const [reqNotes, setReqNotes] = useState('');
-  const [reqItems, setReqItems] = useState<{ productId: string; requestedKg: number; purpose: string }[]>([
-    { productId: '', requestedKg: 100, purpose: '' },
-  ]);
+  const [reqItems, setReqItems] = useState<
+    { productId: string; requestedKg: number; requestedPieces: number; purpose: string }[]
+  >([{ productId: '', requestedKg: 100, requestedPieces: 0, purpose: '' }]);
   const [reqError, setReqError] = useState<string | null>(null);
   const [reqBusy, setReqBusy] = useState(false);
+
+  // Personal Use issue modal (B1)
+  const [personalUseOpen, setPersonalUseOpen] = useState(false);
+  const [puBatchId, setPuBatchId] = useState('');
+  const [puKg, setPuKg] = useState('2');
+  const [puPieces, setPuPieces] = useState('0');
+  const [puRecipient, setPuRecipient] = useState('');
+  const [puReason, setPuReason] = useState('');
+  const [puError, setPuError] = useState<string | null>(null);
+  const [puBusy, setPuBusy] = useState(false);
+
+  // Release Butchery-to-Store stock against Order modal (B2)
+  const [releaseOrderMov, setReleaseOrderMov] = useState<StoreMovement | null>(null);
+  const [releaseOrderId, setReleaseOrderId] = useState('');
+  const [releaseNotes, setReleaseNotes] = useState('');
+  const [releaseError, setReleaseError] = useState<string | null>(null);
+  const [releaseBusy, setReleaseBusy] = useState(false);
 
   // Reject or Send Back reason modal (Production return or Request to buy)
   const [rejectTarget, setRejectTarget] = useState<
@@ -300,6 +330,16 @@ export function StockColdRoomsModule() {
     [storeMovements]
   );
 
+  const incomingFromButchery = useMemo(
+    () =>
+      storeMovements.filter(
+        (m) =>
+          m.movementType === 'BUTCHERY_TO_STORE' &&
+          (m.status === 'pending' || (m.status === 'completed' && !m.releasedToOrderAt))
+      ),
+    [storeMovements]
+  );
+
   const lowStockProducts = useMemo(
     () => products.filter((p) => getAvailableStockKg(p.id) < p.reorderLevelKg),
     [getAvailableStockKg, products]
@@ -331,32 +371,64 @@ export function StockColdRoomsModule() {
     [stockRequisitions]
   );
 
-  const buildGrnLinesForPo = (po: PurchaseOrder) => {
-    const hasRemaining = po.items.some((i) => i.orderedKg - (i.receivedKg ?? 0) > 0.01);
-    return po.items.map((item, idx) => {
+  const buildGrnLinesForPo = (po: PurchaseOrder, filterSupplierId?: string) => {
+    const scopedItems = filterSupplierId
+      ? po.items.filter((i) => (i.supplierId ?? po.supplierId) === filterSupplierId)
+      : po.items;
+    const hasRemaining = scopedItems.some((i) => i.orderedKg - (i.receivedKg ?? 0) > 0.01);
+    return scopedItems.map((item, idx) => {
       const already = item.receivedKg ?? 0;
+      const alreadyPcs = item.receivedPieces ?? 0;
       const rem = Math.max(0, Number((item.orderedKg - already).toFixed(2)));
+      const remPcs = Math.max(0, (item.orderedPieces ?? 0) - alreadyPcs);
       const defaultKg = rem > 0 ? rem : !hasRemaining && idx === 0 ? 1 : 0;
       return {
         poItemId: item.id ?? '',
         productId: item.productId,
+        supplierId: item.supplierId ?? po.supplierId,
         orderedKg: item.orderedKg,
+        orderedPieces: item.orderedPieces ?? 0,
         alreadyReceivedKg: already,
+        alreadyReceivedPieces: alreadyPcs,
         unitCostPerKg: item.unitCostPerKg,
         receivedKg: defaultKg,
         acceptedKg: defaultKg,
         rejectedKg: 0,
+        receivedPieces: remPcs,
+        acceptedPieces: remPcs,
+        rejectedPieces: 0,
       };
     });
   };
 
-  const openGrnModalForPo = (po: PurchaseOrder) => {
-    setGrnLineInputs(buildGrnLinesForPo(po));
+  const openGrnModalForPo = (po: PurchaseOrder, presetSupId?: string) => {
+    const distinctSups = Array.from(new Set(po.items.map((i) => i.supplierId ?? po.supplierId)));
+    const targetSup = presetSupId || distinctSups[0] || po.supplierId;
+    setAppendToGrnTarget(null);
+    setGrnSupplierId(targetSup);
+    setGrnIsPartial(false);
+    setGrnLineInputs(buildGrnLinesForPo(po, targetSup));
     setGrnReceivedDate(getNairobiTodayKey());
     setGrnDeliveryNoteNumber('');
     setGrnCondition('Fresh / Good');
     setGrnConditionNotes('');
     setGrnColdRoomId(activeColdRooms[0]?.id ?? '');
+    setGrnError(null);
+    setGrnPo(po);
+  };
+
+  const openReceiveBalanceForGrn = (g: GoodsReceivedNote) => {
+    const po = purchaseOrders.find((p) => p.id === g.poId);
+    if (!po) return;
+    setAppendToGrnTarget(g);
+    setGrnSupplierId(g.supplierId);
+    setGrnIsPartial(false);
+    setGrnLineInputs(buildGrnLinesForPo(po, g.supplierId));
+    setGrnReceivedDate(getNairobiTodayKey());
+    setGrnDeliveryNoteNumber('');
+    setGrnCondition('Fresh / Good');
+    setGrnConditionNotes(`Balance under ${g.grnNumber}`);
+    setGrnColdRoomId(g.coldRoomId || activeColdRooms[0]?.id || '');
     setGrnError(null);
     setGrnPo(po);
   };
@@ -372,12 +444,15 @@ export function StockColdRoomsModule() {
         lowStockProducts.slice(0, 4).map((p) => ({
           productId: p.id,
           requestedKg: Math.max(20, Math.round(p.reorderLevelKg * 2)),
+          requestedPieces: 0,
           purpose: 'Running low in Store',
         }))
       );
     } else {
       setReqTitle('');
-      setReqItems([{ productId: products[0]?.id ?? '', requestedKg: 100, purpose: '' }]);
+      setReqItems([
+        { productId: products[0]?.id ?? '', requestedKg: 100, requestedPieces: 0, purpose: '' },
+      ]);
     }
     setReqNotes('');
     setReqModalOpen(true);
@@ -395,9 +470,10 @@ export function StockColdRoomsModule() {
         ? req.items.map((it) => ({
           productId: it.productId,
           requestedKg: it.requestedKg,
+          requestedPieces: it.requestedPieces ?? 0,
           purpose: it.purpose ?? '',
         }))
-        : [{ productId: products[0]?.id ?? '', requestedKg: 100, purpose: '' }]
+        : [{ productId: products[0]?.id ?? '', requestedKg: 100, requestedPieces: 0, purpose: '' }]
     );
     setReqModalOpen(true);
   };
@@ -471,9 +547,10 @@ export function StockColdRoomsModule() {
               ? targetReq.items.map((it) => ({
                 productId: it.productId,
                 requestedKg: it.requestedKg,
+                requestedPieces: it.requestedPieces ?? 0,
                 purpose: it.purpose ?? '',
               }))
-              : [{ productId: products[0]?.id ?? '', requestedKg: 100, purpose: '' }]
+              : [{ productId: products[0]?.id ?? '', requestedKg: 100, requestedPieces: 0, purpose: '' }]
           );
           setReqModalOpen(true);
         }
@@ -491,6 +568,7 @@ export function StockColdRoomsModule() {
             lowStockProducts.slice(0, 4).map((p) => ({
               productId: p.id,
               requestedKg: Math.max(20, Math.round(p.reorderLevelKg * 2)),
+              requestedPieces: 0,
               purpose: 'Running low in Store',
             }))
           );
@@ -556,33 +634,65 @@ export function StockColdRoomsModule() {
     const totalRejectedKg = Number(activeLines.reduce((s, l) => s + l.rejectedKg, 0).toFixed(3));
     setGrnBusy(true);
     try {
-      const res = await recordGoodsReceived({
-        poId: grnPo.id,
-        poItemId: activeLines[0]?.poItemId || grnPo.items[0]?.id,
-        items: activeLines.map((l) => ({
-          poItemId: l.poItemId,
-          receivedWeightKg: l.receivedKg,
-          acceptedKg: l.acceptedKg,
-          rejectedKg: l.rejectedKg,
-        })),
-        coldRoomId: effectiveGrnColdRoomId,
-        receivedWeightKg: totalReceivedKg,
-        acceptedKg: totalAcceptedKg,
-        rejectedKg: totalRejectedKg,
-        receivedDate: grnReceivedDate || getNairobiTodayKey(),
-        deliveryNoteNumber: grnDeliveryNoteNumber.trim(),
-        condition: grnCondition,
-        conditionNotes: grnConditionNotes.trim() || undefined,
-        tempAtIntakeC: 1.6,
-        qualityGrade: grnQualityGrade,
-        qualityPassed: grnQualityPassed,
-        expiryDate: grnExpiryDate,
-      });
+      const res = appendToGrnTarget
+        ? await receiveGrnBalance({
+            grnId: appendToGrnTarget.id,
+            coldRoomId: effectiveGrnColdRoomId,
+            items: activeLines.map((l) => ({
+              poItemId: l.poItemId,
+              receivedWeightKg: l.receivedKg,
+              acceptedKg: l.acceptedKg,
+              rejectedKg: l.rejectedKg,
+              receivedPieces: l.receivedPieces,
+              acceptedPieces: l.acceptedPieces,
+              rejectedPieces: l.rejectedPieces,
+              unitCostPerKg: l.unitCostPerKg,
+            })),
+            receivedDate: grnReceivedDate || getNairobiTodayKey(),
+            deliveryNoteNumber: grnDeliveryNoteNumber.trim(),
+            condition: grnCondition,
+            conditionNotes: grnConditionNotes.trim() || undefined,
+            tempAtIntakeC: 1.6,
+            qualityGrade: grnQualityGrade,
+            qualityPassed: grnQualityPassed,
+            expiryDate: grnExpiryDate,
+            isPartialDelivery: grnIsPartial,
+          })
+        : await recordGoodsReceived({
+            poId: grnPo.id,
+            supplierId: grnSupplierId || undefined,
+            poItemId: activeLines[0]?.poItemId || grnPo.items[0]?.id,
+            items: activeLines.map((l) => ({
+              poItemId: l.poItemId,
+              receivedWeightKg: l.receivedKg,
+              acceptedKg: l.acceptedKg,
+              rejectedKg: l.rejectedKg,
+              orderedPieces: l.orderedPieces,
+              receivedPieces: l.receivedPieces,
+              acceptedPieces: l.acceptedPieces,
+              rejectedPieces: l.rejectedPieces,
+              unitCostPerKg: l.unitCostPerKg,
+            })),
+            coldRoomId: effectiveGrnColdRoomId,
+            receivedWeightKg: totalReceivedKg,
+            acceptedKg: totalAcceptedKg,
+            rejectedKg: totalRejectedKg,
+            isPartialDelivery: grnIsPartial,
+            receivedDate: grnReceivedDate || getNairobiTodayKey(),
+            deliveryNoteNumber: grnDeliveryNoteNumber.trim(),
+            condition: grnCondition,
+            conditionNotes: grnConditionNotes.trim() || undefined,
+            tempAtIntakeC: 1.6,
+            qualityGrade: grnQualityGrade,
+            qualityPassed: grnQualityPassed,
+            expiryDate: grnExpiryDate,
+          });
       if (!res.ok) {
         setGrnError(res.message);
         return;
       }
       setGrnPo(null);
+      setAppendToGrnTarget(null);
     } finally {
       setGrnBusy(false);
     }
@@ -628,12 +738,13 @@ export function StockColdRoomsModule() {
     const cleanItems = reqItems
       .map((line) => ({
         productId: line.productId || products[0]?.id || '',
-        requestedKg: Number(line.requestedKg),
+        requestedKg: Number(line.requestedKg) || 0,
+        requestedPieces: Math.max(0, Math.round(Number(line.requestedPieces) || 0)),
         purpose: line.purpose.trim() || undefined,
       }))
-      .filter((l) => l.productId && l.requestedKg > 0);
+      .filter((l) => l.productId && (l.requestedKg > 0 || l.requestedPieces > 0));
     if (cleanItems.length === 0) {
-      setReqError('Add at least one meat cut and type how many kg you need (more than 0).');
+      setReqError('Add at least one meat cut and enter kg or pieces greater than 0.');
       return;
     }
     setReqBusy(true);
@@ -667,7 +778,7 @@ export function StockColdRoomsModule() {
       setAppendToReqId('');
       setReqTitle('');
       setReqNotes('');
-      setReqItems([{ productId: products[0]?.id ?? '', requestedKg: 100, purpose: '' }]);
+      setReqItems([{ productId: products[0]?.id ?? '', requestedKg: 100, requestedPieces: 0, purpose: '' }]);
     } finally {
       setReqBusy(false);
     }
@@ -1340,6 +1451,23 @@ export function StockColdRoomsModule() {
           )}
           <button
             type="button"
+            disabled={!canManageStore || freeBatches.length === 0}
+            onClick={() => {
+              setPuError(null);
+              setPuBatchId(freeBatches[0]?.id ?? '');
+              setPuKg('2');
+              setPuPieces('0');
+              setPuRecipient('');
+              setPuReason('');
+              setPersonalUseOpen(true);
+            }}
+            className="px-4 py-2.5 text-sm font-bold vb-btn-secondary inline-flex items-center gap-2 cursor-pointer disabled:opacity-45"
+          >
+            <Pencil className="w-4 h-4" />
+            Record Personal Use
+          </button>
+          <button
+            type="button"
             disabled={!canManageStore}
             onClick={() => {
               setFormError(null);
@@ -1398,7 +1526,7 @@ export function StockColdRoomsModule() {
                         <StatusPill label={poMeta.label} tone={poMeta.tone} />
                       </div>
                       <p className="font-bold truncate">
-                        {sup?.name ?? 'Supplier'} → {destBranch?.name ?? 'Nakuru HQ'}
+                        {Array.from(new Set(po.items.map((i) => getSupplier(i.supplierId ?? po.supplierId)?.name).filter(Boolean))).join(', ') || sup?.name || 'Supplier'} → {destBranch?.name ?? 'Gilgil Cold Room'}
                       </p>
                       <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
                         Ordered {formatKg(orderedKg)} · Received so far {formatKg(receivedKg)} ·
@@ -1431,7 +1559,7 @@ export function StockColdRoomsModule() {
                           className="px-4 py-2.5 text-sm font-bold vb-btn-primary inline-flex items-center gap-2 cursor-pointer"
                         >
                           <PackageCheck className="w-4 h-4" />
-                          {resolveLpoStatus(po) === 'PARTIALLY_RECEIVED' ? 'Receive Balance' : 'Receive meat'}
+                          {resolveLpoStatus(po) === 'PARTIALLY_RECEIVED' ? 'New GRN / Supplier Lot' : 'Receive meat'}
                         </button>
                       </div>
                     )}
@@ -1559,6 +1687,107 @@ export function StockColdRoomsModule() {
               })}
             </div>
           )}
+
+          {incomingFromButchery.length > 0 && (
+            <div className="pt-3 border-t space-y-2" style={{ borderColor: 'var(--vb-line)' }}>
+              <p className="text-xs font-extrabold uppercase tracking-wider" style={{ color: 'var(--vb-gold)' }}>
+                Butchery → Store Transfers ({incomingFromButchery.length})
+              </p>
+              {incomingFromButchery.map((mov) => {
+                const prod = getProduct(mov.productId);
+                const chosenRoomId = resolveOptionId(
+                  returnColdRoomByMovId[mov.id] ?? mov.toColdRoomId ?? '',
+                  activeColdRooms
+                );
+                const isPending = mov.status === 'pending';
+                return (
+                  <div key={mov.id} className="vb-card-solid p-3.5 space-y-2 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="font-bold">
+                          <span className="font-mono">{mov.movementCode}</span> · {prod?.name} ({formatKg(mov.quantityKg)}
+                          {(mov.pieces ?? 0) > 0 ? ` · ${mov.pieces} pcs` : ''})
+                        </p>
+                        <p style={{ color: 'var(--vb-text-muted)' }}>
+                          Purpose: {mov.purposeCategory === 'CLIENT_ORDER_FULFILLMENT' ? 'Client Order Fulfilment' : 'Cold Room Storage'} · Sent by {mov.createdByName}
+                        </p>
+                      </div>
+                      <StatusPill
+                        label={isPending ? 'Confirm Receipt in Store' : 'Received — Ready to Release to Order'}
+                        tone={isPending ? 'warning' : 'info'}
+                      />
+                    </div>
+                    {canManageStore && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        {isPending ? (
+                          <>
+                            <select
+                              value={chosenRoomId}
+                              onChange={(e) =>
+                                setReturnColdRoomByMovId((prev) => ({
+                                  ...prev,
+                                  [mov.id]: e.target.value,
+                                }))
+                              }
+                              className="px-2.5 py-1.5 rounded-lg border text-xs flex-1 min-w-[160px]"
+                              style={{ backgroundColor: 'var(--vb-bg-elevated)', borderColor: 'var(--vb-line)' }}
+                            >
+                              {activeColdRooms.map((cr) => (
+                                <option key={cr.id} value={cr.id}>
+                                  Store in: {cr.name}
+                                </option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              disabled={actionBusyId === mov.id}
+                              onClick={async () => {
+                                setActionBusyId(mov.id);
+                                try {
+                                  await receiveStoreMovement(mov.id, chosenRoomId);
+                                } finally {
+                                  setActionBusyId(null);
+                                }
+                              }}
+                              className="px-3.5 py-1.5 text-xs vb-btn-primary cursor-pointer"
+                            >
+                              Confirm Receipt in Store
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRejectReason('');
+                                setRejectError(null);
+                                setRejectTarget({ kind: 'movement', movement: mov });
+                              }}
+                              className="px-3 py-1.5 text-xs rounded-full border font-bold cursor-pointer"
+                              style={{ borderColor: 'var(--vb-danger)', color: 'var(--vb-danger)' }}
+                            >
+                              Reject Back
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setReleaseError(null);
+                              setReleaseOrderId(mov.targetOrderId ?? '');
+                              setReleaseNotes('');
+                              setReleaseOrderMov(mov);
+                            }}
+                            className="px-3.5 py-1.5 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Truck className="w-3.5 h-3.5" />
+                            Release Against Client Order
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </section>
       </div>
 
@@ -1675,6 +1904,31 @@ export function StockColdRoomsModule() {
                       <Printer className="w-3.5 h-3.5" />
                       Print GRN
                     </button>
+
+                    <button
+                      type="button"
+                      onClick={() => openDocument({ kind: 'supplier_invoice_doc', grnId: g.id })}
+                      className="px-3 py-1.5 rounded-lg text-xs font-bold border inline-flex items-center gap-1.5 cursor-pointer"
+                      style={{ borderColor: 'var(--vb-line-strong)' }}
+                    >
+                      View Invoice
+                    </button>
+
+                    {isStoreOfficer && g.isPartialReceive && gSt !== 'PROCUREMENT_APPROVED' && (
+                      <button
+                        type="button"
+                        onClick={() => openReceiveBalanceForGrn(g)}
+                        className="px-3 py-1.5 rounded-lg text-xs font-bold border inline-flex items-center gap-1.5 cursor-pointer"
+                        style={{
+                          borderColor: 'var(--vb-accent)',
+                          backgroundColor: 'var(--vb-accent-soft)',
+                          color: 'var(--vb-accent-strong)',
+                        }}
+                      >
+                        <PackageCheck className="w-3.5 h-3.5" />
+                        Receive Balance ({g.grnNumber})
+                      </button>
+                    )}
 
                     {isStoreOfficer && canEditOrSend && (
                       <button
@@ -2181,7 +2435,8 @@ export function StockColdRoomsModule() {
                             }}
                           >
                             <strong>{prod?.name ?? item.productId}</strong>:{' '}
-                            {formatKg(item.requestedKg)}{' '}
+                            {formatKg(item.requestedKg)}
+                            {(item.requestedPieces ?? 0) > 0 ? ` · ${item.requestedPieces} pcs` : ''}{' '}
                             <span style={{ color: 'var(--vb-text-muted)' }}>
                               (In Store now: {formatKg(item.currentStockKg)})
                             </span>
@@ -2495,9 +2750,16 @@ export function StockColdRoomsModule() {
       {/* Receive Meat From Supplier Modal */}
       <ModalShell
         open={Boolean(grnPo)}
-        onClose={() => setGrnPo(null)}
-        title={`Receive Meat · Order ${grnPo?.poNumber ?? ''}`}
-        subtitle="Weigh the meat on the scale, check freshness, and choose which cold room to put it in."
+        onClose={() => {
+          setGrnPo(null);
+          setAppendToGrnTarget(null);
+        }}
+        title={
+          appendToGrnTarget
+            ? `Receive Partial Balance · ${appendToGrnTarget.grnNumber} (LPO ${grnPo?.poNumber ?? ''})`
+            : `Receive Meat · Order ${grnPo?.poNumber ?? ''}`
+        }
+        subtitle="Enter weight (kg), pieces (not priced), and buying price/kg. Line amount = kg × price calculates automatically."
       >
         {grnPo && (
           <form onSubmit={handleGrnSubmit} className="space-y-4">
@@ -2513,13 +2775,45 @@ export function StockColdRoomsModule() {
                 {grnError}
               </div>
             )}
+            {!appendToGrnTarget && (() => {
+              const poSupplierIds = Array.from(
+                new Set(grnPo.items.map((i) => i.supplierId ?? grnPo.supplierId))
+              );
+              if (poSupplierIds.length <= 1) return null;
+              return (
+                <div>
+                  <label className="block text-xs font-bold mb-1">
+                    Receiving Delivery For Which Supplier? (Multi-Supplier LPO)
+                  </label>
+                  <select
+                    value={grnSupplierId}
+                    onChange={(e) => {
+                      const nextSup = e.target.value;
+                      setGrnSupplierId(nextSup);
+                      setGrnLineInputs(buildGrnLinesForPo(grnPo, nextSup));
+                    }}
+                    className="w-full vb-input text-sm font-bold"
+                  >
+                    {poSupplierIds.map((sid) => (
+                      <option key={sid} value={sid}>
+                        {getSupplier(sid)?.name ?? sid} ({grnPo.items.filter((i) => (i.supplierId ?? grnPo.supplierId) === sid).length} item(s))
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              );
+            })()}
             <div className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <label className="block text-sm font-bold">All Cuts in Order {grnPo.poNumber} (1 Combined GRN Sheet)</label>
+                <label className="block text-sm font-bold">
+                  {appendToGrnTarget
+                    ? `Add Remaining Balance Onto ${appendToGrnTarget.grnNumber}`
+                    : `All Cuts for ${getSupplier(grnSupplierId)?.name ?? 'Supplier'} (1 GRN Sheet)`}
+                </label>
                 <div className="flex gap-2">
                   <button
                     type="button"
-                    onClick={() => setGrnLineInputs(buildGrnLinesForPo(grnPo))}
+                    onClick={() => setGrnLineInputs(buildGrnLinesForPo(grnPo, grnSupplierId || undefined))}
                     className="px-2.5 py-1 rounded-lg border text-xs font-bold cursor-pointer"
                     style={{ borderColor: 'var(--vb-line-gold)', color: 'var(--vb-gold)' }}
                   >
@@ -2529,7 +2823,7 @@ export function StockColdRoomsModule() {
                     type="button"
                     onClick={() =>
                       setGrnLineInputs((prev) =>
-                        prev.map((l) => ({ ...l, receivedKg: 0, acceptedKg: 0, rejectedKg: 0 }))
+                        prev.map((l) => ({ ...l, receivedKg: 0, acceptedKg: 0, rejectedKg: 0, receivedPieces: 0, acceptedPieces: 0, rejectedPieces: 0 }))
                       )
                     }
                     className="px-2.5 py-1 rounded-lg border text-xs font-bold cursor-pointer"
@@ -2545,10 +2839,12 @@ export function StockColdRoomsModule() {
                     <tr>
                       <th className="text-left p-2 font-bold">Product / Cut</th>
                       <th className="text-right p-2 font-bold">Due (kg)</th>
-                      <th className="text-right p-2 font-bold">Received (kg)</th>
-                      <th className="text-right p-2 font-bold">Accepted (kg)</th>
-                      <th className="text-right p-2 font-bold">Rejected (kg)</th>
-                      <th className="text-right p-2 font-bold">Value</th>
+                      <th className="text-right p-2 font-bold">Rec (kg)</th>
+                      <th className="text-right p-2 font-bold">Acc (kg)</th>
+                      <th className="text-right p-2 font-bold">Rej (kg)</th>
+                      <th className="text-right p-2 font-bold">Pieces</th>
+                      <th className="text-right p-2 font-bold">Price / kg</th>
+                      <th className="text-right p-2 font-bold">Line Total</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -2561,7 +2857,7 @@ export function StockColdRoomsModule() {
                           <td className="p-2">
                             <p className="font-bold">{prod?.name ?? ln.productId}</p>
                             <p className="text-[11px]" style={{ color: 'var(--vb-text-muted)' }}>
-                              Ordered {formatKg(ln.orderedKg)} · Prev rec {formatKg(ln.alreadyReceivedKg)}
+                              Ordered {formatKg(ln.orderedKg)} · Prev {formatKg(ln.alreadyReceivedKg)}
                             </p>
                           </td>
                           <td className="p-2 text-right font-bold tabular-nums">{formatKg(due)}</td>
@@ -2585,7 +2881,7 @@ export function StockColdRoomsModule() {
                                   )
                                 );
                               }}
-                              className="w-20 px-2 py-1 rounded-lg border text-right font-bold tabular-nums"
+                              className="w-18 px-1.5 py-1 rounded-lg border text-right font-bold tabular-nums"
                               style={{ backgroundColor: 'var(--vb-panel)', borderColor: 'var(--vb-line)', color: 'var(--vb-text)' }}
                             />
                           </td>
@@ -2609,7 +2905,7 @@ export function StockColdRoomsModule() {
                                   )
                                 );
                               }}
-                              className="w-20 px-2 py-1 rounded-lg border text-right font-bold tabular-nums"
+                              className="w-18 px-1.5 py-1 rounded-lg border text-right font-bold tabular-nums"
                               style={{ backgroundColor: 'var(--vb-panel)', borderColor: 'var(--vb-line)', color: 'var(--vb-success)' }}
                             />
                           </td>
@@ -2633,8 +2929,46 @@ export function StockColdRoomsModule() {
                                   )
                                 );
                               }}
-                              className="w-20 px-2 py-1 rounded-lg border text-right tabular-nums"
+                              className="w-18 px-1.5 py-1 rounded-lg border text-right tabular-nums"
                               style={{ backgroundColor: 'var(--vb-panel)', borderColor: 'var(--vb-line)', color: 'var(--vb-danger)' }}
+                            />
+                          </td>
+                          <td className="p-2 text-right">
+                            <input
+                              type="number"
+                              min={0}
+                              step="1"
+                              value={ln.acceptedPieces}
+                              onChange={(e) => {
+                                const pcs = Math.max(0, Math.round(Number(e.target.value) || 0));
+                                setGrnLineInputs((prev) =>
+                                  prev.map((row, rIdx) =>
+                                    rIdx === idx
+                                      ? { ...row, receivedPieces: pcs, acceptedPieces: pcs, rejectedPieces: 0 }
+                                      : row
+                                  )
+                                );
+                              }}
+                              className="w-14 px-1.5 py-1 rounded-lg border text-right tabular-nums"
+                              style={{ backgroundColor: 'var(--vb-panel)', borderColor: 'var(--vb-line)', color: 'var(--vb-text)' }}
+                            />
+                          </td>
+                          <td className="p-2 text-right">
+                            <input
+                              type="number"
+                              min={1}
+                              step="1"
+                              value={ln.unitCostPerKg}
+                              onChange={(e) => {
+                                const cost = Math.max(0, Number(e.target.value));
+                                setGrnLineInputs((prev) =>
+                                  prev.map((row, rIdx) =>
+                                    rIdx === idx ? { ...row, unitCostPerKg: cost } : row
+                                  )
+                                );
+                              }}
+                              className="w-20 px-1.5 py-1 rounded-lg border text-right font-bold tabular-nums"
+                              style={{ backgroundColor: 'var(--vb-panel)', borderColor: 'var(--vb-line-gold)', color: 'var(--vb-gold)' }}
                             />
                           </td>
                           <td className="p-2 text-right font-bold tabular-nums">{formatKes(rowVal)}</td>
@@ -2647,9 +2981,17 @@ export function StockColdRoomsModule() {
               <div className="flex flex-wrap justify-between gap-2 px-3 py-2 rounded-xl border text-xs font-bold" style={{ backgroundColor: 'var(--vb-bg-elevated)', borderColor: 'var(--vb-line)' }}>
                 <span>Received: {formatKg(grnLineInputs.reduce((s, l) => s + l.receivedKg, 0))}</span>
                 <span style={{ color: 'var(--vb-success)' }}>Accepted: {formatKg(grnLineInputs.reduce((s, l) => s + l.acceptedKg, 0))}</span>
-                <span style={{ color: 'var(--vb-danger)' }}>Rejected: {formatKg(grnLineInputs.reduce((s, l) => s + l.rejectedKg, 0))}</span>
-                <span style={{ color: 'var(--vb-gold)' }}>Total Goods Value: {formatKes(grnLineInputs.reduce((s, l) => s + Math.round(l.acceptedKg * l.unitCostPerKg), 0))}</span>
+                <span>Pieces: {grnLineInputs.reduce((s, l) => s + l.acceptedPieces, 0)} pcs</span>
+                <span style={{ color: 'var(--vb-gold)' }}>Total (kg × Price): {formatKes(grnLineInputs.reduce((s, l) => s + Math.round(l.acceptedKg * l.unitCostPerKg), 0))}</span>
               </div>
+              <label className="inline-flex items-center gap-2 text-xs font-bold cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={grnIsPartial}
+                  onChange={(e) => setGrnIsPartial(e.target.checked)}
+                />
+                Short / late delivery — keep this GRN open for remaining balance later
+              </label>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
@@ -3034,13 +3376,13 @@ export function StockColdRoomsModule() {
 
           <div className="space-y-2">
             <div className="flex items-center justify-between">
-              <label className="text-sm font-bold">Meat Cuts &amp; Weight Needed (kg)</label>
+              <label className="text-sm font-bold">Meat Cuts — Weight (kg) &amp; Pieces</label>
               <button
                 type="button"
                 onClick={() =>
                   setReqItems((prev) => [
                     ...prev,
-                    { productId: products[0]?.id ?? '', requestedKg: 50, purpose: '' },
+                    { productId: products[0]?.id ?? '', requestedKg: 50, requestedPieces: 0, purpose: '' },
                   ])
                 }
                 className="text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
@@ -3056,7 +3398,7 @@ export function StockColdRoomsModule() {
                 className="grid grid-cols-12 gap-2 items-center p-2.5 rounded-xl border"
                 style={{ backgroundColor: 'var(--vb-bg-elevated)', borderColor: 'var(--vb-line)' }}
               >
-                <div className="col-span-5">
+                <div className="col-span-4">
                   <select
                     value={line.productId || products[0]?.id || ''}
                     onChange={(e) =>
@@ -3078,10 +3420,10 @@ export function StockColdRoomsModule() {
                     ))}
                   </select>
                 </div>
-                <div className="col-span-3">
+                <div className="col-span-2">
                   <input
                     type="number"
-                    min={1}
+                    min={0}
                     step="0.5"
                     value={line.requestedKg}
                     onChange={(e) =>
@@ -3092,7 +3434,31 @@ export function StockColdRoomsModule() {
                       )
                     }
                     placeholder="kg"
-                    className="w-full px-2.5 py-2 rounded-lg border text-xs sm:text-sm font-bold tabular-nums"
+                    title="Weight in kg"
+                    className="w-full px-2 py-2 rounded-lg border text-xs sm:text-sm font-bold tabular-nums"
+                    style={{
+                      backgroundColor: 'var(--vb-panel)',
+                      borderColor: 'var(--vb-line)',
+                      color: 'var(--vb-text)',
+                    }}
+                  />
+                </div>
+                <div className="col-span-2">
+                  <input
+                    type="number"
+                    min={0}
+                    step="1"
+                    value={line.requestedPieces}
+                    onChange={(e) =>
+                      setReqItems((prev) =>
+                        prev.map((it, i) =>
+                          i === idx ? { ...it, requestedPieces: Math.max(0, Math.round(Number(e.target.value) || 0)) } : it
+                        )
+                      )
+                    }
+                    placeholder="pcs"
+                    title="Number of pieces (recorded only)"
+                    className="w-full px-2 py-2 rounded-lg border text-xs sm:text-sm font-bold tabular-nums"
                     style={{
                       backgroundColor: 'var(--vb-panel)',
                       borderColor: 'var(--vb-line)',
@@ -3350,6 +3716,164 @@ export function StockColdRoomsModule() {
             </button>
           </div>
         </form>
+      </ModalShell>
+
+      {/* Personal Use Issue Modal */}
+      <ModalShell
+        open={personalUseOpen}
+        onClose={() => setPersonalUseOpen(false)}
+        title="Record Personal Use Issue (Store)"
+        subtitle="Logs who took the meat, cut/batch, kg, pieces & reason. Automatically deducts Store stock."
+        maxWidthClass="max-w-md"
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (puBusy) return;
+            setPuError(null);
+            const kg = Number(puKg) || 0;
+            const pcs = Math.max(0, Math.round(Number(puPieces) || 0));
+            if (!puBatchId || (kg <= 0 && pcs <= 0) || puRecipient.trim().length < 2 || puReason.trim().length < 3) {
+              setPuError('Pick batch, enter kg/pieces, recipient name, and clear reason.');
+              return;
+            }
+            setPuBusy(true);
+            try {
+              const res = await recordPersonalUse({
+                batchId: puBatchId,
+                quantityKg: kg,
+                pieces: pcs,
+                recipientName: puRecipient.trim(),
+                reason: puReason.trim(),
+              });
+              if (!res.ok) {
+                setPuError(res.message);
+                return;
+              }
+              setPersonalUseOpen(false);
+            } finally {
+              setPuBusy(false);
+            }
+          }}
+          className="space-y-3 text-xs"
+        >
+          {puError && (
+            <div className="p-2.5 rounded-xl border font-semibold" style={{ backgroundColor: 'var(--vb-danger-soft)', borderColor: 'var(--vb-danger)', color: 'var(--vb-danger)' }}>
+              {puError}
+            </div>
+          )}
+          <div>
+            <label className="block font-bold mb-1">Store Meat Batch *</label>
+            <select value={puBatchId} onChange={(e) => setPuBatchId(e.target.value)} className="w-full vb-input text-xs">
+              {freeBatches.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {getProduct(b.productId)?.name} ({b.batchCode} — {formatKg(b.remainingKg - b.reservedKg)} free)
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="block font-bold mb-1">Weight (kg) *</label>
+              <input type="number" min={0} step="0.5" value={puKg} onChange={(e) => setPuKg(e.target.value)} className="w-full vb-input text-xs font-bold" />
+            </div>
+            <div>
+              <label className="block font-bold mb-1">Pieces (optional)</label>
+              <input type="number" min={0} step="1" value={puPieces} onChange={(e) => setPuPieces(e.target.value)} className="w-full vb-input text-xs font-bold" />
+            </div>
+          </div>
+          <div>
+            <label className="block font-bold mb-1">Taken By (Name) *</label>
+            <input type="text" required value={puRecipient} onChange={(e) => setPuRecipient(e.target.value)} placeholder="e.g. Boniface Mwangi / Kitchen" className="w-full vb-input text-xs" />
+          </div>
+          <div>
+            <label className="block font-bold mb-1">Reason *</label>
+            <input type="text" required value={puReason} onChange={(e) => setPuReason(e.target.value)} placeholder="e.g. Staff meal / Management sample" className="w-full vb-input text-xs" />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setPersonalUseOpen(false)} className="px-4 py-2 vb-btn-secondary cursor-pointer">Cancel</button>
+            <button type="submit" disabled={puBusy} className="px-5 py-2 vb-btn-primary cursor-pointer">{puBusy ? 'Saving...' : 'Deduct & Log Personal Use'}</button>
+          </div>
+        </form>
+      </ModalShell>
+
+      {/* Release Received Butchery Transfer Against Client Order Modal */}
+      <ModalShell
+        open={Boolean(releaseOrderMov)}
+        onClose={() => setReleaseOrderMov(null)}
+        title={`Release Against Order · ${releaseOrderMov?.movementCode ?? ''}`}
+        subtitle="Store confirmed receipt from Butchery. Now release this meat against a customer order."
+        maxWidthClass="max-w-md"
+      >
+        {releaseOrderMov && (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (releaseBusy) return;
+              setReleaseError(null);
+              if (!releaseOrderId) {
+                setReleaseError('Select a customer order.');
+                return;
+              }
+              setReleaseBusy(true);
+              try {
+                const res = await releaseButcheryMovementToOrder({
+                  movementId: releaseOrderMov.id,
+                  targetOrderId: releaseOrderId,
+                  notes: releaseNotes.trim() || undefined,
+                });
+                if (!res.ok) {
+                  setReleaseError(res.message);
+                  return;
+                }
+                setReleaseOrderMov(null);
+              } finally {
+                setReleaseBusy(false);
+              }
+            }}
+            className="space-y-3 text-xs"
+          >
+            {releaseError && (
+              <div className="p-2.5 rounded-xl border font-semibold" style={{ backgroundColor: 'var(--vb-danger-soft)', borderColor: 'var(--vb-danger)', color: 'var(--vb-danger)' }}>
+                {releaseError}
+              </div>
+            )}
+            <p>
+              Item: <strong>{getProduct(releaseOrderMov.productId)?.name}</strong> · Quantity: <strong>{formatKg(releaseOrderMov.quantityKg)}</strong>
+            </p>
+            <div>
+              <label className="block font-bold mb-1">Client Order *</label>
+              <select
+                value={releaseOrderId}
+                onChange={(e) => setReleaseOrderId(e.target.value)}
+                required
+                className="w-full vb-input text-xs"
+              >
+                <option value="">Choose active customer order...</option>
+                {orders
+                  .filter(
+                    (o) =>
+                      o.status !== 'cancelled' &&
+                      o.status !== 'delivered' &&
+                      o.items.some((i) => i.productId === releaseOrderMov.productId)
+                  )
+                  .map((o) => (
+                    <option key={o.id} value={o.id}>
+                      {o.orderNumber} (Delivery {o.deliveryDate})
+                    </option>
+                  ))}
+              </select>
+            </div>
+            <div>
+              <label className="block font-bold mb-1">Release Note (optional)</label>
+              <input type="text" value={releaseNotes} onChange={(e) => setReleaseNotes(e.target.value)} className="w-full vb-input text-xs" />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setReleaseOrderMov(null)} className="px-4 py-2 vb-btn-secondary cursor-pointer">Cancel</button>
+              <button type="submit" disabled={releaseBusy} className="px-5 py-2 vb-btn-primary cursor-pointer">{releaseBusy ? 'Releasing...' : 'Release Against Order'}</button>
+            </div>
+          </form>
+        )}
       </ModalShell>
     </div>
   );

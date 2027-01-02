@@ -10,6 +10,7 @@ import {
 } from '@prisma/client';
 import { Router } from 'express';
 import { z } from 'zod';
+import { GL_CODES, postDoubleEntry } from '../lib/accounting.js';
 import { writeAuditLog } from '../lib/audit.js';
 import { strictIsoDateSchema } from '../lib/domainRules.js';
 import {
@@ -337,6 +338,30 @@ invoicesRouter.post(
                   : `Sales invoice ${invoiceNumber} for ${order.orderNumber} (Terms: ${paymentTermsDays} days)`,
               },
             });
+
+            const invVatRatio = totalKes > 0 ? vatKes / totalKes : 0;
+            const vatPart = Number((incrementalChargeKes * invVatRatio).toFixed(2));
+            const salesPart = Number((incrementalChargeKes - vatPart).toFixed(2));
+            await postDoubleEntry(tx, {
+              entryDate: issueDate,
+              sourceType: 'SALES_INVOICE',
+              sourceId: invoice.id,
+              referenceCode: invoiceNumber,
+              description: `${isSupplementary ? 'Supplementary ' : ''}Sales Invoice ${invoiceNumber} (${customer.name}, ${order.orderNumber})`,
+              customerId: order.customerId,
+              orderId: order.id,
+              invoiceId: invoice.id,
+              branchId: order.branchId,
+              createdById: actor.sub,
+              createdByName: actor.name,
+              lines: [
+                { accountCode: GL_CODES.ACCOUNTS_RECEIVABLE, debitKes: incrementalChargeKes },
+                { accountCode: GL_CODES.WHOLESALE_SALES, creditKes: salesPart },
+                ...(vatPart > 0.009
+                  ? [{ accountCode: GL_CODES.VAT_PAYABLE, creditKes: vatPart }]
+                  : []),
+              ],
+            });
           }
         }
 
@@ -509,6 +534,23 @@ invoicesRouter.post(
           },
         });
 
+        await postDoubleEntry(tx, {
+          sourceType: 'CREDIT_NOTE',
+          sourceId: creditNote.id,
+          referenceCode: creditNoteNumber,
+          description: `Credit Note ${creditNoteNumber} against ${invoice.invoiceNumber}: ${input.reason}`,
+          customerId: invoice.customerId,
+          orderId: invoice.orderId,
+          invoiceId: invoice.id,
+          branchId: invoice.branchId,
+          createdById: actor.sub,
+          createdByName: actor.name,
+          lines: [
+            { accountCode: GL_CODES.WHOLESALE_SALES, debitKes: totalCreditKes },
+            { accountCode: GL_CODES.ACCOUNTS_RECEIVABLE, creditKes: totalCreditKes },
+          ],
+        });
+
         await writeAuditLog(tx, {
           actorId: actor.sub,
           actorRole: actor.role,
@@ -614,6 +656,23 @@ invoicesRouter.post(
               createdByName: actor.name,
               note: `Cancelled invoice ${invoice.invoiceNumber}: ${reason}`,
             },
+          });
+
+          await postDoubleEntry(tx, {
+            sourceType: 'INVOICE_CANCEL',
+            sourceId: invoice.id,
+            referenceCode: `${invoice.invoiceNumber}-CANCEL`,
+            description: `Cancelled Invoice ${invoice.invoiceNumber}: ${reason}`,
+            customerId: invoice.customerId,
+            orderId: invoice.orderId,
+            invoiceId: invoice.id,
+            branchId: invoice.branchId,
+            createdById: actor.sub,
+            createdByName: actor.name,
+            lines: [
+              { accountCode: GL_CODES.WHOLESALE_SALES, debitKes: uncreditedRemainder },
+              { accountCode: GL_CODES.ACCOUNTS_RECEIVABLE, creditKes: uncreditedRemainder },
+            ],
           });
         }
 

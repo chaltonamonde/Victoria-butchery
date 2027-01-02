@@ -12,6 +12,7 @@ import {
 } from '@prisma/client';
 import { Router } from 'express';
 import { z } from 'zod';
+import { GL_CODES, postDoubleEntry, resolveCashGlCode } from '../lib/accounting.js';
 import { writeAuditLog } from '../lib/audit.js';
 import { assertPeriodOpen } from '../lib/financialPeriods.js';
 import { createRoleNotification, createRoleNotifications } from '../lib/notifications.js';
@@ -323,6 +324,30 @@ paymentsRouter.post(
           },
         });
 
+        await postDoubleEntry(tx, {
+          sourceType: 'CUSTOMER_PAYMENT',
+          sourceId: payment.id,
+          referenceCode: receiptNumber,
+          description: `Customer receipt ${receiptNumber} from ${customer.name} via ${input.method}`,
+          customerId: customer.id,
+          orderId: input.orderId ?? undefined,
+          branchId: customer.branchId,
+          createdById: actor.sub,
+          createdByName: actor.name,
+          lines: [
+            {
+              accountCode: resolveCashGlCode({ paymentMethod: input.method }),
+              debitKes: input.amountKes,
+              memo: `${input.method} (${normalizedRef})`,
+            },
+            {
+              accountCode: GL_CODES.ACCOUNTS_RECEIVABLE,
+              creditKes: input.amountKes,
+              memo: customer.name,
+            },
+          ],
+        });
+
         await writeAuditLog(tx, {
           actorId: actor.sub,
           actorRole: actor.role,
@@ -475,7 +500,7 @@ paymentsRouter.post(
             actualCogsKes += take * Number(batch.unitCostPerKg ?? product.standardCostPerKg ?? 0);
             await tx.stockBatch.update({
               where: { id: batch.id },
-              data: { remainingKg: Number((Number(batch.remainingKg) - take).toFixed(3)) },
+              data: { remainingKg: Math.max(0, Number((Number(batch.remainingKg) - take).toFixed(3))) },
             });
             toDeduct = Number((toDeduct - take).toFixed(3));
           }
@@ -551,6 +576,41 @@ paymentsRouter.post(
             note: `Quick counter sale ${orderNumber}`,
           },
         });
+
+        await postDoubleEntry(tx, {
+          sourceType: 'QUICK_SALE',
+          sourceId: order.id,
+          referenceCode: receiptNumber,
+          description: `Quick counter sale ${orderNumber} (${customer.name}, ${input.method})`,
+          customerId: customer.id,
+          orderId: order.id,
+          branchId: input.branchId,
+          createdById: actor.sub,
+          createdByName: actor.name,
+          lines: [
+            { accountCode: resolveCashGlCode({ paymentMethod: input.method }), debitKes: totalKes },
+            { accountCode: GL_CODES.RETAIL_SALES, creditKes: subtotalKes },
+            ...(vatKes > 0.009 ? [{ accountCode: GL_CODES.VAT_PAYABLE, creditKes: vatKes }] : []),
+          ],
+        });
+
+        if (actualCogsKes > 0.01) {
+          await postDoubleEntry(tx, {
+            sourceType: 'QUICK_SALE_COGS',
+            sourceId: `${order.id}:COGS`,
+            referenceCode: orderNumber,
+            description: `COGS on quick sale ${orderNumber}`,
+            customerId: customer.id,
+            orderId: order.id,
+            branchId: input.branchId,
+            createdById: actor.sub,
+            createdByName: actor.name,
+            lines: [
+              { accountCode: GL_CODES.COGS, debitKes: Number(actualCogsKes.toFixed(2)) },
+              { accountCode: GL_CODES.INVENTORY, creditKes: Number(actualCogsKes.toFixed(2)) },
+            ],
+          });
+        }
 
         await writeAuditLog(tx, {
           actorId: actor.sub,

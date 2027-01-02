@@ -575,18 +575,18 @@ export function OrdersModule() {
       const res =
         orderMode === 'add_existing' && targetExistingOrderId
           ? await addOrderItems({
-              orderId: targetExistingOrderId,
-              lines: apiLines,
-              notes: notes.trim() || undefined,
-            })
+            orderId: targetExistingOrderId,
+            lines: apiLines,
+            notes: notes.trim() || undefined,
+          })
           : await createOrder({
-              customerId: effectiveCustomerId,
-              branchId: effectiveBranchId,
-              deliveryDate,
-              paymentMode,
-              notes,
-              lines: apiLines,
-            });
+            customerId: effectiveCustomerId,
+            branchId: effectiveBranchId,
+            deliveryDate,
+            paymentMode,
+            notes,
+            lines: apiLines,
+          });
       if (!res.ok) {
         setFormError(res.message);
         return;
@@ -1083,116 +1083,116 @@ export function OrdersModule() {
                           )}
                         </div>
 
-                  {roleMeta.canEditStockAndOrders && ord.status !== 'delivered' && ord.status !== 'cancelled' && (
-                    <div className="flex flex-wrap gap-2">
-                      {(ord.status === 'approved' || ord.status === 'packing') && (
-                        <button
-                          type="button"
-                          onClick={() => openWeighModal(ord)}
-                          className="px-3.5 py-1.5 text-xs vb-btn-secondary inline-flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <Scale className="w-3.5 h-3.5" />
-                          {ord.catchWeightRecordedAt ? 'Update Scale Weight' : 'Enter Scale Weight'}
-                        </button>
-                      )}
-                      {ord.status === 'approved' && (
-                        <button
-                          type="button"
-                          disabled={actionBusyId === ord.id}
-                          onClick={async () => {
-                            setActionBusyId(ord.id);
-                            try {
-                              await advanceOrderStatus(ord.id, 'packing');
-                            } finally {
-                              setActionBusyId(null);
-                            }
-                          }}
-                          className="px-3.5 py-1.5 text-xs vb-btn-secondary inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
-                        >
-                          Mark Ready
-                          <ArrowRight className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                      {(ord.status === 'approved' || ord.status === 'packing') && (
-                        <button
-                          type="button"
-                          disabled={actionBusyId === ord.id}
-                          onClick={async () => {
-                            setActionBusyId(ord.id);
-                            try {
-                              await advanceOrderStatus(ord.id, 'dispatched');
-                            } finally {
-                              setActionBusyId(null);
-                            }
-                          }}
-                          className="px-4 py-1.5 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
-                        >
-                          Send Order &amp; Make Invoice
-                          <ArrowRight className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                      {ord.status === 'dispatched' && (
-                        <button
-                          type="button"
-                          disabled={actionBusyId === ord.id}
-                          onClick={async () => {
-                            setActionBusyId(ord.id);
-                            try {
-                              await advanceOrderStatus(ord.id, 'delivered');
-                            } finally {
-                              setActionBusyId(null);
-                            }
-                          }}
-                          className="px-3.5 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
-                          style={{
-                            backgroundColor: 'var(--vb-success-soft)',
-                            color: 'var(--vb-success)',
-                            border: '1px solid var(--vb-success)',
-                          }}
-                        >
-                          <Check className="w-3.5 h-3.5" />
-                          Confirm Delivered
-                        </button>
-                      )}
-                      {(ord.status === 'pending_credit_override' ||
-                        ord.status === 'approved' ||
-                        ord.status === 'packing') && (
-                        <button
-                          type="button"
-                          disabled={actionBusyId === ord.id}
-                          onClick={async () => {
-                            if (
-                              typeof window !== 'undefined' &&
-                              !window.confirm(
-                                `Cancel order ${ord.orderNumber} and release its reserved stock back to store?`
-                              )
-                            ) {
-                              return;
-                            }
-                            setActionBusyId(ord.id);
-                            try {
-                              await advanceOrderStatus(ord.id, 'cancelled');
-                            } finally {
-                              setActionBusyId(null);
-                            }
-                          }}
-                          className="px-3.5 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
-                          style={{
-                            backgroundColor: 'var(--vb-danger-soft)',
-                            color: 'var(--vb-danger)',
-                            border: '1px solid var(--vb-danger)',
-                          }}
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          Cancel Order
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-                </>
-              );
-            })()}
+                        {roleMeta.canEditStockAndOrders && ord.status !== 'delivered' && ord.status !== 'cancelled' && (
+                          <div className="flex flex-wrap gap-2">
+                            {(ord.status === 'approved' || ord.status === 'packing') && (
+                              <button
+                                type="button"
+                                onClick={() => openWeighModal(ord)}
+                                className="px-3.5 py-1.5 text-xs vb-btn-secondary inline-flex items-center gap-1.5 cursor-pointer"
+                              >
+                                <Scale className="w-3.5 h-3.5" />
+                                {ord.catchWeightRecordedAt ? 'Update Scale Weight' : 'Enter Scale Weight'}
+                              </button>
+                            )}
+                            {ord.status === 'approved' && (
+                              <button
+                                type="button"
+                                disabled={actionBusyId === ord.id}
+                                onClick={async () => {
+                                  setActionBusyId(ord.id);
+                                  try {
+                                    await advanceOrderStatus(ord.id, 'packing');
+                                  } finally {
+                                    setActionBusyId(null);
+                                  }
+                                }}
+                                className="px-3.5 py-1.5 text-xs vb-btn-secondary inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
+                              >
+                                Mark Ready
+                                <ArrowRight className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            {(ord.status === 'approved' || ord.status === 'packing') && (
+                              <button
+                                type="button"
+                                disabled={actionBusyId === ord.id}
+                                onClick={async () => {
+                                  setActionBusyId(ord.id);
+                                  try {
+                                    await advanceOrderStatus(ord.id, 'dispatched');
+                                  } finally {
+                                    setActionBusyId(null);
+                                  }
+                                }}
+                                className="px-4 py-1.5 text-xs vb-btn-primary inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
+                              >
+                                Send Order &amp; Make Invoice
+                                <ArrowRight className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            {ord.status === 'dispatched' && (
+                              <button
+                                type="button"
+                                disabled={actionBusyId === ord.id}
+                                onClick={async () => {
+                                  setActionBusyId(ord.id);
+                                  try {
+                                    await advanceOrderStatus(ord.id, 'delivered');
+                                  } finally {
+                                    setActionBusyId(null);
+                                  }
+                                }}
+                                className="px-3.5 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
+                                style={{
+                                  backgroundColor: 'var(--vb-success-soft)',
+                                  color: 'var(--vb-success)',
+                                  border: '1px solid var(--vb-success)',
+                                }}
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                                Confirm Delivered
+                              </button>
+                            )}
+                            {(ord.status === 'pending_credit_override' ||
+                              ord.status === 'approved' ||
+                              ord.status === 'packing') && (
+                                <button
+                                  type="button"
+                                  disabled={actionBusyId === ord.id}
+                                  onClick={async () => {
+                                    if (
+                                      typeof window !== 'undefined' &&
+                                      !window.confirm(
+                                        `Cancel order ${ord.orderNumber} and release its reserved stock back to store?`
+                                      )
+                                    ) {
+                                      return;
+                                    }
+                                    setActionBusyId(ord.id);
+                                    try {
+                                      await advanceOrderStatus(ord.id, 'cancelled');
+                                    } finally {
+                                      setActionBusyId(null);
+                                    }
+                                  }}
+                                  className="px-3.5 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
+                                  style={{
+                                    backgroundColor: 'var(--vb-danger-soft)',
+                                    color: 'var(--vb-danger)',
+                                    border: '1px solid var(--vb-danger)',
+                                  }}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  Cancel Order
+                                </button>
+                              )}
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  );
+                })()}
               </div>
             );
           })}
@@ -1469,11 +1469,10 @@ export function OrdersModule() {
                       setOrderMode('new');
                       setTargetExistingOrderId('');
                     }}
-                    className={`flex-1 px-3 py-2 rounded-xl text-xs font-bold border cursor-pointer ${
-                      orderMode === 'new'
-                        ? 'bg-[var(--vb-accent)] text-white border-transparent'
-                        : 'border-[var(--vb-line)]'
-                    }`}
+                    className={`flex-1 px-3 py-2 rounded-xl text-xs font-bold border cursor-pointer ${orderMode === 'new'
+                      ? 'bg-[var(--vb-accent)] text-white border-transparent'
+                      : 'border-[var(--vb-line)]'
+                      }`}
                   >
                     New Order
                   </button>
@@ -1483,11 +1482,10 @@ export function OrdersModule() {
                       setOrderMode('add_existing');
                       setTargetExistingOrderId(clientOpenOrders[0].id);
                     }}
-                    className={`flex-1 px-3 py-2 rounded-xl text-xs font-bold border cursor-pointer ${
-                      orderMode === 'add_existing'
-                        ? 'bg-[var(--vb-accent)] text-white border-transparent'
-                        : 'border-[var(--vb-line)]'
-                    }`}
+                    className={`flex-1 px-3 py-2 rounded-xl text-xs font-bold border cursor-pointer ${orderMode === 'add_existing'
+                      ? 'bg-[var(--vb-accent)] text-white border-transparent'
+                      : 'border-[var(--vb-line)]'
+                      }`}
                   >
                     Add to Existing ({clientOpenOrders.length})
                   </button>
@@ -1731,10 +1729,10 @@ export function OrdersModule() {
                           prev.map((l, i) =>
                             i === idx
                               ? {
-                                  ...l,
-                                  productId: nextProdId,
-                                  priceInput: sug ? String(sug.price) : '',
-                                }
+                                ...l,
+                                productId: nextProdId,
+                                priceInput: sug ? String(sug.price) : '',
+                              }
                               : l
                           )
                         );

@@ -35,6 +35,23 @@ enum StoreMovementType {
   PRODUCTION_TO_STORE
   PRODUCTION_TO_BUTCHERY
   PRODUCTION_TO_ORDER
+  PERSONAL_USE
+  BUTCHERY_TO_STORE
+  BUTCHERY_TO_PRODUCTION
+}
+
+enum GlAccountType {
+  ASSET
+  LIABILITY
+  EQUITY
+  REVENUE
+  COGS
+  EXPENSE
+}
+
+enum GlNormalBalance {
+  DEBIT
+  CREDIT
 }
 
 enum ProductionRequestStatus {
@@ -496,12 +513,15 @@ model ProductTierPrice {
 }
 
 model StockBatch {
-  id            String   @id @default(cuid())
-  batchCode     String   @unique
-  initialKg     Decimal  @db.Decimal(12, 3)
-  remainingKg   Decimal  @db.Decimal(12, 3)
-  reservedKg    Decimal  @db.Decimal(12, 3) @default(0)
-  unitCostPerKg Decimal  @db.Decimal(14, 2)
+  id              String   @id @default(cuid())
+  batchCode       String   @unique
+  initialKg       Decimal  @db.Decimal(12, 3)
+  remainingKg     Decimal  @db.Decimal(12, 3)
+  reservedKg      Decimal  @db.Decimal(12, 3) @default(0)
+  initialPieces   Int      @default(0)
+  remainingPieces Int      @default(0)
+  reservedPieces  Int      @default(0)
+  unitCostPerKg   Decimal  @db.Decimal(14, 2)
   receivedDate  DateTime
   expiryDate    DateTime
   sourceType    String
@@ -673,6 +693,7 @@ model Supplier {
   updatedAt         DateTime @updatedAt
 
   purchaseOrders    PurchaseOrder[]
+  poItems           PurchaseOrderItem[] @relation("PoItemSupplier")
   grns              GoodsReceivedNote[]
   invoices          SupplierInvoice[]
   payments          SupplierPayment[]
@@ -722,6 +743,7 @@ model PurchaseOrder {
   sentToSupplierAt            DateTime?
   sentToSupplierBy            String?
   supplierDispatchChannel     String?
+  supplierDispatches          Json?
   totalKes                    Decimal             @db.Decimal(14, 2)
   paidKes                     Decimal             @db.Decimal(14, 2) @default(0)
   shortClosedAt               DateTime?
@@ -747,18 +769,24 @@ model PurchaseOrder {
 }
 
 model PurchaseOrderItem {
-  id            String  @id @default(cuid())
-  orderedKg     Decimal @db.Decimal(12, 3)
-  receivedKg    Decimal @db.Decimal(12, 3) @default(0)
-  unitCostPerKg Decimal @db.Decimal(14, 2)
-  lineTotalKes  Decimal @db.Decimal(14, 2)
+  id             String  @id @default(cuid())
+  orderedKg      Decimal @db.Decimal(12, 3)
+  receivedKg     Decimal @db.Decimal(12, 3) @default(0)
+  orderedPieces  Int     @default(0)
+  receivedPieces Int     @default(0)
+  unitCostPerKg  Decimal @db.Decimal(14, 2)
+  lineTotalKes   Decimal @db.Decimal(14, 2)
 
-  poId          String
-  po            PurchaseOrder       @relation(fields: [poId], references: [id], onDelete: Cascade)
-  productId     String
-  product       Product             @relation(fields: [productId], references: [id])
-  grns          GoodsReceivedNote[]
-  grnLines      GoodsReceivedNoteLine[]
+  poId           String
+  po             PurchaseOrder       @relation(fields: [poId], references: [id], onDelete: Cascade)
+  productId      String
+  product        Product             @relation(fields: [productId], references: [id])
+  supplierId     String?
+  supplier       Supplier?           @relation("PoItemSupplier", fields: [supplierId], references: [id])
+  grns           GoodsReceivedNote[]
+  grnLines       GoodsReceivedNoteLine[]
+
+  @@index([supplierId])
 }
 
 model GoodsReceivedNote {
@@ -773,6 +801,13 @@ model GoodsReceivedNote {
   orderedKgSnapshot         Decimal           @db.Decimal(12, 3) @default(0)
   acceptedKg                Decimal           @db.Decimal(12, 3) @default(0)
   rejectedKg                Decimal           @db.Decimal(12, 3) @default(0)
+  totalPieces               Int               @default(0)
+  acceptedPieces            Int               @default(0)
+  rejectedPieces            Int               @default(0)
+  isPartialReceive          Boolean           @default(false)
+  invoiceMismatchFlag       Boolean           @default(false)
+  invoiceMismatchReason     String?
+  deliveryHistory           Json?
   totalValueKes             Decimal           @db.Decimal(14, 2)
   batchCode                 String
   expiryDate                DateTime
@@ -822,11 +857,15 @@ model GoodsReceivedNoteLine {
   poItem        PurchaseOrderItem? @relation(fields: [poItemId], references: [id])
   productId     String
   product       Product            @relation(fields: [productId], references: [id])
-  orderedKg     Decimal            @db.Decimal(12, 3) @default(0)
-  receivedKg    Decimal            @db.Decimal(12, 3)
-  acceptedKg    Decimal            @db.Decimal(12, 3)
-  rejectedKg    Decimal            @db.Decimal(12, 3) @default(0)
-  unitCostPerKg Decimal            @db.Decimal(14, 2)
+  orderedKg      Decimal            @db.Decimal(12, 3) @default(0)
+  receivedKg     Decimal            @db.Decimal(12, 3)
+  acceptedKg     Decimal            @db.Decimal(12, 3)
+  rejectedKg     Decimal            @db.Decimal(12, 3) @default(0)
+  orderedPieces  Int                @default(0)
+  receivedPieces Int                @default(0)
+  acceptedPieces Int                @default(0)
+  rejectedPieces Int                @default(0)
+  unitCostPerKg  Decimal            @db.Decimal(14, 2)
   lineValueKes  Decimal            @db.Decimal(14, 2)
   batchCode     String?
   stockBatchId  String?
@@ -923,6 +962,70 @@ model FinancialLedgerEntry {
   @@index([entryType, createdAt])
   @@index([customerId, createdAt])
   @@index([moneyRequestId])
+}
+
+model GlAccount {
+  id            String          @id @default(cuid())
+  code          String          @unique
+  name          String
+  accountType   GlAccountType
+  normalBalance GlNormalBalance
+  cashAccountId String?         @unique
+  isControl     Boolean         @default(false)
+  active        Boolean         @default(true)
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+
+  lines         GlJournalLine[]
+
+  @@index([accountType, code])
+}
+
+model GlJournalEntry {
+  id             String          @id @default(cuid())
+  entryNumber    String          @unique
+  entryDate      DateTime        @default(now())
+  sourceType     String
+  sourceId       String?
+  referenceCode  String
+  description    String
+  customerId     String?
+  supplierId     String?
+  poId           String?
+  grnId          String?
+  orderId        String?
+  invoiceId      String?
+  branchId       String?
+  totalDebitKes  Decimal         @db.Decimal(14, 2)
+  totalCreditKes Decimal         @db.Decimal(14, 2)
+  createdById    String?
+  createdByName  String?
+  createdAt      DateTime        @default(now())
+
+  lines          GlJournalLine[]
+
+  @@unique([sourceType, sourceId])
+  @@index([entryDate])
+  @@index([sourceType, entryDate])
+  @@index([customerId, entryDate])
+  @@index([supplierId, entryDate])
+}
+
+model GlJournalLine {
+  id             String         @id @default(cuid())
+  journalEntryId String
+  journalEntry   GlJournalEntry @relation(fields: [journalEntryId], references: [id], onDelete: Cascade)
+  accountId      String
+  account        GlAccount      @relation(fields: [accountId], references: [id])
+  debitKes       Decimal        @db.Decimal(14, 2) @default(0)
+  creditKes      Decimal        @db.Decimal(14, 2) @default(0)
+  memo           String?
+  customerId     String?
+  supplierId     String?
+  createdAt      DateTime       @default(now())
+
+  @@index([journalEntryId])
+  @@index([accountId, createdAt])
 }
 
 model ExpenseRecord {
@@ -1146,13 +1249,14 @@ model StockRequisition {
 }
 
 model StockRequisitionItem {
-  id             String           @id @default(cuid())
-  requisitionId  String
-  requisition    StockRequisition @relation(fields: [requisitionId], references: [id], onDelete: Cascade)
-  productId      String
-  requestedKg    Decimal          @db.Decimal(12, 3)
-  currentStockKg Decimal          @db.Decimal(12, 3)
-  purpose        String?
+  id              String           @id @default(cuid())
+  requisitionId   String
+  requisition     StockRequisition @relation(fields: [requisitionId], references: [id], onDelete: Cascade)
+  productId       String
+  requestedKg     Decimal          @db.Decimal(12, 3)
+  requestedPieces Int              @default(0)
+  currentStockKg  Decimal          @db.Decimal(12, 3)
+  purpose         String?
 }
 
 model StoreMovement {
@@ -1172,7 +1276,13 @@ model StoreMovement {
   productionRequestId String?
   deductedOnDispatch  Boolean                  @default(false)
   quantityKg          Decimal                  @db.Decimal(12, 3)
+  pieces              Int                      @default(0)
   unitCostPerKg       Decimal?                 @db.Decimal(14, 2)
+  recipientName       String?
+  purposeCategory     String?
+  releasedToOrderAt   DateTime?
+  releasedById        String?
+  releasedByName      String?
   notes               String?
   rejectionReason     String?
   returnReason        ProductionReturnReason?

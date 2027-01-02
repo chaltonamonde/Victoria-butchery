@@ -14,6 +14,7 @@ import {
 } from '@prisma/client';
 import { Router } from 'express';
 import { z } from 'zod';
+import { GL_CODES, postDoubleEntry, resolveCashGlCode } from '../lib/accounting.js';
 import { writeAuditLog } from '../lib/audit.js';
 import { getAccountCashSummary } from '../lib/cashAccounts.js';
 import { parseNairobiDateBoundary, strictIsoDateSchema } from '../lib/domainRules.js';
@@ -39,11 +40,13 @@ import { requireAuth, requireRoles } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { validateBody } from '../middleware/validate.js';
 import { executeApprovedMoneyRequestTx, moneyRequestsRouter } from './moneyRequests.routes.js';
+import { accountingRouter } from './accounting.routes.js';
 
 export const financeRouter = Router();
 
 financeRouter.use(requireAuth);
 financeRouter.use('/money-requests', moneyRequestsRouter);
+financeRouter.use('/', accountingRouter);
 
 const createCashTxSchema = z.object({
   direction: z.enum(['IN', 'OUT']),
@@ -155,6 +158,34 @@ async function applyCashTxSettlement(
       note: `${cashTx.txCode}: ${cashTx.description}`,
     },
   });
+
+  if (amount > 0) {
+    const accGl = resolveCashGlCode({ cashAccountCode: account.code, cashAccountType: account.accountType });
+    await postDoubleEntry(tx, {
+      sourceType: cashTx.direction === CashDirection.IN ? 'CASH_TX_IN' : 'CASH_TX_OUT',
+      sourceId: cashTx.id,
+      referenceCode: cashTx.referenceCode || cashTx.txCode,
+      description: `${cashTx.txCode}: ${cashTx.description}`,
+      branchId: cashTx.branchId ?? undefined,
+      lines:
+        cashTx.direction === CashDirection.IN
+          ? [
+              { accountCode: accGl, debitKes: amount, memo: cashTx.category },
+              { accountCode: GL_CODES.RETAIL_SALES, creditKes: amount, memo: cashTx.description },
+            ]
+          : [
+              {
+                accountCode:
+                  cashTx.category === 'SUPPLIER_PAYMENT'
+                    ? GL_CODES.ACCOUNTS_PAYABLE
+                    : GL_CODES.OPERATING_EXPENSES,
+                debitKes: amount,
+                memo: cashTx.description,
+              },
+              { accountCode: accGl, creditKes: amount, memo: cashTx.category },
+            ],
+    });
+  }
 
   return { account, nextBal };
 }
@@ -616,6 +647,21 @@ financeRouter.post(
           },
         });
 
+        await postDoubleEntry(tx, {
+          sourceType: 'CLIENT_DEBT',
+          sourceId: debt.id,
+          referenceCode: debtCode,
+          description: `Client debt ${debtCode} (${customer.name}): ${input.description.trim()}`,
+          customerId: customer.id,
+          branchId: input.branchId,
+          createdById: actor.sub,
+          createdByName: actor.name,
+          lines: [
+            { accountCode: GL_CODES.ACCOUNTS_RECEIVABLE, debitKes: input.amountKes },
+            { accountCode: GL_CODES.WHOLESALE_SALES, creditKes: input.amountKes },
+          ],
+        });
+
         await writeAuditLog(tx, {
           actorId: actor.sub,
           actorRole: actor.role,
@@ -743,6 +789,29 @@ financeRouter.post(
             branchId: customer.branchId,
             note: `${debt.debtCode} settlement via ${input.method} (${normalizedRef})`,
           },
+        });
+
+        await postDoubleEntry(tx, {
+          sourceType: 'DEBT_SETTLEMENT',
+          sourceId: `${debt.id}:${receiptNumber}`,
+          referenceCode: receiptNumber,
+          description: `${debt.debtCode} settlement from ${customer.name} via ${input.method}`,
+          customerId: customer.id,
+          branchId: customer.branchId,
+          createdById: actor.sub,
+          createdByName: actor.name,
+          lines: [
+            {
+              accountCode: resolveCashGlCode({ paymentMethod: input.method }),
+              debitKes: input.amountKes,
+              memo: `${input.method} (${normalizedRef})`,
+            },
+            {
+              accountCode: GL_CODES.ACCOUNTS_RECEIVABLE,
+              creditKes: input.amountKes,
+              memo: `Settled ${debt.debtCode}`,
+            },
+          ],
         });
 
         if (input.cashAccountId) {

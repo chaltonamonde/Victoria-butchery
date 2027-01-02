@@ -121,6 +121,7 @@ export function PurchasesSuppliersModule() {
     updateGrnDetails,
     sendGrnToProcurement,
     decideGrnProcurement,
+    resolveGrnMismatch,
     createPaymentVoucher,
     decidePaymentVoucher,
     printPaymentVoucher,
@@ -187,7 +188,9 @@ export function PurchasesSuppliersModule() {
   const [supplierId, setSupplierId] = useState('');
   const [destinationBranchId, setDestinationBranchId] = useState('');
   const [expectedDate, setExpectedDate] = useState(() => getNairobiDateKey());
-  const [poLines, setPoLines] = useState<{ productId: string; orderedKg: number; unitCostPerKg: number }[]>([]);
+  const [poLines, setPoLines] = useState<
+    { productId: string; supplierId?: string; orderedKg: number; orderedPieces?: number; unitCostPerKg: number }[]
+  >([]);
   const [poNotes, setPoNotes] = useState('');
   const [poError, setPoError] = useState<string | null>(null);
   const [poBusy, setPoBusy] = useState(false);
@@ -198,8 +201,9 @@ export function PurchasesSuppliersModule() {
   const [rejectPoReason, setRejectPoReason] = useState('');
   const [rejectPoError, setRejectPoError] = useState<string | null>(null);
 
-  // Send PO to supplier modal
+  // Send PO to supplier modal (supports per-supplier scope on multi-supplier LPOs)
   const [sendPoTarget, setSendPoTarget] = useState<PurchaseOrder | null>(null);
+  const [sendSupplierId, setSendSupplierId] = useState<string>('');
   const [sendChannel, setSendChannel] = useState<'WhatsApp' | 'Email' | 'Printed Hand-off'>('WhatsApp');
   const [sendError, setSendError] = useState<string | null>(null);
 
@@ -283,17 +287,22 @@ export function PurchasesSuppliersModule() {
   const [supError, setSupError] = useState<string | null>(null);
   const [supBusy, setSupBusy] = useState(false);
 
-  // GRN form state (multi-item 1-sheet support)
+  // GRN form state (multi-item 1-sheet + per-supplier + pieces/price support)
+  const [grnSupplierId, setGrnSupplierId] = useState('');
+  const [grnIsPartial, setGrnIsPartial] = useState(false);
   const [grnLineRows, setGrnLineRows] = useState<
     Array<{
       poItemId: string;
       productId: string;
+      supplierId?: string;
       orderedKg: number;
+      orderedPieces: number;
       alreadyReceivedKg: number;
       unitCostPerKg: number;
       receivedKg: number;
       acceptedKg: number;
       rejectedKg: number;
+      acceptedPieces: number;
     }>
   >([]);
   const [coldRoomId, setColdRoomId] = useState('');
@@ -318,13 +327,20 @@ export function PurchasesSuppliersModule() {
   const [editGrnError, setEditGrnError] = useState<string | null>(null);
 
   const [checkGrnTarget, setCheckGrnTarget] = useState<GoodsReceivedNote | null>(null);
-  const [checkDecision, setCheckDecision] = useState<'APPROVED' | 'RETURNED'>('APPROVED');
+  const [checkDecision, setCheckDecision] = useState<'APPROVED' | 'RETURNED' | 'FLAG_MISMATCH'>('APPROVED');
   const [checkReason, setCheckReason] = useState('');
   const [checkComment, setCheckComment] = useState('');
   const [checkInvRef, setCheckInvRef] = useState('');
   const [checkInvDate, setCheckInvDate] = useState(() => getNairobiDateKey());
   const [checkInvAmt, setCheckInvAmt] = useState<number>(0);
   const [checkError, setCheckError] = useState<string | null>(null);
+
+  const [resolveMismatchGrn, setResolveMismatchGrn] = useState<GoodsReceivedNote | null>(null);
+  const [resInvRef, setResInvRef] = useState('');
+  const [resInvDate, setResInvDate] = useState(() => getNairobiDateKey());
+  const [resInvAmt, setResInvAmt] = useState<number>(0);
+  const [resNote, setResNote] = useState('');
+  const [resErr, setResErr] = useState<string | null>(null);
 
   const [createVoucherGrn, setCreateVoucherGrn] = useState<GoodsReceivedNote | null>(null);
   const [voucherAmountKes, setVoucherAmountKes] = useState<number>(0);
@@ -394,17 +410,22 @@ export function PurchasesSuppliersModule() {
   );
 
   const buildPoLinesFromReqs = (reqs: StockRequisition[]) => {
-    const byProd = new Map<string, { productId: string; orderedKg: number; unitCostPerKg: number }>();
+    const byProd = new Map<
+      string,
+      { productId: string; supplierId?: string; orderedKg: number; orderedPieces: number; unitCostPerKg: number }
+    >();
     for (const r of reqs) {
       for (const item of r.items) {
         const prod = getProduct(item.productId);
         const existing = byProd.get(item.productId);
         if (existing) {
           existing.orderedKg = Number((existing.orderedKg + item.requestedKg).toFixed(2));
+          existing.orderedPieces += item.requestedPieces ?? 0;
         } else {
           byProd.set(item.productId, {
             productId: item.productId,
             orderedKg: item.requestedKg,
+            orderedPieces: item.requestedPieces ?? 0,
             unitCostPerKg: prod && prod.standardCostPerKg > 0 ? prod.standardCostPerKg : 495,
           });
         }
@@ -413,21 +434,28 @@ export function PurchasesSuppliersModule() {
     return Array.from(byProd.values());
   };
 
-  const buildGrnRowsForPo = (po: PurchaseOrder) => {
-    const hasRemaining = po.items.some((i) => i.orderedKg - (i.receivedKg ?? 0) > 0.01);
-    return po.items.map((item, idx) => {
+  const buildGrnRowsForPo = (po: PurchaseOrder, filterSupId?: string) => {
+    const scoped = filterSupId
+      ? po.items.filter((i) => (i.supplierId ?? po.supplierId) === filterSupId)
+      : po.items;
+    const hasRemaining = scoped.some((i) => i.orderedKg - (i.receivedKg ?? 0) > 0.01);
+    return scoped.map((item, idx) => {
       const already = item.receivedKg ?? 0;
       const rem = Math.max(0, Number((item.orderedKg - already).toFixed(2)));
+      const remPcs = Math.max(0, (item.orderedPieces ?? 0) - (item.receivedPieces ?? 0));
       const defaultKg = rem > 0 ? rem : !hasRemaining && idx === 0 ? 1 : 0;
       return {
         poItemId: item.id ?? '',
         productId: item.productId,
+        supplierId: item.supplierId ?? po.supplierId,
         orderedKg: item.orderedKg,
+        orderedPieces: item.orderedPieces ?? 0,
         alreadyReceivedKg: already,
         unitCostPerKg: item.unitCostPerKg,
         receivedKg: defaultKg,
         acceptedKg: defaultKg,
         rejectedKg: 0,
+        acceptedPieces: remPcs,
       };
     });
   };
@@ -478,7 +506,9 @@ export function PurchasesSuppliersModule() {
     setPoLines(
       po.items.map((item) => ({
         productId: item.productId,
+        supplierId: item.supplierId ?? po.supplierId,
         orderedKg: item.orderedKg,
+        orderedPieces: item.orderedPieces ?? 0,
         unitCostPerKg: item.unitCostPerKg,
       }))
     );
@@ -518,7 +548,13 @@ export function PurchasesSuppliersModule() {
           destinationBranchId: effectiveDestBranchId,
           expectedDate,
           notes: poNotes,
-          items: cleanedLines,
+          items: cleanedLines.map((l) => ({
+            productId: l.productId,
+            supplierId: (l as { supplierId?: string }).supplierId || effectiveSupplierId,
+            orderedKg: l.orderedKg,
+            orderedPieces: (l as { orderedPieces?: number }).orderedPieces ?? 0,
+            unitCostPerKg: l.unitCostPerKg,
+          })),
         })
         : await createPurchaseOrder({
           supplierId: effectiveSupplierId,
@@ -528,7 +564,13 @@ export function PurchasesSuppliersModule() {
           requisitionIds: combinedReqIds,
           saveAsDraft,
           notes: poNotes,
-          items: cleanedLines,
+          items: cleanedLines.map((l) => ({
+            productId: l.productId,
+            supplierId: (l as { supplierId?: string }).supplierId || effectiveSupplierId,
+            orderedKg: l.orderedKg,
+            orderedPieces: (l as { orderedPieces?: number }).orderedPieces ?? 0,
+            unitCostPerKg: l.unitCostPerKg,
+          })),
         });
       if (!res.ok) {
         setPoError(res.message);
@@ -640,17 +682,24 @@ export function PurchasesSuppliersModule() {
     try {
       const res = await recordGoodsReceived({
         poId: grnPo.id,
+        supplierId: grnSupplierId || undefined,
         poItemId: activeLines[0]?.poItemId || undefined,
         items: activeLines.map((l) => ({
           poItemId: l.poItemId,
           receivedWeightKg: l.receivedKg,
           acceptedKg: l.acceptedKg,
           rejectedKg: l.rejectedKg,
+          orderedPieces: l.orderedPieces,
+          receivedPieces: l.acceptedPieces,
+          acceptedPieces: l.acceptedPieces,
+          rejectedPieces: 0,
+          unitCostPerKg: l.unitCostPerKg,
         })),
         coldRoomId: effectiveColdRoomId,
         receivedWeightKg: totalReceivedKg,
         acceptedKg: totalAcceptedKg,
         rejectedKg: totalRejectedKg,
+        isPartialDelivery: grnIsPartial,
         receivedDate: grnReceivedDate || getNairobiDateKey(),
         deliveryNoteNumber: grnDeliveryNoteNumber.trim(),
         condition: grnCondition,
@@ -1013,7 +1062,9 @@ export function PurchasesSuppliersModule() {
               const prod = getProduct(item.productId);
               return {
                 productId: item.productId,
+                supplierId: activeList[0]?.id ?? '',
                 orderedKg: item.requestedKg,
+                orderedPieces: item.requestedPieces ?? 0,
                 unitCostPerKg: prod && prod.standardCostPerKg > 0 ? prod.standardCostPerKg : 495,
               };
             })
@@ -1482,6 +1533,12 @@ export function PurchasesSuppliersModule() {
                       <StatusPill label="GRN" tone="info" />
                       <span className="font-mono font-extrabold text-sm">{g.grnNumber}</span>
                       <StatusPill label={GRN_STATUS_PLAIN_LABELS[st]} tone={tone} />
+                      {g.invoiceMismatchFlag && (
+                        <StatusPill label="INVOICE MISMATCH BLOCKED" tone="danger" />
+                      )}
+                      {g.isPartialReceive && (
+                        <StatusPill label="Partial Delivery Open" tone="warning" />
+                      )}
                       <StatusPill label={waitingOn} tone={isActionCard ? 'warning' : 'neutral'} />
                       <StatusPill
                         label={(g.printCount ?? 0) > 0 ? `Store Printed ${g.printCount}x` : 'Store Print: Previewed / Optional'}
@@ -1572,6 +1629,37 @@ export function PurchasesSuppliersModule() {
                       <Printer className="w-3.5 h-3.5" /> Print GRN
                     </button>
 
+                    <button
+                      type="button"
+                      onClick={() => openDocument({ kind: 'supplier_invoice_doc', grnId: g.id })}
+                      className="px-3 py-1.5 rounded-lg font-bold border inline-flex items-center gap-1 cursor-pointer"
+                      style={{ borderColor: 'var(--vb-line-strong)' }}
+                    >
+                      View Invoice
+                    </button>
+
+                    {g.invoiceMismatchFlag && (isProcurement || isFinance || isDirector) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setResErr(null);
+                          setResInvRef(g.linkedSupplierInvoiceRef || '');
+                          setResInvDate(g.linkedSupplierInvoiceDate || getNairobiDateKey());
+                          setResInvAmt(g.totalValueKes);
+                          setResNote('');
+                          setResolveMismatchGrn(g);
+                        }}
+                        className="px-3 py-1.5 rounded-lg font-bold border cursor-pointer"
+                        style={{
+                          borderColor: 'var(--vb-danger)',
+                          backgroundColor: 'var(--vb-danger-soft)',
+                          color: 'var(--vb-danger)',
+                        }}
+                      >
+                        Resolve Mismatch
+                      </button>
+                    )}
+
                     {isStore && (st === 'RECORDED' || st === 'RETURNED_TO_STORE') && (
                       <>
                         <button
@@ -1626,7 +1714,7 @@ export function PurchasesSuppliersModule() {
                       </button>
                     )}
 
-                    {isFinance && st === 'PROCUREMENT_APPROVED' && remKes > 0.01 && (
+                    {isFinance && st === 'PROCUREMENT_APPROVED' && !g.invoiceMismatchFlag && remKes > 0.01 && (
                       <button
                         type="button"
                         onClick={() => {
@@ -2788,7 +2876,7 @@ export function PurchasesSuppliersModule() {
                       )}
                     </div>
                     <p className="text-sm font-medium">
-                      {sup?.name} → {branch?.name}
+                      {Array.from(new Set(po.items.map((i) => getSupplier(i.supplierId ?? po.supplierId)?.name).filter(Boolean))).join(', ') || sup?.name} → {branch?.name}
                       {linkedReqs.length > 0
                         ? ` · From ${linkedReqs.map((r) => r.reqNumber).join(', ')}`
                         : ''}
@@ -2796,6 +2884,58 @@ export function PurchasesSuppliersModule() {
                     <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
                       Raised by {po.createdBy} ({formatNairobiTime(po.createdAt)}) · Expected {po.expectedDate}
                     </p>
+                    {(() => {
+                      const supIds = Array.from(new Set(po.items.map((i) => i.supplierId ?? po.supplierId)));
+                      if (supIds.length <= 1) return null;
+                      return (
+                        <div className="flex flex-wrap gap-1.5 pt-1">
+                          {supIds.map((sid) => {
+                            const sItems = po.items.filter((i) => (i.supplierId ?? po.supplierId) === sid);
+                            const sVal = sItems.reduce((sum, i) => sum + i.lineTotalKes, 0);
+                            const sName = getSupplier(sid)?.name ?? sid;
+                            const isSent = Boolean(po.supplierDispatches?.some((d) => d.supplierId === sid));
+                            return (
+                              <span
+                                key={sid}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px]"
+                                style={{ borderColor: 'var(--vb-line-gold)', backgroundColor: 'var(--vb-bg-elevated)' }}
+                              >
+                                <strong>{sName}:</strong> {sItems.length} item(s)
+                                {!isStore && ` (${formatKes(sVal)})`}
+                                {printableNow && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openDocument({ kind: 'purchase_order', poId: po.id, supplierScopeId: sid })}
+                                    className="underline font-bold cursor-pointer ml-1"
+                                    style={{ color: 'var(--vb-gold)' }}
+                                  >
+                                    Print Section
+                                  </button>
+                                )}
+                                {isProcurement && printableNow && !isSent && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setSendError(null);
+                                      setSendSupplierId(sid);
+                                      setSendChannel('WhatsApp');
+                                      setSendPoTarget(po);
+                                    }}
+                                    className="underline font-bold cursor-pointer ml-1"
+                                    style={{ color: 'var(--vb-accent-strong)' }}
+                                  >
+                                    Send
+                                  </button>
+                                )}
+                                {isSent && (
+                                  <span className="font-bold" style={{ color: 'var(--vb-success)' }}>· Sent</span>
+                                )}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   <div className="text-left md:text-right">
@@ -3261,6 +3401,7 @@ export function PurchasesSuppliersModule() {
                         }
                         onClick={() => {
                           setSendError(null);
+                          setSendSupplierId('');
                           setSendChannel('WhatsApp');
                           setSendPoTarget(po);
                         }}
@@ -3370,7 +3511,9 @@ export function PurchasesSuppliersModule() {
                         type="button"
                         onClick={() => {
                           setGrnError(null);
-                          setGrnLineRows(buildGrnRowsForPo(po));
+                          setGrnSupplierId(po.items[0]?.supplierId ?? po.supplierId);
+                          setGrnIsPartial(false);
+                          setGrnLineRows(buildGrnRowsForPo(po, po.items[0]?.supplierId ?? po.supplierId));
                           setGrnReceivedDate(getNairobiDateKey());
                           setGrnDeliveryNoteNumber('');
                           setGrnCondition('Fresh / Good');
@@ -4052,7 +4195,7 @@ export function PurchasesSuppliersModule() {
                 key={`${idx}-${line.productId}`}
                 className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end vb-card-solid rounded-xl p-2.5"
               >
-                <div className="sm:col-span-5">
+                <div className="sm:col-span-3">
                   <label className="block text-[10px] font-semibold mb-1">Carcass / Cut</label>
                   <select
                     value={line.productId}
@@ -4087,6 +4230,32 @@ export function PurchasesSuppliersModule() {
                   </select>
                 </div>
                 <div className="sm:col-span-3">
+                  <label className="block text-[10px] font-semibold mb-1">Supplier for Item</label>
+                  <select
+                    value={(line as { supplierId?: string }).supplierId || effectiveSupplierId}
+                    onChange={(e) => {
+                      const supVal = e.target.value;
+                      setPoLines((prev) => {
+                        const base = prev.length > 0 ? [...prev] : [...activePoLines];
+                        base[idx] = { ...base[idx], supplierId: supVal };
+                        return base;
+                      });
+                    }}
+                    className="w-full px-2 py-1.5 rounded-lg border text-xs"
+                    style={{
+                      backgroundColor: 'var(--vb-bg-elevated)',
+                      borderColor: 'var(--vb-line)',
+                      color: 'var(--vb-text)',
+                    }}
+                  >
+                    {activeSuppliers.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="sm:col-span-2">
                   <label className="block text-[10px] font-semibold mb-1">Qty (kg)</label>
                   <input
                     type="number"
@@ -4101,7 +4270,7 @@ export function PurchasesSuppliersModule() {
                         return base;
                       });
                     }}
-                    className="w-full px-2.5 py-1.5 rounded-lg border text-xs tabular-nums"
+                    className="w-full px-2 py-1.5 rounded-lg border text-xs tabular-nums"
                     style={{
                       backgroundColor: 'var(--vb-bg-elevated)',
                       borderColor: 'var(--vb-line)',
@@ -4109,7 +4278,30 @@ export function PurchasesSuppliersModule() {
                     }}
                   />
                 </div>
-                <div className="sm:col-span-3">
+                <div className="sm:col-span-1">
+                  <label className="block text-[10px] font-semibold mb-1">Pcs</label>
+                  <input
+                    type="number"
+                    min={0}
+                    step="1"
+                    value={(line as { orderedPieces?: number }).orderedPieces ?? 0}
+                    onChange={(e) => {
+                      const val = Math.max(0, Math.round(Number(e.target.value) || 0));
+                      setPoLines((prev) => {
+                        const base = prev.length > 0 ? [...prev] : [...activePoLines];
+                        base[idx] = { ...base[idx], orderedPieces: val };
+                        return base;
+                      });
+                    }}
+                    className="w-full px-1.5 py-1.5 rounded-lg border text-xs tabular-nums"
+                    style={{
+                      backgroundColor: 'var(--vb-bg-elevated)',
+                      borderColor: 'var(--vb-line)',
+                      color: 'var(--vb-text)',
+                    }}
+                  />
+                </div>
+                <div className="sm:col-span-2">
                   <label className="block text-[10px] font-semibold mb-1">Rate / kg (KSh)</label>
                   <input
                     type="number"
@@ -4150,6 +4342,29 @@ export function PurchasesSuppliersModule() {
                 </div>
               </div>
             ))}
+
+            {(() => {
+              const supGroups = new Map<string, number>();
+              for (const ln of activePoLines) {
+                const sid = (ln as { supplierId?: string }).supplierId || effectiveSupplierId;
+                const val = Math.round((ln.orderedKg || 0) * (ln.unitCostPerKg || 0));
+                supGroups.set(sid, (supGroups.get(sid) ?? 0) + val);
+              }
+              if (supGroups.size <= 1) return null;
+              return (
+                <div className="p-2.5 rounded-xl border text-xs space-y-1" style={{ backgroundColor: 'var(--vb-bg-elevated)', borderColor: 'var(--vb-line-gold)' }}>
+                  <p className="text-[10px] font-extrabold uppercase" style={{ color: 'var(--vb-gold)' }}>
+                    Grouped Supplier Subtotals ({supGroups.size} Suppliers on 1 LPO Sheet)
+                  </p>
+                  {Array.from(supGroups.entries()).map(([sid, val]) => (
+                    <div key={sid} className="flex justify-between">
+                      <span>{getSupplier(sid)?.name ?? sid}</span>
+                      <strong className="tabular-nums">{formatKes(val)}</strong>
+                    </div>
+                  ))}
+                </div>
+              );
+            })()}
           </div>
 
           <div
@@ -4281,9 +4496,11 @@ export function PurchasesSuppliersModule() {
                     <tr>
                       <th className="text-left p-2 font-bold">Product</th>
                       <th className="text-right p-2 font-bold">Due</th>
-                      <th className="text-right p-2 font-bold">Received (kg)</th>
-                      <th className="text-right p-2 font-bold">Accepted (kg)</th>
-                      <th className="text-right p-2 font-bold">Rejected (kg)</th>
+                      <th className="text-right p-2 font-bold">Rec (kg)</th>
+                      <th className="text-right p-2 font-bold">Acc (kg)</th>
+                      <th className="text-right p-2 font-bold">Rej (kg)</th>
+                      <th className="text-right p-2 font-bold">Pieces</th>
+                      <th className="text-right p-2 font-bold">Price / kg</th>
                       <th className="text-right p-2 font-bold">Value</th>
                     </tr>
                   </thead>
@@ -4321,7 +4538,7 @@ export function PurchasesSuppliersModule() {
                                   )
                                 );
                               }}
-                              className="w-20 px-2 py-1 rounded-lg border text-right tabular-nums"
+                              className="w-18 px-1.5 py-1 rounded-lg border text-right tabular-nums"
                               style={{ backgroundColor: 'var(--vb-bg-elevated)', borderColor: 'var(--vb-line)', color: 'var(--vb-text)' }}
                             />
                           </td>
@@ -4345,7 +4562,7 @@ export function PurchasesSuppliersModule() {
                                   )
                                 );
                               }}
-                              className="w-20 px-2 py-1 rounded-lg border text-right tabular-nums font-bold"
+                              className="w-18 px-1.5 py-1 rounded-lg border text-right tabular-nums font-bold"
                               style={{ backgroundColor: 'var(--vb-bg-elevated)', borderColor: 'var(--vb-line)', color: 'var(--vb-success)' }}
                             />
                           </td>
@@ -4369,8 +4586,44 @@ export function PurchasesSuppliersModule() {
                                   )
                                 );
                               }}
-                              className="w-20 px-2 py-1 rounded-lg border text-right tabular-nums"
+                              className="w-18 px-1.5 py-1 rounded-lg border text-right tabular-nums"
                               style={{ backgroundColor: 'var(--vb-bg-elevated)', borderColor: 'var(--vb-line)', color: 'var(--vb-danger)' }}
+                            />
+                          </td>
+                          <td className="p-2 text-right">
+                            <input
+                              type="number"
+                              min={0}
+                              step="1"
+                              value={ln.acceptedPieces}
+                              onChange={(e) => {
+                                const pcs = Math.max(0, Math.round(Number(e.target.value) || 0));
+                                setGrnLineRows((prev) =>
+                                  prev.map((row, rIdx) =>
+                                    rIdx === idx ? { ...row, acceptedPieces: pcs } : row
+                                  )
+                                );
+                              }}
+                              className="w-14 px-1.5 py-1 rounded-lg border text-right tabular-nums"
+                              style={{ backgroundColor: 'var(--vb-bg-elevated)', borderColor: 'var(--vb-line)', color: 'var(--vb-text)' }}
+                            />
+                          </td>
+                          <td className="p-2 text-right">
+                            <input
+                              type="number"
+                              min={1}
+                              step="1"
+                              value={ln.unitCostPerKg}
+                              onChange={(e) => {
+                                const cost = Math.max(0, Number(e.target.value));
+                                setGrnLineRows((prev) =>
+                                  prev.map((row, rIdx) =>
+                                    rIdx === idx ? { ...row, unitCostPerKg: cost } : row
+                                  )
+                                );
+                              }}
+                              className="w-20 px-1.5 py-1 rounded-lg border text-right tabular-nums font-bold"
+                              style={{ backgroundColor: 'var(--vb-bg-elevated)', borderColor: 'var(--vb-line-gold)', color: 'var(--vb-gold)' }}
                             />
                           </td>
                           <td className="p-2 text-right font-bold tabular-nums">{formatKes(val)}</td>
@@ -4856,7 +5109,11 @@ export function PurchasesSuppliersModule() {
             setPoActionBusyId(sendPoTarget.id);
             setSendError(null);
             try {
-              const res = await sendPoToSupplier(sendPoTarget.id, sendChannel);
+              const res = await sendPoToSupplier(
+                sendPoTarget.id,
+                sendChannel,
+                sendSupplierId || undefined
+              );
               if (!res.ok) {
                 setSendError(res.message);
                 return;
@@ -4878,6 +5135,11 @@ export function PurchasesSuppliersModule() {
               }}
             >
               {sendError}
+            </div>
+          )}
+          {sendSupplierId && (
+            <div className="p-2.5 rounded-xl border text-xs font-semibold" style={{ backgroundColor: 'var(--vb-bg-elevated)', borderColor: 'var(--vb-line-gold)' }}>
+              Sending section for <strong>{getSupplier(sendSupplierId)?.name ?? sendSupplierId}</strong> only (other suppliers&apos; prices remain private).
             </div>
           )}
           <div>
@@ -6227,12 +6489,19 @@ export function PurchasesSuppliersModule() {
                     decision: checkDecision,
                     ...(checkDecision === 'RETURNED'
                       ? { reason: checkReason.trim() }
-                      : {
-                        comment: checkComment.trim() || undefined,
-                        supplierInvoiceRef: checkInvRef.trim(),
-                        invoiceDate: checkInvDate,
-                        invoiceAmountKes: checkInvAmt,
-                      }),
+                      : checkDecision === 'FLAG_MISMATCH'
+                        ? {
+                            mismatchReason: checkReason.trim() || undefined,
+                            supplierInvoiceRef: checkInvRef.trim() || undefined,
+                            invoiceDate: checkInvDate,
+                            invoiceAmountKes: checkInvAmt > 0 ? checkInvAmt : undefined,
+                          }
+                        : {
+                            comment: checkComment.trim() || undefined,
+                            supplierInvoiceRef: checkInvRef.trim(),
+                            invoiceDate: checkInvDate,
+                            invoiceAmountKes: checkInvAmt,
+                          }),
                   });
                   if (!res.ok) {
                     setCheckError(res.message);
@@ -6290,8 +6559,8 @@ export function PurchasesSuppliersModule() {
                 </div>
               )}
 
-              <div className="flex gap-2">
-                {(['APPROVED', 'RETURNED'] as const).map((dec) => (
+              <div className="flex flex-wrap gap-2">
+                {(['APPROVED', 'FLAG_MISMATCH', 'RETURNED'] as const).map((dec) => (
                   <button
                     key={dec}
                     type="button"
@@ -6299,37 +6568,49 @@ export function PurchasesSuppliersModule() {
                     className={`flex-1 py-2 px-3 rounded-xl border font-bold cursor-pointer ${checkDecision === dec
                       ? dec === 'APPROVED'
                         ? 'bg-[var(--vb-success)] text-white border-transparent'
-                        : 'bg-[var(--vb-danger)] text-white border-transparent'
+                        : dec === 'FLAG_MISMATCH'
+                          ? 'bg-[var(--vb-warning)] text-white border-transparent'
+                          : 'bg-[var(--vb-danger)] text-white border-transparent'
                       : ''
                       }`}
                   >
-                    {dec === 'APPROVED' ? 'Approve 3-Way Match → Finance' : 'Return to Store with Reason'}
+                    {dec === 'APPROVED'
+                      ? 'Match & Approve → Finance'
+                      : dec === 'FLAG_MISMATCH'
+                        ? 'Flag Invoice Mismatch (Block)'
+                        : 'Return to Store'}
                   </button>
                 ))}
               </div>
 
-              {checkDecision === 'APPROVED' ? (
+              {checkDecision === 'APPROVED' || checkDecision === 'FLAG_MISMATCH' ? (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block font-semibold mb-1">Supplier Invoice Ref *</label>
-                    <input type="text" value={checkInvRef} onChange={(e) => setCheckInvRef(e.target.value)} placeholder="e.g. INV-SUP-2027-01" required className="w-full vb-input text-sm" />
+                    <label className="block font-semibold mb-1">Supplier Invoice Ref {checkDecision === 'APPROVED' ? '*' : ''}</label>
+                    <input type="text" value={checkInvRef} onChange={(e) => setCheckInvRef(e.target.value)} placeholder="e.g. INV-SUP-2027-01" required={checkDecision === 'APPROVED'} className="w-full vb-input text-sm" />
                   </div>
                   <div>
-                    <label className="block font-semibold mb-1">Invoice Date *</label>
-                    <input type="date" value={checkInvDate} onChange={(e) => setCheckInvDate(e.target.value)} required className="w-full vb-input text-sm" />
+                    <label className="block font-semibold mb-1">Invoice Date {checkDecision === 'APPROVED' ? '*' : ''}</label>
+                    <input type="date" value={checkInvDate} onChange={(e) => setCheckInvDate(e.target.value)} required={checkDecision === 'APPROVED'} className="w-full vb-input text-sm" />
                   </div>
                   <div>
                     <label className="block font-semibold mb-1">Invoice Amount (KES) *</label>
                     <input type="number" min={1} step="0.01" value={checkInvAmt} onChange={(e) => setCheckInvAmt(Number(e.target.value))} required className="w-full vb-input text-sm tabular-nums" />
-                    {checkInvAmt > checkGrnTarget.totalValueKes + 0.01 && (
+                    {Math.abs(checkInvAmt - checkGrnTarget.totalValueKes) > 0.01 && (
                       <p className="text-[11px] font-bold mt-1" style={{ color: 'var(--vb-danger)' }}>
-                        Exceeds accepted GRN goods value ({formatKes(checkGrnTarget.totalValueKes)}). Adjust invoice to accepted value or return GRN to Store.
+                        Differs from GRN accepted value ({formatKes(checkGrnTarget.totalValueKes)}). Payment is blocked unless matched or flagged.
                       </p>
                     )}
                   </div>
                   <div>
-                    <label className="block font-semibold mb-1">Check Comment (optional)</label>
-                    <input type="text" value={checkComment} onChange={(e) => setCheckComment(e.target.value)} placeholder="e.g. Short delivery accepted, quantities verified" className="w-full vb-input text-sm" />
+                    <label className="block font-semibold mb-1">
+                      {checkDecision === 'FLAG_MISMATCH' ? 'Mismatch Details *' : 'Check Comment (optional)'}
+                    </label>
+                    {checkDecision === 'FLAG_MISMATCH' ? (
+                      <input type="text" required value={checkReason} onChange={(e) => setCheckReason(e.target.value)} placeholder="e.g. Supplier billed wrong weight or price" className="w-full vb-input text-sm" />
+                    ) : (
+                      <input type="text" value={checkComment} onChange={(e) => setCheckComment(e.target.value)} placeholder="e.g. Quantities verified" className="w-full vb-input text-sm" />
+                    )}
                   </div>
                 </div>
               ) : (
@@ -6342,12 +6623,77 @@ export function PurchasesSuppliersModule() {
               <div className="flex justify-end gap-2 pt-2">
                 <button type="button" onClick={() => setCheckGrnTarget(null)} className="px-4 py-2 vb-btn-secondary cursor-pointer">Cancel</button>
                 <button type="submit" disabled={pvActionBusyId === checkGrnTarget.id} className="px-5 py-2 vb-btn-primary cursor-pointer disabled:opacity-45">
-                  {checkDecision === 'APPROVED' ? 'Approve & Forward to Finance' : 'Return GRN to Store'}
+                  {checkDecision === 'APPROVED'
+                    ? 'Approve & Forward to Finance'
+                    : checkDecision === 'FLAG_MISMATCH'
+                      ? 'Flag Mismatch & Block Pay'
+                      : 'Return GRN to Store'}
                 </button>
               </div>
             </form>
           );
         })()}
+      </ModalShell>
+
+      {/* Resolve GRN Invoice Mismatch Modal */}
+      <ModalShell
+        open={Boolean(resolveMismatchGrn)}
+        onClose={() => setResolveMismatchGrn(null)}
+        title={`Resolve Invoice Mismatch · ${resolveMismatchGrn?.grnNumber ?? ''}`}
+        subtitle="Enter corrected supplier invoice matching GRN accepted value to unblock payment."
+        maxWidthClass="max-w-md"
+      >
+        {resolveMismatchGrn && (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setResErr(null);
+              const res = await resolveGrnMismatch({
+                grnId: resolveMismatchGrn.id,
+                supplierInvoiceRef: resInvRef.trim() || undefined,
+                invoiceDate: resInvDate,
+                invoiceAmountKes: resInvAmt,
+                resolutionNote: resNote.trim(),
+                approveNow: true,
+              });
+              if (!res.ok) {
+                setResErr(res.message);
+                return;
+              }
+              setResolveMismatchGrn(null);
+            }}
+            className="space-y-3 text-xs"
+          >
+            {resErr && (
+              <div className="p-2.5 rounded-xl border font-semibold" style={{ backgroundColor: 'var(--vb-danger-soft)', borderColor: 'var(--vb-danger)', color: 'var(--vb-danger)' }}>
+                {resErr}
+              </div>
+            )}
+            <p>Required GRN Matched Value: <strong style={{ color: 'var(--vb-gold)' }}>{formatKes(resolveMismatchGrn.totalValueKes)}</strong></p>
+            <div>
+              <label className="block font-bold mb-1">Corrected Invoice Ref</label>
+              <input type="text" value={resInvRef} onChange={(e) => setResInvRef(e.target.value)} className="w-full vb-input text-xs" />
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block font-bold mb-1">Invoice Date</label>
+                <input type="date" value={resInvDate} onChange={(e) => setResInvDate(e.target.value)} className="w-full vb-input text-xs" />
+              </div>
+              <div>
+                <label className="block font-bold mb-1">Corrected Amount (KES)</label>
+                <input type="number" step="0.01" required value={resInvAmt} onChange={(e) => setResInvAmt(Number(e.target.value))} className="w-full vb-input text-xs font-bold" />
+              </div>
+            </div>
+            <div>
+              <label className="block font-bold mb-1">Resolution Note *</label>
+              <input type="text" required minLength={3} value={resNote} onChange={(e) => setResNote(e.target.value)} placeholder="e.g. Supplier issued credit note matching GRN weight" className="w-full vb-input text-xs" />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setResolveMismatchGrn(null)} className="px-4 py-2 vb-btn-secondary cursor-pointer">Cancel</button>
+              <button type="submit" className="px-5 py-2 vb-btn-primary cursor-pointer">Resolve &amp; Unblock Pay</button>
+            </div>
+          </form>
+        )}
       </ModalShell>
 
       {/* Finance Prepare Payment Voucher Modal */}

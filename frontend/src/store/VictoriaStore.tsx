@@ -78,7 +78,9 @@ import {
     type PayPaymentVoucherInput,
     type PaySupplierInvoiceInput,
     type PaySupplierInput,
+    type PersonalUseMovementInput,
     type QuickSaleInput,
+    type ReceiveGrnBalanceInput,
     type RecordSupplierPaymentInput,
     type ReceiveStoreMovementOptions,
     type ReconcileBatchInput,
@@ -88,8 +90,11 @@ import {
     type RecordPaymentInput,
     type RecordProcessingInput,
     type RecordWastageInput,
+    type ReleaseButcheryToOrderInput,
+    type ResolveGrnMismatchInput,
     type ResubmitProductionRequestInput,
     type SaveOrderGuideInput,
+    type SendFromButcheryInput,
     type SendFromProductionInput,
     type SendStkPushInput,
     type SettleClientDebtInput,
@@ -5456,7 +5461,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
     );
 
     const printApprovedPurchaseOrderDemo = useCallback(
-        (poId: string): ActionResult => {
+        (poId: string, _supplierId?: string): ActionResult => {
             const po = purchaseOrders.find((p) => p.id === poId);
             if (!po) return { ok: false, message: 'Purchase Order not found.' };
             if (!isLpoPrintable(po)) {
@@ -5476,7 +5481,11 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
     );
 
     const sendPoToSupplierDemo = useCallback(
-        (poId: string, channel: 'WhatsApp' | 'Email' | 'Printed Hand-off'): ActionResult => {
+        (
+            poId: string,
+            channel: 'WhatsApp' | 'Email' | 'Printed Hand-off',
+            _supplierId?: string
+        ): ActionResult => {
             if (role !== 'procurement') {
                 return { ok: false, message: 'Only Procurement can send approved LPOs to suppliers.' };
             }
@@ -8024,6 +8033,34 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                     (input) => victoriaApi.dispatchStoreToOrder(input),
                     'Dispatched for Customer Order — Waiting for Delivery Receipt'
                 ),
+                recordPersonalUse: liveWrap(
+                    (_input: PersonalUseMovementInput): ActionResult => ({
+                        ok: false,
+                        message: 'Connect to live server to record personal use issues.',
+                    }),
+                    (input) => victoriaApi.recordPersonalUse(input),
+                    'Personal Use Logged & Stock Updated'
+                ),
+                sendFromButchery: liveWrap(
+                    (_input: SendFromButcheryInput): ActionResult => ({
+                        ok: false,
+                        message: 'Connect to live server to send stock from Butchery.',
+                    }),
+                    (input) => victoriaApi.sendFromButchery(input),
+                    'Butchery Transfer Sent — Waiting for Confirmation'
+                ),
+                releaseButcheryMovementToOrder: liveWrap(
+                    (_input: ReleaseButcheryToOrderInput): ActionResult => ({
+                        ok: false,
+                        message: 'Connect to live server to release received Butchery stock to an order.',
+                    }),
+                    (input) =>
+                        victoriaApi.releaseButcheryMovementToOrder(input.movementId, {
+                            targetOrderId: input.targetOrderId,
+                            notes: input.notes,
+                        }),
+                    'Released Against Client Order'
+                ),
                 createProductionRequest: liveWrap(
                     (_input: CreateProductionRequestInput): ActionResult => ({
                         ok: false,
@@ -8106,12 +8143,13 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                 ),
                 printApprovedPurchaseOrder: liveWrap(
                     printApprovedPurchaseOrderDemo,
-                    (poId) => victoriaApi.verifyPoPrintable(poId),
+                    (poId, supplierId) => victoriaApi.verifyPoPrintable(poId, supplierId),
                     'Approved LPO Ready to Print'
                 ),
                 sendPoToSupplier: liveWrap(
                     sendPoToSupplierDemo,
-                    (poId, channel) => victoriaApi.sendPoToSupplier(poId, channel),
+                    (poId, channel, supplierId) =>
+                        victoriaApi.sendPoToSupplier(poId, channel, supplierId),
                     'LPO Sent to Supplier'
                 ),
                 uploadSupplierInvoice: liveWrap(
@@ -8161,6 +8199,27 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                     (poId, reason) => victoriaApi.closePoShort(poId, reason),
                     'Short Delivery Closed'
                 ),
+                receiveGrnBalance: liveWrap(
+                    (_input: ReceiveGrnBalanceInput): ActionResult => ({
+                        ok: false,
+                        message: 'Connect to live server to receive GRN balance.',
+                    }),
+                    (input) =>
+                        victoriaApi.receiveGrnBalance(input.grnId, {
+                            coldRoomId: input.coldRoomId,
+                            items: input.items,
+                            receivedDate: input.receivedDate,
+                            deliveryNoteNumber: input.deliveryNoteNumber,
+                            condition: input.condition,
+                            conditionNotes: input.conditionNotes,
+                            tempAtIntakeC: input.tempAtIntakeC,
+                            qualityGrade: input.qualityGrade,
+                            qualityPassed: input.qualityPassed,
+                            expiryDate: input.expiryDate,
+                            isPartialDelivery: input.isPartialDelivery,
+                        }),
+                    'GRN Balance Received & Stocked Under Same GRN'
+                ),
                 updateGrnDetails: liveWrap(
                     updateGrnDetailsDemo,
                     (input) =>
@@ -8200,6 +8259,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                         victoriaApi.decideGrnProcurement(input.grnId, {
                             decision: input.decision,
                             reason: input.reason,
+                            mismatchReason: input.mismatchReason,
                             comment: input.comment,
                             supplierInvoiceId: input.supplierInvoiceId,
                             supplierInvoiceRef: input.supplierInvoiceRef,
@@ -8207,6 +8267,21 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                             invoiceAmountKes: input.invoiceAmountKes,
                         }),
                     'Procurement GRN Check Recorded'
+                ),
+                resolveGrnMismatch: liveWrap(
+                    (_input: ResolveGrnMismatchInput): ActionResult => ({
+                        ok: false,
+                        message: 'Connect to live server to resolve GRN invoice mismatch.',
+                    }),
+                    (input) =>
+                        victoriaApi.resolveGrnMismatch(input.grnId, {
+                            supplierInvoiceRef: input.supplierInvoiceRef,
+                            invoiceDate: input.invoiceDate,
+                            invoiceAmountKes: input.invoiceAmountKes,
+                            resolutionNote: input.resolutionNote,
+                            approveNow: input.approveNow,
+                        }),
+                    'GRN Mismatch Resolved & Payment Unblocked'
                 ),
                 createPaymentVoucher: liveWrap(
                     createPaymentVoucherDemo,

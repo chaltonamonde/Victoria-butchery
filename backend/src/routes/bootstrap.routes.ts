@@ -390,7 +390,7 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
 
     const sanitizedGrns = grns.map((g) => ({
       ...g,
-      totalValueKes: canSeeProfit ? g.totalValueKes : 0,
+      totalValueKes: canSeeProfit || actor.role === Role.STORE ? g.totalValueKes : 0,
     }));
 
     const productionRequests =

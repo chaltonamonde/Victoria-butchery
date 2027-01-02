@@ -18,6 +18,7 @@ import {
 import { Router } from 'express';
 import { z } from 'zod';
 import { env } from '../config/env.js';
+import { GL_CODES, postDoubleEntry } from '../lib/accounting.js';
 import { writeAuditLog } from '../lib/audit.js';
 import { createRoleNotification, createRoleNotifications } from '../lib/notifications.js';
 import {
@@ -244,8 +245,8 @@ export async function deductFefoStockAndPostReceivable(
       await tx.stockBatch.update({
         where: { id: batch.id },
         data: {
-          remainingKg: Number((batchRemaining - take).toFixed(3)),
-          reservedKg: Number((batchReserved - releaseReserved).toFixed(3)),
+          remainingKg: Math.max(0, Number((batchRemaining - take).toFixed(3))),
+          reservedKg: Math.max(0, Number((batchReserved - releaseReserved).toFixed(3))),
         },
       });
       remainingToDeduct = Number((remainingToDeduct - take).toFixed(3));
@@ -265,6 +266,22 @@ export async function deductFefoStockAndPostReceivable(
     where: { id: order.id },
     data: { actualCogsKes: finalCogsKes },
   });
+
+  if (addedCogsKes > 0.01) {
+    await postDoubleEntry(tx, {
+      sourceType: 'ORDER_COGS',
+      sourceId: `${order.id}:COGS`,
+      referenceCode: order.orderNumber,
+      description: `COGS on dispatched goods for ${order.orderNumber}`,
+      customerId: order.customerId,
+      orderId: order.id,
+      branchId: order.branchId,
+      lines: [
+        { accountCode: GL_CODES.COGS, debitKes: Number(addedCogsKes.toFixed(2)) },
+        { accountCode: GL_CODES.INVENTORY, creditKes: Number(addedCogsKes.toFixed(2)) },
+      ],
+    });
+  }
 
   if (order.paymentMode === PaymentMode.CREDIT) {
     const existingInvoices =
@@ -299,6 +316,26 @@ export async function deductFefoStockAndPostReceivable(
           branchId: order.branchId,
           note: 'Invoice finalized upon dispatch/delivery',
         },
+      });
+
+      const vatRatio = Number(order.totalKes) > 0 ? Number(order.vatKes) / Number(order.totalKes) : 0;
+      const vatPart = Number((unbilledAmountKes * vatRatio).toFixed(2));
+      const salesPart = Number((unbilledAmountKes - vatPart).toFixed(2));
+      await postDoubleEntry(tx, {
+        sourceType: 'ORDER_DISPATCH_SALE',
+        sourceId: order.id,
+        referenceCode: order.orderNumber,
+        description: `Wholesale credit sale ${order.orderNumber} (${cust.name})`,
+        customerId: order.customerId,
+        orderId: order.id,
+        branchId: order.branchId,
+        lines: [
+          { accountCode: GL_CODES.ACCOUNTS_RECEIVABLE, debitKes: unbilledAmountKes },
+          { accountCode: GL_CODES.WHOLESALE_SALES, creditKes: salesPart },
+          ...(vatPart > 0.009
+            ? [{ accountCode: GL_CODES.VAT_PAYABLE, creditKes: vatPart }]
+            : []),
+        ],
       });
     }
   }

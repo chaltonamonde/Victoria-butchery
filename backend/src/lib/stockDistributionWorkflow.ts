@@ -57,6 +57,9 @@ export const MOVEMENT_TYPE_PLAIN_LABELS: Record<StoreMovementType, string> = {
   PRODUCTION_TO_STORE: 'Production Return to Store',
   PRODUCTION_TO_BUTCHERY: 'Production Dispatch to Butchery',
   PRODUCTION_TO_ORDER: 'Production Dispatch to Order',
+  PERSONAL_USE: 'Personal Use Issue (Store)',
+  BUTCHERY_TO_STORE: 'Butchery Transfer to Store',
+  BUTCHERY_TO_PRODUCTION: 'Butchery Transfer to Production',
 };
 
 export function assertProductionRequestTransition(
@@ -193,4 +196,54 @@ export async function notifyStoreIfLowStock(
   });
   return true;
 }
+
+/**
+ * Validates and calculates non-negative remaining kg & pieces after deducting stock.
+ * Guarantees stock quantities and piece counts NEVER fall below zero.
+ */
+export function computeSafeBatchDeduction(
+  batch: {
+    batchCode: string;
+    remainingKg: number | { toString(): string };
+    reservedKg?: number | { toString(): string } | null;
+    remainingPieces?: number | null;
+    reservedPieces?: number | null;
+  },
+  quantityKg: number,
+  pieces = 0,
+  locationLabel = 'Store',
+  maxAllowedKg?: number
+): { nextRemainingKg: number; nextRemainingPieces: number } {
+  const remainingKg = Number(batch.remainingKg);
+  const reservedKg = Number(batch.reservedKg ?? 0);
+  const freeKg = maxAllowedKg ?? Math.max(0, Number((remainingKg - reservedKg).toFixed(3)));
+
+  if (quantityKg < 0 || pieces < 0) {
+    throw new AppError(400, 'NEGATIVE_STOCK_NOT_ALLOWED', 'Stock quantities and piece counts cannot be negative.');
+  }
+  if (quantityKg > freeKg + 0.001 || remainingKg - quantityKg < -0.001) {
+    throw new AppError(
+      409,
+      'INSUFFICIENT_FREE_STOCK',
+      `You entered ${quantityKg} kg, but only ${freeKg.toFixed(1)} kg is available in ${locationLabel} (${batch.batchCode}). Stock cannot go below zero.`
+    );
+  }
+
+  const remainingPieces = Number(batch.remainingPieces ?? 0);
+  const reservedPieces = Number(batch.reservedPieces ?? 0);
+  const freePieces = Math.max(0, remainingPieces - reservedPieces);
+  if (pieces > 0 && (pieces > freePieces || remainingPieces - pieces < 0)) {
+    throw new AppError(
+      409,
+      'INSUFFICIENT_FREE_PIECES',
+      `You entered ${pieces} piece(s), but only ${freePieces} piece(s) are free in ${locationLabel} (${batch.batchCode}). Pieces cannot go below zero.`
+    );
+  }
+
+  return {
+    nextRemainingKg: Math.max(0, Number((remainingKg - quantityKg).toFixed(3))),
+    nextRemainingPieces: Math.max(0, remainingPieces - pieces),
+  };
+}
+
 

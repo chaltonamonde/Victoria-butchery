@@ -471,6 +471,29 @@ table tbody tr:nth-child(even) {
     color: inherit !important;
   }
 
+  .vb-print-sheet table {
+    page-break-inside: auto;
+    border-collapse: collapse;
+  }
+
+  .vb-print-sheet thead {
+    display: table-header-group;
+  }
+
+  .vb-print-sheet tfoot {
+    display: table-footer-group;
+  }
+
+  .vb-print-sheet tr {
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+
+  .vb-print-page-break {
+    break-before: page;
+    page-break-before: always;
+  }
+
   .vb-a4-single-page {
     padding: 0 !important;
     font-size: 10.5px !important;

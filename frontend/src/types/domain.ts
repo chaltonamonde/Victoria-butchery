@@ -134,6 +134,9 @@ export interface StockBatch {
   initialKg: number;
   remainingKg: number;
   reservedKg: number;
+  initialPieces?: number;
+  remainingPieces?: number;
+  reservedPieces?: number;
   unitCostPerKg: number;
   receivedDate: string;
   expiryDate: string;
@@ -271,8 +274,11 @@ export interface Supplier {
 export interface PurchaseOrderItem {
   id?: string;
   productId: string;
+  supplierId?: string | null;
   orderedKg: number;
   receivedKg?: number;
+  orderedPieces?: number;
+  receivedPieces?: number;
   unitCostPerKg: number;
   lineTotalKes: number;
 }
@@ -348,6 +354,13 @@ export interface PurchaseOrder {
   sentToSupplierAt?: string | null;
   sentToSupplierBy?: string | null;
   supplierDispatchChannel?: string | null;
+  supplierDispatches?: Array<{
+    supplierId: string;
+    supplierName: string;
+    sentAt: string;
+    sentBy: string;
+    channel: string;
+  }>;
   financeApprovedById?: string | null;
   financeApprovedByName?: string | null;
   financeApprovedAt?: string | null;
@@ -720,9 +733,13 @@ export interface PurchaseStatementReport {
     productName: string;
     category: string;
     unit: string;
+    supplierId?: string;
+    supplierName?: string;
     orderedKg: number;
     receivedKg: number;
     remainingKg: number;
+    orderedPieces?: number;
+    receivedPieces?: number;
     buyingPricePerKg: number;
     orderedTotalKes: number;
     deliveredValueKes: number;
@@ -744,6 +761,15 @@ export interface PurchaseStatementReport {
     receivedKg: number;
     acceptedKg: number;
     rejectedKg: number;
+    totalPieces?: number;
+    acceptedPieces?: number;
+    rejectedPieces?: number;
+    isPartialReceive?: boolean;
+    invoiceMismatchFlag?: boolean;
+    invoiceMismatchReason?: string | null;
+    deliveryHistory?: Array<Record<string, unknown>>;
+    supplierId?: string;
+    supplierName?: string;
     buyingPricePerKg: number;
     totalValueKes: number;
     batchCode: string;
@@ -776,6 +802,18 @@ export interface PurchaseStatementReport {
     printCount: number;
   }>;
   invoices: SupplierInvoice[];
+  suppliersBreakdown?: Array<{
+    supplierId: string;
+    supplierCode: string;
+    supplierName: string;
+    itemCount: number;
+    orderedTotalKes: number;
+    deliveredValueKes: number;
+    paidKes: number;
+    balanceKes: number;
+    grnCount: number;
+    voucherCount: number;
+  }>;
   payments: Array<{
     id: string;
     paymentCode: string;
@@ -975,6 +1013,10 @@ export interface GoodsReceivedNoteLine {
   receivedKg: number;
   acceptedKg: number;
   rejectedKg: number;
+  orderedPieces?: number;
+  receivedPieces?: number;
+  acceptedPieces?: number;
+  rejectedPieces?: number;
   unitCostPerKg: number;
   lineValueKes: number;
   batchCode?: string | null;
@@ -999,6 +1041,13 @@ export interface GoodsReceivedNote {
   totalWeightKg: number;
   acceptedKg?: number;
   rejectedKg?: number;
+  totalPieces?: number;
+  acceptedPieces?: number;
+  rejectedPieces?: number;
+  isPartialReceive?: boolean;
+  invoiceMismatchFlag?: boolean;
+  invoiceMismatchReason?: string | null;
+  deliveryHistory?: Array<Record<string, unknown>>;
   totalValueKes: number;
   batchCode: string;
   expiryDate: string;
@@ -1217,7 +1266,8 @@ export type PrintableDocument =
   | { kind: 'invoice'; orderId?: string; invoiceId?: string }
   | { kind: 'credit_note'; creditNoteId: string }
   | { kind: 'delivery_note'; dispatchId: string }
-  | { kind: 'purchase_order'; poId: string }
+  | { kind: 'purchase_order'; poId: string; supplierScopeId?: string }
+  | { kind: 'supplier_invoice_doc'; grnId: string }
   | { kind: 'receipt'; paymentId: string }
   | { kind: 'daily_summary' }
   | { kind: 'haccp_cold_chain' }
@@ -1241,7 +1291,9 @@ export type PrintableDocument =
   | { kind: 'supply_spend_report'; report: SupplySpendReport; filterLabel?: string }
   | { kind: 'purchase_statement'; poId: string }
   | { kind: 'monthly_purchases_report'; report: FinancePurchasesTrackingResponse }
-  | { kind: 'items_margin_report'; report: FinanceItemsPricesResponse; belowCostOnly?: boolean };
+  | { kind: 'items_margin_report'; report: FinanceItemsPricesResponse; belowCostOnly?: boolean }
+  | { kind: 'monthly_item_profit'; report: MonthlyItemProfitResponse }
+  | { kind: 'accounting_books'; report: AccountingBooksResponse; section?: string };
 
 export type DocumentStatus = 'draft' | 'pending' | 'approved' | 'rejected' | 'completed';
 
@@ -1252,7 +1304,10 @@ export type StoreMovementType =
   | 'STORE_TO_ORDER'
   | 'PRODUCTION_TO_STORE'
   | 'PRODUCTION_TO_BUTCHERY'
-  | 'PRODUCTION_TO_ORDER';
+  | 'PRODUCTION_TO_ORDER'
+  | 'PERSONAL_USE'
+  | 'BUTCHERY_TO_STORE'
+  | 'BUTCHERY_TO_PRODUCTION';
 
 export type ProductionRequestStatus =
   | 'DRAFT'
@@ -1295,6 +1350,7 @@ export interface StockRequisitionItem {
   requisitionId: string;
   productId: string;
   requestedKg: number;
+  requestedPieces?: number;
   currentStockKg: number;
   purpose?: string | null;
 }
@@ -1346,6 +1402,11 @@ export interface StoreMovement {
   linkedWastageId?: string | null;
   receiverPhone?: string | null;
   quantityKg: number;
+  pieces?: number;
+  recipientName?: string | null;
+  purposeCategory?: string | null;
+  releasedToOrderAt?: string | null;
+  releasedByName?: string | null;
   unitCostPerKg?: number | null;
   notes?: string | null;
   rejectionReason?: string | null;
@@ -1963,5 +2024,194 @@ export interface SupplySpendReport {
   movements: SupplyStockMovement[];
   vouchers: SupplyPaymentVoucher[];
 }
+
+export interface MonthlyItemProfitResponse {
+  from: string;
+  to: string;
+  summary: {
+    totalKgBought: number;
+    totalBoughtCostKes: number;
+    totalKgSold: number;
+    totalSalesRevenueKes: number;
+    totalCogsKes: number;
+    totalGrossProfitKes: number;
+    operatingExpensesKes: number;
+    wastagePersonalUseKes: number;
+    overallNetProfitKes: number;
+    grossMarginPct: number;
+  };
+  items: Array<{
+    productId: string;
+    sku: string;
+    name: string;
+    category: string;
+    unit: string;
+    kgBought: number;
+    originalCostKes: number;
+    originalBuyingPricePerKg: number;
+    listedSellingPricePerKg: number;
+    actualSellingAvgPerKg: number;
+    kgSold: number;
+    wholesaleKgSold: number;
+    retailKgSold: number;
+    salesRevenueKes: number;
+    cogsOfSoldGoodsKes: number;
+    profitKes: number;
+    marginPct: number;
+  }>;
+}
+
+export interface AccountingBooksResponse {
+  from: string;
+  to: string;
+  chartOfAccounts: Array<{
+    id: string;
+    code: string;
+    name: string;
+    accountType: string;
+    normalBalance: string;
+  }>;
+  trialBalance: {
+    rows: Array<{
+      accountId: string;
+      code: string;
+      name: string;
+      accountType: string;
+      normalBalance: string;
+      openingDrKes: number;
+      openingCrKes: number;
+      periodDrKes: number;
+      periodCrKes: number;
+      closingDrKes: number;
+      closingCrKes: number;
+    }>;
+    totals: {
+      openingDebitsKes: number;
+      openingCreditsKes: number;
+      periodDebitsKes: number;
+      periodCreditsKes: number;
+      closingDebitsKes: number;
+      closingCreditsKes: number;
+      balanced: boolean;
+      periodBalanced: boolean;
+    };
+  };
+  generalLedger: Array<{
+    id: string;
+    entryNumber: string;
+    entryDate: string;
+    sourceType: string;
+    referenceCode: string;
+    description: string;
+    totalDebitKes: number;
+    totalCreditKes: number;
+    createdByName: string;
+    lines: Array<{
+      id: string;
+      accountCode: string;
+      accountName: string;
+      debitKes: number;
+      creditKes: number;
+      memo: string | null;
+    }>;
+  }>;
+  salesDaybook: {
+    rows: Array<{
+      id: string;
+      date: string;
+      channel: string;
+      documentNumber: string;
+      orderNumber: string;
+      customerName: string;
+      paymentType: string;
+      subtotalKes: number;
+      vatKes: number;
+      totalKes: number;
+      paidKes: number;
+      balanceDueKes: number;
+    }>;
+    totalKes: number;
+    vatKes: number;
+  };
+  purchaseDaybook: {
+    rows: Array<{
+      id: string;
+      date: string;
+      grnNumber: string;
+      poNumber: string;
+      supplierName: string;
+      supplierCode: string;
+      deliveryNoteNumber: string;
+      acceptedKg: number;
+      totalPieces: number;
+      totalKes: number;
+      invoiceRef: string | null;
+      invoiceAmountKes: number | null;
+      mismatchBlocked: boolean;
+      grnStatus: string;
+    }>;
+    totalKes: number;
+    totalKg: number;
+  };
+  cashBookReceipts: {
+    rows: Array<{
+      id: string;
+      date: string;
+      reference: string;
+      source: string;
+      counterparty: string;
+      accountOrMethod: string;
+      notes: string;
+      amountKes: number;
+    }>;
+    totalKes: number;
+  };
+  cashBookPayments: {
+    rows: Array<{
+      id: string;
+      date: string;
+      reference: string;
+      paymentReference: string;
+      source: string;
+      counterparty: string;
+      accountOrMethod: string;
+      notes: string;
+      amountKes: number;
+    }>;
+    totalKes: number;
+  };
+  accountsReceivable: {
+    totalBalanceKes: number;
+    totalOverdueKes: number;
+    listing: Array<{
+      customerId: string;
+      code: string;
+      name: string;
+      clientType: string;
+      creditDays: number;
+      totalBilledKes: number;
+      totalCollectedKes: number;
+      overdueKes: number;
+      glBalanceKes: number;
+      balanceKes: number;
+    }>;
+  };
+  accountsPayable: {
+    totalBalanceKes: number;
+    listing: Array<{
+      supplierId: string;
+      code: string;
+      name: string;
+      region: string;
+      active: boolean;
+      totalSuppliedKes: number;
+      totalPaidKes: number;
+      voucheredPendingKes: number;
+      glBalanceKes: number;
+      balanceKes: number;
+    }>;
+  };
+}
+
 
 

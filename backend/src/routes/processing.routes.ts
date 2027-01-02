@@ -122,7 +122,7 @@ processingRouter.post(
         await tx.stockBatch.update({
           where: { id: rawBatch.id },
           data: {
-            remainingKg: Number((Number(rawBatch.remainingKg) - input.inputWeightKg).toFixed(3)),
+            remainingKg: Math.max(0, Number((Number(rawBatch.remainingKg) - input.inputWeightKg).toFixed(3))),
           },
         });
 

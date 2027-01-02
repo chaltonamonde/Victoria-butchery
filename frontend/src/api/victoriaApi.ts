@@ -1,4 +1,5 @@
 import type {
+  AccountingBooksResponse,
   AccountCashSummary,
   ApprovalRequest,
   AuditEntry,
@@ -28,6 +29,7 @@ import type {
   ModuleId,
   MoneyRequestItem,
   MoneyRequestType,
+  MonthlyItemProfitResponse,
   MpesaC2bTransactionItem,
   MpesaStkRequestItem,
   Order,
@@ -540,6 +542,9 @@ export function mapBootstrapResponse(raw: Record<string, any>): ApiBootstrapStat
     initialKg: Number(b.initialKg),
     remainingKg: Number(b.remainingKg),
     reservedKg: Number(b.reservedKg),
+    initialPieces: b.initialPieces != null ? Number(b.initialPieces) : 0,
+    remainingPieces: b.remainingPieces != null ? Number(b.remainingPieces) : 0,
+    reservedPieces: b.reservedPieces != null ? Number(b.reservedPieces) : 0,
     unitCostPerKg: Number(b.unitCostPerKg ?? 0),
     receivedDate: String(b.receivedDate).slice(0, 10),
     expiryDate: String(b.expiryDate).slice(0, 10),
@@ -673,6 +678,7 @@ export function mapBootstrapResponse(raw: Record<string, any>): ApiBootstrapStat
     sentToSupplierAt: po.sentToSupplierAt ?? undefined,
     sentToSupplierBy: po.sentToSupplierBy ?? undefined,
     supplierDispatchChannel: po.supplierDispatchChannel ?? undefined,
+    supplierDispatches: Array.isArray(po.supplierDispatches) ? po.supplierDispatches : [],
     financeApprovedById: po.financeApprovedById ?? undefined,
     financeApprovedByName: po.financeApprovedByName ?? undefined,
     financeApprovedAt: po.financeApprovedAt ?? undefined,
@@ -703,9 +709,12 @@ export function mapBootstrapResponse(raw: Record<string, any>): ApiBootstrapStat
     items: (po.items ?? []).map((i: any) => ({
       id: i.id,
       productId: i.productId,
+      supplierId: i.supplierId ?? null,
       orderedKg: Number(i.orderedKg),
       receivedKg:
         i.receivedKg !== null && i.receivedKg !== undefined ? Number(i.receivedKg) : undefined,
+      orderedPieces: i.orderedPieces != null ? Number(i.orderedPieces) : 0,
+      receivedPieces: i.receivedPieces != null ? Number(i.receivedPieces) : 0,
       unitCostPerKg: Number(i.unitCostPerKg),
       lineTotalKes: Number(i.lineTotalKes),
     })),
@@ -739,6 +748,10 @@ export function mapBootstrapResponse(raw: Record<string, any>): ApiBootstrapStat
           receivedKg: Number(ln.receivedKg ?? 0),
           acceptedKg: Number(ln.acceptedKg ?? 0),
           rejectedKg: Number(ln.rejectedKg ?? 0),
+          orderedPieces: Number(ln.orderedPieces ?? 0),
+          receivedPieces: Number(ln.receivedPieces ?? 0),
+          acceptedPieces: Number(ln.acceptedPieces ?? 0),
+          rejectedPieces: Number(ln.rejectedPieces ?? 0),
           unitCostPerKg: Number(ln.unitCostPerKg ?? 0),
           lineValueKes: Number(ln.lineValueKes ?? 0),
           batchCode: ln.batchCode ?? null,
@@ -757,6 +770,13 @@ export function mapBootstrapResponse(raw: Record<string, any>): ApiBootstrapStat
     totalWeightKg: Number(g.totalWeightKg),
     acceptedKg: g.acceptedKg != null ? Number(g.acceptedKg) : Number(g.totalWeightKg),
     rejectedKg: g.rejectedKg != null ? Number(g.rejectedKg) : 0,
+    totalPieces: g.totalPieces != null ? Number(g.totalPieces) : 0,
+    acceptedPieces: g.acceptedPieces != null ? Number(g.acceptedPieces) : 0,
+    rejectedPieces: g.rejectedPieces != null ? Number(g.rejectedPieces) : 0,
+    isPartialReceive: Boolean(g.isPartialReceive),
+    invoiceMismatchFlag: Boolean(g.invoiceMismatchFlag),
+    invoiceMismatchReason: g.invoiceMismatchReason ?? null,
+    deliveryHistory: Array.isArray(g.deliveryHistory) ? g.deliveryHistory : [],
     totalValueKes: Number(g.totalValueKes),
     batchCode: g.batchCode,
     expiryDate: String(g.expiryDate).slice(0, 10),
@@ -989,6 +1009,7 @@ export function mapBootstrapResponse(raw: Record<string, any>): ApiBootstrapStat
         requisitionId: it.requisitionId,
         productId: it.productId,
         requestedKg: Number(it.requestedKg),
+        requestedPieces: it.requestedPieces != null ? Number(it.requestedPieces) : 0,
         currentStockKg: Number(it.currentStockKg),
         purpose: it.purpose ?? undefined,
       })),
@@ -1041,6 +1062,11 @@ export function mapBootstrapResponse(raw: Record<string, any>): ApiBootstrapStat
       linkedWastageId: m.linkedWastageId ?? undefined,
       receiverPhone: m.receiverPhone ?? undefined,
       quantityKg: Number(m.quantityKg),
+      pieces: m.pieces != null ? Number(m.pieces) : 0,
+      recipientName: m.recipientName ?? null,
+      purposeCategory: m.purposeCategory ?? null,
+      releasedToOrderAt: m.releasedToOrderAt ?? null,
+      releasedByName: m.releasedByName ?? null,
       unitCostPerKg:
         m.unitCostPerKg !== null && m.unitCostPerKg !== undefined
           ? Number(m.unitCostPerKg)
@@ -1826,12 +1852,18 @@ export const victoriaApi = {
       method: 'POST',
       body: JSON.stringify(comment?.trim() ? { comment: comment.trim() } : {}),
     }),
-  verifyPoPrintable: (poId: string) =>
-    apiRequest<{ purchaseOrder: unknown }>(`/purchases/orders/${poId}/printable`),
-  sendPoToSupplier: (poId: string, channel: 'WhatsApp' | 'Email' | 'Printed Hand-off') =>
+  verifyPoPrintable: (poId: string, supplierId?: string) =>
+    apiRequest<{ purchaseOrder: unknown }>(
+      `/purchases/orders/${poId}/printable${supplierId ? `?supplierId=${encodeURIComponent(supplierId)}` : ''}`
+    ),
+  sendPoToSupplier: (
+    poId: string,
+    channel: 'WhatsApp' | 'Email' | 'Printed Hand-off',
+    supplierId?: string
+  ) =>
     apiRequest<{ purchaseOrder: unknown }>(`/purchases/orders/${poId}/send-to-supplier`, {
       method: 'POST',
-      body: JSON.stringify({ channel }),
+      body: JSON.stringify({ channel, ...(supplierId ? { supplierId } : {}) }),
     }),
   uploadSupplierInvoice: (poId: string, body: unknown) =>
     apiRequest<{ invoice: unknown }>(`/purchases/orders/${poId}/invoices`, {
@@ -1872,7 +1904,7 @@ export const victoriaApi = {
     body: {
       title?: string;
       notes?: string;
-      items: { productId: string; requestedKg: number; purpose?: string }[];
+      items: { productId: string; requestedKg: number; requestedPieces?: number; purpose?: string }[];
     }
   ) =>
     apiRequest<{ requisition: unknown }>(`/store/requisitions/${requisitionId}/add-items`, {
@@ -1884,7 +1916,7 @@ export const victoriaApi = {
     patch?: {
       title?: string;
       notes?: string;
-      items?: { productId: string; requestedKg: number; purpose?: string }[];
+      items?: { productId: string; requestedKg: number; requestedPieces?: number; purpose?: string }[];
     }
   ) =>
     apiRequest<{ requisition: unknown }>(`/store/requisitions/${requisitionId}/submit`, {
@@ -1926,6 +1958,7 @@ export const victoriaApi = {
     targetBranchId: string;
     toColdRoomId?: string;
     quantityKg: number;
+    pieces?: number;
     notes?: string;
   }) =>
     apiRequest<{ movement: unknown }>('/store/movements/dispatch-to-butchery', {
@@ -1936,12 +1969,50 @@ export const victoriaApi = {
     batchId: string;
     targetOrderId: string;
     quantityKg: number;
+    pieces?: number;
     notes?: string;
   }) =>
     apiRequest<{ movement: unknown }>('/store/movements/dispatch-to-order', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  recordPersonalUse: (body: {
+    batchId: string;
+    quantityKg: number;
+    pieces?: number;
+    recipientName: string;
+    reason: string;
+    notes?: string;
+  }) =>
+    apiRequest<{ movement: unknown }>('/store/movements/personal-use', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  sendFromButchery: (body: {
+    batchId: string;
+    destination: 'STORE' | 'PRODUCTION';
+    quantityKg: number;
+    pieces?: number;
+    toColdRoomId?: string;
+    targetOrderId?: string;
+    purposeCategory?: 'COLD_ROOM_STORAGE' | 'CLIENT_ORDER_FULFILLMENT' | 'PROCESSING';
+    notes?: string;
+  }) =>
+    apiRequest<{ movement: unknown }>('/store/movements/from-butchery', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  releaseButcheryMovementToOrder: (
+    movementId: string,
+    body?: { targetOrderId?: string; notes?: string }
+  ) =>
+    apiRequest<{ movement: unknown; dispatchMovement: unknown }>(
+      `/store/movements/${movementId}/release-to-order`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body ?? {}),
+      }
+    ),
   createProductionRequest: (body: {
     productId: string;
     requestedKg: number;
@@ -2049,6 +2120,36 @@ export const victoriaApi = {
     if (params?.productId) qs.set('productId', params.productId);
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return apiRequest<FinancePurchasesTrackingResponse>(`/finance/purchases-tracking${suffix}`);
+  },
+  fetchMonthlyItemProfit: (params?: {
+    from?: string;
+    to?: string;
+    month?: string;
+    productId?: string;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.from) qs.set('from', params.from);
+    if (params?.to) qs.set('to', params.to);
+    if (params?.month) qs.set('month', params.month);
+    if (params?.productId) qs.set('productId', params.productId);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiRequest<MonthlyItemProfitResponse>(`/finance/monthly-item-profit${suffix}`);
+  },
+  fetchAccountingBooks: (params?: {
+    from?: string;
+    to?: string;
+    month?: string;
+    accountCode?: string;
+    sync?: boolean;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.from) qs.set('from', params.from);
+    if (params?.to) qs.set('to', params.to);
+    if (params?.month) qs.set('month', params.month);
+    if (params?.accountCode) qs.set('accountCode', params.accountCode);
+    if (params?.sync) qs.set('sync', 'true');
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiRequest<AccountingBooksResponse>(`/finance/accounting-books${suffix}`);
   },
   rejectStoreMovement: (movementId: string, rejectionReason: string) =>
     apiRequest<{ movement: unknown }>(`/store/movements/${movementId}/reject`, {
@@ -2161,11 +2262,20 @@ export const victoriaApi = {
     apiRequest<{ grn: unknown }>(`/purchases/grns/${grnId}/send-to-procurement`, {
       method: 'POST',
     }),
+  receiveGrnBalance: (grnId: string, body: unknown) =>
+    apiRequest<{ grn: unknown; workflowStatus: string }>(
+      `/purchases/grns/${grnId}/receive-balance`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }
+    ),
   decideGrnProcurement: (
     grnId: string,
     body: {
-      decision: 'APPROVED' | 'RETURNED';
+      decision: 'APPROVED' | 'RETURNED' | 'FLAG_MISMATCH';
       reason?: string;
+      mismatchReason?: string;
       comment?: string;
       supplierInvoiceId?: string;
       supplierInvoiceRef?: string;
@@ -2180,6 +2290,20 @@ export const victoriaApi = {
         body: JSON.stringify(body),
       }
     ),
+  resolveGrnMismatch: (
+    grnId: string,
+    body: {
+      supplierInvoiceRef?: string;
+      invoiceDate?: string;
+      invoiceAmountKes: number;
+      resolutionNote: string;
+      approveNow?: boolean;
+    }
+  ) =>
+    apiRequest<{ grn: unknown }>(`/purchases/grns/${grnId}/resolve-mismatch`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   createPaymentVoucher: (body: {
     grnId: string;
     supplierInvoiceId?: string;

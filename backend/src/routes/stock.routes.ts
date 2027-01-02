@@ -10,6 +10,7 @@ import {
 import { Router } from 'express';
 import { z } from 'zod';
 import { env } from '../config/env.js';
+import { GL_CODES, postDoubleEntry } from '../lib/accounting.js';
 import { writeAuditLog } from '../lib/audit.js';
 import { assertPeriodOpen } from '../lib/financialPeriods.js';
 import { createRoleNotification, createRoleNotifications } from '../lib/notifications.js';
@@ -117,19 +118,35 @@ stockRouter.post(
           await tx.stockBatch.update({
             where: { id: batch.id },
             data: {
-              remainingKg: Number((Number(batch.remainingKg) - quantityKg).toFixed(3)),
+              remainingKg: Math.max(0, Number((Number(batch.remainingKg) - quantityKg).toFixed(3))),
             },
           });
 
+          const wastValue = Math.round(quantityKg * Number(batch.unitCostPerKg ?? 0));
           if (typeof tx.financialLedgerEntry?.create === 'function') {
             await tx.financialLedgerEntry.create({
               data: {
                 entryType: LedgerEntryType.WASTAGE_WRITE_OFF,
                 referenceCode: code,
-                amountKes: Math.round(quantityKg * Number(batch.unitCostPerKg ?? 0)),
+                amountKes: wastValue,
                 branchId: batch.branchId,
                 note: `Wastage write-off ${code} (${quantityKg} kg): ${reason.trim()}`,
               },
+            });
+          }
+          if (wastValue > 0) {
+            await postDoubleEntry(tx, {
+              sourceType: 'WASTAGE',
+              sourceId: code,
+              referenceCode: code,
+              description: `Stock wastage write-off ${code} (${batch.product.name}, ${quantityKg} kg)`,
+              branchId: batch.branchId,
+              createdById: actor.sub,
+              createdByName: actor.name,
+              lines: [
+                { accountCode: GL_CODES.STOCK_LOSS_PERSONAL_USE, debitKes: wastValue, memo: reason.trim() },
+                { accountCode: GL_CODES.INVENTORY, creditKes: wastValue, memo: batch.batchCode },
+              ],
             });
           }
         }
@@ -520,7 +537,7 @@ stockRouter.post(
           data: {
             coldRoomId: targetColdRoom.id,
             branchId: targetColdRoom.branchId,
-            remainingKg: nextRemainingKg,
+            remainingKg: Math.max(0, nextRemainingKg),
           },
         });
 
@@ -538,6 +555,27 @@ stockRouter.post(
               note: `Physical reconcile ${existing.batchCode} (${deltaKg > 0 ? '+' : ''}${deltaKg.toFixed(2)} kg): ${input.reason.trim()}`,
             },
           });
+          if (amountKes > 0) {
+            await postDoubleEntry(tx, {
+              sourceType: 'STOCK_RECONCILE',
+              sourceId: `${existing.id}:${Date.now()}`,
+              referenceCode: existing.batchCode,
+              description: `Stock reconciliation ${existing.batchCode}: ${input.reason.trim()}`,
+              branchId: targetColdRoom.branchId,
+              createdById: actor.sub,
+              createdByName: actor.name,
+              lines:
+                deltaKg > 0
+                  ? [
+                      { accountCode: GL_CODES.INVENTORY, debitKes: amountKes },
+                      { accountCode: GL_CODES.STOCK_LOSS_PERSONAL_USE, creditKes: amountKes },
+                    ]
+                  : [
+                      { accountCode: GL_CODES.STOCK_LOSS_PERSONAL_USE, debitKes: amountKes },
+                      { accountCode: GL_CODES.INVENTORY, creditKes: amountKes },
+                    ],
+            });
+          }
         }
 
         await writeAuditLog(tx, {

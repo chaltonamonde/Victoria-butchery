@@ -235,5 +235,8 @@ export const MOVEMENT_TYPE_LABELS: Record<StoreMovementType, string> = {
   PRODUCTION_TO_STORE: 'Production → Store Return',
   PRODUCTION_TO_BUTCHERY: 'Production → Butchery',
   PRODUCTION_TO_ORDER: 'Production → Customer Order',
+  PERSONAL_USE: 'Personal Use Issue (Store)',
+  BUTCHERY_TO_STORE: 'Butchery → Store',
+  BUTCHERY_TO_PRODUCTION: 'Butchery → Production',
 };
 

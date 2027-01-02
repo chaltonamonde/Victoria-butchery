@@ -9,6 +9,7 @@ import {
   LpoWorkflowStatus,
   PaymentMode,
   PaymentVoucherStatus,
+  Prisma,
   PurchaseOrderStatus,
   RequisitionWorkflowStatus,
   Role,
@@ -17,6 +18,7 @@ import {
 import { Router } from 'express';
 import { z } from 'zod';
 import { formatKesAmountInWords } from '../lib/amountInWords.js';
+import { GL_CODES, postDoubleEntry } from '../lib/accounting.js';
 import { writeAuditLog } from '../lib/audit.js';
 import { checkLpoFundsAvailability, getAccountCashSummary } from '../lib/cashAccounts.js';
 import { executeApprovedMoneyRequestTx } from './moneyRequests.routes.js';
@@ -86,7 +88,7 @@ function getPoLinkedReqIds(po: {
 }
 
 const createPoSchema = z.object({
-  supplierId: z.string().min(1),
+  supplierId: z.string().min(1).optional(),
   destinationBranchId: z.string().min(1),
   expectedDate: strictIsoDateSchema,
   requisitionId: z.string().min(1, 'Select an approved Store Request before making an LPO.'),
@@ -97,7 +99,9 @@ const createPoSchema = z.object({
     .array(
       z.object({
         productId: z.string().min(1),
+        supplierId: z.string().min(1).optional(),
         orderedKg: z.number().positive(),
+        orderedPieces: z.number().int().min(0).default(0),
         unitCostPerKg: z.number().positive(),
       })
     )
@@ -113,7 +117,9 @@ const submitPoSchema = z.object({
     .array(
       z.object({
         productId: z.string().min(1),
+        supplierId: z.string().min(1).optional(),
         orderedKg: z.number().positive(),
+        orderedPieces: z.number().int().min(0).default(0),
         unitCostPerKg: z.number().positive(),
       })
     )
@@ -143,6 +149,7 @@ const submitInvoicePatchSchema = z
 
 const sendToSupplierSchema = z.object({
   channel: z.enum(['WhatsApp', 'Email', 'Printed Hand-off']).default('Printed Hand-off'),
+  supplierId: z.string().min(1).optional(),
 });
 
 const MAX_INVOICE_BYTES = 5 * 1024 * 1024;
@@ -171,16 +178,27 @@ const grnLineInputSchema = z.object({
   receivedWeightKg: z.number().min(0),
   acceptedKg: z.number().min(0).optional(),
   rejectedKg: z.number().min(0).optional(),
+  orderedPieces: z.number().int().min(0).default(0),
+  receivedPieces: z.number().int().min(0).default(0),
+  acceptedPieces: z.number().int().min(0).optional(),
+  rejectedPieces: z.number().int().min(0).optional(),
+  unitCostPerKg: z.number().positive().optional(),
 });
 
 const grnSchema = z.object({
   poId: z.string().min(1),
+  supplierId: z.string().min(1).optional(),
   poItemId: z.string().min(1).optional(),
   items: z.array(grnLineInputSchema).min(1).optional(),
   coldRoomId: z.string().min(1),
   receivedWeightKg: z.number().positive().optional(),
   acceptedKg: z.number().min(0).optional(),
   rejectedKg: z.number().min(0).optional(),
+  receivedPieces: z.number().int().min(0).default(0),
+  acceptedPieces: z.number().int().min(0).optional(),
+  rejectedPieces: z.number().int().min(0).optional(),
+  unitCostPerKg: z.number().positive().optional(),
+  isPartialDelivery: z.boolean().optional(),
   receivedDate: strictIsoDateSchema.optional(),
   deliveryNoteNumber: z.preprocess(
     (v) => (typeof v === 'string' ? v.trim() : v),
@@ -211,8 +229,9 @@ const grnEditSchema = z.object({
 });
 
 const grnProcurementDecisionSchema = z.object({
-  decision: z.enum(['APPROVED', 'RETURNED']),
+  decision: z.enum(['APPROVED', 'RETURNED', 'FLAG_MISMATCH']),
   reason: z.string().trim().max(400).optional(),
+  mismatchReason: z.string().trim().max(400).optional(),
   comment: z.string().trim().max(400).optional(),
   supplierInvoiceId: z.string().min(1).optional(),
   supplierInvoiceRef: z.preprocess(
@@ -221,6 +240,28 @@ const grnProcurementDecisionSchema = z.object({
   ),
   invoiceDate: strictIsoDateSchema.optional(),
   invoiceAmountKes: z.number().positive().optional(),
+});
+
+const resolveGrnMismatchSchema = z.object({
+  supplierInvoiceRef: z.string().trim().min(2).max(80).optional(),
+  invoiceDate: strictIsoDateSchema.optional(),
+  invoiceAmountKes: z.number().positive(),
+  resolutionNote: z.string().trim().min(3, 'Explain how the invoice mismatch was resolved.').max(400),
+  approveNow: z.boolean().default(true),
+});
+
+const receiveGrnBalanceSchema = z.object({
+  coldRoomId: z.string().min(1),
+  items: z.array(grnLineInputSchema).min(1),
+  receivedDate: strictIsoDateSchema.optional(),
+  deliveryNoteNumber: z.string().trim().min(2).max(80),
+  condition: z.string().trim().min(2).max(80).default('Good'),
+  conditionNotes: z.string().trim().max(300).optional(),
+  tempAtIntakeC: z.number().min(-25).max(15).default(1.7),
+  qualityGrade: z.enum(['Prime A', 'Choice B', 'Standard']),
+  qualityPassed: z.boolean(),
+  expiryDate: strictIsoDateSchema,
+  isPartialDelivery: z.boolean().default(false),
 });
 
 const createVoucherSchema = z.object({
@@ -383,7 +424,7 @@ purchasesRouter.get(
       }));
       const sanitizedGrns = grns.map((g) => ({
         ...g,
-        totalValueKes: canSeeFinance ? g.totalValueKes : 0,
+        totalValueKes: canSeeFinance || actor.role === Role.STORE ? g.totalValueKes : 0,
       }));
       const sanitizedPos =
         actor.role === Role.STORE
@@ -496,8 +537,13 @@ purchasesRouter.post(
           }
         }
 
+        const primarySupplierId = input.supplierId ?? input.items[0]?.supplierId;
+        if (!primarySupplierId) {
+          throw new AppError(400, 'MISSING_SUPPLIER', 'Select a supplier for the LPO items.');
+        }
+
         const supplier = await tx.supplier.findUniqueOrThrow({
-          where: { id: input.supplierId },
+          where: { id: primarySupplierId },
         });
         if (supplier.active === false) {
           throw new AppError(
@@ -506,9 +552,34 @@ purchasesRouter.post(
             `Supplier ${supplier.name} is deactivated. Select an active supplier or ask the Director or Manager to reactivate them.`
           );
         }
+
+        const distinctItemSupplierIds = Array.from(
+          new Set(input.items.map((i) => i.supplierId ?? primarySupplierId))
+        );
+        const supplierNamesById = new Map<string, string>([[supplier.id, supplier.name]]);
+        for (const extraSupId of distinctItemSupplierIds) {
+          if (extraSupId === supplier.id) continue;
+          const extraSup = await tx.supplier.findUniqueOrThrow({ where: { id: extraSupId } });
+          if (extraSup.active === false) {
+            throw new AppError(
+              409,
+              'SUPPLIER_INACTIVE',
+              `Supplier ${extraSup.name} is deactivated. Select an active supplier or ask the Director or Manager to reactivate them.`
+            );
+          }
+          supplierNamesById.set(extraSup.id, extraSup.name);
+        }
+
+        const suppliersSummaryText =
+          distinctItemSupplierIds.length > 1
+            ? `${distinctItemSupplierIds.length} suppliers (${Array.from(supplierNamesById.values()).join(', ')})`
+            : supplier.name;
+
         const itemsData = input.items.map((i) => ({
           productId: i.productId,
+          supplierId: i.supplierId ?? primarySupplierId,
           orderedKg: i.orderedKg,
+          orderedPieces: i.orderedPieces ?? 0,
           unitCostPerKg: i.unitCostPerKg,
           lineTotalKes: Math.round(i.orderedKg * i.unitCostPerKg),
         }));
@@ -568,7 +639,7 @@ purchasesRouter.post(
           await createRoleNotification(tx, {
             targetRole: Role.FINANCE,
             title: `Step 4: Check Funds & Approve LPO ${poNumber}`,
-            message: `${actor.name} (Procurement) submitted LPO ${poNumber} for ${supplier.name} (KSh ${totalKes.toLocaleString()}, from ${reqNumbersText}). Check available account money and approve or send back.`,
+            message: `${actor.name} (Procurement) submitted LPO ${poNumber} for ${suppliersSummaryText} (KSh ${totalKes.toLocaleString()}, from ${reqNumbersText}). Check available account money and approve or send back.`,
             module: 'purchases',
             referenceType: 'purchase_order',
             referenceId: created.id,
@@ -581,7 +652,7 @@ purchasesRouter.post(
           actorName: actor.name,
           module: 'purchases',
           action: isDraft ? 'PO_DRAFTED' : 'PO_SUBMITTED_TO_FINANCE',
-          summary: `${poNumber} with ${supplier.name} (KSh ${totalKes.toLocaleString()}, from ${reqNumbersText}) ${isDraft ? 'saved as draft' : 'sent to Finance (Step 4)'}.`,
+          summary: `${poNumber} with ${suppliersSummaryText} (KSh ${totalKes.toLocaleString()}, from ${reqNumbersText}) ${isDraft ? 'saved as draft' : 'sent to Finance (Step 4)'}.`,
           oldValue: 'NONE',
           newValue: workflowStatus,
         });
@@ -656,7 +727,9 @@ purchasesRouter.patch(
             deleteMany: Record<string, never>;
             create: {
               productId: string;
+              supplierId?: string;
               orderedKg: number;
+              orderedPieces?: number;
               unitCostPerKg: number;
               lineTotalKes: number;
             }[];
@@ -664,9 +737,25 @@ purchasesRouter.patch(
           | undefined;
 
         if (input.items) {
+          const itemSupIds = Array.from(
+            new Set(input.items.map((i) => i.supplierId ?? targetSupplierId))
+          );
+          for (const sid of itemSupIds) {
+            if (sid === targetSupplierId) continue;
+            const s = await tx.supplier.findUniqueOrThrow({ where: { id: sid } });
+            if (s.active === false) {
+              throw new AppError(
+                409,
+                'SUPPLIER_INACTIVE',
+                `Supplier ${s.name} is deactivated. Select an active supplier before submitting to Finance.`
+              );
+            }
+          }
           const nextItems = input.items.map((i) => ({
             productId: i.productId,
+            supplierId: i.supplierId ?? targetSupplierId,
             orderedKg: i.orderedKg,
+            orderedPieces: i.orderedPieces ?? 0,
             unitCostPerKg: i.unitCostPerKg,
             lineTotalKes: Math.round(i.orderedKg * i.unitCostPerKg),
           }));
@@ -1132,6 +1221,10 @@ purchasesRouter.get(
   async (req, res, next) => {
     try {
       const id = String(req.params.id);
+      const supplierScopeId =
+        typeof req.query.supplierId === 'string' && req.query.supplierId.trim()
+          ? req.query.supplierId.trim()
+          : undefined;
       const actor = req.user!;
       const po = await prisma.purchaseOrder.findUniqueOrThrow({
         where: { id },
@@ -1150,25 +1243,45 @@ purchasesRouter.get(
         });
       }
 
+      let scopeSupplierName = po.supplier.name;
+      const filteredItems = supplierScopeId
+        ? po.items.filter((i) => ((i as { supplierId?: string | null }).supplierId ?? po.supplierId) === supplierScopeId)
+        : po.items;
+      if (supplierScopeId && supplierScopeId !== po.supplierId && typeof prisma.supplier?.findUnique === 'function') {
+        const scopedSup = await prisma.supplier.findUnique({ where: { id: supplierScopeId } });
+        if (scopedSup) scopeSupplierName = scopedSup.name;
+      }
+
       await writeAuditLog(prisma, {
         actorId: actor.sub,
         actorRole: actor.role,
         actorName: actor.name,
         module: 'purchases',
-        action: 'LPO_PRINTED',
-        summary: `${actor.name} opened/printed fully approved LPO ${po.poNumber}.`,
+        action: supplierScopeId ? 'LPO_SUPPLIER_SECTION_PRINTED' : 'LPO_PRINTED',
+        summary: supplierScopeId
+          ? `${actor.name} printed supplier section for ${scopeSupplierName} on ${po.poNumber}.`
+          : `${actor.name} opened/printed fully approved LPO ${po.poNumber}.`,
         oldValue: currentWf,
         newValue: `${currentWf} (PRINTED)`,
       });
 
+      const visiblePo = {
+        ...po,
+        supplierScopeId: supplierScopeId ?? null,
+        items: filteredItems,
+        totalKes: supplierScopeId
+          ? filteredItems.reduce((s, i) => s + Number(i.lineTotalKes ?? 0), 0)
+          : po.totalKes,
+      };
+
       const responsePo =
         actor.role === Role.STORE
           ? {
-            ...po,
+            ...visiblePo,
             totalKes: 0,
-            items: po.items.map((i) => ({ ...i, unitCostPerKg: 0, lineTotalKes: 0 })),
+            items: visiblePo.items.map((i) => ({ ...i, unitCostPerKg: 0, lineTotalKes: 0 })),
           }
-          : po;
+          : visiblePo;
 
       res.json({ purchaseOrder: responsePo });
     } catch (err) {
@@ -1188,15 +1301,68 @@ purchasesRouter.post(
     try {
       const id = String(req.params.id);
       const actor = req.user!;
-      const { channel } = req.body as z.infer<typeof sendToSupplierSchema>;
+      const { channel, supplierId: targetSupplierId } = req.body as z.infer<typeof sendToSupplierSchema>;
 
       const updated = await prisma.$transaction(async (tx) => {
         const existing = await tx.purchaseOrder.findUniqueOrThrow({
           where: { id },
           include: { items: true, supplier: true },
         });
-        const currentWf = assertCanSendLpoToSupplier(existing);
-        const nextWf = LpoWorkflowStatus.SENT_TO_SUPPLIER;
+        const existingDispatches = Array.isArray((existing as { supplierDispatches?: unknown }).supplierDispatches)
+          ? ([...((existing as unknown as { supplierDispatches: Array<{ supplierId: string; supplierName: string; sentAt: string; sentBy: string; channel: string }> }).supplierDispatches)])
+          : [];
+
+        const currentWf = assertCanSendLpoToSupplier(existing, targetSupplierId);
+        const now = new Date();
+        const distinctSupplierIds = Array.from(
+          new Set(
+            existing.items.map(
+              (i) => (i as { supplierId?: string | null }).supplierId ?? existing.supplierId
+            )
+          )
+        );
+
+        let dispatchedSupName = existing.supplier.name;
+        if (targetSupplierId) {
+          if (targetSupplierId !== existing.supplierId && typeof tx.supplier?.findUnique === 'function') {
+            const supRow = await tx.supplier.findUnique({ where: { id: targetSupplierId } });
+            if (supRow) dispatchedSupName = supRow.name;
+          }
+          if (!existingDispatches.some((d) => d.supplierId === targetSupplierId)) {
+            existingDispatches.push({
+              supplierId: targetSupplierId,
+              supplierName: dispatchedSupName,
+              sentAt: now.toISOString(),
+              sentBy: actor.name,
+              channel,
+            });
+          }
+        } else {
+          for (const sid of distinctSupplierIds) {
+            if (existingDispatches.some((d) => d.supplierId === sid)) continue;
+            let sName = existing.supplier.name;
+            if (sid !== existing.supplierId && typeof tx.supplier?.findUnique === 'function') {
+              const supRow = await tx.supplier.findUnique({ where: { id: sid } });
+              if (supRow) sName = supRow.name;
+            }
+            existingDispatches.push({
+              supplierId: sid,
+              supplierName: sName,
+              sentAt: now.toISOString(),
+              sentBy: actor.name,
+              channel,
+            });
+          }
+          dispatchedSupName =
+            distinctSupplierIds.length > 1
+              ? `${distinctSupplierIds.length} suppliers`
+              : existing.supplier.name;
+        }
+
+        const nextWf =
+          currentWf === LpoWorkflowStatus.PARTIALLY_RECEIVED
+            ? LpoWorkflowStatus.PARTIALLY_RECEIVED
+            : LpoWorkflowStatus.SENT_TO_SUPPLIER;
 
         const saved = await tx.purchaseOrder.update({
           where: { id },
@@ -1204,9 +1370,10 @@ purchasesRouter.post(
             workflowStatus: nextWf,
             status: toLegacyPoStatus(nextWf),
             docStatus: toLegacyPoDocStatus(nextWf),
-            sentToSupplierAt: new Date(),
-            sentToSupplierBy: actor.name,
+            sentToSupplierAt: existing.sentToSupplierAt ?? now,
+            sentToSupplierBy: existing.sentToSupplierBy ?? actor.name,
             supplierDispatchChannel: channel,
+            supplierDispatches: existingDispatches,
           },
           include: { items: true },
         });
@@ -1214,8 +1381,8 @@ purchasesRouter.post(
         if (typeof tx.roleNotification?.create === 'function') {
           await createRoleNotification(tx, {
             targetRole: Role.STORE,
-            title: `LPO ${saved.poNumber} Awaiting Delivery`,
-            message: `${actor.name} (Procurement) sent approved ${saved.poNumber} to ${existing.supplier.name} via ${channel}. Record GRN (received vs ordered, date, delivery note # & condition) when the truck arrives.`,
+            title: `LPO ${saved.poNumber} Awaiting Delivery (${dispatchedSupName})`,
+            message: `${actor.name} (Procurement) sent approved ${saved.poNumber} section to ${dispatchedSupName} via ${channel}. Record GRN (received vs ordered, price/kg, date, delivery note # & condition) when the truck arrives.`,
             module: 'stock',
             referenceType: 'purchase_order',
             referenceId: saved.id,
@@ -1228,7 +1395,7 @@ purchasesRouter.post(
           actorName: actor.name,
           module: 'purchases',
           action: 'LPO_SENT_TO_SUPPLIER',
-          summary: `${actor.name} (Procurement) sent approved ${saved.poNumber} to ${existing.supplier.name} via ${channel}.`,
+          summary: `${actor.name} (Procurement) sent approved ${saved.poNumber} (${dispatchedSupName}) via ${channel}.`,
           oldValue: currentWf,
           newValue: nextWf,
         });
@@ -1745,7 +1912,12 @@ purchasesRouter.post(
 
         const rawInputLines =
           input.items && input.items.length > 0
-            ? input.items.filter((ln) => ln.receivedWeightKg > 0 || (ln.acceptedKg ?? 0) > 0)
+            ? input.items.filter(
+                (ln) =>
+                  ln.receivedWeightKg > 0 ||
+                  (ln.acceptedKg ?? 0) > 0 ||
+                  (ln.receivedPieces ?? 0) > 0
+              )
             : input.receivedWeightKg !== undefined
               ? [
                   {
@@ -1753,6 +1925,11 @@ purchasesRouter.post(
                     receivedWeightKg: input.receivedWeightKg,
                     acceptedKg: input.acceptedKg,
                     rejectedKg: input.rejectedKg,
+                    orderedPieces: 0,
+                    receivedPieces: input.receivedPieces ?? 0,
+                    acceptedPieces: input.acceptedPieces,
+                    rejectedPieces: input.rejectedPieces,
+                    unitCostPerKg: input.unitCostPerKg,
                   },
                 ]
               : [];
@@ -1837,21 +2014,34 @@ purchasesRouter.post(
 
         const preparedLines: Array<{
           targetItem: (typeof po.items)[number];
+          lineSupplierId: string;
           orderedKg: number;
           receivedKg: number;
           acceptedKg: number;
           rejectedKg: number;
+          orderedPieces: number;
+          receivedPieces: number;
+          acceptedPieces: number;
+          rejectedPieces: number;
           nextReceivedKg: number;
+          nextReceivedPieces: number;
           unitCost: number;
           lineValueKes: number;
         }> = [];
         const usedItemIds = new Set<string>();
+        const lineSupplierIds = new Set<string>();
 
         for (const ln of rawInputLines) {
           const targetItem = ln.poItemId
             ? po.items.find((i) => i.id === ln.poItemId)
-            : po.items.find((i) => !usedItemIds.has(i.id) && Number(i.receivedKg ?? 0) < Number(i.orderedKg)) ??
-              po.items[0];
+            : po.items.find(
+                (i) =>
+                  (!input.supplierId ||
+                    ((i as { supplierId?: string | null }).supplierId ?? po.supplierId) ===
+                      input.supplierId) &&
+                  !usedItemIds.has(i.id) &&
+                  Number(i.receivedKg ?? 0) < Number(i.orderedKg)
+              ) ?? po.items[0];
           if (!targetItem) {
             throw new AppError(404, 'PO_ITEM_NOT_FOUND', 'Target PO line item not found on this Purchase Order.');
           }
@@ -1863,6 +2053,10 @@ purchasesRouter.post(
             );
           }
           usedItemIds.add(targetItem.id);
+
+          const itemSupplierId =
+            (targetItem as { supplierId?: string | null }).supplierId ?? po.supplierId;
+          lineSupplierIds.add(itemSupplierId);
 
           const lineRec = Number(ln.receivedWeightKg.toFixed(3));
           const lineAcc = Number((ln.acceptedKg !== undefined ? ln.acceptedKg : lineRec).toFixed(3));
@@ -1884,9 +2078,33 @@ purchasesRouter.post(
             );
           }
 
+          const lineOrdPcs = Number(
+            ln.orderedPieces || (targetItem as { orderedPieces?: number }).orderedPieces || 0
+          );
+          const lineRecPcs = Number(ln.receivedPieces ?? 0);
+          const lineAccPcs = Number(
+            ln.acceptedPieces !== undefined ? ln.acceptedPieces : lineRecPcs
+          );
+          const lineRejPcs = Number(
+            ln.rejectedPieces !== undefined
+              ? ln.rejectedPieces
+              : Math.max(0, lineRecPcs - lineAccPcs)
+          );
+          if (lineAccPcs + lineRejPcs !== lineRecPcs && lineRecPcs > 0) {
+            throw new AppError(
+              400,
+              'VALIDATION_ERROR',
+              'Request validation failed — Fix Pieces: Accepted pieces + Rejected pieces must equal Received pieces.'
+            );
+          }
+
           const alreadyReceivedKg = Number(targetItem.receivedKg ?? 0);
+          const alreadyReceivedPcs = Number(
+            (targetItem as { receivedPieces?: number }).receivedPieces ?? 0
+          );
           const orderedKg = Number(targetItem.orderedKg);
           const nextReceivedKg = Number((alreadyReceivedKg + lineAcc).toFixed(3));
+          const nextReceivedPieces = alreadyReceivedPcs + lineAccPcs;
           const maxAllowedKg = Number((orderedKg * 1.1).toFixed(3));
           if (nextReceivedKg > maxAllowedKg + 0.001) {
             throw new AppError(
@@ -1895,19 +2113,42 @@ purchasesRouter.post(
               `Total accepted (${nextReceivedKg} kg) is more than 10% above what was ordered (${orderedKg} kg, max ${maxAllowedKg} kg). Check the scale weight or call Procurement.`
             );
           }
-          const unitCost = Number(targetItem.unitCostPerKg);
+          // Store Manager may enter price/kg on GRN; only kg is priced (pieces are recorded, not priced)
+          const unitCost = Number(
+            ln.unitCostPerKg !== undefined ? ln.unitCostPerKg : Number(targetItem.unitCostPerKg)
+          );
           const lineValueKes = Math.round(lineAcc * unitCost);
           preparedLines.push({
             targetItem,
+            lineSupplierId: itemSupplierId,
             orderedKg,
             receivedKg: lineRec,
             acceptedKg: lineAcc,
             rejectedKg: lineRej,
+            orderedPieces: lineOrdPcs,
+            receivedPieces: lineRecPcs,
+            acceptedPieces: lineAccPcs,
+            rejectedPieces: lineRejPcs,
             nextReceivedKg,
+            nextReceivedPieces,
             unitCost,
             lineValueKes,
           });
         }
+
+        if (lineSupplierIds.size > 1) {
+          throw new AppError(
+            400,
+            'MULTIPLE_SUPPLIERS_IN_ONE_GRN',
+            'Receive each supplier delivery as its own GRN so invoices and payments are tracked cleanly per supplier.'
+          );
+        }
+
+        const grnSupplierId = input.supplierId ?? (Array.from(lineSupplierIds)[0] || po.supplierId);
+        const grnSupplier =
+          grnSupplierId === po.supplierId
+            ? po.supplier
+            : await tx.supplier.findUniqueOrThrow({ where: { id: grnSupplierId } });
 
         const totalReceivedKg = Number(
           preparedLines.reduce((s, l) => s + l.receivedKg, 0).toFixed(3)
@@ -1918,6 +2159,9 @@ purchasesRouter.post(
         const totalRejectedKg = Number(
           preparedLines.reduce((s, l) => s + l.rejectedKg, 0).toFixed(3)
         );
+        const totalPieces = preparedLines.reduce((s, l) => s + l.receivedPieces, 0);
+        const acceptedPieces = preparedLines.reduce((s, l) => s + l.acceptedPieces, 0);
+        const rejectedPieces = preparedLines.reduce((s, l) => s + l.rejectedPieces, 0);
         const totalOrderedSnapshotKg = Number(
           preparedLines.reduce((s, l) => s + l.orderedKg, 0).toFixed(3)
         );
@@ -1945,6 +2189,9 @@ purchasesRouter.post(
               initialKg: pl.acceptedKg,
               remainingKg: pl.acceptedKg,
               reservedKg: 0,
+              initialPieces: pl.acceptedPieces,
+              remainingPieces: pl.acceptedPieces,
+              reservedPieces: 0,
               unitCostPerKg: pl.unitCost,
               receivedDate: effectiveDate,
               expiryDate: new Date(input.expiryDate),
@@ -1956,7 +2203,10 @@ purchasesRouter.post(
           if (typeof tx.purchaseOrderItem?.update === 'function') {
             await tx.purchaseOrderItem.update({
               where: { id: pl.targetItem.id },
-              data: { receivedKg: pl.nextReceivedKg },
+              data: {
+                receivedKg: pl.nextReceivedKg,
+                receivedPieces: pl.nextReceivedPieces,
+              },
             });
           }
           updatedReceivedByItemId.set(pl.targetItem.id, pl.nextReceivedKg);
@@ -1973,10 +2223,10 @@ purchasesRouter.post(
             : `${createdBatchRecords[0].batchCode} (+${createdBatchRecords.length - 1})`;
 
         await tx.supplier.update({
-          where: { id: po.supplierId },
+          where: { id: grnSupplier.id },
           data: {
             payableBalanceKes: Number(
-              (Number(po.supplier.payableBalanceKes) + totalValueKes).toFixed(2)
+              (Number(grnSupplier.payableBalanceKes) + totalValueKes).toFixed(2)
             ),
           },
         });
@@ -2037,13 +2287,47 @@ purchasesRouter.post(
           }
         }
 
+        const supplierItemsOnPo = po.items.filter(
+          (i) => ((i as { supplierId?: string | null }).supplierId ?? po.supplierId) === grnSupplier.id
+        );
+        const supplierComplete = supplierItemsOnPo.every((item) => {
+          const rKg = updatedReceivedByItemId.get(item.id) ?? Number(item.receivedKg ?? 0);
+          return rKg >= Number(item.orderedKg) * 0.9;
+        });
+        const isPartialGrn = Boolean(input.isPartialDelivery) || !supplierComplete;
+
         const now = new Date();
+        const initialHistory = [
+          {
+            trancheNumber: 1,
+            receivedDate: effectiveDate.toISOString().slice(0, 10),
+            deliveryNoteNumber: cleanDn || grnNumber,
+            condition: cleanCondition,
+            receivedKg: totalReceivedKg,
+            acceptedKg: totalAcceptedKg,
+            rejectedKg: totalRejectedKg,
+            pieces: totalPieces,
+            acceptedPieces,
+            valueKes: totalValueKes,
+            receivedByName: actor.name,
+            recordedAt: now.toISOString(),
+            lines: createdBatchRecords.map((r) => ({
+              productId: r.line.targetItem.productId,
+              acceptedKg: r.line.acceptedKg,
+              acceptedPieces: r.line.acceptedPieces,
+              unitCostPerKg: r.line.unitCost,
+              lineValueKes: r.line.lineValueKes,
+              batchCode: r.batchCode,
+            })),
+          },
+        ];
+
         const createdGrn = await tx.goodsReceivedNote.create({
           data: {
             grnNumber,
             poId: po.id,
             poItemId: preparedLines.length === 1 ? preparedLines[0].targetItem.id : null,
-            supplierId: po.supplierId,
+            supplierId: grnSupplier.id,
             coldRoomId: input.coldRoomId,
             receivedByName: actor.name,
             ...(hasVoucherFlow ? { recordedById: actor.sub } : {}),
@@ -2051,6 +2335,11 @@ purchasesRouter.post(
             qualityGrade: input.qualityGrade,
             tempAtIntakeC: input.tempAtIntakeC,
             totalWeightKg: totalReceivedKg,
+            totalPieces,
+            acceptedPieces,
+            rejectedPieces,
+            isPartialReceive: isPartialGrn,
+            deliveryHistory: initialHistory,
             ...(hasVoucherFlow
               ? {
                   orderedKgSnapshot: totalOrderedSnapshotKg,
@@ -2090,6 +2379,10 @@ purchasesRouter.post(
                 receivedKg: rec.line.receivedKg,
                 acceptedKg: rec.line.acceptedKg,
                 rejectedKg: rec.line.rejectedKg,
+                orderedPieces: rec.line.orderedPieces,
+                receivedPieces: rec.line.receivedPieces,
+                acceptedPieces: rec.line.acceptedPieces,
+                rejectedPieces: rec.line.rejectedPieces,
                 unitCostPerKg: rec.line.unitCost,
                 lineValueKes: rec.line.lineValueKes,
                 batchCode: rec.batchCode,
@@ -2114,8 +2407,9 @@ purchasesRouter.post(
                 poId: po.id,
                 grnId: createdGrn.id,
                 quantityKg: rec.line.acceptedKg,
+                pieces: rec.line.acceptedPieces,
                 unitCostPerKg: rec.line.unitCost,
-                notes: `${grnNumber} (${cleanDn || 'Intake'}) received ${rec.line.receivedKg} kg, accepted ${rec.line.acceptedKg} kg against ${po.poNumber} -> batch ${rec.batchCode}`,
+                notes: `${grnNumber} (${cleanDn || 'Intake'}) received ${rec.line.receivedKg} kg${rec.line.acceptedPieces > 0 ? ` (${rec.line.acceptedPieces} pcs)` : ''}, accepted ${rec.line.acceptedKg} kg against ${po.poNumber} -> batch ${rec.batchCode}`,
                 createdById: actor.sub,
                 createdByName: actor.name,
                 receivedById: actor.sub,
@@ -2124,6 +2418,35 @@ purchasesRouter.post(
               },
             });
           }
+        }
+
+        if (totalValueKes > 0) {
+          await postDoubleEntry(tx, {
+            entryDate: effectiveDate,
+            sourceType: 'GRN',
+            sourceId: createdGrn.id,
+            referenceCode: grnNumber,
+            description: `GRN ${grnNumber} (${grnSupplier.name}, LPO ${po.poNumber}): ${totalAcceptedKg} kg accepted`,
+            supplierId: grnSupplier.id,
+            poId: po.id,
+            grnId: createdGrn.id,
+            branchId:
+              targetRoom && targetRoom.isStoreHub ? targetRoom.branchId : po.destinationBranchId,
+            createdById: actor.sub,
+            createdByName: actor.name,
+            lines: [
+              {
+                accountCode: GL_CODES.INVENTORY,
+                debitKes: totalValueKes,
+                memo: `${grnNumber} stock intake into cold room`,
+              },
+              {
+                accountCode: GL_CODES.ACCOUNTS_PAYABLE,
+                creditKes: totalValueKes,
+                memo: `Payable to ${grnSupplier.name} (${grnNumber})`,
+              },
+            ],
+          });
         }
 
         if (hasVoucherFlow) {
@@ -2164,9 +2487,9 @@ purchasesRouter.post(
             entryType: LedgerEntryType.SUPPLIER_GRN,
             referenceCode: grnNumber,
             amountKes: totalValueKes,
-            supplierId: po.supplierId,
+            supplierId: grnSupplier.id,
             branchId: po.destinationBranchId,
-            note: `GRN ${grnNumber} (${createdBatchRecords.length} item(s), ${totalAcceptedKg} kg accepted of ${totalOrderedSnapshotKg} kg ordered, DN: ${cleanDn || 'N/A'}) against ${po.poNumber}`,
+            note: `GRN ${grnNumber} (${createdBatchRecords.length} item(s), ${totalAcceptedKg} kg${totalPieces > 0 ? `, ${acceptedPieces} pcs` : ''} accepted of ${totalOrderedSnapshotKg} kg ordered, DN: ${cleanDn || 'N/A'}) against ${po.poNumber} — ${grnSupplier.name}`,
           },
         });
 
@@ -2193,6 +2516,380 @@ purchasesRouter.post(
         purchaseOrderStatus: grnOutcome.nextPoStatus,
         workflowStatus: grnOutcome.nextWorkflowStatus,
       });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+/**
+ * Receive late/short partial balance onto an existing open GRN under the SAME GRN number.
+ */
+purchasesRouter.post(
+  '/grns/:id/receive-balance',
+  requireRoles(Role.STORE),
+  validateBody(receiveGrnBalanceSchema),
+  async (req, res, next) => {
+    try {
+      const id = String(req.params.id);
+      const actor = req.user!;
+      const input = req.body as z.infer<typeof receiveGrnBalanceSchema>;
+
+      if (!input.qualityPassed) {
+        throw new AppError(
+          422,
+          'QC_FAILED',
+          'Balance delivery did not pass QC. Turn it away and notify Management.'
+        );
+      }
+
+      const effectiveDate = input.receivedDate ? new Date(input.receivedDate) : new Date();
+      if (Number.isNaN(effectiveDate.getTime())) {
+        throw new AppError(400, 'INVALID_DATE', 'Enter a valid delivery date.');
+      }
+
+      const outcome = await prisma.$transaction(async (tx) => {
+        await assertPeriodOpen(tx, effectiveDate, 'receive partial GRN balance');
+        await lockRowForUpdate(tx, 'GoodsReceivedNote', id);
+        const existingGrn = await tx.goodsReceivedNote.findUniqueOrThrow({
+          where: { id },
+          include: {
+            po: { include: { items: true, supplier: true } },
+            supplier: true,
+            lines: true,
+          },
+        });
+
+        const grnStatus = existingGrn.grnStatus ?? GrnWorkflowStatus.RECORDED;
+        if (grnStatus === GrnWorkflowStatus.PROCUREMENT_APPROVED) {
+          throw new AppError(
+            409,
+            'GRN_LOCKED_APPROVED',
+            `${existingGrn.grnNumber} has already been approved by Procurement for payment and cannot receive another tranche.`
+          );
+        }
+
+        const po = existingGrn.po;
+        await lockRowForUpdate(tx, 'PurchaseOrder', po.id);
+        const cleanDn = input.deliveryNoteNumber.trim();
+        const priorHistory = Array.isArray(existingGrn.deliveryHistory)
+          ? [...(existingGrn.deliveryHistory as Array<Record<string, unknown>>)]
+          : [
+              {
+                trancheNumber: 1,
+                receivedDate: new Date(existingGrn.receivedDate).toISOString().slice(0, 10),
+                deliveryNoteNumber: existingGrn.deliveryNoteNumber,
+                condition: existingGrn.condition,
+                receivedKg: Number(existingGrn.totalWeightKg),
+                acceptedKg: Number(existingGrn.acceptedKg || existingGrn.totalWeightKg),
+                rejectedKg: Number(existingGrn.rejectedKg ?? 0),
+                pieces: Number(existingGrn.totalPieces ?? 0),
+                acceptedPieces: Number(existingGrn.acceptedPieces ?? 0),
+                valueKes: Number(existingGrn.totalValueKes ?? 0),
+                receivedByName: existingGrn.receivedByName,
+                recordedAt: new Date(existingGrn.receivedAt).toISOString(),
+              },
+            ];
+
+        if (
+          priorHistory.some(
+            (h) => String(h.deliveryNoteNumber ?? '').trim().toLowerCase() === cleanDn.toLowerCase()
+          )
+        ) {
+          throw new AppError(
+            409,
+            'DUPLICATE_DELIVERY_NOTE',
+            `Delivery Note "${cleanDn}" was already recorded under ${existingGrn.grnNumber}.`
+          );
+        }
+
+        const targetRoom = await tx.coldRoom.findUniqueOrThrow({ where: { id: input.coldRoomId } });
+        if (targetRoom.active === false) {
+          throw new AppError(409, 'COLD_ROOM_INACTIVE', 'Selected cold room is deactivated.');
+        }
+
+        const rawLines = input.items.filter(
+          (ln) => ln.receivedWeightKg > 0 || (ln.acceptedKg ?? 0) > 0
+        );
+        if (rawLines.length === 0) {
+          throw new AppError(400, 'VALIDATION_ERROR', 'Enter received weight above 0 kg for at least one line.');
+        }
+
+        let trancheRecKg = 0;
+        let trancheAccKg = 0;
+        let trancheRejKg = 0;
+        let trancheRecPcs = 0;
+        let trancheAccPcs = 0;
+        let trancheRejPcs = 0;
+        let trancheValueKes = 0;
+        const updatedItemMap = new Map<string, number>();
+        const trancheLinesLog: Array<Record<string, unknown>> = [];
+
+        for (const ln of rawLines) {
+          const targetItem = po.items.find((i) => i.id === ln.poItemId);
+          if (!targetItem) {
+            throw new AppError(404, 'PO_ITEM_NOT_FOUND', 'PO line item not found on this LPO.');
+          }
+          const itemSupId = (targetItem as { supplierId?: string | null }).supplierId ?? po.supplierId;
+          if (itemSupId !== existingGrn.supplierId) {
+            throw new AppError(
+              400,
+              'SUPPLIER_MISMATCH',
+              `Line item belongs to a different supplier than ${existingGrn.grnNumber}.`
+            );
+          }
+
+          const lRec = Number(ln.receivedWeightKg.toFixed(3));
+          const lAcc = Number((ln.acceptedKg !== undefined ? ln.acceptedKg : lRec).toFixed(3));
+          const lRej = Number((ln.rejectedKg !== undefined ? ln.rejectedKg : Math.max(0, lRec - lAcc)).toFixed(3));
+          if (lAcc <= 0 || Math.abs(lAcc + lRej - lRec) > 0.02) {
+            throw new AppError(400, 'VALIDATION_ERROR', 'Accepted kg + Rejected kg must equal Received kg.');
+          }
+
+          const lRecPcs = Number(ln.receivedPieces ?? 0);
+          const lAccPcs = Number(ln.acceptedPieces !== undefined ? ln.acceptedPieces : lRecPcs);
+          const lRejPcs = Number(ln.rejectedPieces !== undefined ? ln.rejectedPieces : Math.max(0, lRecPcs - lAccPcs));
+
+          const prevAccKg = Number(targetItem.receivedKg ?? 0);
+          const nextAccKg = Number((prevAccKg + lAcc).toFixed(3));
+          const orderedKg = Number(targetItem.orderedKg);
+          const maxAllowed = Number((orderedKg * 1.1).toFixed(3));
+          if (nextAccKg > maxAllowed + 0.001) {
+            throw new AppError(
+              422,
+              'GRN_VARIANCE_EXCEEDED',
+              `Cumulative accepted (${nextAccKg} kg) exceeds 110% of ordered (${orderedKg} kg).`
+            );
+          }
+
+          const existingGrnLine = existingGrn.lines.find(
+            (gl) => gl.poItemId === targetItem.id || gl.productId === targetItem.productId
+          );
+          const unitCost = Number(
+            ln.unitCostPerKg ?? existingGrnLine?.unitCostPerKg ?? targetItem.unitCostPerKg
+          );
+          const lVal = Math.round(lAcc * unitCost);
+
+          const batchCode = await nextGrnBatchCode(tx);
+          const createdBatch = await tx.stockBatch.create({
+            data: {
+              batchCode,
+              productId: targetItem.productId,
+              branchId: targetRoom.isStoreHub ? targetRoom.branchId : po.destinationBranchId,
+              coldRoomId: input.coldRoomId,
+              initialKg: lAcc,
+              remainingKg: lAcc,
+              reservedKg: 0,
+              initialPieces: lAccPcs,
+              remainingPieces: lAccPcs,
+              reservedPieces: 0,
+              unitCostPerKg: unitCost,
+              receivedDate: effectiveDate,
+              expiryDate: new Date(input.expiryDate),
+              sourceType: 'grn',
+              locationStage: 'STORE',
+              qualityGrade: input.qualityGrade,
+            },
+          });
+
+          const prevRecPcs = Number((targetItem as { receivedPieces?: number }).receivedPieces ?? 0);
+          await tx.purchaseOrderItem.update({
+            where: { id: targetItem.id },
+            data: {
+              receivedKg: nextAccKg,
+              receivedPieces: prevRecPcs + lAccPcs,
+            },
+          });
+          updatedItemMap.set(targetItem.id, nextAccKg);
+
+          if (existingGrnLine) {
+            await tx.goodsReceivedNoteLine.update({
+              where: { id: existingGrnLine.id },
+              data: {
+                receivedKg: Number((Number(existingGrnLine.receivedKg) + lRec).toFixed(3)),
+                acceptedKg: Number((Number(existingGrnLine.acceptedKg) + lAcc).toFixed(3)),
+                rejectedKg: Number((Number(existingGrnLine.rejectedKg) + lRej).toFixed(3)),
+                receivedPieces: Number(existingGrnLine.receivedPieces ?? 0) + lRecPcs,
+                acceptedPieces: Number(existingGrnLine.acceptedPieces ?? 0) + lAccPcs,
+                rejectedPieces: Number(existingGrnLine.rejectedPieces ?? 0) + lRejPcs,
+                lineValueKes: Number((Number(existingGrnLine.lineValueKes) + lVal).toFixed(2)),
+              },
+            });
+          } else {
+            await tx.goodsReceivedNoteLine.create({
+              data: {
+                grnId: existingGrn.id,
+                poItemId: targetItem.id,
+                productId: targetItem.productId,
+                orderedKg,
+                receivedKg: lRec,
+                acceptedKg: lAcc,
+                rejectedKg: lRej,
+                orderedPieces: Number((targetItem as { orderedPieces?: number }).orderedPieces ?? 0),
+                receivedPieces: lRecPcs,
+                acceptedPieces: lAccPcs,
+                rejectedPieces: lRejPcs,
+                unitCostPerKg: unitCost,
+                lineValueKes: lVal,
+                batchCode,
+                stockBatchId: createdBatch.id,
+              },
+            });
+          }
+
+          const movementCode = await nextMovementCode(tx);
+          await tx.storeMovement.create({
+            data: {
+              movementCode,
+              movementType: StoreMovementType.SUPPLIER_TO_STORE,
+              status: DocumentStatus.COMPLETED,
+              productId: targetItem.productId,
+              toColdRoomId: input.coldRoomId,
+              targetBranchId: po.destinationBranchId,
+              poId: po.id,
+              grnId: existingGrn.id,
+              quantityKg: lAcc,
+              pieces: lAccPcs,
+              unitCostPerKg: unitCost,
+              notes: `${existingGrn.grnNumber} (Balance DN: ${cleanDn}) received ${lAcc} kg -> batch ${batchCode}`,
+              createdById: actor.sub,
+              createdByName: actor.name,
+              receivedById: actor.sub,
+              receivedByName: actor.name,
+              receivedAt: new Date(),
+            },
+          });
+
+          trancheRecKg += lRec;
+          trancheAccKg += lAcc;
+          trancheRejKg += lRej;
+          trancheRecPcs += lRecPcs;
+          trancheAccPcs += lAccPcs;
+          trancheRejPcs += lRejPcs;
+          trancheValueKes += lVal;
+          trancheLinesLog.push({
+            productId: targetItem.productId,
+            acceptedKg: lAcc,
+            acceptedPieces: lAccPcs,
+            unitCostPerKg: unitCost,
+            lineValueKes: lVal,
+            batchCode,
+          });
+        }
+
+        const now = new Date();
+        priorHistory.push({
+          trancheNumber: priorHistory.length + 1,
+          receivedDate: effectiveDate.toISOString().slice(0, 10),
+          deliveryNoteNumber: cleanDn,
+          condition: input.condition.trim(),
+          receivedKg: Number(trancheRecKg.toFixed(3)),
+          acceptedKg: Number(trancheAccKg.toFixed(3)),
+          rejectedKg: Number(trancheRejKg.toFixed(3)),
+          pieces: trancheRecPcs,
+          acceptedPieces: trancheAccPcs,
+          valueKes: Number(trancheValueKes.toFixed(2)),
+          receivedByName: actor.name,
+          recordedAt: now.toISOString(),
+          lines: trancheLinesLog,
+        });
+
+        await tx.supplier.update({
+          where: { id: existingGrn.supplierId },
+          data: {
+            payableBalanceKes: Number(
+              (Number(existingGrn.supplier.payableBalanceKes) + trancheValueKes).toFixed(2)
+            ),
+          },
+        });
+
+        const supItems = po.items.filter(
+          (i) => ((i as { supplierId?: string | null }).supplierId ?? po.supplierId) === existingGrn.supplierId
+        );
+        const supplierComplete = supItems.every((i) => {
+          const rKg = updatedItemMap.get(i.id) ?? Number(i.receivedKg ?? 0);
+          return rKg >= Number(i.orderedKg) * 0.9;
+        });
+        const allPoComplete = po.items.every((i) => {
+          const rKg = updatedItemMap.get(i.id) ?? Number(i.receivedKg ?? 0);
+          return rKg >= Number(i.orderedKg) * 0.9;
+        });
+
+        const nextPoWf = allPoComplete
+          ? LpoWorkflowStatus.GOODS_RECEIVED
+          : LpoWorkflowStatus.PARTIALLY_RECEIVED;
+        await tx.purchaseOrder.update({
+          where: { id: po.id },
+          data: {
+            workflowStatus: nextPoWf,
+            status: toLegacyPoStatus(nextPoWf),
+            docStatus: toLegacyPoDocStatus(nextPoWf),
+          },
+        });
+
+        const updatedGrn = await tx.goodsReceivedNote.update({
+          where: { id: existingGrn.id },
+          data: {
+            totalWeightKg: Number((Number(existingGrn.totalWeightKg) + trancheRecKg).toFixed(3)),
+            acceptedKg: Number((Number(existingGrn.acceptedKg) + trancheAccKg).toFixed(3)),
+            rejectedKg: Number((Number(existingGrn.rejectedKg) + trancheRejKg).toFixed(3)),
+            totalPieces: Number(existingGrn.totalPieces ?? 0) + trancheRecPcs,
+            acceptedPieces: Number(existingGrn.acceptedPieces ?? 0) + trancheAccPcs,
+            rejectedPieces: Number(existingGrn.rejectedPieces ?? 0) + trancheRejPcs,
+            totalValueKes: Number((Number(existingGrn.totalValueKes) + trancheValueKes).toFixed(2)),
+            isPartialReceive: Boolean(input.isPartialDelivery) || !supplierComplete,
+            deliveryNoteNumber: `${existingGrn.deliveryNoteNumber}, ${cleanDn}`.slice(0, 120),
+            deliveryHistory: priorHistory as Prisma.InputJsonValue,
+          },
+          include: { lines: true },
+        });
+
+        if (trancheValueKes > 0) {
+          await tx.financialLedgerEntry.create({
+            data: {
+              entryType: LedgerEntryType.SUPPLIER_GRN,
+              referenceCode: existingGrn.grnNumber,
+              amountKes: trancheValueKes,
+              supplierId: existingGrn.supplierId,
+              branchId: po.destinationBranchId,
+              note: `Balance received on ${existingGrn.grnNumber} (DN: ${cleanDn}, +${trancheAccKg.toFixed(1)} kg)`,
+            },
+          });
+
+          await postDoubleEntry(tx, {
+            entryDate: effectiveDate,
+            sourceType: 'GRN_PARTIAL',
+            sourceId: `${existingGrn.id}#${priorHistory.length}`,
+            referenceCode: `${existingGrn.grnNumber}-${priorHistory.length}`,
+            description: `Balance delivery under ${existingGrn.grnNumber} (${existingGrn.supplier.name})`,
+            supplierId: existingGrn.supplierId,
+            poId: po.id,
+            grnId: existingGrn.id,
+            branchId: targetRoom.isStoreHub ? targetRoom.branchId : po.destinationBranchId,
+            createdById: actor.sub,
+            createdByName: actor.name,
+            lines: [
+              { accountCode: GL_CODES.INVENTORY, debitKes: trancheValueKes },
+              { accountCode: GL_CODES.ACCOUNTS_PAYABLE, creditKes: trancheValueKes },
+            ],
+          });
+        }
+
+        await writeAuditLog(tx, {
+          actorId: actor.sub,
+          actorRole: actor.role,
+          actorName: actor.name,
+          module: 'purchases',
+          action: 'GRN_BALANCE_RECEIVED',
+          summary: `Store (${actor.name}) received balance under ${existingGrn.grnNumber} (+${trancheAccKg.toFixed(1)} kg, +KSh ${Math.round(trancheValueKes).toLocaleString()}, DN: ${cleanDn}).`,
+          oldValue: `Prev KSh ${Number(existingGrn.totalValueKes).toLocaleString()}`,
+          newValue: `Total KSh ${Number(updatedGrn.totalValueKes).toLocaleString()}`,
+        });
+
+        return { grn: updatedGrn, workflowStatus: nextPoWf };
+      });
+
+      res.json(outcome);
     } catch (err) {
       next(err);
     }
@@ -2306,6 +3003,91 @@ purchasesRouter.post(
 );
 
 /**
+ * Resolve an invoice mismatch on a GRN once corrected invoice matches accepted GRN value.
+ */
+purchasesRouter.post(
+  '/grns/:id/resolve-mismatch',
+  requireRoles(Role.PROCUREMENT, Role.FINANCE, Role.ADMIN),
+  validateBody(resolveGrnMismatchSchema),
+  async (req, res, next) => {
+    try {
+      const id = String(req.params.id);
+      const actor = req.user!;
+      const input = req.body as z.infer<typeof resolveGrnMismatchSchema>;
+
+      const outcome = await prisma.$transaction(async (tx) => {
+        await lockRowForUpdate(tx, 'GoodsReceivedNote', id);
+        const existing = await tx.goodsReceivedNote.findUniqueOrThrow({
+          where: { id },
+          include: { po: true, supplier: true },
+        });
+        const grnVal = Number(Number(existing.totalValueKes ?? 0).toFixed(2));
+        const correctedAmt = Number(input.invoiceAmountKes.toFixed(2));
+        if (Math.abs(correctedAmt - grnVal) > 0.01) {
+          throw new AppError(
+            422,
+            'INVOICE_STILL_MISMATCHED',
+            `Corrected invoice amount (KSh ${correctedAmt.toLocaleString()}) must match GRN accepted value (KSh ${grnVal.toLocaleString()}) to clear the block.`
+          );
+        }
+
+        const now = new Date();
+        const invRef =
+          input.supplierInvoiceRef?.trim() || existing.linkedSupplierInvoiceRef || `INV-${existing.grnNumber}`;
+        const invDate = input.invoiceDate ? new Date(input.invoiceDate) : existing.receivedDate;
+
+        const saved = await tx.goodsReceivedNote.update({
+          where: { id },
+          data: {
+            invoiceMismatchFlag: false,
+            invoiceMismatchReason: null,
+            linkedSupplierInvoiceRef: invRef,
+            linkedSupplierInvoiceDate: invDate,
+            linkedSupplierInvoiceKes: correctedAmt,
+            procurementApprovalNote: `Mismatch resolved (${actor.name}): ${input.resolutionNote.trim()}`,
+            ...(input.approveNow ? { grnStatus: GrnWorkflowStatus.PROCUREMENT_APPROVED } : {}),
+            procurementCheckedById: actor.sub,
+            procurementCheckedByName: actor.name,
+            procurementCheckedAt: now,
+          },
+        });
+
+        await createRoleNotification(tx, {
+          targetRole: Role.FINANCE,
+          severity: 'SUCCESS',
+          category: 'FINANCE',
+          actorId: actor.sub,
+          actorName: actor.name,
+          actionLabel: 'Create Payment Voucher',
+          title: `Mismatch Resolved on ${existing.grnNumber} — Payment Unblocked`,
+          message: `${actor.name} resolved the supplier invoice mismatch on ${existing.grnNumber} (Matched KSh ${grnVal.toLocaleString()}, Ref: ${invRef}). Finance can now issue a Payment Voucher.`,
+          module: 'purchases',
+          referenceType: 'grn',
+          referenceId: existing.id,
+        });
+
+        await writeAuditLog(tx, {
+          actorId: actor.sub,
+          actorRole: actor.role,
+          actorName: actor.name,
+          module: 'purchases',
+          action: 'GRN_INVOICE_MISMATCH_RESOLVED',
+          summary: `${actor.name} resolved invoice mismatch on ${existing.grnNumber} (Ref: ${invRef}, KSh ${correctedAmt.toLocaleString()}): ${input.resolutionNote.trim()}.`,
+          oldValue: 'MISMATCH_BLOCKED',
+          newValue: `MATCHED (${saved.grnStatus})`,
+        });
+
+        return { grn: saved };
+      });
+
+      res.json(outcome);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+/**
  * PART 4 STEP 4: Store Manager sends GRN to Procurement.
  */
 purchasesRouter.post(
@@ -2398,6 +3180,58 @@ purchasesRouter.post(
         assertCanProcurementCheckGrn(existing);
 
         const now = new Date();
+        if (input.decision === 'FLAG_MISMATCH') {
+          const acceptedValueKes = Number(Number(existing.totalValueKes ?? 0).toFixed(2));
+          const invAmt = Number((input.invoiceAmountKes ?? 0).toFixed(2));
+          const mismatchText =
+            input.mismatchReason?.trim() ||
+            input.reason?.trim() ||
+            `Supplier invoice (KSh ${invAmt.toLocaleString()}) differs from GRN accepted value (KSh ${acceptedValueKes.toLocaleString()}).`;
+
+          const flagged = await tx.goodsReceivedNote.update({
+            where: { id },
+            data: {
+              invoiceMismatchFlag: true,
+              invoiceMismatchReason: mismatchText,
+              linkedSupplierInvoiceRef: input.supplierInvoiceRef?.trim() || existing.linkedSupplierInvoiceRef,
+              linkedSupplierInvoiceDate: input.invoiceDate
+                ? new Date(input.invoiceDate)
+                : existing.linkedSupplierInvoiceDate,
+              linkedSupplierInvoiceKes: invAmt > 0 ? invAmt : existing.linkedSupplierInvoiceKes,
+              procurementCheckedById: actor.sub,
+              procurementCheckedByName: actor.name,
+              procurementCheckedAt: now,
+            },
+          });
+
+          await createRoleNotification(tx, {
+            targetRole: Role.FINANCE,
+            severity: 'WARNING',
+            category: 'FINANCE',
+            actorId: actor.sub,
+            actorName: actor.name,
+            actionLabel: 'Mismatch Blocked',
+            title: `Invoice Mismatch Flagged on ${existing.grnNumber} (Payment Blocked)`,
+            message: `${actor.name} (Procurement) flagged a discrepancy on ${existing.grnNumber} (${existing.supplier.name}): ${mismatchText}. Payment is blocked until resolved.`,
+            module: 'purchases',
+            referenceType: 'grn',
+            referenceId: existing.id,
+          });
+
+          await writeAuditLog(tx, {
+            actorId: actor.sub,
+            actorRole: actor.role,
+            actorName: actor.name,
+            module: 'purchases',
+            action: 'GRN_INVOICE_MISMATCH_FLAGGED',
+            summary: `Procurement (${actor.name}) flagged invoice mismatch on ${existing.grnNumber}: ${mismatchText}. Payment blocked.`,
+            oldValue: `GRN KSh ${acceptedValueKes.toLocaleString()}`,
+            newValue: `MISMATCH_BLOCKED (Invoice KSh ${invAmt.toLocaleString()})`,
+          });
+
+          return { grn: flagged, linkedInvoice: null };
+        }
+
         if (input.decision === 'RETURNED') {
           const cleanReason = input.reason!.trim();
           const saved = await tx.goodsReceivedNote.update({
@@ -2480,6 +3314,13 @@ purchasesRouter.post(
               `Fix Invoice Amount (KES): KSh ${invAmt.toLocaleString()} exceeds accepted GRN goods value (KSh ${acceptedValueKes.toLocaleString()}) on ${existing.grnNumber}. Rejected or undelivered goods cannot be billed.`
             );
           }
+          if (invAmt < acceptedValueKes - 0.01) {
+            throw new AppError(
+              422,
+              'INVOICE_BELOW_ACCEPTED_GRN',
+              `Fix Invoice Amount (KES): Supplier invoice KSh ${invAmt.toLocaleString()} differs from GRN total KSh ${acceptedValueKes.toLocaleString()} on ${existing.grnNumber}. Use "Flag Mismatch" if the supplier's bill does not match.`
+            );
+          }
           if (typeof tx.supplierInvoice?.findFirst === 'function') {
             linkedInvoice = await tx.supplierInvoice.findFirst({
               where: {
@@ -2520,6 +3361,8 @@ purchasesRouter.post(
           where: { id },
           data: {
             grnStatus: GrnWorkflowStatus.PROCUREMENT_APPROVED,
+            invoiceMismatchFlag: false,
+            invoiceMismatchReason: null,
             procurementCheckedById: actor.sub,
             procurementCheckedByName: actor.name,
             procurementCheckedAt: now,
@@ -2889,6 +3732,23 @@ purchasesRouter.post(
         const existing = await tx.paymentVoucher.findUniqueOrThrow({ where: { id } });
         assertCanPayPaymentVoucher(existing);
 
+        if (typeof tx.goodsReceivedNote?.findUnique === 'function') {
+          const linkedGrn = await tx.goodsReceivedNote.findUnique({ where: { id: existing.grnId } });
+          if (linkedGrn) {
+            const gFlag = (linkedGrn as { invoiceMismatchFlag?: boolean }).invoiceMismatchFlag;
+            const gReason = (linkedGrn as { invoiceMismatchReason?: string | null }).invoiceMismatchReason;
+            const gInvKes = (linkedGrn as { linkedSupplierInvoiceKes?: unknown }).linkedSupplierInvoiceKes;
+            const gVal = Number(linkedGrn.totalValueKes ?? 0);
+            if (gFlag || (gInvKes != null && Math.abs(Number(gInvKes) - gVal) > 0.01)) {
+              throw new AppError(
+                409,
+                'INVOICE_MISMATCH_BLOCKED',
+                `Payment blocked on ${linkedGrn.grnNumber}: supplier invoice differs from accepted GRN value (${gReason || 'mismatch unresolved'}).`
+              );
+            }
+          }
+        }
+
         await lockRowForUpdate(tx, 'PurchaseOrder', existing.poId);
         const po = await tx.purchaseOrder.findUniqueOrThrow({
           where: { id: existing.poId },
@@ -2897,6 +3757,10 @@ purchasesRouter.post(
             grns: { select: { id: true, totalValueKes: true } },
           },
         });
+        const voucherSupplier =
+          existing.supplierId === po.supplierId
+            ? po.supplier
+            : await tx.supplier.findUniqueOrThrow({ where: { id: existing.supplierId } });
 
         const voucherAmt = Number(existing.amountKes);
         const paidAmountKes = Number(input.amountKes.toFixed(2));
@@ -2975,9 +3839,9 @@ purchasesRouter.post(
           include: { items: true, supplier: true, destinationBranch: true },
         });
 
-        const nextSupBal = Number((Number(po.supplier.payableBalanceKes) - paidAmountKes).toFixed(2));
+        const nextSupBal = Number((Number(voucherSupplier.payableBalanceKes) - paidAmountKes).toFixed(2));
         await tx.supplier.update({
-          where: { id: po.supplierId },
+          where: { id: voucherSupplier.id },
           data: { payableBalanceKes: nextSupBal },
         });
 
@@ -2995,7 +3859,7 @@ purchasesRouter.post(
             notes: input.notes || `Voucher ${existing.voucherNumber}`,
             recordedById: actor.sub,
             recordedByName: actor.name,
-            supplierId: po.supplierId,
+            supplierId: voucherSupplier.id,
             poId: po.id,
             supplierInvoiceId: existing.supplierInvoiceId,
             paymentVoucherId: existing.id,
@@ -3007,12 +3871,38 @@ purchasesRouter.post(
             entryType: LedgerEntryType.SUPPLIER_PAYMENT,
             referenceCode: `${existing.voucherNumber} · ${cleanRef}`,
             amountKes: paidAmountKes,
-            supplierId: po.supplierId,
+            supplierId: voucherSupplier.id,
             branchId: po.destinationBranchId,
             createdById: actor.sub,
             createdByName: actor.name,
-            note: `Paid voucher ${existing.voucherNumber} (${input.paymentMethod}, ${input.paymentDate}, Ref: ${cleanRef}) for ${po.poNumber} — ${po.supplier.name}`,
+            note: `Paid voucher ${existing.voucherNumber} (${input.paymentMethod}, ${input.paymentDate}, Ref: ${cleanRef}) for ${po.poNumber} — ${voucherSupplier.name}`,
           },
+        });
+
+        await postDoubleEntry(tx, {
+          entryDate: parsedDate,
+          sourceType: 'SUPPLIER_PAYMENT',
+          sourceId: payment.id,
+          referenceCode: `${existing.voucherNumber} · ${paymentCode}`,
+          description: `Supplier payment to ${voucherSupplier.name} (${existing.voucherNumber}, ${input.paymentMethod} Ref: ${cleanRef})`,
+          supplierId: voucherSupplier.id,
+          poId: po.id,
+          grnId: existing.grnId,
+          branchId: po.destinationBranchId,
+          createdById: actor.sub,
+          createdByName: actor.name,
+          lines: [
+            {
+              accountCode: GL_CODES.ACCOUNTS_PAYABLE,
+              debitKes: paidAmountKes,
+              memo: `Settled ${voucherSupplier.name} (${existing.voucherNumber})`,
+            },
+            {
+              accountCode: GL_CODES.EXTERNAL_CLEARING,
+              creditKes: paidAmountKes,
+              memo: `Paid Outside System (${input.paymentMethod} Ref: ${cleanRef})`,
+            },
+          ],
         });
 
         await Promise.all([
@@ -3024,7 +3914,7 @@ purchasesRouter.post(
             actorName: actor.name,
             actionLabel: 'View Paid Voucher',
             title: `Payment Voucher ${existing.voucherNumber} Paid`,
-            message: `Finance (${actor.name}) paid ${po.supplier.name} KSh ${paidAmountKes.toLocaleString()} (${input.paymentMethod} Ref: ${cleanRef}) under ${existing.voucherNumber}.`,
+            message: `Finance (${actor.name}) paid ${voucherSupplier.name} KSh ${paidAmountKes.toLocaleString()} (${input.paymentMethod} Ref: ${cleanRef}) under ${existing.voucherNumber}.`,
             module: 'purchases',
             referenceType: 'payment_voucher',
             referenceId: existing.id,
@@ -3037,7 +3927,7 @@ purchasesRouter.post(
             actorName: actor.name,
             actionLabel: 'View Ledger',
             title: `Supplier Voucher ${existing.voucherNumber} Paid`,
-            message: `Finance (${actor.name}) released & recorded KSh ${paidAmountKes.toLocaleString()} to ${po.supplier.name} (${cleanRef}). Supplier balance updated to KSh ${nextSupBal.toLocaleString()}.`,
+            message: `Finance (${actor.name}) released & recorded KSh ${paidAmountKes.toLocaleString()} to ${voucherSupplier.name} (${cleanRef}). Supplier balance updated to KSh ${nextSupBal.toLocaleString()}.`,
             module: 'purchases',
             referenceType: 'payment_voucher',
             referenceId: existing.id,
@@ -3050,7 +3940,7 @@ purchasesRouter.post(
           actorName: actor.name,
           module: 'purchases',
           action: 'PAYMENT_VOUCHER_PAID',
-          summary: `Finance (${actor.name}) marked Payment Voucher ${existing.voucherNumber} PAID (KSh ${paidAmountKes.toLocaleString()}, Date: ${input.paymentDate}, ${input.paymentMethod} Ref: ${cleanRef}). Supplier ${po.supplier.name} balance: KSh ${Number(po.supplier.payableBalanceKes).toLocaleString()} -> KSh ${nextSupBal.toLocaleString()}.`,
+          summary: `Finance (${actor.name}) marked Payment Voucher ${existing.voucherNumber} PAID (KSh ${paidAmountKes.toLocaleString()}, Date: ${input.paymentDate}, ${input.paymentMethod} Ref: ${cleanRef}). Supplier ${voucherSupplier.name} balance: KSh ${Number(voucherSupplier.payableBalanceKes).toLocaleString()} -> KSh ${nextSupBal.toLocaleString()}.`,
           oldValue: PaymentVoucherStatus.ADMIN_APPROVED,
           newValue: `${PaymentVoucherStatus.PAID} · ${cleanRef}`,
         });
@@ -3943,6 +4833,22 @@ purchasesRouter.get(
         }
       }
 
+      const itemSupplierIds = Array.from(
+        new Set(
+          po.items.map((i) => (i as { supplierId?: string | null }).supplierId ?? po.supplierId)
+        )
+      );
+      const supplierMap = new Map<string, { id: string; code: string; name: string }>([
+        [po.supplier.id, { id: po.supplier.id, code: po.supplier.code, name: po.supplier.name }],
+      ]);
+      if (itemSupplierIds.length > 1 && typeof prisma.supplier?.findMany === 'function') {
+        const extraSuppliers = await prisma.supplier.findMany({
+          where: { id: { in: itemSupplierIds } },
+          select: { id: true, code: true, name: true },
+        });
+        for (const s of extraSuppliers) supplierMap.set(s.id, s);
+      }
+
       const itemLines = po.items.map((item) => {
         const orderedKg = Number(item.orderedKg ?? 0);
         const receivedKg = Number(
@@ -3955,6 +4861,9 @@ purchasesRouter.get(
             deliveredKesByItemId.get(item.id) ?? Number((receivedKg * buyingPricePerKg).toFixed(2))
           ).toFixed(2)
         );
+        const lineSupplierId =
+          (item as { supplierId?: string | null }).supplierId ?? po.supplierId;
+        const lineSupplier = supplierMap.get(lineSupplierId);
         return {
           id: item.id,
           productId: item.productId,
@@ -3962,9 +4871,13 @@ purchasesRouter.get(
           productName: item.product?.name ?? item.productId,
           category: item.product?.category ?? 'BEEF',
           unit: item.product?.unit ?? 'KG',
+          supplierId: lineSupplierId,
+          supplierName: lineSupplier?.name ?? po.supplier.name,
           orderedKg,
           receivedKg,
           remainingKg: Number(Math.max(0, orderedKg - receivedKg).toFixed(3)),
+          orderedPieces: Number((item as { orderedPieces?: number }).orderedPieces ?? 0),
+          receivedPieces: Number((item as { receivedPieces?: number }).receivedPieces ?? 0),
           buyingPricePerKg,
           orderedTotalKes,
           deliveredValueKes,
@@ -4022,6 +4935,17 @@ purchasesRouter.get(
           receivedKg: Number(g.totalWeightKg ?? 0),
           acceptedKg: accKg,
           rejectedKg: Number(g.rejectedKg ?? 0),
+          totalPieces: Number((g as { totalPieces?: number }).totalPieces ?? 0),
+          acceptedPieces: Number((g as { acceptedPieces?: number }).acceptedPieces ?? 0),
+          rejectedPieces: Number((g as { rejectedPieces?: number }).rejectedPieces ?? 0),
+          isPartialReceive: Boolean((g as { isPartialReceive?: boolean }).isPartialReceive),
+          invoiceMismatchFlag: Boolean((g as { invoiceMismatchFlag?: boolean }).invoiceMismatchFlag),
+          invoiceMismatchReason: (g as { invoiceMismatchReason?: string | null }).invoiceMismatchReason ?? null,
+          deliveryHistory: Array.isArray((g as { deliveryHistory?: unknown }).deliveryHistory)
+            ? (g as { deliveryHistory: unknown[] }).deliveryHistory
+            : [],
+          supplierId: g.supplierId,
+          supplierName: supplierMap.get(g.supplierId)?.name ?? po.supplier.name,
           buyingPricePerKg: unitCost,
           totalValueKes: Number(g.totalValueKes ?? 0),
           batchCode: g.batchCode,
@@ -4042,6 +4966,10 @@ purchasesRouter.get(
             receivedKg: Number(ln.receivedKg ?? 0),
             acceptedKg: Number(ln.acceptedKg ?? 0),
             rejectedKg: Number(ln.rejectedKg ?? 0),
+            orderedPieces: Number((ln as { orderedPieces?: number }).orderedPieces ?? 0),
+            receivedPieces: Number((ln as { receivedPieces?: number }).receivedPieces ?? 0),
+            acceptedPieces: Number((ln as { acceptedPieces?: number }).acceptedPieces ?? 0),
+            rejectedPieces: Number((ln as { rejectedPieces?: number }).rejectedPieces ?? 0),
             unitCostPerKg: Number(ln.unitCostPerKg ?? 0),
             lineValueKes: Number(ln.lineValueKes ?? 0),
             batchCode: ln.batchCode ?? null,
@@ -4104,6 +5032,29 @@ purchasesRouter.get(
       const balanceOnOrderedKes = Number((orderedTotalKes - paidKes).toFixed(2));
       const totalBoughtKes = grnRows.length > 0 ? deliveredValueKes : orderedTotalKes;
 
+      const suppliersBreakdown = Array.from(supplierMap.values()).map((sup) => {
+        const supItems = itemLines.filter((i) => i.supplierId === sup.id);
+        const supGrns = grnRows.filter((g) => g.supplierId === sup.id);
+        const supVouchers = vouchers.filter((v) => v.supplierId === sup.id);
+        const supPayments = payments.filter((p) => p.supplierId === sup.id);
+        const orderedSupKes = Number(supItems.reduce((s, i) => s + i.orderedTotalKes, 0).toFixed(2));
+        const deliveredSupKes = Number(supGrns.reduce((s, g) => s + g.totalValueKes, 0).toFixed(2));
+        const paidSupKes = Number(supPayments.reduce((s, p) => s + Number(p.amountKes ?? 0), 0).toFixed(2));
+        const supBase = supGrns.length > 0 ? deliveredSupKes : orderedSupKes;
+        return {
+          supplierId: sup.id,
+          supplierCode: sup.code,
+          supplierName: sup.name,
+          itemCount: supItems.length,
+          orderedTotalKes: orderedSupKes,
+          deliveredValueKes: deliveredSupKes,
+          paidKes: paidSupKes,
+          balanceKes: Number((supBase - paidSupKes).toFixed(2)),
+          grnCount: supGrns.length,
+          voucherCount: supVouchers.length,
+        };
+      });
+
       res.json({
         generatedAt: new Date().toISOString(),
         purchaseOrder: {
@@ -4156,6 +5107,7 @@ purchasesRouter.get(
         vouchers: voucherRows,
         invoices,
         payments: paymentRows,
+        suppliersBreakdown,
       });
     } catch (err) {
       next(err);

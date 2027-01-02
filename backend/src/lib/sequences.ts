@@ -40,12 +40,22 @@ export async function nextPoNumber(tx: Prisma.TransactionClient): Promise<string
 }
 
 export async function nextGrnNumber(tx: Prisma.TransactionClient): Promise<string> {
-  const n = await nextSeqVal(tx, 'seq_grn_number', 813, () =>
+  const n = await nextSeqVal(tx, 'seq_grn_short_number', 1, () =>
     typeof tx.goodsReceivedNote?.count === 'function'
       ? tx.goodsReceivedNote.count()
       : Promise.resolve(0)
   );
-  return `VB-GRN-2026-${String(n).padStart(4, '0')}`;
+  return `GRN-${String(n).padStart(4, '0')}`;
+}
+
+export async function nextGlJournalNumber(tx: Prisma.TransactionClient): Promise<string> {
+  const n = await nextSeqVal(tx, 'seq_gl_journal_entry', 1, () =>
+    typeof (tx as unknown as { glJournalEntry?: { count?: () => Promise<number> } }).glJournalEntry
+      ?.count === 'function'
+      ? (tx as unknown as { glJournalEntry: { count: () => Promise<number> } }).glJournalEntry.count()
+      : Promise.resolve(0)
+  );
+  return `JNL-2027-${String(n).padStart(4, '0')}`;
 }
 
 export async function nextGrnBatchCode(tx: Prisma.TransactionClient): Promise<string> {
@@ -487,6 +497,8 @@ export type LockableTable =
   | 'ButcheryCarcassOrder'
   | 'Invoice'
   | 'MoneyRequest'
+  | 'GlAccount'
+  | 'StockBatch'
   | 'SupplyCategory'
   | 'SupplyItem'
   | 'SupplyVendor'
