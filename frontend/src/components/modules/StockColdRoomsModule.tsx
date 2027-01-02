@@ -37,6 +37,7 @@ import type {
   StockBatch,
   StockRequisition,
   StoreMovement,
+  SupplierReturnReason,
 } from '../../types/domain';
 import {
   CATEGORY_LABELS,
@@ -76,6 +77,7 @@ export function StockColdRoomsModule() {
     stockBatches,
     purchaseOrders,
     grns,
+    supplierReturns,
     supplierInvoices,
     stockRequisitions,
     storeMovements,
@@ -90,6 +92,7 @@ export function StockColdRoomsModule() {
     getAvailableStockKg,
     recordWastage,
     recordGoodsReceived,
+    recordSupplierReturn,
     receiveGrnBalance,
     updateGrnDetails,
     sendGrnToProcurement,
@@ -110,6 +113,7 @@ export function StockColdRoomsModule() {
   const canManageStore = roleMeta.canManageStore ?? roleMeta.canEditStockAndOrders;
   const isStoreOfficer = role === 'store';
   const canReceiveSupplier = role === 'store';
+  const canReturnToSupplier = isStoreOfficer && (roleMeta.canReturnSupplierOnArrival ?? true);
   const canReviewRequisition = role === 'procurement';
 
   const [categoryFilter, setCategoryFilter] = useState<'all' | ProductCategory>('all');
@@ -162,9 +166,35 @@ export function StockColdRoomsModule() {
   const [grnConditionNotes, setGrnConditionNotes] = useState('');
   const [grnQualityGrade, setGrnQualityGrade] = useState<'Prime A' | 'Choice B' | 'Standard'>('Prime A');
   const [grnQualityPassed, setGrnQualityPassed] = useState(true);
+  const [grnRejectionReason, setGrnRejectionReason] = useState<SupplierReturnReason>('SPOILT_BAD');
   const [grnExpiryDate, setGrnExpiryDate] = useState(() => getNairobiDateOffsetKey(7));
   const [grnError, setGrnError] = useState<string | null>(null);
   const [grnBusy, setGrnBusy] = useState(false);
+
+  // Store Manager Return-to-Supplier on Arrival Inspection modal (spoilt / bad goods)
+  const [returnSupPo, setReturnSupPo] = useState<PurchaseOrder | null>(null);
+  const [returnSupSupplierId, setReturnSupSupplierId] = useState('');
+  const [returnSupDate, setReturnSupDate] = useState(() => getNairobiTodayKey());
+  const [returnSupDn, setReturnSupDn] = useState('');
+  const [returnSupTemp, setReturnSupTemp] = useState<number>(6.5);
+  const [returnSupReason, setReturnSupReason] = useState<SupplierReturnReason>('SPOILT_BAD');
+  const [returnSupNotes, setReturnSupNotes] = useState('');
+  const [returnSupLines, setReturnSupLines] = useState<
+    Array<{
+      poItemId: string;
+      productId: string;
+      supplierId?: string;
+      orderedKg: number;
+      remainingKg: number;
+      orderedPieces: number;
+      unitCostPerKg: number;
+      returnedKg: number;
+      returnedPieces: number;
+      itemConditionNote: string;
+    }>
+  >([]);
+  const [returnSupError, setReturnSupError] = useState<string | null>(null);
+  const [returnSupBusy, setReturnSupBusy] = useState(false);
   const [editingGrn, setEditingGrn] = useState<GoodsReceivedNote | null>(null);
   const [editGrnDate, setEditGrnDate] = useState('');
   const [editGrnDn, setEditGrnDn] = useState('');
@@ -401,12 +431,51 @@ export function StockColdRoomsModule() {
     });
   };
 
+  const buildReturnLinesForPo = (po: PurchaseOrder, filterSupplierId?: string) => {
+    const scopedItems = filterSupplierId
+      ? po.items.filter((i) => (i.supplierId ?? po.supplierId) === filterSupplierId)
+      : po.items;
+    return scopedItems.map((item) => {
+      const already = item.receivedKg ?? 0;
+      const rem = Math.max(0, Number((item.orderedKg - already).toFixed(2)));
+      const remPcs = Math.max(0, (item.orderedPieces ?? 0) - (item.receivedPieces ?? 0));
+      return {
+        poItemId: item.id ?? '',
+        productId: item.productId,
+        supplierId: item.supplierId ?? po.supplierId,
+        orderedKg: item.orderedKg,
+        remainingKg: rem > 0 ? rem : item.orderedKg,
+        orderedPieces: item.orderedPieces ?? 0,
+        unitCostPerKg: item.unitCostPerKg,
+        returnedKg: rem > 0 ? rem : item.orderedKg,
+        returnedPieces: remPcs,
+        itemConditionNote: '',
+      };
+    });
+  };
+
+  const openReturnSupModalForPo = (po: PurchaseOrder, presetSupId?: string, presetNotes?: string, presetDn?: string) => {
+    const distinctSups = Array.from(new Set(po.items.map((i) => i.supplierId ?? po.supplierId)));
+    const targetSup = presetSupId || distinctSups[0] || po.supplierId;
+    setReturnSupSupplierId(targetSup);
+    setReturnSupDate(getNairobiTodayKey());
+    setReturnSupDn(presetDn ?? '');
+    setReturnSupTemp(6.5);
+    setReturnSupReason('SPOILT_BAD');
+    setReturnSupNotes(presetNotes ?? '');
+    setReturnSupLines(buildReturnLinesForPo(po, targetSup));
+    setReturnSupError(null);
+    setReturnSupPo(po);
+  };
+
   const openGrnModalForPo = (po: PurchaseOrder, presetSupId?: string) => {
     const distinctSups = Array.from(new Set(po.items.map((i) => i.supplierId ?? po.supplierId)));
     const targetSup = presetSupId || distinctSups[0] || po.supplierId;
     setAppendToGrnTarget(null);
     setGrnSupplierId(targetSup);
     setGrnIsPartial(false);
+    setGrnQualityPassed(true);
+    setGrnRejectionReason('SPOILT_BAD');
     setGrnLineInputs(buildGrnLinesForPo(po, targetSup));
     setGrnReceivedDate(getNairobiTodayKey());
     setGrnDeliveryNoteNumber('');
@@ -657,6 +726,7 @@ export function StockColdRoomsModule() {
             qualityPassed: grnQualityPassed,
             expiryDate: grnExpiryDate,
             isPartialDelivery: grnIsPartial,
+            ...(totalRejectedKg > 0 ? { rejectionReason: grnRejectionReason } : {}),
           })
         : await recordGoodsReceived({
             poId: grnPo.id,
@@ -686,6 +756,7 @@ export function StockColdRoomsModule() {
             qualityGrade: grnQualityGrade,
             qualityPassed: grnQualityPassed,
             expiryDate: grnExpiryDate,
+            ...(totalRejectedKg > 0 ? { rejectionReason: grnRejectionReason } : {}),
           });
       if (!res.ok) {
         setGrnError(res.message);
@@ -695,6 +766,50 @@ export function StockColdRoomsModule() {
       setAppendToGrnTarget(null);
     } finally {
       setGrnBusy(false);
+    }
+  };
+
+  const handleReturnToSupplierSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!returnSupPo || returnSupBusy) return;
+    setReturnSupError(null);
+    const activeLines = returnSupLines.filter(
+      (l) => l.returnedKg > 0 || l.returnedPieces > 0
+    );
+    if (activeLines.length === 0) {
+      setReturnSupError('Enter returned weight (kg) or pieces greater than 0 for at least one spoilt/bad item.');
+      return;
+    }
+    if (returnSupNotes.trim().length < 3) {
+      setReturnSupError('Describe why the goods were rejected on arrival (at least 3 letters, e.g. bad smell, slimy surface, warm load).');
+      return;
+    }
+    setReturnSupBusy(true);
+    try {
+      const res = await recordSupplierReturn({
+        poId: returnSupPo.id,
+        supplierId: returnSupSupplierId || undefined,
+        returnDate: returnSupDate || getNairobiTodayKey(),
+        deliveryNoteNumber: returnSupDn.trim() || undefined,
+        tempAtInspectionC: returnSupTemp,
+        inspectionReason: returnSupReason,
+        conditionNotes: returnSupNotes.trim(),
+        items: activeLines.map((l) => ({
+          poItemId: l.poItemId || undefined,
+          productId: l.productId,
+          returnedKg: l.returnedKg,
+          returnedPieces: l.returnedPieces,
+          unitCostPerKg: l.unitCostPerKg,
+          itemConditionNote: l.itemConditionNote.trim() || undefined,
+        })),
+      });
+      if (!res.ok) {
+        setReturnSupError(res.message);
+        return;
+      }
+      setReturnSupPo(null);
+    } finally {
+      setReturnSupBusy(false);
     }
   };
 
@@ -1553,6 +1668,21 @@ export function StockColdRoomsModule() {
                             Close Short Delivery
                           </button>
                         )}
+                        {canReturnToSupplier && (
+                          <button
+                            type="button"
+                            onClick={() => openReturnSupModalForPo(po)}
+                            className="px-3.5 py-2.5 text-xs font-bold rounded-full border inline-flex items-center gap-1.5 cursor-pointer"
+                            style={{
+                              borderColor: 'var(--vb-danger)',
+                              backgroundColor: 'var(--vb-danger-soft)',
+                              color: 'var(--vb-danger)',
+                            }}
+                          >
+                            <XCircle className="w-4 h-4" />
+                            Return Spoilt / Bad
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => openGrnModalForPo(po)}
@@ -1968,6 +2098,77 @@ export function StockColdRoomsModule() {
                       </button>
                     )}
                   </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* Supplier Arrival Returns Register (Spoilt / Bad Goods Returned Before Chiller Intake) */}
+      <section id="store-supplier-returns" className="vb-card rounded-[20px] p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <RotateCcw className="w-5 h-5" style={{ color: 'var(--vb-danger)' }} />
+            <div>
+              <h3 className="text-base font-extrabold tracking-tight">
+                Goods Returned to Suppliers on Arrival (Rejection Notes)
+              </h3>
+              <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+                Arriving deliveries inspected by the Store Manager and rejected due to spoilage, bad odour, missing vet stamp, or warm temp. Never enters cold room stock or supplier payable.
+              </p>
+            </div>
+          </div>
+          <StatusPill
+            label={`${supplierReturns.length} Return${supplierReturns.length === 1 ? '' : 's'}`}
+            tone={supplierReturns.length > 0 ? 'danger' : 'neutral'}
+          />
+        </div>
+        {supplierReturns.length === 0 ? (
+          <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+            No supplier arrival rejections recorded yet. Use <strong>Return Spoilt / Bad</strong> on any waiting supplier delivery if arriving meat fails inspection.
+          </p>
+        ) : (
+          <div className="space-y-2.5">
+            {supplierReturns.slice(0, 15).map((sr) => {
+              const sup = getSupplier(sr.supplierId);
+              const po = purchaseOrders.find((p) => p.id === sr.poId);
+              return (
+                <div
+                  key={sr.id}
+                  className="vb-card-solid p-4 flex flex-wrap items-start justify-between gap-3 text-xs"
+                  style={{ borderColor: 'var(--vb-danger)' }}
+                >
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono font-extrabold text-sm" style={{ color: 'var(--vb-danger)' }}>
+                        {sr.returnNumber}
+                      </span>
+                      <StatusPill label="Returned to Supplier · Zero Payable" tone="danger" />
+                      <StatusPill label={sr.inspectionReason.replace(/_/g, ' ')} tone="warning" />
+                    </div>
+                    <p className="font-bold">
+                      {sup?.name ?? sr.supplierName ?? 'Supplier'} · LPO {po?.poNumber ?? sr.poNumber ?? sr.poId}
+                      {sr.deliveryNoteNumber ? ` · DN ${sr.deliveryNoteNumber}` : ''}
+                    </p>
+                    <p style={{ color: 'var(--vb-text-muted)' }}>
+                      Returned <strong style={{ color: 'var(--vb-danger)' }}>{formatKg(sr.totalReturnedKg)}</strong>
+                      {sr.totalReturnedPieces > 0 ? ` (${sr.totalReturnedPieces} pcs)` : ''} · Inspection Temp{' '}
+                      <strong>{sr.tempAtInspectionC.toFixed(1)} °C</strong> · By {sr.returnedByName} ({sr.returnDate})
+                    </p>
+                    <p style={{ color: 'var(--vb-text-muted)' }}>
+                      Inspection Note: <strong>{sr.conditionNotes}</strong>
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openDocument({ kind: 'supplier_return_note', returnId: sr.id })}
+                    className="px-3 py-1.5 rounded-lg text-xs font-bold border inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                    style={{ borderColor: 'var(--vb-danger)', color: 'var(--vb-danger)' }}
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    Print Return Note
+                  </button>
                 </div>
               );
             })}
@@ -3076,6 +3277,27 @@ export function StockColdRoomsModule() {
                   className="w-full vb-input text-sm"
                 />
               </div>
+              {grnLineInputs.some((l) => l.rejectedKg > 0 || l.rejectedPieces > 0) && (
+                <div className="sm:col-span-2 p-3 rounded-xl border space-y-2" style={{ backgroundColor: 'var(--vb-danger-soft)', borderColor: 'var(--vb-danger)' }}>
+                  <p className="text-xs font-bold" style={{ color: 'var(--vb-danger)' }}>
+                    Partial Rejection Detected ({formatKg(grnLineInputs.reduce((s, l) => s + l.rejectedKg, 0))} returned to supplier on arrival)
+                  </p>
+                  <div>
+                    <label className="block text-xs font-bold mb-1">Why were those items rejected on arrival?</label>
+                    <select
+                      value={grnRejectionReason}
+                      onChange={(e) => setGrnRejectionReason(e.target.value as SupplierReturnReason)}
+                      className="w-full vb-input text-xs"
+                    >
+                      <option value="SPOILT_BAD">Spoilt / Bad Smell / Tainted</option>
+                      <option value="FAILED_VET_INSPECTION">Failed / Missing Veterinary Stamp</option>
+                      <option value="HIGH_TEMPERATURE">High Temperature / Unchilled Load</option>
+                      <option value="CONTAMINATED_DAMAGED">Contaminated / Damaged in Transit</option>
+                      <option value="EXPIRED_OFF_SPEC">Expired / Wrong Cut or Spec</option>
+                    </select>
+                  </div>
+                </div>
+              )}
             </div>
 
             <label
@@ -3095,6 +3317,38 @@ export function StockColdRoomsModule() {
               Meat is clean, fresh, and veterinary stamp is OK
             </label>
 
+            {(!grnQualityPassed || grnCondition === 'Rejected Load') && canReturnToSupplier && (
+              <div
+                className="p-3.5 rounded-2xl border flex flex-wrap items-center justify-between gap-2 text-xs"
+                style={{
+                  backgroundColor: 'var(--vb-danger-soft)',
+                  borderColor: 'var(--vb-danger)',
+                  color: 'var(--vb-danger)',
+                }}
+              >
+                <div>
+                  <p className="font-extrabold">Failed Inspection on Arrival? Return it directly to the Supplier.</p>
+                  <p className="opacity-90">Logs an official Supplier Return Note so zero spoilt stock or payable enters the system.</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const poTarget = grnPo;
+                    const supTarget = grnSupplierId;
+                    const notesTarget = grnConditionNotes;
+                    const dnTarget = grnDeliveryNoteNumber;
+                    setGrnPo(null);
+                    setAppendToGrnTarget(null);
+                    openReturnSupModalForPo(poTarget, supTarget, notesTarget, dnTarget);
+                  }}
+                  className="px-3.5 py-2 rounded-full font-bold text-white cursor-pointer"
+                  style={{ backgroundColor: 'var(--vb-danger)' }}
+                >
+                  Return Spoilt / Bad Load to Supplier →
+                </button>
+              </div>
+            )}
+
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
@@ -3105,10 +3359,237 @@ export function StockColdRoomsModule() {
               </button>
               <button
                 type="submit"
-                disabled={grnBusy}
+                disabled={grnBusy || !grnQualityPassed}
                 className="px-6 py-2.5 text-sm font-bold vb-btn-primary cursor-pointer disabled:opacity-50"
               >
                 {grnBusy ? 'Saving...' : 'Receive meat into Store'}
+              </button>
+            </div>
+          </form>
+        )}
+      </ModalShell>
+
+      {/* Store Manager Return-to-Supplier on Arrival Inspection Modal */}
+      <ModalShell
+        open={Boolean(returnSupPo)}
+        onClose={() => setReturnSupPo(null)}
+        title={`Return Spoilt / Bad Goods to Supplier · ${returnSupPo?.poNumber ?? ''}`}
+        subtitle="Inspect arriving meat at the dock. Anything spoilt or bad is returned straight to the supplier with zero cold-room intake and zero payable added."
+      >
+        {returnSupPo && (
+          <form onSubmit={handleReturnToSupplierSubmit} className="space-y-4">
+            {returnSupError && (
+              <div
+                className="p-3.5 rounded-xl border text-sm font-semibold"
+                style={{
+                  backgroundColor: 'var(--vb-danger-soft)',
+                  borderColor: 'var(--vb-danger)',
+                  color: 'var(--vb-danger)',
+                }}
+              >
+                {returnSupError}
+              </div>
+            )}
+            {(() => {
+              const poSupplierIds = Array.from(
+                new Set(returnSupPo.items.map((i) => i.supplierId ?? returnSupPo.supplierId))
+              );
+              if (poSupplierIds.length <= 1) return null;
+              return (
+                <div>
+                  <label className="block text-xs font-bold mb-1">Which Supplier&apos;s Load Failed Inspection?</label>
+                  <select
+                    value={returnSupSupplierId}
+                    onChange={(e) => {
+                      const nextSup = e.target.value;
+                      setReturnSupSupplierId(nextSup);
+                      setReturnSupLines(buildReturnLinesForPo(returnSupPo, nextSup));
+                    }}
+                    className="w-full vb-input text-sm font-bold"
+                  >
+                    {poSupplierIds.map((sid) => (
+                      <option key={sid} value={sid}>
+                        {getSupplier(sid)?.name ?? sid}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              );
+            })()}
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="block text-sm font-bold">
+                  Select Spoilt / Bad Items to Return ({getSupplier(returnSupSupplierId)?.name ?? 'Supplier'})
+                </label>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setReturnSupLines(buildReturnLinesForPo(returnSupPo, returnSupSupplierId || undefined))}
+                    className="px-2.5 py-1 rounded-lg border text-xs font-bold cursor-pointer"
+                    style={{ borderColor: 'var(--vb-danger)', color: 'var(--vb-danger)' }}
+                  >
+                    Select Full Load
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setReturnSupLines((prev) =>
+                        prev.map((row) => ({ ...row, returnedKg: 0, returnedPieces: 0 }))
+                      )
+                    }
+                    className="px-2.5 py-1 rounded-lg border text-xs font-bold cursor-pointer"
+                    style={{ borderColor: 'var(--vb-line)', color: 'var(--vb-text-muted)' }}
+                  >
+                    Zero All
+                  </button>
+                </div>
+              </div>
+              <div className="rounded-xl border overflow-x-auto" style={{ borderColor: 'var(--vb-line)' }}>
+                <table className="w-full text-xs">
+                  <thead style={{ backgroundColor: 'var(--vb-bg-elevated)' }}>
+                    <tr>
+                      <th className="text-left p-2 font-bold">Product / Cut</th>
+                      <th className="text-right p-2 font-bold">Pending (kg)</th>
+                      <th className="text-right p-2 font-bold">Return (kg)</th>
+                      <th className="text-right p-2 font-bold">Return Pieces</th>
+                      <th className="text-left p-2 font-bold">Item Fault Note</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {returnSupLines.map((ln, idx) => {
+                      const prod = getProduct(ln.productId);
+                      return (
+                        <tr key={ln.poItemId || `${ln.productId}-${idx}`} className="border-t" style={{ borderColor: 'var(--vb-line)' }}>
+                          <td className="p-2 font-bold">{prod?.name ?? ln.productId}</td>
+                          <td className="p-2 text-right tabular-nums">{formatKg(ln.remainingKg)}</td>
+                          <td className="p-2 text-right">
+                            <input
+                              type="number"
+                              min={0}
+                              step="0.5"
+                              value={ln.returnedKg}
+                              onChange={(e) => {
+                                const v = Math.max(0, Number(e.target.value));
+                                setReturnSupLines((prev) =>
+                                  prev.map((r, rIdx) => (rIdx === idx ? { ...r, returnedKg: v } : r))
+                                );
+                              }}
+                              className="w-20 px-1.5 py-1 rounded-lg border text-right font-bold tabular-nums"
+                              style={{ backgroundColor: 'var(--vb-panel)', borderColor: 'var(--vb-danger)', color: 'var(--vb-danger)' }}
+                            />
+                          </td>
+                          <td className="p-2 text-right">
+                            <input
+                              type="number"
+                              min={0}
+                              step="1"
+                              value={ln.returnedPieces}
+                              onChange={(e) => {
+                                const v = Math.max(0, Math.round(Number(e.target.value) || 0));
+                                setReturnSupLines((prev) =>
+                                  prev.map((r, rIdx) => (rIdx === idx ? { ...r, returnedPieces: v } : r))
+                                );
+                              }}
+                              className="w-16 px-1.5 py-1 rounded-lg border text-right tabular-nums"
+                              style={{ backgroundColor: 'var(--vb-panel)', borderColor: 'var(--vb-line)', color: 'var(--vb-text)' }}
+                            />
+                          </td>
+                          <td className="p-2">
+                            <input
+                              type="text"
+                              value={ln.itemConditionNote}
+                              onChange={(e) => {
+                                const txt = e.target.value;
+                                setReturnSupLines((prev) =>
+                                  prev.map((r, rIdx) => (rIdx === idx ? { ...r, itemConditionNote: txt } : r))
+                                );
+                              }}
+                              placeholder="e.g. Discoloured / foul odour"
+                              className="w-full min-w-[130px] px-2 py-1 rounded-lg border text-xs"
+                              style={{ backgroundColor: 'var(--vb-panel)', borderColor: 'var(--vb-line)', color: 'var(--vb-text)' }}
+                            />
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-bold mb-1">Arrival Inspection Reason</label>
+                <select
+                  value={returnSupReason}
+                  onChange={(e) => setReturnSupReason(e.target.value as SupplierReturnReason)}
+                  className="w-full vb-input text-sm"
+                >
+                  <option value="SPOILT_BAD">Spoilt / Bad Smell / Tainted</option>
+                  <option value="FAILED_VET_INSPECTION">Failed / Missing Veterinary Stamp</option>
+                  <option value="HIGH_TEMPERATURE">High Temperature / Unchilled Load</option>
+                  <option value="CONTAMINATED_DAMAGED">Contaminated / Damaged in Transit</option>
+                  <option value="EXPIRED_OFF_SPEC">Expired / Wrong Cut or Spec</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-bold mb-1">Measured Meat Temp on Arrival (°C)</label>
+                <input
+                  type="number"
+                  step="0.1"
+                  value={returnSupTemp}
+                  onChange={(e) => setReturnSupTemp(Number(e.target.value))}
+                  className="w-full vb-input text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold mb-1">Inspection Date</label>
+                <input
+                  type="date"
+                  value={returnSupDate}
+                  onChange={(e) => setReturnSupDate(e.target.value)}
+                  className="w-full vb-input text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold mb-1">Supplier Delivery Note No. (if any)</label>
+                <input
+                  type="text"
+                  value={returnSupDn}
+                  onChange={(e) => setReturnSupDn(e.target.value)}
+                  placeholder="e.g. DN-098"
+                  className="w-full vb-input text-sm"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-bold mb-1">Detailed Inspection Findings (Sent to Procurement, Ops &amp; Finance)</label>
+                <textarea
+                  rows={2}
+                  required
+                  minLength={3}
+                  value={returnSupNotes}
+                  onChange={(e) => setReturnSupNotes(e.target.value)}
+                  placeholder="Describe why the load was spoilt or bad and returned with the supplier truck..."
+                  className="w-full vb-input text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setReturnSupPo(null)}
+                className="px-4 py-2.5 text-sm font-bold vb-btn-secondary cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={returnSupBusy}
+                className="px-6 py-2.5 text-sm font-bold rounded-full text-white cursor-pointer disabled:opacity-50"
+                style={{ backgroundColor: 'var(--vb-danger)' }}
+              >
+                {returnSupBusy ? 'Recording Return...' : 'Confirm Return to Supplier'}
               </button>
             </div>
           </form>

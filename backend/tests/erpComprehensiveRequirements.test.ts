@@ -18,6 +18,7 @@ import {
     Role,
     SellingUnit,
     StoreMovementType,
+    SupplierReturnReason,
     TaxCategory,
 } from '@prisma/client';
 import request from 'supertest';
@@ -38,6 +39,7 @@ const { state } = vi.hoisted(() => ({
     paymentVouchers: [] as any[],
     supplierInvoices: [] as any[],
     supplierPayments: [] as any[],
+    supplierReturns: [] as any[],
     stockBatches: [] as any[],
     movements: [] as any[],
     orders: [] as any[],
@@ -225,6 +227,8 @@ function buildMockPrisma() {
           s.payableBalanceKes = Number(s.payableBalanceKes ?? 0) + Number(data.payableBalanceKes.increment);
         } else if (data.payableBalanceKes?.decrement !== undefined) {
           s.payableBalanceKes = Number(s.payableBalanceKes ?? 0) - Number(data.payableBalanceKes.decrement);
+        } else if (typeof data.payableBalanceKes === 'number') {
+          s.payableBalanceKes = data.payableBalanceKes;
         }
         const rest = { ...data };
         delete rest.payableBalanceKes;
@@ -596,6 +600,47 @@ function buildMockPrisma() {
         const row = { id: `spay-${state.supplierPayments.length + 1}`, createdAt: new Date(), updatedAt: new Date(), ...data };
         state.supplierPayments.push(row);
         return row;
+      }),
+    },
+    supplierReturn: {
+      count: vi.fn(async () => state.supplierReturns.length),
+      findMany: vi.fn(async ({ where }: any = {}) =>
+        state.supplierReturns
+          .filter((sr) => matchWhereRow(sr, where))
+          .map((sr) => ({
+            ...sr,
+            supplier: state.suppliers.find((s) => s.id === sr.supplierId),
+            po: state.purchaseOrders.find((p) => p.id === sr.poId),
+            grn: sr.grnId ? state.grns.find((g) => g.id === sr.grnId) ?? null : null,
+            lines: (sr.lines ?? []).map((ln: any) => ({
+              ...ln,
+              product: state.products.find((pr) => pr.id === ln.productId),
+            })),
+          }))
+      ),
+      create: vi.fn(async ({ data }: any) => {
+        const id = `sret-${state.supplierReturns.length + 1}`;
+        const rawLines = data.lines?.create ?? [];
+        const rest = { ...data };
+        delete rest.lines;
+        const lines = rawLines.map((ln: any, idx: number) => ({
+          id: `sretl-${state.supplierReturns.length + 1}-${idx + 1}`,
+          supplierReturnId: id,
+          createdAt: new Date(),
+          ...ln,
+          product: state.products.find((pr) => pr.id === ln.productId),
+        }));
+        const created = {
+          id,
+          returnedAt: new Date(),
+          createdAt: new Date(),
+          ...rest,
+          lines,
+          supplier: state.suppliers.find((s) => s.id === data.supplierId),
+          po: state.purchaseOrders.find((p) => p.id === data.poId),
+        };
+        state.supplierReturns.push(created);
+        return created;
       }),
     },
     stockBatch: {
@@ -1114,6 +1159,7 @@ describe('Victoria Butchery Comprehensive ERP Requirements E2E', () => {
     state.paymentVouchers = [];
     state.supplierInvoices = [];
     state.supplierPayments = [];
+    state.supplierReturns = [];
     state.stockBatches = [];
     state.movements = [];
     state.orders = [];
@@ -1737,6 +1783,172 @@ describe('Victoria Butchery Comprehensive ERP Requirements E2E', () => {
     expect(booksRes.body.cashBookReceipts.rows.length).toBeGreaterThan(0);
     expect(booksRes.body.accountsReceivable.listing.some((c: any) => c.customerId === 'cust-1')).toBe(true);
     expect(booksRes.body.accountsPayable.listing.some((s: any) => s.supplierId === 'sup-1')).toBe(true);
+  });
+
+  it('gives Store Manager rights to return spoilt or bad goods to the supplier on arrival while keeping zero stock and zero payable', async () => {
+    const storeAuth = await loginAs('store@vb.co.ke');
+    const procAuth = await loginAs('proc@vb.co.ke');
+    const mgrAuth = await loginAs('manager@vb.co.ke');
+    const finAuth = await loginAs('fin@vb.co.ke');
+    const adminAuth = await loginAs('admin@vb.co.ke');
+
+    state.purchaseOrders = [
+      {
+        id: 'po-spoil-1',
+        poNumber: 'VB-PO-2027-0301',
+        supplierId: 'sup-1',
+        destinationBranchId: 'br-glg',
+        requisitionId: 'req-spoil-1',
+        expectedDate: new Date('2027-01-05'),
+        createdById: 'u-proc',
+        createdByName: 'Procurement Officer',
+        workflowStatus: LpoWorkflowStatus.SENT_TO_SUPPLIER,
+        status: PurchaseOrderStatus.APPROVED,
+        docStatus: DocumentStatus.COMPLETED,
+        sentToSupplierAt: new Date(),
+        createdAt: new Date('2027-01-02T08:00:00Z'),
+        updatedAt: new Date('2027-01-02T08:00:00Z'),
+        totalKes: 500 * 100 + 610 * 40,
+        paidKes: 0,
+        items: [
+          {
+            id: 'poi-sp-1',
+            productId: 'prd-1',
+            supplierId: 'sup-1',
+            orderedKg: 100,
+            receivedKg: 0,
+            orderedPieces: 4,
+            receivedPieces: 0,
+            unitCostPerKg: 500,
+            lineTotalKes: 50000,
+          },
+          {
+            id: 'poi-sp-2',
+            productId: 'prd-2',
+            supplierId: 'sup-1',
+            orderedKg: 40,
+            receivedKg: 0,
+            orderedPieces: 4,
+            receivedPieces: 0,
+            unitCostPerKg: 610,
+            lineTotalKes: 24400,
+          },
+        ],
+      },
+    ];
+
+    // Non-Store roles (Procurement, Manager, Finance, Admin) are strictly forbidden (403)
+    for (const otherAuth of [procAuth, mgrAuth, finAuth, adminAuth]) {
+      const denied = await request(app)
+        .post('/api/purchases/supplier-returns')
+        .set('Cookie', otherAuth.cookieHeader)
+        .set('x-csrf-token', otherAuth.csrfToken)
+        .send({
+          poId: 'po-spoil-1',
+          inspectionReason: SupplierReturnReason.SPOILT_BAD,
+          conditionNotes: 'Off odour detected on truck arrival',
+          items: [{ productId: 'prd-1', poItemId: 'poi-sp-1', returnedKg: 100, returnedPieces: 4 }],
+        });
+      expect(denied.status).toBe(403);
+    }
+
+    // 1. Store Manager rejects entire spoilt batch of prd-1 (100 kg) straight back to supplier on arrival
+    const retFull = await request(app)
+      .post('/api/purchases/supplier-returns')
+      .set('Cookie', storeAuth.cookieHeader)
+      .set('x-csrf-token', storeAuth.csrfToken)
+      .send({
+        poId: 'po-spoil-1',
+        supplierId: 'sup-1',
+        returnDate: '2027-01-02',
+        deliveryNoteNumber: 'DN-SPOIL-99',
+        tempAtInspectionC: 11.4,
+        inspectionReason: SupplierReturnReason.SPOILT_BAD,
+        conditionNotes: 'Strong putrid smell and warm surface temp (11.4C); turned away at receiving bay.',
+        items: [
+          {
+            poItemId: 'poi-sp-1',
+            productId: 'prd-1',
+            returnedKg: 100,
+            returnedPieces: 4,
+            unitCostPerKg: 500,
+            itemConditionNote: 'Spoilt beef carcass quarters',
+          },
+        ],
+      });
+    expect(retFull.status).toBe(201);
+    expect(retFull.body.supplierReturn.returnNumber).toBe('RTS-2027-0001');
+    expect(retFull.body.supplierReturn.totalReturnedKg).toBe(100);
+    expect(retFull.body.supplierReturn.totalReturnedPieces).toBe(4);
+
+    // Zero cold-room stock created & zero payable added for the returned spoilt meat!
+    expect(state.stockBatches).toHaveLength(0);
+    expect(state.grns).toHaveLength(0);
+    expect(state.suppliers[0].payableBalanceKes).toBe(0);
+    expect(state.purchaseOrders[0].workflowStatus).toBe(LpoWorkflowStatus.SENT_TO_SUPPLIER);
+
+    // Procurement, Ops Manager, Finance & Admin all receive arrival rejection alerts
+    const notifRoles = new Set(state.notifs.map((n) => n.targetRole));
+    expect(notifRoles.has(Role.PROCUREMENT)).toBe(true);
+    expect(notifRoles.has(Role.OPS)).toBe(true);
+    expect(notifRoles.has(Role.FINANCE)).toBe(true);
+    expect(notifRoles.has(Role.ADMIN)).toBe(true);
+
+    // 2. Partial intake on clean prd-2 (30 kg accepted, 10 kg rejected) automatically logs RTS-2027-0002 & stocks ONLY 30 kg
+    const partialGrn = await request(app)
+      .post('/api/purchases/grn')
+      .set('Cookie', storeAuth.cookieHeader)
+      .set('x-csrf-token', storeAuth.csrfToken)
+      .send({
+        poId: 'po-spoil-1',
+        supplierId: 'sup-1',
+        coldRoomId: 'cr-glg',
+        receivedDate: '2027-01-02',
+        deliveryNoteNumber: 'DN-CLEAN-02',
+        condition: 'Partial Trim / Damage',
+        conditionNotes: '10 kg topside bruised & discoloured on arrival, returned with driver',
+        tempAtIntakeC: 2.1,
+        qualityGrade: 'Prime A',
+        qualityPassed: true,
+        expiryDate: '2027-01-12',
+        rejectionReason: SupplierReturnReason.CONTAMINATED_DAMAGED,
+        items: [
+          {
+            poItemId: 'poi-sp-2',
+            receivedWeightKg: 40,
+            acceptedKg: 30,
+            rejectedKg: 10,
+            orderedPieces: 4,
+            receivedPieces: 4,
+            acceptedPieces: 3,
+            rejectedPieces: 1,
+            unitCostPerKg: 610,
+          },
+        ],
+      });
+    expect(partialGrn.status).toBe(201);
+    expect(partialGrn.body.grn.totalValueKes).toBe(30 * 610);
+    expect(partialGrn.body.supplierReturn).toBeTruthy();
+    expect(partialGrn.body.supplierReturn.returnNumber).toBe('RTS-2027-0002');
+    expect(partialGrn.body.supplierReturn.totalReturnedKg).toBe(10);
+    expect(state.stockBatches).toHaveLength(1);
+    expect(state.stockBatches[0].remainingKg).toBe(30);
+    expect(state.suppliers[0].payableBalanceKes).toBe(30 * 610);
+
+    // Return list & PO statement reflect both return notes accurately
+    const listRes = await request(app)
+      .get('/api/purchases/supplier-returns')
+      .set('Cookie', storeAuth.cookieHeader);
+    expect(listRes.status).toBe(200);
+    expect(listRes.body.supplierReturns).toHaveLength(2);
+
+    const stmtRes = await request(app)
+      .get('/api/purchases/orders/po-spoil-1/statement')
+      .set('Cookie', procAuth.cookieHeader);
+    expect(stmtRes.status).toBe(200);
+    expect(stmtRes.body.summary.returnCount).toBe(2);
+    expect(stmtRes.body.summary.returnedToSupplierKg).toBe(110);
+    expect(stmtRes.body.supplierReturns).toHaveLength(2);
   });
 });
 

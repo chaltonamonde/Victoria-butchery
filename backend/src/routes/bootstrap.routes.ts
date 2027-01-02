@@ -153,7 +153,7 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
         : Promise.resolve([]),
     ]);
 
-    const [grns, wastageAdjustments, deliveries] = await Promise.all([
+    const [grns, supplierReturns, wastageAdjustments, deliveries] = await Promise.all([
       canSeeStockAndPurchases
         ? prisma.goodsReceivedNote.findMany({
             orderBy: { receivedAt: 'desc' },
@@ -167,6 +167,23 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
                     },
                   }
                 : undefined,
+          })
+        : Promise.resolve([]),
+      canSeeStockAndPurchases &&
+      typeof (prisma as unknown as { supplierReturn?: { findMany?: unknown } }).supplierReturn?.findMany === 'function'
+        ? (
+            prisma as unknown as {
+              supplierReturn: { findMany: (args: Record<string, unknown>) => Promise<unknown[]> };
+            }
+          ).supplierReturn.findMany({
+            orderBy: { returnedAt: 'desc' },
+            include: {
+              supplier: { select: { id: true, code: true, name: true } },
+              po: { select: { id: true, poNumber: true } },
+              lines: {
+                include: { product: { select: { id: true, sku: true, name: true, unit: true } } },
+              },
+            },
           })
         : Promise.resolve([]),
       actor.role === Role.ADMIN ||
@@ -592,6 +609,7 @@ bootstrapRouter.get('/bootstrap', requireAuth, async (req, res, next) => {
       suppliers: sanitizedSuppliers,
       purchaseOrders: sanitizedPurchaseOrders,
       grns: sanitizedGrns,
+      supplierReturns,
       wastageAdjustments,
       deliveries,
       payments,

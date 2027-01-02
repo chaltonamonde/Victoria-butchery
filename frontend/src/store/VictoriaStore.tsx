@@ -89,6 +89,7 @@ import {
     type RecordGRNInput,
     type RecordPaymentInput,
     type RecordProcessingInput,
+    type RecordSupplierReturnInput,
     type RecordWastageInput,
     type ReleaseButcheryToOrderInput,
     type ResolveGrnMismatchInput,
@@ -197,6 +198,7 @@ import type {
     Supplier,
     SupplierInvoice,
     SupplierPayment,
+    SupplierReturn,
     SupplierStatementReport,
     ThemeMode,
     ToastItem,
@@ -347,6 +349,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
     const [grns, setGrns] = useState<GoodsReceivedNote[]>(
         IS_DEMO_MODE_ALLOWED ? INITIAL_GRNS : []
     );
+    const [supplierReturns, setSupplierReturns] = useState<SupplierReturn[]>([]);
     const [wastageAdjustments, setWastageAdjustments] = useState<WastageAdjustment[]>(
         IS_DEMO_MODE_ALLOWED ? INITIAL_WASTAGE_ADJUSTMENTS : []
     );
@@ -586,6 +589,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
             setSuppliers(data.suppliers);
             setPurchaseOrders(data.purchaseOrders);
             setGrns(data.grns);
+            setSupplierReturns(data.supplierReturns ?? []);
             setWastageAdjustments(data.wastageAdjustments);
             setDeliveries(data.deliveries);
             setPayments(data.payments);
@@ -2977,6 +2981,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                 setSuppliers([]);
                 setPurchaseOrders([]);
                 setGrns([]);
+                setSupplierReturns([]);
                 setWastageAdjustments([]);
                 setDeliveries([]);
                 setPayments([]);
@@ -3064,6 +3069,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
         setSuppliers(INITIAL_SUPPLIERS);
         setPurchaseOrders(INITIAL_PURCHASE_ORDERS);
         setGrns(INITIAL_GRNS);
+        setSupplierReturns([]);
         setWastageAdjustments(INITIAL_WASTAGE_ADJUSTMENTS);
         setDeliveries(INITIAL_DELIVERIES);
         setPayments(INITIAL_PAYMENTS);
@@ -7376,6 +7382,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                 suppliers,
                 purchaseOrders,
                 grns,
+                supplierReturns,
                 wastageAdjustments,
                 deliveries,
                 payments,
@@ -7471,6 +7478,75 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
                     recordGoodsReceived,
                     (input) => victoriaApi.recordGrn(input),
                     'GRN Logged & Stocked'
+                ),
+                recordSupplierReturn: liveWrap(
+                    (input: RecordSupplierReturnInput): ActionResult => {
+                        if (role !== 'store' && !roleMeta.canReturnSupplierOnArrival) {
+                            return {
+                                ok: false,
+                                message: 'Only the Store Manager has rights to return spoilt or bad goods on arrival.',
+                            };
+                        }
+                        const po = purchaseOrders.find((p) => p.id === input.poId);
+                        if (!po) return { ok: false, message: 'Purchase Order not found.' };
+                        const supId = input.supplierId ?? po.supplierId;
+                        const sup = suppliers.find((s) => s.id === supId);
+                        const num = `RTS-2027-${String(supplierReturns.length + 1).padStart(4, '0')}`;
+                        const totalReturnedKg = Number(
+                            input.items.reduce((s, i) => s + Number(i.returnedKg ?? 0), 0).toFixed(3)
+                        );
+                        const totalReturnedPieces = input.items.reduce(
+                            (s, i) => s + Math.round(Number(i.returnedPieces ?? 0)),
+                            0
+                        );
+                        const estimatedValueKes = input.items.reduce(
+                            (s, i) => s + Math.round(Number(i.returnedKg ?? 0) * Number(i.unitCostPerKg ?? 0)),
+                            0
+                        );
+                        const nowIso = new Date().toISOString();
+                        const newRet: SupplierReturn = {
+                            id: makeId('sret'),
+                            returnNumber: num,
+                            poId: po.id,
+                            poNumber: po.poNumber,
+                            supplierId: supId,
+                            supplierName: sup?.name,
+                            supplierCode: sup?.code,
+                            grnId: input.grnId ?? null,
+                            grnNumber: null,
+                            branchId: po.destinationBranchId,
+                            deliveryNoteNumber: input.deliveryNoteNumber ?? '',
+                            returnDate: input.returnDate ?? nowIso.slice(0, 10),
+                            tempAtInspectionC: input.tempAtInspectionC ?? 1.7,
+                            inspectionReason: input.inspectionReason,
+                            conditionNotes: input.conditionNotes,
+                            totalReturnedKg,
+                            totalReturnedPieces,
+                            estimatedValueKes,
+                            returnedById: 'demo-store',
+                            returnedByName: roleMeta.userName,
+                            returnedAt: nowIso,
+                            lines: input.items.map((ln, idx) => ({
+                                id: makeId(`sretl-${idx}`),
+                                poItemId: ln.poItemId ?? null,
+                                productId: ln.productId,
+                                returnedKg: ln.returnedKg,
+                                returnedPieces: ln.returnedPieces ?? 0,
+                                unitCostPerKg: ln.unitCostPerKg ?? 0,
+                                lineValueKes: Math.round(ln.returnedKg * (ln.unitCostPerKg ?? 0)),
+                                itemConditionNote: ln.itemConditionNote ?? null,
+                            })),
+                        };
+                        setSupplierReturns((prev) => [newRet, ...prev]);
+                        pushToast({
+                            tone: 'warning',
+                            title: `Returned to Supplier (${num})`,
+                            description: `${totalReturnedKg} kg spoilt/bad goods returned to ${sup?.name ?? 'supplier'}. Zero stock or payable added.`,
+                        });
+                        return { ok: true, message: num };
+                    },
+                    (input) => victoriaApi.recordSupplierReturn(input),
+                    'Spoilt / Bad Goods Returned to Supplier (Zero Stock & Payable Added)'
                 ),
                 assignDispatch: liveWrap(
                     assignDispatch,
@@ -8547,6 +8623,7 @@ export function VictoriaStoreProvider({ children }: { children: ReactNode }) {
             sendPoToSupplierDemo,
             supplierInvoices,
             supplierPayments,
+            supplierReturns,
             suppliers,
             teamHandoversToday,
             theme,

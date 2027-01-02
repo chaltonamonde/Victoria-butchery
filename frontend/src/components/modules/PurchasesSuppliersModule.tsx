@@ -98,6 +98,7 @@ export function PurchasesSuppliersModule() {
     supplierPayments,
     paymentVouchers,
     grns,
+    supplierReturns,
     products,
     branches,
     coldRooms,
@@ -3908,6 +3909,55 @@ export function PurchasesSuppliersModule() {
               })}
             </div>
           )}
+        </section>
+      )}
+
+      {/* Goods Returned to Suppliers on Arrival (Store Rejections) */}
+      {supplierReturns.length > 0 && (
+        <section className="vb-card rounded-2xl p-5 space-y-3" style={{ borderColor: 'var(--vb-danger)' }}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="font-display text-lg font-semibold" style={{ color: 'var(--vb-danger)' }}>
+                Returned to Suppliers on Arrival (Spoilt / Bad Goods)
+              </h3>
+              <p className="text-xs" style={{ color: 'var(--vb-text-muted)' }}>
+                Deliveries rejected by the Store Manager upon arrival inspection. Zero stock added and zero payable owed for returned quantities.
+              </p>
+            </div>
+            <StatusPill label={`${supplierReturns.length} return note(s)`} tone="danger" />
+          </div>
+          <div className="space-y-2">
+            {supplierReturns.slice(0, 10).map((sr) => {
+              const sup = getSupplier(sr.supplierId);
+              const po = purchaseOrders.find((p) => p.id === sr.poId);
+              return (
+                <div
+                  key={sr.id}
+                  className="p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs"
+                  style={{ backgroundColor: 'var(--vb-bg-elevated)', borderColor: 'var(--vb-line)' }}
+                >
+                  <div className="space-y-0.5">
+                    <p className="font-bold">
+                      <span className="font-mono" style={{ color: 'var(--vb-danger)' }}>{sr.returnNumber}</span> · {sup?.name ?? sr.supplierName} · LPO {po?.poNumber ?? sr.poNumber}
+                    </p>
+                    <p style={{ color: 'var(--vb-text-muted)' }}>
+                      Returned <strong>{formatKg(sr.totalReturnedKg)}</strong>
+                      {sr.totalReturnedPieces > 0 ? ` (${sr.totalReturnedPieces} pcs)` : ''} · {sr.inspectionReason.replace(/_/g, ' ')} · &ldquo;{sr.conditionNotes}&rdquo; (By {sr.returnedByName})
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openDocument({ kind: 'supplier_return_note', returnId: sr.id })}
+                    className="px-3 py-1.5 rounded-lg border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    style={{ borderColor: 'var(--vb-danger)', color: 'var(--vb-danger)' }}
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    Print Return Note
+                  </button>
+                </div>
+              );
+            })}
+          </div>
         </section>
       )}
 

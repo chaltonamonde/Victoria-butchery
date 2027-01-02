@@ -74,6 +74,7 @@ export interface RoleDefinition {
   canEditPurchases?: boolean;
   canManageStore?: boolean;
   canReceiveSupplierStock?: boolean;
+  canReturnSupplierOnArrival?: boolean;
   canManageProduction?: boolean;
   canApprovePOOver250k: boolean;
   canApproveLpoAndPayment?: boolean;
@@ -724,8 +725,11 @@ export interface PurchaseStatementReport {
     balanceKes: number;
     grnCount: number;
     voucherCount: number;
+    returnCount?: number;
+    returnedToSupplierKg?: number;
     paymentCount: number;
   };
+  supplierReturns?: SupplierReturn[];
   items: Array<{
     id: string;
     productId: string;
@@ -1022,6 +1026,53 @@ export interface GoodsReceivedNoteLine {
   batchCode?: string | null;
 }
 
+export type SupplierReturnReason =
+  | 'SPOILT_BAD'
+  | 'FAILED_VET_INSPECTION'
+  | 'HIGH_TEMPERATURE'
+  | 'CONTAMINATED_DAMAGED'
+  | 'EXPIRED_OFF_SPEC';
+
+export interface SupplierReturnLine {
+  id: string;
+  supplierReturnId?: string;
+  poItemId?: string | null;
+  productId: string;
+  productName?: string;
+  productSku?: string;
+  unit?: string;
+  returnedKg: number;
+  returnedPieces: number;
+  unitCostPerKg: number;
+  lineValueKes: number;
+  itemConditionNote?: string | null;
+}
+
+export interface SupplierReturn {
+  id: string;
+  returnNumber: string;
+  poId: string;
+  poNumber?: string;
+  supplierId: string;
+  supplierName?: string;
+  supplierCode?: string;
+  grnId?: string | null;
+  grnNumber?: string | null;
+  branchId?: string | null;
+  deliveryNoteNumber: string;
+  returnDate: string;
+  tempAtInspectionC: number;
+  inspectionReason: SupplierReturnReason;
+  conditionNotes: string;
+  totalReturnedKg: number;
+  totalReturnedPieces: number;
+  estimatedValueKes: number;
+  returnedById: string;
+  returnedByName: string;
+  returnedAt: string;
+  lines: SupplierReturnLine[];
+}
+
 export interface GoodsReceivedNote {
   id: string;
   grnNumber: string;
@@ -1282,6 +1333,7 @@ export type PrintableDocument =
   | { kind: 'store_dispatch_note'; movementId: string }
   | { kind: 'production_return_note'; movementId: string }
   | { kind: 'grn'; grnId: string; isCopy?: boolean }
+  | { kind: 'supplier_return_note'; returnId: string }
   | { kind: 'payment_voucher'; voucherId: string; isCopy?: boolean }
   | { kind: 'supply_grn'; grn: SupplyGrn; po?: SupplyLpo; isCopy?: boolean }
   | { kind: 'supply_issue'; movement: SupplyStockMovement; item?: SupplyItem }

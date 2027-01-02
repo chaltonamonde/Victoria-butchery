@@ -45,6 +45,7 @@ function BrandedDocumentSheet() {
     deliveries,
     purchaseOrders,
     grns,
+    supplierReturns,
     paymentVouchers,
     payments,
     stockBatches,
@@ -342,6 +343,8 @@ function BrandedDocumentSheet() {
                   {activeDocument.kind === 'production_return_note' && 'Production Return & Inspection Note'}
                   {activeDocument.kind === 'grn' &&
                     `Goods Received Note${isCopyDocument ? ' (COPY)' : ''}`}
+                  {activeDocument.kind === 'supplier_return_note' &&
+                    'Supplier Arrival Return & Rejection Note'}
                   {activeDocument.kind === 'payment_voucher' &&
                     `Supplier Payment Voucher${isCopyDocument ? ' (COPY)' : ''}`}
                   {activeDocument.kind === 'supply_grn' &&
@@ -2116,6 +2119,99 @@ function BrandedDocumentSheet() {
               );
             })()}
 
+            {/* 17B. SUPPLIER RETURN & ARRIVAL REJECTION NOTE (SPOILT / BAD GOODS) */}
+            {activeDocument.kind === 'supplier_return_note' && (() => {
+              const sr = supplierReturns.find((x) => x.id === activeDocument.returnId);
+              if (!sr) return <p className="text-xs">Supplier return note not found.</p>;
+              const po = purchaseOrders.find((p) => p.id === sr.poId);
+              const sup = getSupplier(sr.supplierId);
+              const reasonMap: Record<string, string> = {
+                SPOILT_BAD: 'Spoilt / Bad Smell / Tainted',
+                FAILED_VET_INSPECTION: 'Failed / Missing Veterinary Stamp',
+                HIGH_TEMPERATURE: 'High Temperature / Unchilled Load',
+                CONTAMINATED_DAMAGED: 'Contaminated / Damaged in Transit',
+                EXPIRED_OFF_SPEC: 'Expired / Wrong Cut or Spec',
+              };
+              return (
+                <div className="space-y-4 relative z-10">
+                  <div className="p-3 rounded-xl border border-[#b30d15] bg-[#fcf2f2] text-[#b30d15] text-xs font-bold">
+                    REJECTED ON ARRIVAL — RETURNED TO SUPPLIER · Zero stock added to cold room and zero supplier payable created.
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-4 rounded-xl border border-[#e6d6d7] bg-white">
+                    <div>
+                      <p className="text-[10px] uppercase tracking-wider text-[#b30d15] font-bold">
+                        Returned To (Supplier)
+                      </p>
+                      <p className="text-base font-bold mt-0.5">{sup?.name ?? sr.supplierName ?? sr.supplierId}</p>
+                      <p className="text-[#5c4d4f]">LPO Number: <strong className="font-mono">{po?.poNumber ?? sr.poNumber ?? sr.poId}</strong></p>
+                      <p className="text-[#5c4d4f]">Delivery Note No.: <strong className="font-mono">{sr.deliveryNoteNumber || '—'}</strong></p>
+                      <p className="text-[#5c4d4f]">Intake Temp Checked: <strong>{sr.tempAtInspectionC.toFixed(1)} °C</strong></p>
+                    </div>
+                    <div className="sm:text-right">
+                      <p className="text-[10px] uppercase tracking-wider text-[#b30d15] font-bold">
+                        Return Note Reference
+                      </p>
+                      <p className="text-lg font-extrabold font-mono text-[#b30d15] mt-0.5">{sr.returnNumber}</p>
+                      <p className="text-[#5c4d4f]">Return Date: <strong>{sr.returnDate}</strong></p>
+                      <p className="text-[#5c4d4f]">Logged: {formatNairobiTime(sr.returnedAt)}</p>
+                      <p className="text-[#5c4d4f]">Inspection Issue: <strong>{reasonMap[sr.inspectionReason] ?? sr.inspectionReason}</strong></p>
+                    </div>
+                  </div>
+
+                  <table className="w-full border-collapse border border-[#e6d6d7] bg-white">
+                    <thead>
+                      <tr className="bg-[#f9efef] text-[10px] uppercase tracking-wider">
+                        <th className="py-2 px-3 text-left border-b border-[#e6d6d7]">Rejected Meat / Cut</th>
+                        <th className="py-2 px-3 text-left border-b border-[#e6d6d7]">Inspection Condition Note</th>
+                        <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Returned Weight</th>
+                        <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">Returned Pieces</th>
+                        <th className="py-2 px-3 text-right border-b border-[#e6d6d7]">LPO Ref Value (Not Billed)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {sr.lines.map((ln) => (
+                        <tr key={ln.id} className="border-b border-[#f1e4e5]">
+                          <td className="py-2 px-3 font-semibold">{ln.productName ?? getProduct(ln.productId)?.name ?? ln.productId}</td>
+                          <td className="py-2 px-3 text-[#5c4d4f]">{ln.itemConditionNote || sr.conditionNotes}</td>
+                          <td className="py-2 px-3 text-right tabular-nums font-bold text-[#b30d15]">{formatKg(ln.returnedKg)}</td>
+                          <td className="py-2 px-3 text-right tabular-nums">{ln.returnedPieces > 0 ? `${ln.returnedPieces} pcs` : '—'}</td>
+                          <td className="py-2 px-3 text-right tabular-nums text-[#5c4d4f]">{formatKes(ln.lineValueKes)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                    <tfoot>
+                      <tr className="bg-[#f9efef] font-extrabold border-t-2 border-[#b30d15]/40">
+                        <td className="py-2 px-3 uppercase text-[10px]" colSpan={2}>Total Returned to Supplier</td>
+                        <td className="py-2 px-3 text-right tabular-nums text-[#b30d15]">{formatKg(sr.totalReturnedKg)}</td>
+                        <td className="py-2 px-3 text-right tabular-nums">{sr.totalReturnedPieces > 0 ? `${sr.totalReturnedPieces} pcs` : '—'}</td>
+                        <td className="py-2 px-3 text-right tabular-nums">Payable Created: KSh 0</td>
+                      </tr>
+                    </tfoot>
+                  </table>
+
+                  <div className="p-3 rounded-xl border border-[#e6d6d7] bg-[#fcf8f8] text-xs space-y-1">
+                    <p><strong>Detailed Inspection Finding:</strong> {sr.conditionNotes}</p>
+                    <p><strong>Disposition:</strong> Turned away / loaded back onto supplier transport at receiving bay. Supplier to replace clean load or Procurement to cancel/re-source.</p>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-4 pt-6 text-[11px]">
+                    <div className="border-t border-[#8b7b7d] pt-2">
+                      <p className="font-bold">Store Manager (Rejected &amp; Returned)</p>
+                      <p className="text-[#5c4d4f]">{sr.returnedByName}</p>
+                    </div>
+                    <div className="border-t border-[#8b7b7d] pt-2">
+                      <p className="font-bold">Supplier Driver / Rep Signature</p>
+                      <p className="text-[#5c4d4f]">____________________________</p>
+                    </div>
+                    <div className="border-t border-[#8b7b7d] pt-2">
+                      <p className="font-bold">Procurement / Ops Noted</p>
+                      <p className="text-[#5c4d4f]">____________________________</p>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
             {/* 18. ONE-PAGE A4 PAYMENT VOUCHER (Strict Printable Form with COPY Watermark) */}
             {activeDocument.kind === 'payment_voucher' && (() => {
               const v = paymentVouchers.find((x) => x.id === activeDocument.voucherId);
@@ -3102,6 +3198,36 @@ function BrandedDocumentSheet() {
                               <td className="py-1.5 px-2 text-right tabular-nums">{formatKg(g.acceptedKg)}</td>
                               <td className="py-1.5 px-2 text-right tabular-nums font-bold">{formatKes(g.totalValueKes)}</td>
                               <td className="py-1.5 px-2">{g.grnStageLabel}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
+                  {st.supplierReturns && st.supplierReturns.length > 0 && (
+                    <div>
+                      <p className="text-[10px] uppercase tracking-wider text-[#b30d15] font-bold mb-1.5">
+                        Returned to Supplier on Arrival (Spoilt / Bad Goods — Zero Payable)
+                      </p>
+                      <table className="w-full border-collapse border border-[#e6d6d7] bg-white text-[11px]">
+                        <thead>
+                          <tr className="bg-[#f9efef] uppercase text-[10px]">
+                            <th className="py-1.5 px-2 text-left border-b border-[#e6d6d7]">Return #</th>
+                            <th className="py-1.5 px-2 text-left border-b border-[#e6d6d7]">Date / DN #</th>
+                            <th className="py-1.5 px-2 text-left border-b border-[#e6d6d7]">Reason &amp; Notes</th>
+                            <th className="py-1.5 px-2 text-right border-b border-[#e6d6d7]">Returned</th>
+                            <th className="py-1.5 px-2 text-left border-b border-[#e6d6d7]">Returned By</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {st.supplierReturns.map((sr) => (
+                            <tr key={sr.id} className="border-b border-[#f0e4e5]">
+                              <td className="py-1.5 px-2 font-mono font-bold text-[#b30d15]">{sr.returnNumber}</td>
+                              <td className="py-1.5 px-2">{sr.returnDate} · DN {sr.deliveryNoteNumber || '—'}</td>
+                              <td className="py-1.5 px-2">{sr.inspectionReason} — {sr.conditionNotes}</td>
+                              <td className="py-1.5 px-2 text-right tabular-nums font-bold text-[#b30d15]">{formatKg(sr.totalReturnedKg)}</td>
+                              <td className="py-1.5 px-2">{sr.returnedByName}</td>
                             </tr>
                           ))}
                         </tbody>

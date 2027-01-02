@@ -64,6 +64,8 @@ import type {
   Supplier,
   SupplierInvoice,
   SupplierPayment,
+  SupplierReturn,
+  SupplierReturnReason,
   SupplierStatementReport,
   SupplyCategory,
   SupplyEquipment,
@@ -232,6 +234,7 @@ export interface ApiBootstrapState {
   suppliers: Supplier[];
   purchaseOrders: PurchaseOrder[];
   grns: GoodsReceivedNote[];
+  supplierReturns: SupplierReturn[];
   wastageAdjustments: WastageAdjustment[];
   deliveries: DeliveryDispatch[];
   payments: PaymentRecord[];
@@ -738,24 +741,24 @@ export function mapBootstrapResponse(raw: Record<string, any>): ApiBootstrapStat
     poItemId: g.poItemId ?? undefined,
     lines: Array.isArray(g.lines)
       ? g.lines.map((ln: any) => ({
-          id: ln.id,
-          poItemId: ln.poItemId ?? null,
-          productId: ln.productId,
-          productName: ln.product?.name ?? ln.productName ?? undefined,
-          productSku: ln.product?.sku ?? ln.productSku ?? undefined,
-          unit: ln.product?.unit ?? ln.unit ?? undefined,
-          orderedKg: Number(ln.orderedKg ?? 0),
-          receivedKg: Number(ln.receivedKg ?? 0),
-          acceptedKg: Number(ln.acceptedKg ?? 0),
-          rejectedKg: Number(ln.rejectedKg ?? 0),
-          orderedPieces: Number(ln.orderedPieces ?? 0),
-          receivedPieces: Number(ln.receivedPieces ?? 0),
-          acceptedPieces: Number(ln.acceptedPieces ?? 0),
-          rejectedPieces: Number(ln.rejectedPieces ?? 0),
-          unitCostPerKg: Number(ln.unitCostPerKg ?? 0),
-          lineValueKes: Number(ln.lineValueKes ?? 0),
-          batchCode: ln.batchCode ?? null,
-        }))
+        id: ln.id,
+        poItemId: ln.poItemId ?? null,
+        productId: ln.productId,
+        productName: ln.product?.name ?? ln.productName ?? undefined,
+        productSku: ln.product?.sku ?? ln.productSku ?? undefined,
+        unit: ln.product?.unit ?? ln.unit ?? undefined,
+        orderedKg: Number(ln.orderedKg ?? 0),
+        receivedKg: Number(ln.receivedKg ?? 0),
+        acceptedKg: Number(ln.acceptedKg ?? 0),
+        rejectedKg: Number(ln.rejectedKg ?? 0),
+        orderedPieces: Number(ln.orderedPieces ?? 0),
+        receivedPieces: Number(ln.receivedPieces ?? 0),
+        acceptedPieces: Number(ln.acceptedPieces ?? 0),
+        rejectedPieces: Number(ln.rejectedPieces ?? 0),
+        unitCostPerKg: Number(ln.unitCostPerKg ?? 0),
+        lineValueKes: Number(ln.lineValueKes ?? 0),
+        batchCode: ln.batchCode ?? null,
+      }))
       : [],
     supplierId: g.supplierId,
     coldRoomId: g.coldRoomId,
@@ -802,6 +805,46 @@ export function mapBootstrapResponse(raw: Record<string, any>): ApiBootstrapStat
     printCount: Number(g.printCount ?? 0),
     lastPrintedAt: g.lastPrintedAt ?? null,
     lastPrintedByName: g.lastPrintedByName ?? null,
+  }));
+
+  const supplierReturns: SupplierReturn[] = (raw.supplierReturns ?? []).map((sr: any) => ({
+    id: sr.id,
+    returnNumber: sr.returnNumber,
+    poId: sr.poId,
+    poNumber: sr.po?.poNumber ?? undefined,
+    supplierId: sr.supplierId,
+    supplierName: sr.supplier?.name ?? undefined,
+    supplierCode: sr.supplier?.code ?? undefined,
+    grnId: sr.grnId ?? null,
+    grnNumber: sr.grn?.grnNumber ?? null,
+    branchId: sr.branchId ?? null,
+    deliveryNoteNumber: sr.deliveryNoteNumber ?? '',
+    returnDate: sr.returnDate ? String(sr.returnDate).slice(0, 10) : String(sr.returnedAt).slice(0, 10),
+    tempAtInspectionC: Number(sr.tempAtInspectionC ?? 1.7),
+    inspectionReason: (sr.inspectionReason ?? 'SPOILT_BAD') as SupplierReturnReason,
+    conditionNotes: sr.conditionNotes ?? '',
+    totalReturnedKg: Number(sr.totalReturnedKg ?? 0),
+    totalReturnedPieces: Number(sr.totalReturnedPieces ?? 0),
+    estimatedValueKes: Number(sr.estimatedValueKes ?? 0),
+    returnedById: sr.returnedById ?? '',
+    returnedByName: sr.returnedByName ?? '',
+    returnedAt: sr.returnedAt ?? sr.createdAt ?? '',
+    lines: Array.isArray(sr.lines)
+      ? sr.lines.map((ln: any) => ({
+        id: ln.id,
+        supplierReturnId: ln.supplierReturnId,
+        poItemId: ln.poItemId ?? null,
+        productId: ln.productId,
+        productName: ln.product?.name ?? undefined,
+        productSku: ln.product?.sku ?? undefined,
+        unit: ln.product?.unit ? String(ln.product.unit).toLowerCase() : 'kg',
+        returnedKg: Number(ln.returnedKg ?? 0),
+        returnedPieces: Number(ln.returnedPieces ?? 0),
+        unitCostPerKg: Number(ln.unitCostPerKg ?? 0),
+        lineValueKes: Number(ln.lineValueKes ?? 0),
+        itemConditionNote: ln.itemConditionNote ?? null,
+      }))
+      : [],
   }));
 
   const wastageAdjustments: WastageAdjustment[] = (raw.wastageAdjustments ?? []).map(
@@ -973,6 +1016,7 @@ export function mapBootstrapResponse(raw: Record<string, any>): ApiBootstrapStat
     suppliers,
     purchaseOrders,
     grns,
+    supplierReturns,
     wastageAdjustments,
     deliveries,
     payments,
@@ -1565,10 +1609,33 @@ export const victoriaApi = {
   recordGrn: (body: unknown) =>
     apiRequest<{
       grn?: unknown;
+      supplierReturn?: unknown;
       purchaseOrderStatus?: string;
       approvalRequired?: boolean;
       message?: string;
     }>('/purchases/grn', { method: 'POST', body: JSON.stringify(body) }),
+  recordSupplierReturn: (body: {
+    poId: string;
+    supplierId?: string;
+    grnId?: string;
+    returnDate?: string;
+    deliveryNoteNumber?: string;
+    tempAtInspectionC?: number;
+    inspectionReason: SupplierReturnReason;
+    conditionNotes: string;
+    items: Array<{
+      poItemId?: string;
+      productId: string;
+      returnedKg: number;
+      returnedPieces?: number;
+      unitCostPerKg?: number;
+      itemConditionNote?: string;
+    }>;
+  }) =>
+    apiRequest<{ supplierReturn: unknown }>('/purchases/supplier-returns', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   assignDispatch: (body: unknown) =>
     apiRequest('/deliveries', { method: 'POST', body: JSON.stringify(body) }),
   updateDeliveryStatus: (dispatchId: string, status: DeliveryStatus, receiverName?: string) =>

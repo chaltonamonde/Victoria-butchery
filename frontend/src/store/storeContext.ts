@@ -63,6 +63,8 @@ import type {
   Supplier,
   SupplierInvoice,
   SupplierPayment,
+  SupplierReturn,
+  SupplierReturnReason,
   SupplierStatementReport,
   ThemeMode,
   ToastItem,
@@ -172,6 +174,26 @@ export interface RecordGRNInput {
   qualityGrade: 'Prime A' | 'Choice B' | 'Standard';
   qualityPassed: boolean;
   expiryDate: string;
+  rejectionReason?: SupplierReturnReason;
+}
+
+export interface RecordSupplierReturnInput {
+  poId: string;
+  supplierId?: string;
+  grnId?: string;
+  returnDate?: string;
+  deliveryNoteNumber?: string;
+  tempAtInspectionC?: number;
+  inspectionReason: SupplierReturnReason;
+  conditionNotes: string;
+  items: Array<{
+    poItemId?: string;
+    productId: string;
+    returnedKg: number;
+    returnedPieces?: number;
+    unitCostPerKg?: number;
+    itemConditionNote?: string;
+  }>;
 }
 
 export interface ReceiveGrnBalanceInput {
@@ -713,6 +735,7 @@ export interface VictoriaStoreContextValue {
   suppliers: Supplier[];
   purchaseOrders: PurchaseOrder[];
   grns: GoodsReceivedNote[];
+  supplierReturns: SupplierReturn[];
   wastageAdjustments: WastageAdjustment[];
   deliveries: DeliveryDispatch[];
   payments: PaymentRecord[];
@@ -804,6 +827,7 @@ export interface VictoriaStoreContextValue {
   recordProcessingRun: (input: RecordProcessingInput) => Promise<ActionResult>;
   createPurchaseOrder: (input: CreatePOInput) => Promise<ActionResult>;
   recordGoodsReceived: (input: RecordGRNInput) => Promise<ActionResult>;
+  recordSupplierReturn: (input: RecordSupplierReturnInput) => Promise<ActionResult>;
   assignDispatch: (input: AssignDispatchInput) => Promise<ActionResult>;
   updateDeliveryStatus: (
     dispatchId: string,

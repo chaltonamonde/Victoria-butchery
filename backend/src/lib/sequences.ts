@@ -153,6 +153,20 @@ export async function nextSupplierInvoiceVoucher(tx: Prisma.TransactionClient): 
   return `VB-SINV-2026-${String(n).padStart(4, '0')}`;
 }
 
+export async function nextSupplierReturnNumber(tx: Prisma.TransactionClient): Promise<string> {
+  const n = await nextSeqVal(
+    tx,
+    'seq_supplier_return',
+    1,
+    () =>
+      typeof (tx as unknown as { supplierReturn?: { count?: () => Promise<number> } }).supplierReturn
+        ?.count === 'function'
+        ? (tx as unknown as { supplierReturn: { count: () => Promise<number> } }).supplierReturn.count()
+        : Promise.resolve(0)
+  );
+  return `RTS-2027-${String(n).padStart(4, '0')}`;
+}
+
 export async function nextSupplierPaymentCode(tx: Prisma.TransactionClient): Promise<string> {
   const n = await nextSeqVal(
     tx,

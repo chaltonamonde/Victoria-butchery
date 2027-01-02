@@ -165,6 +165,7 @@ export const ROLE_DEFINITIONS: Record<RoleId, RoleDefinition> = {
     canEditPurchases: false,
     canManageStore: true,
     canReceiveSupplierStock: true,
+    canReturnSupplierOnArrival: true,
     canManageProduction: false,
     canApprovePOOver250k: false,
     canApproveLpoAndPayment: false,

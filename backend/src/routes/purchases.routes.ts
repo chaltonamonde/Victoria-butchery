@@ -14,6 +14,7 @@ import {
   RequisitionWorkflowStatus,
   Role,
   StoreMovementType,
+  SupplierReturnReason,
 } from '@prisma/client';
 import { Router } from 'express';
 import { z } from 'zod';
@@ -68,6 +69,7 @@ import {
   nextSupplierCode,
   nextSupplierInvoiceVoucher,
   nextSupplierPaymentCode,
+  nextSupplierReturnNumber,
 } from '../lib/sequences.js';
 import { requireAuth, requireRoles } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
@@ -216,6 +218,7 @@ const grnSchema = z.object({
   qualityGrade: z.enum(['Prime A', 'Choice B', 'Standard']),
   qualityPassed: z.boolean(),
   expiryDate: strictIsoDateSchema,
+  rejectionReason: z.nativeEnum(SupplierReturnReason).optional(),
 });
 
 const grnEditSchema = z.object({
@@ -262,7 +265,188 @@ const receiveGrnBalanceSchema = z.object({
   qualityPassed: z.boolean(),
   expiryDate: strictIsoDateSchema,
   isPartialDelivery: z.boolean().default(false),
+  rejectionReason: z.nativeEnum(SupplierReturnReason).optional(),
 });
+
+const supplierReturnLineInputSchema = z
+  .object({
+    poItemId: z.string().min(1).optional(),
+    productId: z.string().min(1),
+    returnedKg: z.number().min(0),
+    returnedPieces: z.number().int().min(0).default(0),
+    unitCostPerKg: z.number().min(0).optional(),
+    itemConditionNote: z.string().trim().max(240).optional(),
+  })
+  .refine((v) => v.returnedKg > 0 || v.returnedPieces > 0, {
+    message: 'Enter returned weight (kg) or pieces greater than 0.',
+  });
+
+const returnSupplierGoodsSchema = z.object({
+  poId: z.string().min(1),
+  supplierId: z.string().min(1).optional(),
+  grnId: z.string().min(1).optional(),
+  returnDate: strictIsoDateSchema.optional(),
+  deliveryNoteNumber: z.preprocess(
+    (v) => (typeof v === 'string' ? v.trim() : v),
+    z.string().max(80).default('')
+  ),
+  tempAtInspectionC: z.number().min(-25).max(45).default(1.7),
+  inspectionReason: z.nativeEnum(SupplierReturnReason).default(SupplierReturnReason.SPOILT_BAD),
+  conditionNotes: z
+    .string()
+    .trim()
+    .min(3, 'Explain why the arriving meat is spoilt or bad (at least 3 characters).')
+    .max(400),
+  items: z
+    .array(supplierReturnLineInputSchema)
+    .min(1, 'Select at least one spoilt or bad item to return to the supplier.'),
+});
+
+const SUPPLIER_RETURN_REASON_LABELS: Record<SupplierReturnReason, string> = {
+  SPOILT_BAD: 'Spoilt / Bad Smell / Tainted',
+  FAILED_VET_INSPECTION: 'Failed / Missing Veterinary Stamp',
+  HIGH_TEMPERATURE: 'High Temperature / Unchilled Load',
+  CONTAMINATED_DAMAGED: 'Contaminated / Damaged in Transit',
+  EXPIRED_OFF_SPEC: 'Expired / Wrong Cut or Spec',
+};
+
+async function createSupplierReturnNoteTx(
+  tx: Prisma.TransactionClient,
+  params: {
+    po: { id: string; poNumber: string; destinationBranchId: string };
+    supplier: { id: string; name: string };
+    grnId?: string | null;
+    deliveryNoteNumber: string;
+    returnDate: Date;
+    tempAtInspectionC: number;
+    inspectionReason: SupplierReturnReason;
+    conditionNotes: string;
+    actor: { sub: string; name: string; role: Role };
+    lines: Array<{
+      poItemId?: string | null;
+      productId: string;
+      returnedKg: number;
+      returnedPieces: number;
+      unitCostPerKg: number;
+      itemConditionNote?: string | null;
+    }>;
+  }
+) {
+  const srRepo = (
+    tx as unknown as {
+      supplierReturn?: {
+        create?: (args: Record<string, unknown>) => Promise<Record<string, unknown>>;
+      };
+    }
+  ).supplierReturn;
+  if (typeof srRepo?.create !== 'function') {
+    return null;
+  }
+
+  const returnNumber = await nextSupplierReturnNumber(tx);
+  const totalReturnedKg = Number(
+    params.lines.reduce((s, l) => s + Number(l.returnedKg ?? 0), 0).toFixed(3)
+  );
+  const totalReturnedPieces = params.lines.reduce(
+    (s, l) => s + Math.max(0, Math.round(Number(l.returnedPieces ?? 0))),
+    0
+  );
+  const estimatedValueKes = Number(
+    params.lines
+      .reduce((s, l) => s + Math.round(Number(l.returnedKg ?? 0) * Number(l.unitCostPerKg ?? 0)), 0)
+      .toFixed(2)
+  );
+
+  const created = await srRepo.create({
+    data: {
+      returnNumber,
+      poId: params.po.id,
+      supplierId: params.supplier.id,
+      grnId: params.grnId ?? null,
+      branchId: params.po.destinationBranchId,
+      deliveryNoteNumber: params.deliveryNoteNumber,
+      returnDate: params.returnDate,
+      tempAtInspectionC: params.tempAtInspectionC,
+      inspectionReason: params.inspectionReason,
+      conditionNotes: params.conditionNotes,
+      totalReturnedKg,
+      totalReturnedPieces,
+      estimatedValueKes,
+      returnedById: params.actor.sub,
+      returnedByName: params.actor.name,
+      lines: {
+        create: params.lines.map((ln) => ({
+          poItemId: ln.poItemId ?? null,
+          productId: ln.productId,
+          returnedKg: Number(ln.returnedKg.toFixed(3)),
+          returnedPieces: Math.max(0, Math.round(ln.returnedPieces)),
+          unitCostPerKg: Number(ln.unitCostPerKg.toFixed(2)),
+          lineValueKes: Math.round(ln.returnedKg * ln.unitCostPerKg),
+          itemConditionNote: ln.itemConditionNote ?? null,
+        })),
+      },
+    },
+    include: {
+      supplier: true,
+      po: { select: { id: true, poNumber: true } },
+      lines: {
+        include: { product: { select: { id: true, sku: true, name: true, unit: true } } },
+      },
+    },
+  });
+
+  const reasonLabel = SUPPLIER_RETURN_REASON_LABELS[params.inspectionReason] ?? params.inspectionReason;
+  const dnText = params.deliveryNoteNumber ? ` (DN: ${params.deliveryNoteNumber})` : '';
+  const summaryText = `Store Manager (${params.actor.name}) inspected arrival delivery${dnText} from ${params.supplier.name} on ${params.po.poNumber} and returned ${totalReturnedKg} kg${totalReturnedPieces > 0 ? ` (${totalReturnedPieces} pcs)` : ''} — ${reasonLabel}. Reason: "${params.conditionNotes}". Zero stock or payable added.`;
+
+  await Promise.all([
+    createRoleNotification(tx, {
+      targetRole: Role.PROCUREMENT,
+      title: `Goods Returned to Supplier on Arrival (${returnNumber}) — ${params.po.poNumber}`,
+      message: summaryText,
+      module: 'purchases',
+      referenceType: 'purchase_order',
+      referenceId: params.po.id,
+    }),
+    createRoleNotification(tx, {
+      targetRole: Role.OPS,
+      title: `Store Returned Spoilt / Bad Delivery (${returnNumber}) — ${params.supplier.name}`,
+      message: summaryText,
+      module: 'purchases',
+      referenceType: 'purchase_order',
+      referenceId: params.po.id,
+    }),
+    createRoleNotification(tx, {
+      targetRole: Role.FINANCE,
+      title: `Supplier Delivery Rejected at Dock (${returnNumber}) — Zero Payable`,
+      message: summaryText,
+      module: 'purchases',
+      referenceType: 'purchase_order',
+      referenceId: params.po.id,
+    }),
+    createRoleNotification(tx, {
+      targetRole: Role.ADMIN,
+      title: `Arrival Rejection Report (${returnNumber}) — ${params.po.poNumber}`,
+      message: summaryText,
+      module: 'purchases',
+      referenceType: 'purchase_order',
+      referenceId: params.po.id,
+    }),
+  ]);
+
+  await writeAuditLog(tx, {
+    actorId: params.actor.sub,
+    actorRole: params.actor.role,
+    actorName: params.actor.name,
+    module: 'purchases',
+    action: 'SUPPLIER_GOODS_RETURNED_ON_ARRIVAL',
+    summary: `${returnNumber}: ${summaryText}`,
+    oldValue: `LPO ${params.po.poNumber} Arrival Inspection`,
+    newValue: `Returned ${totalReturnedKg} kg (${returnNumber})`,
+  });
+
+  return created;
+}
 
 const createVoucherSchema = z.object({
   grnId: z.string().min(1),
@@ -370,7 +554,7 @@ purchasesRouter.get(
       const actor = req.user!;
       const canSeeFinance = hasCapability(actor.role, 'canViewCompanyProfit');
       const canSeeAccountCash = actor.role !== Role.STORE;
-      const [suppliers, purchaseOrders, grns, cashSummary, supplierInvoices, supplierPayments, paymentVouchers] = await Promise.all([
+      const [suppliers, purchaseOrders, grns, supplierReturns, cashSummary, supplierInvoices, supplierPayments, paymentVouchers] = await Promise.all([
         prisma.supplier.findMany({ orderBy: { name: 'asc' } }),
         prisma.purchaseOrder.findMany({
           orderBy: { createdAt: 'desc' },
@@ -389,6 +573,22 @@ purchasesRouter.get(
                 }
               : undefined,
         }),
+        typeof (prisma as { supplierReturn?: { findMany?: unknown } }).supplierReturn?.findMany === 'function'
+          ? (
+              prisma as unknown as {
+                supplierReturn: { findMany: (args: Record<string, unknown>) => Promise<unknown[]> };
+              }
+            ).supplierReturn.findMany({
+              orderBy: { returnedAt: 'desc' },
+              include: {
+                supplier: { select: { id: true, code: true, name: true } },
+                po: { select: { id: true, poNumber: true } },
+                lines: {
+                  include: { product: { select: { id: true, sku: true, name: true, unit: true } } },
+                },
+              },
+            })
+          : Promise.resolve([]),
         canSeeAccountCash ? getAccountCashSummary(prisma) : Promise.resolve(null),
         canSeeAccountCash && typeof prisma.supplierInvoice?.findMany === 'function'
           ? prisma.supplierInvoice.findMany({
@@ -447,6 +647,7 @@ purchasesRouter.get(
         suppliers: sanitizedSuppliers,
         purchaseOrders: sanitizedPos,
         grns: sanitizedGrns,
+        supplierReturns,
         cashAccounts: cashSummary?.accounts ?? [],
         cashSummary,
         supplierInvoices,
@@ -2504,8 +2705,37 @@ purchasesRouter.post(
           newValue: `${nextWf} · ${primaryBatchCode}`,
         });
 
+        const rejectedLinesOnArrival = preparedLines.filter(
+          (l) => l.rejectedKg > 0 || l.rejectedPieces > 0
+        );
+        const linkedReturnNote =
+          rejectedLinesOnArrival.length > 0
+            ? await createSupplierReturnNoteTx(tx, {
+                po: { id: po.id, poNumber: po.poNumber, destinationBranchId: po.destinationBranchId },
+                supplier: { id: grnSupplier.id, name: grnSupplier.name },
+                grnId: createdGrn.id,
+                deliveryNoteNumber: cleanDn || grnNumber,
+                returnDate: effectiveDate,
+                tempAtInspectionC: input.tempAtIntakeC,
+                inspectionReason: input.rejectionReason ?? SupplierReturnReason.SPOILT_BAD,
+                conditionNotes:
+                  input.conditionNotes?.trim() ||
+                  `Partial arrival rejection during ${grnNumber}: ${cleanCondition}`,
+                actor,
+                lines: rejectedLinesOnArrival.map((rl) => ({
+                  poItemId: rl.targetItem.id,
+                  productId: rl.targetItem.productId,
+                  returnedKg: rl.rejectedKg,
+                  returnedPieces: rl.rejectedPieces,
+                  unitCostPerKg: rl.unitCost,
+                  itemConditionNote: `Rejected on intake under ${grnNumber} (${cleanCondition})`,
+                })),
+              })
+            : null;
+
         return {
           grn: createdGrnLines.length > 0 ? { ...createdGrn, lines: createdGrnLines } : createdGrn,
+          supplierReturn: linkedReturnNote,
           nextPoStatus,
           nextWorkflowStatus: nextWf,
         };
@@ -2513,6 +2743,7 @@ purchasesRouter.post(
 
       res.status(201).json({
         grn: grnOutcome.grn,
+        supplierReturn: grnOutcome.supplierReturn,
         purchaseOrderStatus: grnOutcome.nextPoStatus,
         workflowStatus: grnOutcome.nextWorkflowStatus,
       });
@@ -2624,6 +2855,14 @@ purchasesRouter.post(
         let trancheValueKes = 0;
         const updatedItemMap = new Map<string, number>();
         const trancheLinesLog: Array<Record<string, unknown>> = [];
+        const trancheRejectedLines: Array<{
+          poItemId: string;
+          productId: string;
+          returnedKg: number;
+          returnedPieces: number;
+          unitCostPerKg: number;
+          itemConditionNote: string;
+        }> = [];
 
         for (const ln of rawLines) {
           const targetItem = po.items.find((i) => i.id === ln.poItemId);
@@ -2775,6 +3014,16 @@ purchasesRouter.post(
             lineValueKes: lVal,
             batchCode,
           });
+          if (lRej > 0 || lRejPcs > 0) {
+            trancheRejectedLines.push({
+              poItemId: targetItem.id,
+              productId: targetItem.productId,
+              returnedKg: lRej,
+              returnedPieces: lRejPcs,
+              unitCostPerKg: unitCost,
+              itemConditionNote: `Rejected during balance receipt on ${existingGrn.grnNumber}`,
+            });
+          }
         }
 
         const now = new Date();
@@ -2886,10 +3135,197 @@ purchasesRouter.post(
           newValue: `Total KSh ${Number(updatedGrn.totalValueKes).toLocaleString()}`,
         });
 
-        return { grn: updatedGrn, workflowStatus: nextPoWf };
+        const linkedReturnNote =
+          trancheRejectedLines.length > 0
+            ? await createSupplierReturnNoteTx(tx, {
+                po: { id: po.id, poNumber: po.poNumber, destinationBranchId: po.destinationBranchId },
+                supplier: { id: existingGrn.supplier.id, name: existingGrn.supplier.name },
+                grnId: existingGrn.id,
+                deliveryNoteNumber: cleanDn,
+                returnDate: effectiveDate,
+                tempAtInspectionC: input.tempAtIntakeC,
+                inspectionReason: input.rejectionReason ?? SupplierReturnReason.SPOILT_BAD,
+                conditionNotes:
+                  input.conditionNotes?.trim() ||
+                  `Balance delivery spoilt/rejected items under ${existingGrn.grnNumber}`,
+                actor,
+                lines: trancheRejectedLines,
+              })
+            : null;
+
+        return { grn: updatedGrn, supplierReturn: linkedReturnNote, workflowStatus: nextPoWf };
       });
 
       res.json(outcome);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+/**
+ * Store Manager Arrival Inspection Return:
+ * Allows Store Manager (Role.STORE + canReturnSupplierOnArrival) to inspect arriving goods
+ * on an approved/sent LPO and return spoilt or bad goods directly back to the supplier.
+ * Zero stock increase and zero supplier payable balance increase occur for returned goods.
+ */
+purchasesRouter.get(
+  '/supplier-returns',
+  requireRoles(Role.ADMIN, Role.OPS, Role.FINANCE, Role.PROCUREMENT, Role.STORE),
+  async (_req, res, next) => {
+    try {
+      const srRepo = (
+        prisma as unknown as {
+          supplierReturn?: { findMany?: (args: Record<string, unknown>) => Promise<unknown[]> };
+        }
+      ).supplierReturn;
+      const supplierReturns =
+        typeof srRepo?.findMany === 'function'
+          ? await srRepo.findMany({
+              orderBy: { returnedAt: 'desc' },
+              include: {
+                supplier: { select: { id: true, code: true, name: true } },
+                po: { select: { id: true, poNumber: true } },
+                grn: { select: { id: true, grnNumber: true } },
+                lines: {
+                  include: { product: { select: { id: true, sku: true, name: true, unit: true } } },
+                },
+              },
+            })
+          : [];
+      res.json({ supplierReturns });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+purchasesRouter.post(
+  '/supplier-returns',
+  requireRoles(Role.STORE),
+  validateBody(returnSupplierGoodsSchema),
+  async (req, res, next) => {
+    try {
+      const actor = req.user!;
+      if (!hasCapability(actor.role, 'canReturnSupplierOnArrival')) {
+        throw new AppError(
+          403,
+          'FORBIDDEN',
+          'Only the Store Manager has rights to return spoilt or bad goods on arrival.'
+        );
+      }
+      const input = req.body as z.infer<typeof returnSupplierGoodsSchema>;
+      const effectiveDate = input.returnDate ? new Date(input.returnDate) : new Date();
+      if (Number.isNaN(effectiveDate.getTime())) {
+        throw new AppError(400, 'INVALID_DATE', 'Enter a valid inspection/return date.');
+      }
+
+      const outcome = await prisma.$transaction(async (tx) => {
+        await assertPeriodOpen(tx, effectiveDate, 'return spoilt goods to supplier on arrival');
+        await lockRowForUpdate(tx, 'PurchaseOrder', input.poId);
+        const po = await tx.purchaseOrder.findUniqueOrThrow({
+          where: { id: input.poId },
+          include: { items: true, supplier: true },
+        });
+        assertCanRecordGrn(po);
+
+        const preparedLines: Array<{
+          poItemId: string | null;
+          productId: string;
+          returnedKg: number;
+          returnedPieces: number;
+          unitCostPerKg: number;
+          itemConditionNote: string | null;
+        }> = [];
+        const lineSupplierIds = new Set<string>();
+        const usedItemIds = new Set<string>();
+
+        for (const ln of input.items) {
+          const targetItem = ln.poItemId
+            ? po.items.find((i) => i.id === ln.poItemId)
+            : po.items.find(
+                (i) =>
+                  i.productId === ln.productId &&
+                  (!input.supplierId ||
+                    ((i as { supplierId?: string | null }).supplierId ?? po.supplierId) ===
+                      input.supplierId) &&
+                  !usedItemIds.has(i.id)
+              ) ?? po.items.find((i) => i.productId === ln.productId);
+
+          if (!targetItem) {
+            throw new AppError(
+              404,
+              'PO_ITEM_NOT_FOUND',
+              'Returned item was not found on this Purchase Order.'
+            );
+          }
+          if (usedItemIds.has(targetItem.id)) {
+            throw new AppError(
+              400,
+              'DUPLICATE_RETURN_LINE',
+              'Each LPO item can only appear once per Supplier Return Note.'
+            );
+          }
+          usedItemIds.add(targetItem.id);
+
+          const itemSupId =
+            (targetItem as { supplierId?: string | null }).supplierId ?? po.supplierId;
+          lineSupplierIds.add(itemSupId);
+
+          const retKg = Number(ln.returnedKg.toFixed(3));
+          const retPcs = Math.max(0, Math.round(ln.returnedPieces ?? 0));
+          const orderedKg = Number(targetItem.orderedKg);
+          if (retKg > orderedKg * 1.2 + 0.01) {
+            throw new AppError(
+              422,
+              'RETURN_EXCEEDS_ORDERED',
+              `Returned weight (${retKg} kg) cannot exceed ordered quantity (${orderedKg} kg) by more than 20%.`
+            );
+          }
+          const unitCost = Number(
+            ln.unitCostPerKg !== undefined ? ln.unitCostPerKg : Number(targetItem.unitCostPerKg)
+          );
+          preparedLines.push({
+            poItemId: targetItem.id,
+            productId: targetItem.productId,
+            returnedKg: retKg,
+            returnedPieces: retPcs,
+            unitCostPerKg: unitCost,
+            itemConditionNote: ln.itemConditionNote?.trim() || null,
+          });
+        }
+
+        if (lineSupplierIds.size > 1) {
+          throw new AppError(
+            400,
+            'MULTIPLE_SUPPLIERS_IN_ONE_RETURN',
+            'Record one Return Note per supplier so each supplier signs only their own rejected load.'
+          );
+        }
+
+        const returnSupplierId = input.supplierId ?? (Array.from(lineSupplierIds)[0] || po.supplierId);
+        const returnSupplier =
+          returnSupplierId === po.supplierId
+            ? po.supplier
+            : await tx.supplier.findUniqueOrThrow({ where: { id: returnSupplierId } });
+
+        const created = await createSupplierReturnNoteTx(tx, {
+          po: { id: po.id, poNumber: po.poNumber, destinationBranchId: po.destinationBranchId },
+          supplier: { id: returnSupplier.id, name: returnSupplier.name },
+          grnId: input.grnId ?? null,
+          deliveryNoteNumber: input.deliveryNoteNumber.trim(),
+          returnDate: effectiveDate,
+          tempAtInspectionC: input.tempAtInspectionC,
+          inspectionReason: input.inspectionReason,
+          conditionNotes: input.conditionNotes.trim(),
+          actor,
+          lines: preparedLines,
+        });
+
+        return { supplierReturn: created };
+      });
+
+      res.status(201).json(outcome);
     } catch (err) {
       next(err);
     }
@@ -4516,7 +4952,7 @@ purchasesRouter.get(
       const supplierId = String(req.params.id);
       const supplier = await prisma.supplier.findUniqueOrThrow({ where: { id: supplierId } });
 
-      const [purchaseOrders, grns, invoices, payments] = await Promise.all([
+      const [purchaseOrders, grns, invoices, payments, supplierReturns] = await Promise.all([
         prisma.purchaseOrder.findMany({
           where: { supplierId },
           orderBy: { createdAt: 'desc' },
@@ -4537,6 +4973,20 @@ purchasesRouter.get(
           ? prisma.supplierPayment.findMany({
               where: { supplierId },
               orderBy: [{ paymentDate: 'asc' }, { createdAt: 'asc' }],
+            })
+          : Promise.resolve([]),
+        typeof (prisma as unknown as { supplierReturn?: { findMany?: unknown } }).supplierReturn?.findMany === 'function'
+          ? (
+              prisma as unknown as {
+                supplierReturn: { findMany: (args: Record<string, unknown>) => Promise<Array<Record<string, unknown>>> };
+              }
+            ).supplierReturn.findMany({
+              where: { supplierId },
+              include: {
+                po: { select: { id: true, poNumber: true } },
+                lines: { include: { product: { select: { id: true, sku: true, name: true, unit: true } } } },
+              },
+              orderBy: { returnedAt: 'asc' },
             })
           : Promise.resolve([]),
       ]);
@@ -4690,6 +5140,10 @@ purchasesRouter.get(
         summary: {
           orderCount: orderRows.length,
           grnCount: grns.length,
+          returnCount: supplierReturns.length,
+          returnedToSupplierKg: Number(
+            supplierReturns.reduce((s, sr) => s + Number(sr.totalReturnedKg ?? 0), 0).toFixed(3)
+          ),
           invoiceCount: invoices.length,
           paymentCount: payments.length,
           totalOrderedKes,
@@ -4701,6 +5155,7 @@ purchasesRouter.get(
         },
         orders: orderRows,
         grns,
+        supplierReturns,
         invoices,
         payments,
         pendingMoneyRequests,
@@ -4739,7 +5194,7 @@ purchasesRouter.get(
       }
 
       const linkedReqIds = getPoLinkedReqIds(po);
-      const [requisitionsList, grns, vouchers, invoices, payments] = await Promise.all([
+      const [requisitionsList, grns, vouchers, invoices, payments, supplierReturns] = await Promise.all([
         linkedReqIds.length > 0 && typeof prisma.stockRequisition?.findMany === 'function'
           ? prisma.stockRequisition.findMany({
               where: { id: { in: linkedReqIds } },
@@ -4790,6 +5245,20 @@ purchasesRouter.get(
           ? prisma.supplierPayment.findMany({
               where: { poId: po.id },
               orderBy: [{ paymentDate: 'asc' }, { createdAt: 'asc' }],
+            })
+          : Promise.resolve([]),
+        typeof (prisma as unknown as { supplierReturn?: { findMany?: unknown } }).supplierReturn?.findMany === 'function'
+          ? (
+              prisma as unknown as {
+                supplierReturn: { findMany: (args: Record<string, unknown>) => Promise<Array<Record<string, unknown>>> };
+              }
+            ).supplierReturn.findMany({
+              where: { poId: po.id },
+              include: {
+                supplier: { select: { id: true, code: true, name: true } },
+                lines: { include: { product: { select: { id: true, sku: true, name: true, unit: true } } } },
+              },
+              orderBy: { returnedAt: 'asc' },
             })
           : Promise.resolve([]),
       ]);
@@ -5099,11 +5568,16 @@ purchasesRouter.get(
           balanceOnOrderedKes,
           balanceKes: grnRows.length > 0 ? balanceOnDeliveredKes : balanceOnOrderedKes,
           grnCount: grnRows.length,
+          returnCount: supplierReturns.length,
+          returnedToSupplierKg: Number(
+            supplierReturns.reduce((s, sr) => s + Number(sr.totalReturnedKg ?? 0), 0).toFixed(3)
+          ),
           voucherCount: voucherRows.length,
           paymentCount: paymentRows.length,
         },
         items: itemLines,
         grns: grnRows,
+        supplierReturns,
         vouchers: voucherRows,
         invoices,
         payments: paymentRows,
